@@ -142,6 +142,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Project grades say which required checks ran.** The API and worker Project analysis now runs the
+  structural and bug checks through the confined `synapse-ast` runner, as the quality CLI does. Each
+  grade records the checks it depends on in `rating.gaps`: maintainability needs duplication and
+  structural, reliability needs structural and bugs. An unavailable check marks the `code_quality`
+  engine partial and keeps a gate with a condition on that grade from passing; a check that was not
+  requested is listed without changing coverage or the gate. Without a sandbox runner the
+  checks are reported `unavailable` with `confined_tool_runner_unavailable`, not silently skipped.
+
 - **An advisory range that opens at `introduced: 0` now starts before every version (#1991).** The
   matcher rewrote the OSV open start to the literal release `0.0.0`. A pre-release, a Go
   pseudo-version, a PEP 440 dev release or a distro tilde version of zero sorts below `0.0.0`, so

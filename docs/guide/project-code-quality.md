@@ -105,6 +105,18 @@ Measure pagination cursors are signed with `SYNAPSE_MEASURE_CURSOR_SECRET`, whic
 production. Ratings are A–E grades for security, reliability, and maintainability, computed
 deterministically from stored findings.
 
+Each grade names the checks it depends on. Maintainability needs the duplication walk and the structural
+check; reliability needs the structural and bug checks; security comes from the rule engine, which runs
+on every analysis. When a required check did not run, the analysis `rating.gaps` lists the dimension and
+each missing check with a status: `unavailable` (for example `confined_tool_runner_unavailable` when no
+sandbox runner is configured), `failed`, or `not_requested`. The grade itself is unchanged and reads as
+a lower bound. An `unavailable` check also marks the `code_quality` engine coverage partial, and a
+quality gate with a condition on that grade reports the analysis incomplete instead of passing; a
+`failed` check still fails the engine, as before. A check that was deliberately not requested leaves
+engine coverage and the gate unchanged. The API and
+worker run the structural and bug checks through the same confined `synapse-ast` runner as complexity;
+complexity stays metrics-only there, so it adds no maintainability findings.
+
 A metric is reported as unavailable rather than guessed when its analyzer could not run. Complexity and
 structural metrics need the `synapse-ast` sidecar; without it they degrade to Go-only counts instead of
 reporting a false zero. The Coupling tab derives direct first-party dependencies for Go packages and

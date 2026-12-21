@@ -41,6 +41,7 @@ type Service struct {
 	historyDepth           int
 	defaultHeadCommit      string
 	behavioralUnavailable  string
+	astUnavailable         string
 	complexityMin          int
 	emitComplexityFindings bool
 	includeTestSmells      bool
@@ -89,6 +90,13 @@ func WithGitHistory(collector ports.GitHistoryCollector, depth int, head ...stri
 // distinguishable from legacy analyses that predate behavioral hotspot snapshots.
 func WithBehavioralHotspotsUnavailable(reason string) Option {
 	return func(s *Service) { s.behavioralUnavailable = strings.TrimSpace(reason) }
+}
+
+// WithASTChecksUnavailable records why the structural and bug checks cannot run in this deployment,
+// for example because no confined tool runner is configured. Grades that depend on them are then
+// qualified as unavailable with reason, rather than as checks nobody asked for.
+func WithASTChecksUnavailable(reason string) Option {
+	return func(s *Service) { s.astUnavailable = strings.TrimSpace(reason) }
 }
 
 // WithComplexityMetricsOnly adds complexity measurement to reports without emitting maintainability findings
@@ -482,6 +490,36 @@ func (s *Service) buildReport(ctx context.Context, root, headCommit string) (Rep
 		}
 		rep.BehavioralHotspots = &hotspots
 	}
-	rep.Rating = rating.Compute(findings, rep.Inventory.Totals().CodeLines)
+	rep.Rating = rating.Qualify(rating.Compute(findings, rep.Inventory.Totals().CodeLines), s.checkOutcomes(gaps.ast))
 	return rep, err
+}
+
+// checkOutcomes reports what happened to every check a grade can require. A check the service was
+// built without is unavailable when the deployment said why, and not requested otherwise.
+func (s *Service) checkOutcomes(ast []ASTOutcome) []rating.CheckOutcome {
+	recorded := make(map[string]ASTOutcome, len(ast))
+	for _, o := range ast {
+		recorded[o.Dimension] = o
+	}
+	absent := func(check string) rating.CheckOutcome {
+		if s.astUnavailable != "" {
+			return rating.CheckOutcome{Check: check, Status: rating.CheckUnavailable, Reason: s.astUnavailable}
+		}
+		return rating.CheckOutcome{Check: check, Status: rating.CheckNotRequested}
+	}
+	out := make([]rating.CheckOutcome, 0, 3)
+	if s.dup != nil {
+		out = append(out, rating.CheckOutcome{Check: "duplication", Status: rating.CheckCompleted})
+	} else {
+		out = append(out, rating.CheckOutcome{Check: "duplication", Status: rating.CheckNotRequested})
+	}
+	for _, check := range []string{"structural", "bugs"} {
+		o, ok := recorded[check]
+		if !ok {
+			out = append(out, absent(check))
+			continue
+		}
+		out = append(out, rating.CheckOutcome{Check: check, Status: rating.CheckStatus(o.Status), Reason: o.Reason})
+	}
+	return out
 }

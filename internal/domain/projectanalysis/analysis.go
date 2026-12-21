@@ -214,6 +214,9 @@ type Input struct {
 	Hotspots                 hotspot.Summary
 	NewHotspots              hotspot.Summary
 	Snapshot                 measure.Snapshot
+	// RatingGaps lists the grades whose required checks did not run, from the code-quality report.
+	// Nil when no code-quality analysis ran, as for a CI import.
+	RatingGaps []rating.Gap
 }
 
 // Build returns one immutable snapshot and evaluates the built-in gate at creation.
@@ -276,6 +279,7 @@ func Build(in Input) (Analysis, error) {
 	gateIssues := compactIssuesOnly(gateFindings)
 	gateNewIssues := compactIssuesOnly(gateNewFindings)
 	overallRating := rating.Compute(normalized, in.LinesOfCode)
+	overallRating.Gaps = cloneRatingGaps(in.RatingGaps)
 	newRating := rating.Compute(newFindings, 0)
 	gateOverallRating := rating.Compute(gateFindings, in.LinesOfCode)
 	measures := buildMeasures(countIssues(gateIssues), countIssues(gateNewIssues), gateOverallRating, in.Duplication, in.Coverage, in.Coupling, in.Hotspots, in.NewHotspots, ChangedLineSet(in.FileChanges))
@@ -294,7 +298,7 @@ func Build(in Input) (Analysis, error) {
 		}
 	}
 	gate := qualitygate.Evaluate(gateDef, measures)
-	gate.Incomplete = in.AnalysisTruncated
+	gate.Incomplete = in.AnalysisTruncated || gatesUnsupportedRating(gateDef, overallRating)
 	gate.Passed = gate.Passed && !gate.Incomplete
 
 	origin := in.Origin
@@ -618,4 +622,34 @@ func (a Analysis) SourceBackendOrLocal() string {
 		return SourceBackendLocal
 	}
 	return a.SourceBackend
+}
+
+// ratingGateMetrics maps the gate metrics that read a grade to the graded dimension.
+var ratingGateMetrics = map[string]rating.Dimension{
+	qualitygate.MetricSecurityRating:  rating.Security,
+	qualitygate.MetricReliability:     rating.Reliability,
+	qualitygate.MetricMaintainability: rating.Maintainability,
+}
+
+// gatesUnsupportedRating reports whether the gate holds a condition on a grade whose required check was
+// unavailable or failed. Such a grade is a lower bound, so the gate cannot pass on it. A check that was
+// not requested leaves the grade qualified in the report but does not block the gate.
+func gatesUnsupportedRating(gate qualitygate.Gate, rep rating.Report) bool {
+	for _, c := range gate.Conditions {
+		if dim, ok := ratingGateMetrics[c.Metric]; ok && rep.Unsupported(dim) {
+			return true
+		}
+	}
+	return false
+}
+
+func cloneRatingGaps(gaps []rating.Gap) []rating.Gap {
+	if len(gaps) == 0 {
+		return nil
+	}
+	out := make([]rating.Gap, len(gaps))
+	for i, g := range gaps {
+		out[i] = rating.Gap{Dimension: g.Dimension, Missing: append([]rating.CheckOutcome(nil), g.Missing...)}
+	}
+	return out
 }

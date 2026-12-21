@@ -5376,6 +5376,8 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 				return result, fmt.Errorf("analyze code quality: %w", qerr)
 			case report.Truncated || report.Unreadable.Total > 0:
 				result.partialEngine("code_quality", scanrun.ReasonTruncated, nil)
+			case codeQualityChecksMissing(report.Rating):
+				result.partialEngine("code_quality", scanrun.ReasonUnavailable, nil)
 			default:
 				result.completeEngine("code_quality")
 			}
