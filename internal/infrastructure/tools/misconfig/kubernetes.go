@@ -258,6 +258,8 @@ type k8sScanResult struct {
 	// distinct reasons. A chart that will not render is not a chart with no findings.
 	chartRenderFailures int
 	chartRenderReasons  []string
+	// unprocessed names each chart that did not render, by directory, with its reason.
+	unprocessed []ports.MisconfigUnprocessedInput
 }
 
 // scanKubernetes decodes every YAML document in data and returns findings plus namespace facts. Best-effort:
@@ -391,6 +393,7 @@ func mergeK8sScanResult(dst *k8sScanResult, src k8sScanResult) {
 	dst.findings = append(dst.findings, src.findings...)
 	dst.workloads = append(dst.workloads, src.workloads...)
 	dst.chartRenderFailures += src.chartRenderFailures
+	dst.unprocessed = appendUnprocessed(dst.unprocessed, src.unprocessed...)
 	for _, reason := range src.chartRenderReasons {
 		if !slices.Contains(dst.chartRenderReasons, reason) {
 			dst.chartRenderReasons = append(dst.chartRenderReasons, reason)
@@ -1175,4 +1178,16 @@ func maxBlockChainDepth(data []byte) int {
 		}
 	}
 	return maxd
+}
+
+// appendUnprocessed adds inputs up to ports.MaxMisconfigUnprocessedInputs. The exact totals live in the
+// report's counters, so dropping entries past the cap loses names, never the count.
+func appendUnprocessed(dst []ports.MisconfigUnprocessedInput, inputs ...ports.MisconfigUnprocessedInput) []ports.MisconfigUnprocessedInput {
+	for _, in := range inputs {
+		if len(dst) >= ports.MaxMisconfigUnprocessedInputs {
+			return dst
+		}
+		dst = append(dst, in)
+	}
+	return dst
 }

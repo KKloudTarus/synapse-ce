@@ -1,9 +1,9 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../../lib/api'
 import type { NotificationChannel, NotificationEventSpec, NotificationRule, NotificationRuleFilter } from '../../lib/api'
 import { loadCapabilities, useCapabilities } from '../../lib/capabilities'
-import { Alerting } from './Alerting'
+import { renderAlerting } from './Alerting.testUtils'
 
 // #1792: the deployment-wide legacy incident webhook is gone in 0.6.0, so an incident.created rule is the
 // only incident alert path. The rule form saves it without any overlap acknowledgement, even when an
@@ -90,7 +90,7 @@ function staleLegacyCapability() {
 
 async function editRule(eventType: NotificationRule['event_type']) {
   vi.mocked(api.listNotificationRules).mockResolvedValue([rule(eventType)])
-  render(<Alerting />)
+  renderAlerting('rules')
   fireEvent.click(await screen.findByRole('button', { name: 'Edit rule' }))
   return screen.findByRole('button', { name: /Save rule/ })
 }

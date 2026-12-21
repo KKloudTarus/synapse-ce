@@ -79,8 +79,8 @@ export function EngagementDetail() {
   } = useEngagementData(id)
 
   useEffect(() => {
-    if (focusedFindingId) setTab('findings')
-  }, [focusedFindingId, setTab])
+    if (focusedFindingId && tabSlug !== 'findings') setTab('findings')
+  }, [focusedFindingId, tabSlug, setTab])
 
   useEffect(() => {
     if (focusedScanRunId) setTab('scanruns')

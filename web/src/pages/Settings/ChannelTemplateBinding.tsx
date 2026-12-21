@@ -74,9 +74,12 @@ export function ChannelTemplateFields({
 }) {
   const family = CHANNEL_FAMILY[type]
   const [templates, setTemplates] = useState<NotificationTemplateOption[] | null>(null)
+  const [failed, setFailed] = useState(false)
+  const [retry, setRetry] = useState(0)
   useEffect(() => {
     let live = true
     setTemplates(null)
+    setFailed(false)
     // Started inside a promise so a deployment without the template API degrades to no list.
     Promise.resolve()
       .then(() => api.listBindableNotificationTemplates(family))
@@ -84,18 +87,18 @@ export function ChannelTemplateFields({
         if (live) setTemplates(items)
       })
       .catch(() => {
-        if (live) setTemplates([])
+        if (live) setFailed(true)
       })
     return () => {
       live = false
     }
-  }, [family])
+  }, [family, retry])
   // A bound template that is no longer active stays selectable so saving the form keeps it.
   const options = [
     { value: NO_TEMPLATE, label: 'No binding (tenant and built-in templates)' },
     ...(templates ?? []).map((t) => ({ value: t.id, label: templateLabel(t) })),
-    ...(templateId && templates && !templates.some((t) => t.id === templateId)
-      ? [{ value: templateId, label: `${templateId} (not active)` }]
+    ...(templateId && (!templates || !templates.some((t) => t.id === templateId))
+      ? [{ value: templateId, label: templates ? `${templateId} (not active)` : templateId }]
       : []),
   ]
   return (
@@ -107,15 +110,18 @@ export function ChannelTemplateFields({
       >
         <Select
           id="notification-template"
+          ariaDescribedBy="notification-template-hint"
           disabled={disabled || templates === null}
           value={templateId || NO_TEMPLATE}
           onValueChange={(v) => onTemplateChange(v === NO_TEMPLATE ? '' : v)}
           options={options}
         />
+        {failed && <p role="status" className="text-sm text-secondary">Template list unavailable. Existing bindings stay unchanged.{' '}<button type="button" className="text-brand-secondary underline" onClick={() => setRetry((n) => n + 1)}>Retry templates</button></p>}
       </Field>
       <Field label="Locale" htmlFor="notification-locale" hint="The language this channel renders in.">
         <Select
           id="notification-locale"
+          ariaDescribedBy="notification-locale-hint"
           disabled={disabled}
           value={locale || TENANT_DEFAULT}
           onValueChange={(v) =>
@@ -192,9 +198,11 @@ type PreviewState =
 export function RuleTemplatePreview({
   channels,
   eventType,
+  eventLabel,
 }: {
   channels: NotificationChannel[]
   eventType: string
+  eventLabel?: string
 }) {
   const [previews, setPreviews] = useState<Record<string, PreviewState>>({})
   const key = channels.map((c) => `${c.id}:${c.revision}`).join(',')
@@ -225,7 +233,7 @@ export function RuleTemplatePreview({
   if (entries.length === 0) return null
   return (
     <div className="space-y-1 md:col-span-2" data-testid="rule-template-preview">
-      <p className="text-sm font-medium text-secondary">Templates used</p>
+      <p className="text-sm font-medium text-secondary">Templates used{eventLabel && ` for ${eventLabel} (primary event)`}</p>
       <ul className="space-y-1 text-sm text-tertiary">
         {entries.map((c) => {
           const preview = previews[c.id]

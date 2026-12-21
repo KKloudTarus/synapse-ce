@@ -33,6 +33,19 @@ type DetectionTransportV2 interface {
 // depending on transport-specific status codes.
 var ErrDetectionSigningKeyRejected = errors.New("detection signing key rejected by transport")
 
+// DetectionSpool can check whether a missing raw receipt still has a queued source.
+type DetectionSpool interface {
+	TelemetrySpool
+	HasQueuedTelemetry(ctx context.Context, ids map[shared.ID]struct{}) (bool, error)
+}
+
+// Only an exact receipt confirming every signed member permits delivery acknowledgement.
+var (
+	ErrDetectionPending    = errors.New("detection awaiting durable telemetry or custody")
+	ErrReceiptPublishing   = fmt.Errorf("raw receipt commit in progress: %w", ErrDetectionPending)
+	ErrDetectionUnresolved = errors.New("detection attribution unresolved")
+)
+
 // DetectionSigningKeyState is the private half of one purpose-bound agent key. Only Key.PublicKey and
 // a proof produced from PrivateKey may leave the host.
 type DetectionSigningKeyState struct {
@@ -70,6 +83,8 @@ type DetectionPendingBatch struct {
 	Epoch        uint64
 	Through      uint64
 	EventIDs     []shared.ID
+	// Manifest freezes transport coordinates and signing identity before the first v2 send.
+	Manifest *fleetagent.AgentBatchV2 `json:",omitempty"`
 }
 
 // Validate rejects incomplete pending coordinates or attribution.
@@ -115,6 +130,15 @@ func (s DetectionDeliveryState) Validate() error {
 		if err := s.Pending.Validate(); err != nil {
 			return err
 		}
+		if manifest := s.Pending.Manifest; manifest != nil {
+			if s.Key == nil || manifest.KeyID != s.Key.Key.KeyID || manifest.AgentID != s.Key.Key.AgentID ||
+				manifest.EngagementID != s.Pending.EngagementID || manifest.Sequence != s.Pending.Sequence {
+				return fmt.Errorf("%w: pending detection manifest disagrees with delivery state", shared.ErrValidation)
+			}
+			if err := fleetagent.VerifyBatchV2(s.Key.Key.PublicKey, *manifest); err != nil {
+				return fmt.Errorf("verify pending detection manifest: %w", err)
+			}
+		}
 		if s.Pending.Sequence != s.NextSequence {
 			return fmt.Errorf("%w: pending sequence %d disagrees with next sequence %d", shared.ErrValidation, s.Pending.Sequence, s.NextSequence)
 		}
@@ -126,4 +150,10 @@ func (s DetectionDeliveryState) Validate() error {
 type DetectionStateStore interface {
 	Load() (DetectionDeliveryState, bool, error)
 	Save(DetectionDeliveryState) error
+}
+
+// UnresolvedDetectionStore durably retains the full, already redacted record
+// and its disposition before a cumulative P1 cursor may move past it.
+type UnresolvedDetectionStore interface {
+	RetainUnresolved(ctx context.Context, engagementID shared.ID, record SpoolRecord, reason string) error
 }

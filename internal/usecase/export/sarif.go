@@ -34,8 +34,9 @@ type SARIFLog struct {
 }
 
 type SARIFRun struct {
-	Tool    SARIFTool     `json:"tool"`
-	Results []SARIFResult `json:"results"`
+	Tool       SARIFTool      `json:"tool"`
+	Results    []SARIFResult  `json:"results"`
+	Properties map[string]any `json:"properties,omitempty"`
 }
 
 type SARIFTool struct {
@@ -148,8 +149,9 @@ type SARIFThreadFlowLocation struct {
 	Location SARIFLocation `json:"location"`
 }
 
-// SARIFOptions carries optional per-finding resolvers. Every field is nil-safe.
+// SARIFOptions carries optional run metadata and per-finding resolvers.
 type SARIFOptions struct {
+	RunProperties map[string]any
 	// Manifest returns the repo-relative manifest/lockfile that declares a dependency finding's
 	// component, so the result gets a physical location a code-scanning UI can annotate. "" when unknown.
 	Manifest func(finding.Finding) string
@@ -525,7 +527,8 @@ func buildSARIF(findings []finding.Finding, version string, opts SARIFOptions) *
 				InformationURI: infoURI,
 				Rules:          rules,
 			}},
-			Results: results,
+			Results:    results,
+			Properties: opts.RunProperties,
 		}},
 	}
 }

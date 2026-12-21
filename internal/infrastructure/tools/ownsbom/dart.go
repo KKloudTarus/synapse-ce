@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/hex"
 	"fmt"
 	"net/url"
 	"path/filepath"
@@ -54,7 +55,11 @@ func (Dart) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.
 				scope = sbom.ScopeDevelopment
 			}
 			purl := "pkg:pub/" + name + "@" + version + description.qualifiers(source)
-			set.add(sbom.Component{Name: name, Version: version, PURL: purl, Location: in.Path, Scope: scope})
+			comp := sbom.Component{Name: name, Version: version, PURL: purl, Location: in.Path, Scope: scope}
+			if source == "hosted" { // only a hosted package declares a package digest
+				comp.Checksums = description.checksums()
+			}
+			set.add(comp)
 		}
 		name, version, source, dev = "", "", "", false
 		description, inDescription = dartDescription{}, false
@@ -92,6 +97,8 @@ func (Dart) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.
 				description.revision = lockedRevision(v)
 			} else if v, ok := yamlScalar(trimmed, "path:"); ok {
 				description.path = strings.TrimSuffix(v, "/")
+			} else if v, ok := yamlScalar(trimmed, "sha256:"); ok {
+				description.sha256 = v
 			}
 		}
 	}
@@ -113,8 +120,26 @@ func (Dart) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.
 	return comps, deps, nil
 }
 
+// dartDescription is the nested description of one lockfile package. A lockfile lists a package's fields in
+// alphabetical order, so `description:` comes before `source:` and `version:`: what is read here is held until
+// the record ends and used only once the source is known. Flush replaces it with a zero value, so nothing a
+// record declared reaches the next one.
 type dartDescription struct {
-	url, revision, path string
+	url, revision, path, sha256 string
+}
+
+// dartSHA256Bytes is the size of a SHA-256 digest.
+const dartSHA256Bytes = 32
+
+// checksums returns the SHA-256 a hosted description declares, as lowercase hex. pub writes it as 64
+// hexadecimal characters, quoted or not. A missing, short, long or non-hex value gives no checksum. It is what
+// the lockfile declares and is not checked against the package archive.
+func (d dartDescription) checksums() []sbom.Checksum {
+	raw, err := hex.DecodeString(d.sha256)
+	if err != nil || len(raw) != dartSHA256Bytes {
+		return nil
+	}
+	return []sbom.Checksum{{Algorithm: "SHA256", Value: hex.EncodeToString(raw)}}
 }
 
 func (d dartDescription) qualifiers(source string) string {

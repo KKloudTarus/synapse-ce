@@ -35,7 +35,7 @@ export const StatusPill: FC<StatusPillProps> = ({ status, size = 'sm', className
       className={cx(
         'font-medium capitalize',
         normalized === 'archived' && 'opacity-60',
-        normalized === 'draft' && 'bg-utility-neutral-100/60 ring-utility-neutral-300 dark:bg-utility-neutral-900/60 dark:ring-utility-neutral-700',
+        normalized === 'draft' && 'bg-utility-neutral-100/60 ring-utility-neutral-300',
         className,
       )}
     >

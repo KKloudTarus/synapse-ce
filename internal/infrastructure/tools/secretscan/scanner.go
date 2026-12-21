@@ -501,6 +501,42 @@ func stableFileSnapshot(before, after fs.FileInfo, bytesRead int64) bool {
 }
 
 func (s *Scanner) scanContent(rel string, data []byte, seen map[string]bool, out *[]ports.SecretRawFinding, limit int, vf *verifyState) bool {
+	return s.scanContentScoped(rel, data, seen, out, limit, vf, nil)
+}
+
+// valueScope widens the cross-file dedup key with an opaque per-value identity. The history scan uses it:
+// one path:line holds a different value in each revision, and keying only on (rule,path,line) kept the first
+// value and silently dropped every later one. The identity is the one-way secretFingerprint, and it lives
+// only in the in-memory seen map, never in a finding's dedup key or any output. blob still allows one finding
+// per (rule,path,line) inside a single blob, so two values on one line of one revision stay one finding, as
+// they are in a working-tree scan, and the per-commit dedup key downstream stays unique.
+type valueScope struct {
+	blob map[string]bool
+}
+
+// claim reports whether a match at base (rule,path,line) with the given value is new, and records it. A nil
+// scope keys on base alone, which is the working-tree behaviour.
+func (v *valueScope) claim(seen map[string]bool, base, secret string) bool {
+	if v == nil {
+		if seen[base] {
+			return false
+		}
+		seen[base] = true
+		return true
+	}
+	if v.blob[base] {
+		return false
+	}
+	key := base + ":" + secretFingerprint(secret)
+	if seen[key] {
+		return false
+	}
+	seen[key] = true
+	v.blob[base] = true
+	return true
+}
+
+func (s *Scanner) scanContentScoped(rel string, data []byte, seen map[string]bool, out *[]ports.SecretRawFinding, limit int, vf *verifyState, scope *valueScope) bool {
 	// Blank comment regions (VB, #-family, //-and-/* */-family) before the rules run, so a secret that
 	// lives only in a comment is not reported as a live finding. Offsets/newlines are preserved.
 	// Keep the pre-mask text: an inline "synapse:allow" annotation lives in the trailing comment that
@@ -554,11 +590,9 @@ func (s *Scanner) scanContent(rel string, data []byte, seen map[string]bool, out
 				continue
 			}
 			line := 1 + strings.Count(subject[:start], "\n")
-			key := r.id + ":" + rel + ":" + strconv.Itoa(line)
-			if seen[key] {
+			if !scope.claim(seen, r.id+":"+rel+":"+strconv.Itoa(line), secret) {
 				continue
 			}
-			seen[key] = true
 			// Active verification (opt-in) runs here, where the plaintext is still in scope, and only the
 			// verdict is kept; the value is redacted into Match immediately after. verdict is a no-op
 			// (SecretUnknown) on the deterministic path.
@@ -586,7 +620,7 @@ func (s *Scanner) scanContent(rel string, data []byte, seen map[string]bool, out
 	// A secret hidden inside a base64/hex value (a Kubernetes Secret, a base64-wrapped credential) is
 	// invisible to the rules above; the decode pass finds it. It runs on the same comment-masked text so a
 	// secret encoded inside a comment stays masked.
-	if s.scanDecoded(rel, text, original, seen, out, limit, vf) {
+	if s.scanDecoded(rel, text, original, seen, out, limit, vf, scope) {
 		return true
 	}
 	return false
@@ -604,7 +638,7 @@ var (
 // the ENCODED token's line, where a reader edits it. The pass is purely ADDITIVE: a hit requires a real
 // detector (with its distinctive keyword) to fire on the decoded bytes, so a random encoded blob (a hash,
 // an id, minified data) produces nothing. Returns true if the finding limit was reached.
-func (s *Scanner) scanDecoded(rel, text, original string, seen map[string]bool, out *[]ports.SecretRawFinding, limit int, vf *verifyState) bool {
+func (s *Scanner) scanDecoded(rel, text, original string, seen map[string]bool, out *[]ports.SecretRawFinding, limit int, vf *verifyState, scope *valueScope) bool {
 	tokens := 0
 	decodedBudget := maxDecodedBytesPerFile
 	consider := func(start int, token string, decode func(string) ([]byte, bool), enc string) bool {
@@ -656,16 +690,17 @@ func (s *Scanner) scanDecoded(rel, text, original string, seen map[string]bool, 
 				if s.allowed(secret, r.allow) || (r.minEnt > 0 && shannon(secret) < r.minEnt) {
 					continue
 				}
-				key := r.id + ":" + enc + ":" + rel + ":" + strconv.Itoa(line)
-				if seen[key] {
+				if !scope.claim(seen, r.id+":"+enc+":"+rel+":"+strconv.Itoa(line), secret) {
 					continue
 				}
-				seen[key] = true
 				*out = append(*out, ports.SecretRawFinding{
 					File: rel, Line: line, RuleID: r.id, Category: r.category,
 					Title: r.title + " (" + enc + "-encoded)", Severity: r.severity,
 					Match:    redactMatch(secret),
 					Verified: verdict(vf, r.id, secret),
+					// The fingerprint is taken over the DECODED credential, so an encoded copy and a plain
+					// copy of one value share an identity, and history sightings of it collapse to one leak.
+					Fingerprint: secretFingerprint(secret),
 				})
 			}
 		}

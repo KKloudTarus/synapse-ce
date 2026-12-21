@@ -548,6 +548,33 @@ func TestSealRejectsCrossTenantAppendWithoutChangingChain(t *testing.T) {
 	}
 }
 
+type failedReservedReadback struct {
+	*memStore
+	appends int
+}
+
+func (s *failedReservedReadback) Append(context.Context, []evdom.Evidence) error {
+	s.appends++
+	return evdom.ErrIDInUse
+}
+
+func (s *failedReservedReadback) LookupSealedByID(context.Context, shared.ID, shared.ID) (evdom.Evidence, bool, error) {
+	if s.appends > 0 {
+		return evdom.Evidence{}, false, context.DeadlineExceeded
+	}
+	return evdom.Evidence{}, false, nil
+}
+
+func TestSealWithIDPreservesReadbackFailureAfterConflict(t *testing.T) {
+	svc, store, _ := newVault(t, nil)
+	failed := &failedReservedReadback{memStore: store}
+	svc.store = failed
+	_, err := svc.SealWithID(t.Context(), "reserved", "eng", "receipt", []byte("sealed"), "operator")
+	if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, shared.ErrConflict) || failed.appends != 1 {
+		t.Fatalf("reserved readback: err=%v, appends=%d, want deadline after one append", err, failed.appends)
+	}
+}
+
 func TestSealWithIDReusesReservedIdentityAndRejectsIdentityConflicts(t *testing.T) {
 	svc, store, _ := newVault(t, nil)
 	ctx := context.Background()

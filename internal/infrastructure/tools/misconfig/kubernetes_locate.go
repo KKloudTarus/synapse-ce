@@ -52,11 +52,12 @@ func podSpecNode(node *yaml.Node) *yaml.Node {
 	}
 	spec := mappingValue(node, "spec")
 	for depth := 0; spec != nil && depth < 4; depth++ {
-		if jt := mappingValue(spec, "jobTemplate"); jt != nil {
+		// A null jobTemplate or template decodes to a nil pointer, which podSpec treats as absent.
+		if jt := mappingValue(spec, "jobTemplate"); !isNullNode(jt) {
 			spec = mappingValue(jt, "spec")
 			continue
 		}
-		if tpl := mappingValue(spec, "template"); tpl != nil {
+		if tpl := mappingValue(spec, "template"); !isNullNode(tpl) {
 			return mappingValue(tpl, "spec")
 		}
 		return spec

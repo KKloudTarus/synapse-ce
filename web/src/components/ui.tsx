@@ -15,7 +15,7 @@ type ButtonVariant = 'primary' | 'secondary' | 'secondary-color' | 'ghost' | 'da
 
 const BTN: Record<ButtonVariant, string> = {
   primary: 'bg-brand-solid text-primary_on-brand shadow-xs hover:bg-brand-solid_hover',
-  'secondary-color': 'bg-brand-primary text-brand-secondary shadow-xs ring-1 ring-inset ring-brand/25 hover:bg-brand-primary_hover',
+  'secondary-color': 'bg-brand-primary_alt text-brand-secondary shadow-xs ring-1 ring-inset ring-brand/25 hover:ring-brand',
   secondary: 'border border-secondary bg-primary text-primary shadow-xs hover:bg-secondary hover:border-primary',
   ghost: 'text-tertiary hover:bg-secondary hover:text-primary',
   danger: 'bg-critical text-criticalfg shadow-sm hover:brightness-110',
@@ -69,7 +69,7 @@ export function Card({
   return (
     <section className={cn('rounded-xl border border-secondary bg-primary shadow-xs', className)}>
       {(title || actions) && (
-        <header className="flex items-center justify-between gap-3 border-b border-secondary px-6 py-4">
+        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-secondary px-6 py-4">
           <h2 id={titleId} tabIndex={titleTabIndex} className={cn('text-sm font-semibold text-primary', titleClassName)}>{title}</h2>
           {actions}
         </header>
@@ -194,7 +194,7 @@ export function Field({
         })
       : children
   return (
-    <div className="block space-y-1.5">
+    <div className="min-w-0 space-y-1.5 [&>button[role=combobox]]:w-full">
       {/* The hint sits beside the label, not under the control. Below it, a field carrying a note
           was taller than the fields next to it, so a row of inputs aligned to its bottom edge no
           longer lined up: on the relationship form the imported-reference box sat visibly above
@@ -263,14 +263,14 @@ export function Select({
   // Resolve on each open render so content mounts inside the current dialog immediately.
   const portalContainer = trigger.current?.closest<HTMLElement>('[role="dialog"]') ?? undefined
   return (
-    <RSelect.Root value={value || undefined} onValueChange={onValueChange} disabled={disabled} open={open} onOpenChange={setOpen}>
+    <RSelect.Root value={value} onValueChange={onValueChange} disabled={disabled} open={open} onOpenChange={setOpen}>
       <RSelect.Trigger
         ref={trigger}
         id={id}
         aria-label={ariaLabel}
         aria-describedby={ariaDescribedBy}
         className={cn(
-          'input-inset group inline-flex items-center justify-between gap-2 rounded-lg border border-secondary bg-secondary text-primary transition-colors',
+          'input-inset group inline-flex min-w-0 max-w-full items-center justify-between gap-2 rounded-lg border border-secondary bg-secondary text-left text-primary transition-colors [&>span:first-child]:truncate',
           size === 'sm' ? 'h-8 px-2.5 text-xs' : 'h-10 px-3 text-sm',
           'hover:border-secondarystrong focus-visible:border-brand focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 focus-visible:ring-offset-2 focus-visible:ring-offset-bg',
           'disabled:cursor-not-allowed disabled:opacity-50',
@@ -286,7 +286,7 @@ export function Select({
         <RSelect.Content
           position="popper"
           sideOffset={6}
-          className="z-50 max-h-[var(--radix-select-content-available-height)] min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-lg border border-secondary bg-primary p-1 shadow-lg"
+          className="z-50 max-h-[var(--radix-select-content-available-height)] max-w-[var(--radix-select-content-available-width)] min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-lg border border-secondary bg-primary p-1 shadow-lg wrap-anywhere"
         >
           <RSelect.Viewport className="overflow-y-auto">
             {options.map((o) => (

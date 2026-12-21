@@ -28,6 +28,40 @@ type movableClock struct{ t time.Time }
 
 func (c *movableClock) now() time.Time { return c.t }
 
+func TestJobQueueImportedLicenseRollback(t *testing.T) {
+	q := NewJobQueue(&seqIDs{}, time.Now)
+	ctx := shared.WithTenant(t.Context(), "tenant")
+	tx := NewTenantTransactionRunner()
+	const scanID = "license-import"
+	rollback := errors.New("rollback")
+	err := tx.Run(ctx, "tenant", func(txCtx context.Context) error {
+		id, err := q.EnqueueImportedLicense(txCtx, scanID, nil)
+		if err != nil {
+			return err
+		}
+		if _, err := q.JobStatus(ctx, id); !errors.Is(err, shared.ErrNotFound) {
+			t.Fatalf("uncommitted delivery visible: %v", err)
+		}
+		if _, err := q.EnqueueImportedLicense(txCtx, scanID, nil); !errors.Is(err, shared.ErrConflict) {
+			t.Fatalf("duplicate delivery: %v", err)
+		}
+		return rollback
+	})
+	if !errors.Is(err, rollback) {
+		t.Fatal(err)
+	}
+	id, err := q.EnqueueImportedLicense(ctx, scanID, nil)
+	if err != nil || id != ports.ImportedLicenseQueueID(scanID) {
+		t.Fatalf("enqueue after rollback = %q, %v", id, err)
+	}
+	if _, err := q.JobStatus(shared.WithTenant(ctx, "other"), id); !errors.Is(err, shared.ErrNotFound) {
+		t.Fatalf("cross-tenant status: %v", err)
+	}
+	if status, err := q.JobStatus(ctx, id); err != nil || !status.Active {
+		t.Fatalf("delivery status = %+v, %v", status, err)
+	}
+}
+
 func TestJobQueueClaimLeaseAndComplete(t *testing.T) {
 	clk := &movableClock{t: time.Unix(1000, 0).UTC()}
 	q := NewJobQueue(&seqIDs{}, clk.now)
@@ -352,5 +386,138 @@ func TestJobQueueAggregateJobQueueStatsAggregatesAllTenants(t *testing.T) {
 	}
 	if stats.Queued != 1 || stats.Claimed != 1 {
 		t.Fatalf("aggregate stats = %+v, want 1 queued + 1 claimed across both tenants", stats)
+	}
+}
+
+// TestJobQueueAcknowledgementRollsBackWithItsTransaction: an acknowledgement written
+// inside a tenant transaction that rolls back leaves the claim held at its fence, as
+// the Postgres UPDATE would, so the worker can still release it for retry. A committed
+// transaction keeps the acknowledgement.
+func TestJobQueueAcknowledgementRollsBackWithItsTransaction(t *testing.T) {
+	errWrite := errors.New("terminal record write failed")
+	for _, tc := range []struct {
+		name    string
+		leased  bool
+		fail    bool
+		wantAck bool
+	}{
+		{name: "leased rolled back", leased: true, fail: true},
+		{name: "fenced rolled back", fail: true},
+		{name: "leased committed", leased: true, wantAck: true},
+		{name: "fenced committed", wantAck: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clk := &movableClock{t: time.Unix(1000, 0).UTC()}
+			q := NewJobQueue(&seqIDs{}, clk.now)
+			ctx := shared.WithTenant(context.Background(), "tenant-test")
+			id, err := q.Enqueue(ctx, "scan", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			job, err := q.Claim(ctx, time.Minute)
+			if err != nil || job == nil {
+				t.Fatalf("claim = %+v, %v", job, err)
+			}
+			err = NewTenantTransactionRunner().Run(ctx, "tenant-test", func(txCtx context.Context) error {
+				ack := q.Complete
+				if tc.leased {
+					ack = q.CompleteLeased
+				}
+				if err := ack(txCtx, id, job.Fence); err != nil {
+					return err
+				}
+				if stats, err := q.Stats(ctx); err != nil || stats.Claimed != 1 || stats.Done != 0 || stats.OldestActiveAt == nil {
+					t.Errorf("outside transaction: stats = %+v, %v, want one claimed job", stats, err)
+				}
+				if depth, err := q.Depth(ctx); err != nil || depth != 1 {
+					t.Errorf("outside transaction: depth = %d, %v, want 1", depth, err)
+				}
+				if depth, err := q.Depth(txCtx); err != nil || depth != 0 {
+					t.Errorf("inside transaction: depth = %d, %v, want 0", depth, err)
+				}
+				if err := q.VerifyClaim(ctx, id, job.Fence); err != nil {
+					t.Errorf("outside transaction: claim = %v, want live", err)
+				}
+				if err := q.Retry(ctx, id, job.Fence, 0); !errors.Is(err, ports.ErrStaleLease) {
+					t.Errorf("retry during acknowledgement = %v, want ErrStaleLease", err)
+				}
+				clk.t = clk.t.Add(2 * time.Minute)
+				if next, err := q.Claim(ctx, time.Minute); err != nil || next != nil {
+					t.Errorf("reclaimed pending acknowledgement: job=%+v err=%v", next, err)
+				}
+				if tc.fail {
+					return errWrite
+				}
+				return nil
+			})
+			if (tc.fail && !errors.Is(err, errWrite)) || (!tc.fail && err != nil) {
+				t.Fatalf("transaction = %v", err)
+			}
+			stats, err := q.Stats(ctx, "scan")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantAck {
+				if stats.Done != 1 || stats.Claimed != 0 {
+					t.Fatalf("committed acknowledgement = %+v, want one done job", stats)
+				}
+				return
+			}
+			if stats.Done != 0 || stats.Claimed != 1 {
+				t.Fatalf("rolled-back acknowledgement = %+v, want the claim still held", stats)
+			}
+			if err := q.Retry(ctx, id, job.Fence, 0); err != nil {
+				t.Fatalf("release after rollback = %v, want the claim held at fence %d", err, job.Fence)
+			}
+		})
+	}
+}
+
+func TestJobQueueInvalidationSurvivesPendingAcknowledgement(t *testing.T) {
+	ctx := shared.WithTenant(context.Background(), "tenant-test")
+	errWrite := errors.New("terminal record write failed")
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"commit", nil},
+		{"rollback", errWrite},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clk := &movableClock{t: time.Unix(1000, 0).UTC()}
+			q := NewJobQueue(&seqIDs{}, clk.now)
+			id, err := q.Enqueue(ctx, "scan", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			job, err := q.Claim(ctx, time.Minute)
+			if err != nil || job == nil {
+				t.Fatalf("claim = %+v, %v", job, err)
+			}
+			err = NewTenantTransactionRunner().Run(ctx, "tenant-test", func(txCtx context.Context) error {
+				if err := q.CompleteLeased(txCtx, id, job.Fence); err != nil {
+					return err
+				}
+				invalidated := make(chan error, 1)
+				go func() { invalidated <- q.Invalidate(ctx, id) }()
+				if err := <-invalidated; err != nil {
+					return err
+				}
+				return tc.err
+			})
+			if !errors.Is(err, tc.err) {
+				t.Fatalf("transaction = %v, want %v", err, tc.err)
+			}
+			if got := q.jobs[id].claimFence; got != job.Fence+1 {
+				t.Errorf("invalidated fence = %d, want %d", got, job.Fence+1)
+			}
+			if err := q.Complete(ctx, id, job.Fence); !errors.Is(err, ports.ErrStaleLease) {
+				t.Errorf("old completion = %v, want ErrStaleLease", err)
+			}
+			clk.t = clk.t.Add(2 * time.Minute)
+			if next, err := q.Claim(ctx, time.Minute); err != nil || next != nil {
+				t.Fatalf("reclaimed invalidated job: job=%+v err=%v", next, err)
+			}
+		})
 	}
 }

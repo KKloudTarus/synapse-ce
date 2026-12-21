@@ -23,7 +23,7 @@ type k8sContainerRef struct {
 	class     string
 	container k8sContainer
 	// node is the YAML subtree the container's keys are located in, and fallback the line used when a key
-	// is absent. App and init containers search the whole document, as before.
+	// is absent.
 	node     *yaml.Node
 	fallback int
 	pod      *podSecCtx
@@ -34,9 +34,12 @@ type k8sContainerRef struct {
 // pod spec, plus the containers of a legacy EphemeralContainers update object.
 func k8sContainerRefs(doc k8sDoc, spec k8sSpec, node *yaml.Node, docLine int) []k8sContainerRef {
 	refs := make([]k8sContainerRef, 0, len(spec.Containers)+len(spec.InitContainers)+len(spec.EphemeralContainers)+len(doc.EphemeralContainers))
-	for _, list := range [][]k8sContainer{spec.Containers, spec.InitContainers} {
-		for _, c := range list {
-			refs = append(refs, k8sContainerRef{class: "container", container: c, node: node, fallback: docLine, pod: spec.SecurityContext})
+	for _, list := range []struct {
+		key        string
+		containers []k8sContainer
+	}{{"containers", spec.Containers}, {"initContainers", spec.InitContainers}} {
+		for i, loc := range k8sContainerLocs(node, list.key, len(list.containers), docLine) {
+			refs = append(refs, k8sContainerRef{class: "container", container: list.containers[i], node: loc.node, fallback: loc.fallback, pod: spec.SecurityContext})
 		}
 	}
 	ephemeral, pod, scope := spec.EphemeralContainers, spec.SecurityContext, k8sContainerScope{ephemeral: true}
