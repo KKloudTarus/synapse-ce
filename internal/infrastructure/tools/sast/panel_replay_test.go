@@ -12,38 +12,42 @@ import (
 )
 
 // panelReplayCase is one labelled unit of the sanitized fixture: a file, the property (CWE) it is labelled
-// for, the reviewer's label, and the source. Each file holds exactly one candidate site, so the file is the
-// scoring unit.
+// for, the reviewer's label, the decision the engine is pinned to make, and the source. Each file holds
+// exactly one candidate site, so the file is the scoring unit.
 type panelReplayCase struct {
 	file     string
 	property string
 	label    string
+	want     string
 	source   string
 }
 
-// panelReplayFixture is a small sanitized Python and Java panel. The negatives include three inputs a
-// reviewer labels safe that rules have reported (see panelReplayToleratedNegatives): a shell string built with
-// shlex.quote, an MD5 digest declared usedforsecurity=False, and a SQL string built from a compile-time
-// constant. The Python LDAP case is
-// a property the engine declares it does not evaluate for Python, so it replays as unsupported.
+// panelReplayFixture is a small sanitized Python and Java panel. The label is the reviewer's frozen verdict
+// and never follows the engine; want pins the engine's current decision, so a rule change that flips any case
+// fails the test and names it. The negatives include three inputs a reviewer labels safe that rules report,
+// each marked as a known false positive. The Python LDAP case is a property the engine declares it does not
+// evaluate for Python, so it replays as unsupported.
 var panelReplayFixture = []panelReplayCase{
-	{"python/cmd_unsafe.py", "CWE-78", sastbench.LabelPositive, "import os\nfrom flask import request\n\n\ndef listing():\n    directory = request.args.get(\"dir\")\n    os.system(\"ls \" + directory)\n"},
-	{"python/cmd_safe.py", "CWE-78", sastbench.LabelNegative, "import subprocess\nfrom flask import request\n\n\ndef listing():\n    directory = request.args.get(\"dir\")\n    subprocess.run([\"ls\", \"--\", directory], check=True)\n"},
-	{"python/cmd_quoted.py", "CWE-78", sastbench.LabelNegative, "import os\nimport shlex\nfrom flask import request\n\n\ndef listing():\n    directory = request.args.get(\"dir\")\n    os.system(\"ls \" + shlex.quote(directory))\n"},
-	{"python/hash_unsafe.py", "CWE-327", sastbench.LabelPositive, "import hashlib\n\n\ndef fingerprint(data):\n    return hashlib.md5(data).hexdigest()\n"},
-	{"python/hash_safe.py", "CWE-327", sastbench.LabelNegative, "import hashlib\n\n\ndef fingerprint(data):\n    return hashlib.sha256(data).hexdigest()\n"},
-	{"python/hash_nonsecurity.py", "CWE-327", sastbench.LabelNegative, "import hashlib\n\n\ndef cache_key(data):\n    return hashlib.md5(data, usedforsecurity=False).hexdigest()\n"},
-	{"python/sql_unsafe.py", "CWE-89", sastbench.LabelPositive, "from flask import request\n\n\ndef lookup(cursor):\n    user_id = request.args.get(\"id\")\n    cursor.execute(\"SELECT name FROM users WHERE id = \" + user_id)\n"},
-	{"python/sql_safe.py", "CWE-89", sastbench.LabelNegative, "from flask import request\n\n\ndef lookup(cursor):\n    user_id = request.args.get(\"id\")\n    cursor.execute(\"SELECT name FROM users WHERE id = %s\", (user_id,))\n"},
-	{"python/ldap_unsafe.py", "CWE-90", sastbench.LabelPositive, "import ldap\nfrom flask import request\n\n\ndef find(conn):\n    user = request.args.get(\"user\")\n    return conn.search_s(\"dc=example,dc=org\", ldap.SCOPE_SUBTREE, \"(uid=\" + user + \")\")\n"},
+	{"python/cmd_unsafe.py", "CWE-78", sastbench.LabelPositive, sastbench.DecisionFlagged, "import os\nfrom flask import request\n\n\ndef listing():\n    directory = request.args.get(\"dir\")\n    os.system(\"ls \" + directory)\n"},
+	{"python/cmd_safe.py", "CWE-78", sastbench.LabelNegative, sastbench.DecisionNotFlagged, "import subprocess\nfrom flask import request\n\n\ndef listing():\n    directory = request.args.get(\"dir\")\n    subprocess.run([\"ls\", \"--\", directory], check=True)\n"},
+	// Known false positive, shlex.quote makes the only dynamic argument safe. The generic command sink skips it,
+	// but the python-os-system hotspot reports every os.system call. Only when no rule does, want becomes
+	// DecisionNotFlagged.
+	{"python/cmd_quoted.py", "CWE-78", sastbench.LabelNegative, sastbench.DecisionFlagged, "import os\nimport shlex\nfrom flask import request\n\n\ndef listing():\n    directory = request.args.get(\"dir\")\n    os.system(\"ls \" + shlex.quote(directory))\n"},
+	{"python/hash_unsafe.py", "CWE-327", sastbench.LabelPositive, sastbench.DecisionFlagged, "import hashlib\n\n\ndef fingerprint(data):\n    return hashlib.md5(data).hexdigest()\n"},
+	{"python/hash_safe.py", "CWE-327", sastbench.LabelNegative, sastbench.DecisionNotFlagged, "import hashlib\n\n\ndef fingerprint(data):\n    return hashlib.sha256(data).hexdigest()\n"},
+	{"python/hash_nonsecurity.py", "CWE-327", sastbench.LabelNegative, sastbench.DecisionNotFlagged, "import hashlib\n\n\ndef cache_key(data):\n    return hashlib.md5(data, usedforsecurity=False).hexdigest()\n"},
+	{"python/sql_unsafe.py", "CWE-89", sastbench.LabelPositive, sastbench.DecisionFlagged, "from flask import request\n\n\ndef lookup(cursor):\n    user_id = request.args.get(\"id\")\n    cursor.execute(\"SELECT name FROM users WHERE id = \" + user_id)\n"},
+	{"python/sql_safe.py", "CWE-89", sastbench.LabelNegative, sastbench.DecisionNotFlagged, "from flask import request\n\n\ndef lookup(cursor):\n    user_id = request.args.get(\"id\")\n    cursor.execute(\"SELECT name FROM users WHERE id = %s\", (user_id,))\n"},
+	{"python/ldap_unsafe.py", "CWE-90", sastbench.LabelPositive, sastbench.DecisionUnsupported, "import ldap\nfrom flask import request\n\n\ndef find(conn):\n    user = request.args.get(\"user\")\n    return conn.search_s(\"dc=example,dc=org\", ldap.SCOPE_SUBTREE, \"(uid=\" + user + \")\")\n"},
 
-	{"java/CmdUnsafe.java", "CWE-78", sastbench.LabelPositive, "import javax.servlet.http.HttpServletRequest;\n\npublic class CmdUnsafe {\n    public Process run(HttpServletRequest request) throws Exception {\n        String dir = request.getParameter(\"dir\");\n        return Runtime.getRuntime().exec(\"sh -c ls \" + dir);\n    }\n}\n"},
-	{"java/CmdSafe.java", "CWE-78", sastbench.LabelNegative, "public class CmdSafe {\n    public Process run() throws Exception {\n        return new ProcessBuilder(\"ls\", \"/var/log\").start();\n    }\n}\n"},
-	{"java/HashUnsafe.java", "CWE-327", sastbench.LabelPositive, "import java.security.MessageDigest;\n\npublic class HashUnsafe {\n    public byte[] fingerprint(byte[] data) throws Exception {\n        return MessageDigest.getInstance(\"MD5\").digest(data);\n    }\n}\n"},
-	{"java/HashSafe.java", "CWE-327", sastbench.LabelNegative, "import java.security.MessageDigest;\n\npublic class HashSafe {\n    public byte[] fingerprint(byte[] data) throws Exception {\n        return MessageDigest.getInstance(\"SHA-256\").digest(data);\n    }\n}\n"},
-	{"java/SqlUnsafe.java", "CWE-89", sastbench.LabelPositive, "import java.sql.Connection;\nimport java.sql.ResultSet;\nimport java.sql.Statement;\nimport javax.servlet.http.HttpServletRequest;\n\npublic class SqlUnsafe {\n    public ResultSet lookup(Connection conn, HttpServletRequest request) throws Exception {\n        String id = request.getParameter(\"id\");\n        Statement stmt = conn.createStatement();\n        return stmt.executeQuery(\"SELECT name FROM users WHERE id = \" + id);\n    }\n}\n"},
-	{"java/SqlSafe.java", "CWE-89", sastbench.LabelNegative, "import java.sql.Connection;\nimport java.sql.PreparedStatement;\nimport java.sql.ResultSet;\nimport javax.servlet.http.HttpServletRequest;\n\npublic class SqlSafe {\n    public ResultSet lookup(Connection conn, HttpServletRequest request) throws Exception {\n        String id = request.getParameter(\"id\");\n        PreparedStatement stmt = conn.prepareStatement(\"SELECT name FROM users WHERE id = ?\");\n        stmt.setString(1, id);\n        return stmt.executeQuery();\n    }\n}\n"},
-	{"java/SqlConstant.java", "CWE-89", sastbench.LabelNegative, "import java.sql.Connection;\nimport java.sql.ResultSet;\nimport java.sql.Statement;\n\npublic class SqlConstant {\n    private static final String TABLE = \"users\";\n\n    public ResultSet all(Connection conn) throws Exception {\n        Statement stmt = conn.createStatement();\n        return stmt.executeQuery(\"SELECT name FROM \" + TABLE);\n    }\n}\n"},
+	{"java/CmdUnsafe.java", "CWE-78", sastbench.LabelPositive, sastbench.DecisionFlagged, "import javax.servlet.http.HttpServletRequest;\n\npublic class CmdUnsafe {\n    public Process run(HttpServletRequest request) throws Exception {\n        String dir = request.getParameter(\"dir\");\n        return Runtime.getRuntime().exec(\"sh -c ls \" + dir);\n    }\n}\n"},
+	{"java/CmdSafe.java", "CWE-78", sastbench.LabelNegative, sastbench.DecisionNotFlagged, "public class CmdSafe {\n    public Process run() throws Exception {\n        return new ProcessBuilder(\"ls\", \"/var/log\").start();\n    }\n}\n"},
+	{"java/HashUnsafe.java", "CWE-327", sastbench.LabelPositive, sastbench.DecisionFlagged, "import java.security.MessageDigest;\n\npublic class HashUnsafe {\n    public byte[] fingerprint(byte[] data) throws Exception {\n        return MessageDigest.getInstance(\"MD5\").digest(data);\n    }\n}\n"},
+	{"java/HashSafe.java", "CWE-327", sastbench.LabelNegative, sastbench.DecisionNotFlagged, "import java.security.MessageDigest;\n\npublic class HashSafe {\n    public byte[] fingerprint(byte[] data) throws Exception {\n        return MessageDigest.getInstance(\"SHA-256\").digest(data);\n    }\n}\n"},
+	{"java/SqlUnsafe.java", "CWE-89", sastbench.LabelPositive, sastbench.DecisionFlagged, "import java.sql.Connection;\nimport java.sql.ResultSet;\nimport java.sql.Statement;\nimport javax.servlet.http.HttpServletRequest;\n\npublic class SqlUnsafe {\n    public ResultSet lookup(Connection conn, HttpServletRequest request) throws Exception {\n        String id = request.getParameter(\"id\");\n        Statement stmt = conn.createStatement();\n        return stmt.executeQuery(\"SELECT name FROM users WHERE id = \" + id);\n    }\n}\n"},
+	{"java/SqlSafe.java", "CWE-89", sastbench.LabelNegative, sastbench.DecisionNotFlagged, "import java.sql.Connection;\nimport java.sql.PreparedStatement;\nimport java.sql.ResultSet;\nimport javax.servlet.http.HttpServletRequest;\n\npublic class SqlSafe {\n    public ResultSet lookup(Connection conn, HttpServletRequest request) throws Exception {\n        String id = request.getParameter(\"id\");\n        PreparedStatement stmt = conn.prepareStatement(\"SELECT name FROM users WHERE id = ?\");\n        stmt.setString(1, id);\n        return stmt.executeQuery();\n    }\n}\n"},
+	{"java/SqlConstant.java", "CWE-89", sastbench.LabelNegative, sastbench.DecisionNotFlagged, "import java.sql.Connection;\nimport java.sql.ResultSet;\nimport java.sql.Statement;\n\npublic class SqlConstant {\n    private static final String TABLE = \"users\";\n\n    public ResultSet all(Connection conn) throws Exception {\n        Statement stmt = conn.createStatement();\n        return stmt.executeQuery(\"SELECT name FROM \" + TABLE);\n    }\n}\n"},
 }
 
 // buildPanelReplay runs the owned engine over the fixture and turns its report into one panel per language.
@@ -96,35 +100,10 @@ func buildPanelReplay(t *testing.T, report ports.SASTSourceReport) sastbench.Pan
 	return replay
 }
 
-// panelReplayToleratedNegatives are the three safe inputs a reviewer labels negative that rules have reported:
-// a shell string whose only dynamic part goes through shlex.quote, an MD5 digest declared
-// usedforsecurity=False, and a SQL string concatenated only from a static final String constant. Rule
-// precision work may stop reporting each one independently, so the test accepts either engine decision on
-// these three and derives the expected FP and TN from the decision the engine actually made. Every other case
-// must get its exact expected decision.
-var panelReplayToleratedNegatives = map[string]bool{
-	"python/cmd_quoted.py":       true,
-	"python/hash_nonsecurity.py": true,
-	"java/SqlConstant.java":      true,
-}
-
-// panelReplayExpectedDecision is the decision the engine must make on a case outside the tolerated set:
-// labelled positives are flagged, labelled negatives are not, and the Python LDAP positive is unsupported.
-func panelReplayExpectedDecision(c panelReplayCase) string {
-	switch {
-	case c.file == "python/ldap_unsafe.py":
-		return sastbench.DecisionUnsupported
-	case c.label == sastbench.LabelPositive:
-		return sastbench.DecisionFlagged
-	default:
-		return sastbench.DecisionNotFlagged
-	}
-}
-
 // TestPanelReplayFromEngineDecisions confirms engine behaviour on the sanitized fixture through the
-// per-language replay. Each case's decision is checked exactly except the three tolerated negatives, and the
-// per-panel totals are derived from those three decisions, so the replay arithmetic is still checked exactly
-// whichever of them the engine reports.
+// per-language replay. Every case's decision must equal its pinned want, and each panel's totals must equal
+// the counts the fixture's labels and wants imply, so a rule change that flips one decision fails here and
+// changing that case's want is the whole update.
 func TestPanelReplayFromEngineDecisions(t *testing.T) {
 	root := t.TempDir()
 	for _, c := range panelReplayFixture {
@@ -151,21 +130,37 @@ func TestPanelReplayFromEngineDecisions(t *testing.T) {
 			decisions[d.CaseID] = d.Decision
 		}
 	}
-	toleratedFP := map[string]int{}
+	type want struct{ cases, pos, neg, tp, fp, fn, tn, unsupported, missing int }
+	wants := map[string]*want{}
 	for _, c := range panelReplayFixture {
-		got := decisions[c.file]
-		if panelReplayToleratedNegatives[c.file] {
-			switch got {
-			case sastbench.DecisionFlagged:
-				toleratedFP[path.Dir(c.file)]++
-			case sastbench.DecisionNotFlagged:
-			default:
-				t.Errorf("%s decision = %q, want flagged or not_flagged", c.file, got)
-			}
-			continue
+		if got := decisions[c.file]; got != c.want {
+			t.Errorf("%s (%s, labelled %s): engine decision %q, pinned %q; if a rule change intends this, update want for this case in panelReplayFixture",
+				c.file, c.property, c.label, got, c.want)
 		}
-		if want := panelReplayExpectedDecision(c); got != want {
-			t.Errorf("%s decision = %q, want %q", c.file, got, want)
+		lang := path.Dir(c.file)
+		w := wants[lang]
+		if w == nil {
+			w = &want{}
+			wants[lang] = w
+		}
+		w.cases++
+		positive := c.label == sastbench.LabelPositive
+		if positive {
+			w.pos++
+		} else {
+			w.neg++
+		}
+		switch {
+		case c.want == sastbench.DecisionUnsupported:
+			w.unsupported++
+		case positive && c.want == sastbench.DecisionFlagged:
+			w.tp++
+		case positive:
+			w.fn++
+		case c.want == sastbench.DecisionFlagged:
+			w.fp++
+		default:
+			w.tn++
 		}
 	}
 
@@ -177,7 +172,6 @@ func TestPanelReplayFromEngineDecisions(t *testing.T) {
 		t.Fatalf("panels = %+v, want java and python scored separately", scores)
 	}
 
-	type want struct{ cases, pos, neg, tp, fp, fn, tn, unsupported, missing int }
 	check := func(lang string, got sastbench.PanelCounts, w want) {
 		t.Helper()
 		if got.Cases != w.cases || got.Positives != w.pos || got.Negatives != w.neg || got.TP != w.tp || got.FP != w.fp ||
@@ -188,14 +182,10 @@ func TestPanelReplayFromEngineDecisions(t *testing.T) {
 			t.Errorf("%s denominators recall=%d precision=%d, want %d and %d", lang, got.RecallDenom, got.PrecisionDenom, w.pos, w.tp+w.fp)
 		}
 	}
-	// Java has one tolerated negative (the constant-built SQL string) beside three exact negatives.
-	javaFP := toleratedFP["java"]
-	check("java", scores[0].Totals, want{cases: 7, pos: 3, neg: 4, tp: 3, fp: javaFP, fn: 0, tn: 4 - javaFP})
-	// Python has two tolerated negatives (the quoted shell string and the non-security MD5) beside three exact
-	// negatives, and the LDAP positive is unsupported, so it stays in the recall denominator without becoming
-	// a TP or an FN.
-	pyFP := toleratedFP["python"]
-	check("python", scores[1].Totals, want{cases: 9, pos: 4, neg: 5, tp: 3, fp: pyFP, fn: 0, tn: 5 - pyFP, unsupported: 1})
+	check("java", scores[0].Totals, *wants["java"])
+	// The Python LDAP positive is unsupported, so it stays in the recall denominator without becoming a TP or
+	// an FN.
+	check("python", scores[1].Totals, *wants["python"])
 
 	if r := scores[1].Totals.Recall; r == nil || *r != 0.75 {
 		t.Errorf("python recall = %v, want 0.75 (3 of 4 labelled positives)", r)
