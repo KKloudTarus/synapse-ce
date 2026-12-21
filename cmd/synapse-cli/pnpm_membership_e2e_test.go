@@ -237,6 +237,7 @@ type membershipReport struct {
 	EngineOutcomes []struct {
 		Engine    string `json:"engine"`
 		Execution string `json:"execution"`
+		Coverage  string `json:"coverage"`
 		Reason    string `json:"reason"`
 	} `json:"engine_outcomes"`
 	SourceWarnings []string `json:"source_warnings"`
@@ -566,15 +567,69 @@ func assertMatchingUnselected(t *testing.T, label string, report membershipRepor
 
 const missingSnapshotNote = "pnpm dependency zz@9.9.9 has no matching snapshot, scope unknown"
 
+// Stderr lines the CLI prints when a required dependency could not be resolved. The CycloneDX document
+// carries no coverage field, so for the --sbom run these lines are the disclosure.
+const (
+	partialCoverageLine  = "synapse-cli: engine coverage partial: 2 of 3 required engine(s) completed"
+	unresolvedResolution = "synapse-cli:   incomplete: dependency_resolution completed (dependency_unresolved), coverage partial"
+)
+
+// missingSnapshotNotes returns the stderr lines that report a declaration without a snapshot.
+func missingSnapshotNotes(stderr string) []string {
+	var notes []string
+	for _, line := range strings.Split(stderr, "\n") {
+		if strings.Contains(line, "has no matching snapshot") {
+			notes = append(notes, line)
+		}
+	}
+	return notes
+}
+
+// checkMissingDeclarationDisclosure checks one run's stderr: the missing-snapshot fixture must name zz@9.9.9
+// once in a bounded line and report partial dependency resolution; every other control prints neither.
+func checkMissingDeclarationDisclosure(t *testing.T, format, stderr string, wantNote bool) {
+	t.Helper()
+	notes := missingSnapshotNotes(stderr)
+	switch {
+	case wantNote && len(notes) != 1:
+		t.Errorf("%s: missing-declaration notes on stderr = %d, want 1:\n%s", format, len(notes), stderr)
+	case !wantNote && len(notes) != 0:
+		t.Errorf("%s: spurious missing-declaration note on stderr:\n%s", format, stderr)
+	}
+	for _, line := range notes {
+		if !strings.HasSuffix(line, missingSnapshotNote) || len(line) > 200 {
+			t.Errorf("%s: missing-declaration note = %q, want one bounded line ending %q", format, line, missingSnapshotNote)
+		}
+	}
+	lines := strings.Split(stderr, "\n")
+	if wantNote {
+		if !slices.Contains(lines, partialCoverageLine) {
+			t.Errorf("%s: no partial coverage diagnostic %q on stderr:\n%s", format, partialCoverageLine, stderr)
+		}
+		if !slices.Contains(lines, unresolvedResolution) {
+			t.Errorf("%s: no unresolved dependency_resolution line %q on stderr:\n%s", format, unresolvedResolution, stderr)
+		}
+		return
+	}
+	// --json always prints the coverage line ("engine coverage complete: ..."); a complete control must not
+	// print the partial form or name an incomplete engine. --sbom prints the line only when incomplete.
+	if strings.Contains(stderr, "engine coverage partial") || strings.Contains(stderr, "incomplete: ") {
+		t.Errorf("%s: complete control reported incomplete coverage:\n%s", format, stderr)
+	}
+	if format == "--sbom" && strings.Contains(stderr, "engine coverage") {
+		t.Errorf("%s: complete control printed a coverage diagnostic:\n%s", format, stderr)
+	}
+}
+
 // TestCLIPnpmMembershipControls covers the pnpm conditions around project membership:
 //
 //   - a workspace member's declarations stay off the document subject;
-//   - a declaration with no snapshot is not exported as a package or a root child, and the --json run names
-//     it once, in one bounded line, both on stderr and in the report's source_warnings;
-//   - a genuinely empty importer and a legacy lock with no importer field produce no root and no
-//     missing-declaration note.
-//
-// The CycloneDX run of the missing-snapshot fixture is checked only for not fabricating the missing package.
+//   - a declaration with no snapshot is not exported as a package or a root child; the --json document
+//     records it in source_warnings and as partial dependency resolution (dependency_unresolved), and both
+//     the --json and the --sbom run disclose it on stderr: one bounded line naming it, plus the partial
+//     engine coverage diagnostic;
+//   - a workspace control, a genuinely empty importer and a legacy lock with no importer field produce no
+//     missing-declaration note and no coverage diagnostic in either format.
 func TestCLIPnpmMembershipControls(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds the CLI")
@@ -732,21 +787,21 @@ packages:
 			case !c.wantNote && stored != 0:
 				t.Errorf("spurious missing-declaration warning in source_warnings: %q", report.SourceWarnings)
 			}
-			notes := 0
-			for _, line := range strings.Split(stderr, "\n") {
-				if strings.Contains(line, "has no matching snapshot") {
-					notes++
-					if !strings.HasSuffix(line, missingSnapshotNote) || len(line) > 200 {
-						t.Errorf("missing-declaration note = %q, want one bounded line ending %q", line, missingSnapshotNote)
-					}
+			// The stored document scores the miss as partial dependency resolution, not only as a warning.
+			resolution, found := "", false
+			for _, o := range report.EngineOutcomes {
+				if o.Engine == "dependency_resolution" {
+					resolution, found = o.Execution+"/"+o.Coverage+"/"+o.Reason, true
 				}
 			}
-			switch {
-			case c.wantNote && notes != 1:
-				t.Errorf("missing-declaration notes on stderr = %d, want 1:\n%s", notes, stderr)
-			case !c.wantNote && notes != 0:
-				t.Errorf("spurious missing-declaration note on stderr:\n%s", stderr)
+			wantResolution := "completed/complete/"
+			if c.wantNote {
+				wantResolution = "completed/partial/dependency_unresolved"
 			}
+			if !found || resolution != wantResolution {
+				t.Errorf("--json dependency_resolution outcome = %q (recorded %v), want %q", resolution, found, wantResolution)
+			}
+			checkMissingDeclarationDisclosure(t, "--json", stderr, c.wantNote)
 
 			bom, stderr, code := runOfflineLicenseScan(t, bin, work, project, "", "--sbom")
 			if code != 0 {
@@ -756,9 +811,11 @@ packages:
 			if len(problems) > 0 {
 				t.Fatalf("--sbom graph: %v", problems)
 			}
+			// The export never fabricates zz@9.9.9 as a package or a root child (want omits it).
 			if diffs := diffMembership(gotBOM, c.want, false); len(diffs) > 0 {
 				t.Errorf("--sbom: %v", diffs)
 			}
+			checkMissingDeclarationDisclosure(t, "--sbom", stderr, c.wantNote)
 		})
 	}
 }
