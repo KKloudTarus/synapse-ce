@@ -2,12 +2,8 @@ import { File02, RefreshCw01, Upload01, XClose } from '@untitledui/icons'
 import { useId, useRef, useState } from 'react'
 import { Spinner, cn } from '../ui'
 import type { useRetestSource } from '../../hooks/useRetestSource'
+import { formatFileSize } from '../../lib/sourceArchive'
 import { SourcePackageSummary } from './SourcePackageSummary'
-
-function formatSize(bytes: number) {
-  if (bytes < 1024 * 1024) return `${Math.max(1, Math.ceil(bytes / 1024))} KiB`
-  return `${(bytes / 1024 / 1024).toFixed(1)} MiB`
-}
 
 export function RetestSourceChoice({ selection, disabled = false, onChange }: { selection: ReturnType<typeof useRetestSource>; disabled?: boolean; onChange?: () => void }) {
   const id = useId()
@@ -75,7 +71,7 @@ export function RetestSourceChoice({ selection, disabled = false, onChange }: { 
         <File02 className="mt-0.5 size-5 shrink-0 text-brand-secondary" aria-hidden="true" />
         <div className="min-w-0 flex-1">
           <p className="truncate text-sm font-semibold text-primary" title={selection.file.name}>{selection.file.name}</p>
-          <p className="mt-1 text-xs text-tertiary">{formatSize(selection.file.size)} · Ready to upload when the Re-test is created</p>
+          <p className="mt-1 text-xs text-tertiary">{formatFileSize(selection.file.size)} · Ready to upload when the Re-test is created</p>
         </div>
         <div className="flex shrink-0 items-center gap-1">
           <button type="button" disabled={disabled} onClick={() => fileInput.current?.click()} className="min-h-9 rounded-lg px-2 text-xs font-semibold text-brand-secondary hover:bg-brand-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/60 disabled:opacity-50">Replace</button>
