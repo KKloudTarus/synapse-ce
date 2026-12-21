@@ -142,6 +142,17 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A Go module keeps the content checksum its `go.sum` records (#2175).** The owned SBOM read `go.mod` and
+  dropped every `h1:` module content checksum, so two inventories could not be compared on module content
+  without the source checkout. Each Go component now carries `GoModule.ContentH1` from the `go.sum` beside its
+  manifest, matched on the exact module path and version. When the offline build list raises a requirement,
+  the checksum is taken for the selected version, never carried from the older minimum. A `/go.mod` line,
+  a malformed or contradicted value, a replaced module and a missing `go.sum` all leave it empty. CycloneDX
+  exports it as the `synapse:go:module-content-h1` property with a `go.sum (recorded, not verified)` source,
+  not as a component hash: the value covers the module file tree, not artifact bytes, and nothing fetches
+  or verifies the module. The producer version moves to `ownsbom/0.24.0`, so an SBOM cached under 0.23.0 is
+  regenerated.
+
 - **PyPI range matching reads the local segment of a private build (#1992).** A `fixed` bound on a local
   build such as `1.0+ubuntu.2` no longer clears an earlier build of the same lineage or a plain `1.0`.
   Builds of one lineage are ordered by their numeric segments. A relation the matcher cannot order, such
