@@ -1108,6 +1108,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
   A target that cannot be read at all still fails.
 
+- **The deployment guide explains how to account for pending imported SBOM license jobs during an
+  upgrade (#1980).** A job queued by a build without #1889 (commit 8daa08d7, in no release tag) carries
+  no admitted document digest and fails after the upgrade with
+  `admitted SBOM is no longer available for this scan`. The new "Upgrading with pending imported SBOM
+  license jobs" section of the deployment guide says how to pause, record the intended digest from the
+  artifact, reconcile each job, compare `GET /api/v1/engagements/{id}/sbom` before resubmitting, tell
+  a sealed run from a terminal job and a snapshot, and finalize explicitly with `If-Match`. The
+  imported-SBOM passages of the governed-assessment, troubleshooting and CLI guides link to it.
+
 - **Deletes that a foreign key blocks return a conflict on PostgreSQL 18.** PostgreSQL 18 reports an
   `ON DELETE RESTRICT` foreign key as SQLSTATE `23001` instead of `23503`, and the persistence layer
   mapped only `23503`. On a PostgreSQL 18 database, such as the staging RDS, deleting a project that an

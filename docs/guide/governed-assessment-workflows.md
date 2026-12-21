@@ -124,7 +124,11 @@ location match rather than an approved binding. Filtering that by approval is a 
 data and is tracked separately.
 
 To compute vulnerabilities against an imported SBOM, start a scan with an empty target: Synapse reuses the
-imported inventory and runs the detection half of the pipeline.
+imported inventory and runs the detection half of the pipeline. A license-only scan against the import
+that is still queued when the server is upgraded from a build that did not record the admitted document
+digest is refused after the upgrade; see
+[Upgrading with pending imported SBOM license jobs](deployment.md#upgrading-with-pending-imported-sbom-license-jobs)
+before upgrading.
 
 ## Threat models
 
