@@ -257,7 +257,9 @@ func sendTelemetryPendingBatch(
 	resp, err := api.ShipTelemetry(ctx, cred.Token, pending.Request)
 	if err != nil {
 		outcome := telemetryOutcomeRejected
-		if retry, _ := telemetryDeliveryRetry(err, 0); retry {
+		if errors.Is(err, context.Canceled) {
+			outcome = telemetryOutcomeCanceled
+		} else if retry, _ := telemetryDeliveryRetry(err, 0); retry {
 			outcome = telemetryOutcomeRetryable
 		}
 		metrics.requestFinished(key, start, outcome)

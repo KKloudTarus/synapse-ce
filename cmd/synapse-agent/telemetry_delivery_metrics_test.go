@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"math"
 	"runtime"
 	"testing"
@@ -290,5 +292,27 @@ func TestTelemetryShipperRecordsRetryOnlyForTheRetriedBatch(t *testing.T) {
 		if requests[k] != v {
 			t.Fatalf("request series = %v, want %v", requests, want)
 		}
+	}
+}
+
+func TestTelemetryDeliveryMetricsLabelShutdownCancellationSeparately(t *testing.T) {
+	clock := &fakeDeliveryClock{at: time.Unix(1_700_000_000, 0)}
+	metrics := newTelemetryDeliveryMetrics(clock.now)
+	const lane = fleetagent.PriorityP3
+	metrics.issued(lane, 1, 1, []ports.SpoolRecord{deliveryRecord(detection.ClassFile, clock.at)})
+	state := telemetryBatchLaneState{Priority: lane, Pending: &telemetryPendingBatch{Epoch: 1, Sequence: 1}}
+	api := &fakeTelemetryTransport{err: fmt.Errorf("post telemetry: %w", context.Canceled)}
+	if _, _, err := sendTelemetryPendingBatch(t.Context(), nil, api, fleetclient.Credential{}, nil, &state, metrics); !errors.Is(err, context.Canceled) {
+		t.Fatalf("send error = %v, want context cancellation", err)
+	}
+	series := func(outcome string) uint64 {
+		return gatherHistogram(t, metrics, "synapse_agent_telemetry_send_request_duration_seconds",
+			map[string]string{"priority": lane.String(), "attempt": telemetryAttemptFirst, "outcome": outcome}).count
+	}
+	if got := series(telemetryOutcomeRejected); got != 0 {
+		t.Fatalf("cancelled request recorded as rejected %d times", got)
+	}
+	if got := series(telemetryOutcomeCanceled); got != 1 {
+		t.Fatalf("canceled requests = %d, want 1", got)
 	}
 }

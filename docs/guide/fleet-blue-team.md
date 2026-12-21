@@ -336,15 +336,17 @@ by default and has no authentication. The spool series are labelled by priority 
 - `synapse_agent_spool_fsync_total` and `synapse_agent_spool_fsync_duration_seconds_total`
 
 Telemetry delivery histograms split the wait before a record is sent from the request itself, so a
-first send that succeeds after a long queue wait is not read as a slow request. All four use the
-agent's wall clock:
+first send that succeeds after a long queue wait is not read as a slow request. Request duration and
+retry wait are measured inside the agent process with the monotonic clock. Queue wait uses the wall
+clock, from the enqueue time persisted in the WAL, so it stays valid across restarts:
 
 - `synapse_agent_telemetry_first_send_queue_wait_seconds{priority,class}`: from WAL enqueue to the
   start of the first request that carries the record. Time between kernel observation and enqueue
   is excluded. Each record is observed once, so a retransmitted batch adds no first attempt.
 - `synapse_agent_telemetry_send_request_duration_seconds{priority,attempt,outcome}`: one
   observation per ingest request. `attempt` is `first`, `retry`, or `recovered` (a batch issued
-  before the agent restarted); `outcome` is `success`, `retryable` or `rejected`.
+  before the agent restarted); `outcome` is `success`, `retryable`, `rejected`, or `canceled` (the
+  request was cut short because the agent was stopping).
 - `synapse_agent_telemetry_delivered_retries{priority,class}`: requests after the first before the
   record's batch was acknowledged.
 - `synapse_agent_telemetry_delivered_retry_wait_seconds{priority,class}`: from the end of the first

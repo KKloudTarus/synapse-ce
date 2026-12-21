@@ -20,16 +20,21 @@ const (
 	telemetryAttemptRecovered = "recovered"
 )
 
-// Request outcome labels.
+// Request outcome labels. "canceled" is a request cut short because the agent
+// context was cancelled, for example at shutdown; it is neither a server
+// rejection nor a retryable delivery failure.
 const (
 	telemetryOutcomeSuccess   = "success"
 	telemetryOutcomeRetryable = "retryable"
 	telemetryOutcomeRejected  = "rejected"
+	telemetryOutcomeCanceled  = "canceled"
 )
 
 // telemetryDeliveryMetrics splits telemetry delivery latency into separate
 // measures so a slow first send is not mistaken for a slow or retried request.
-// Every measure uses the agent's wall clock and these boundaries:
+// Durations measured inside this process (request duration, retry wait) use the
+// monotonic clock. Queue wait uses the wall clock, because it starts at the
+// enqueue time persisted in the WAL, which survives restarts. The boundaries:
 //
 //   - queue wait at first send: from the time the record was written to the WAL
 //     (the spool frame's enqueue time) to the start of the first request that
