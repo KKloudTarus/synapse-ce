@@ -320,11 +320,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `shlex.join` or `pipes.quote` is now skipped, for concatenation, `%` formatting, f-strings and
   `shell=True`. The quoted value must be an argument of a plain command. It is still reported when it
   is the command word (also after `VAR=value`, a redirection such as `2>&1`, or `!`, `{`, `if`, `while`,
-  `until`, `then`, `do`, `else` or `time`), when it is wrapped in further quotes or a substitution, when
-  it goes to a shell, an interpreter or a program that runs its input (`sh`, `bash`, `python`, `perl`,
-  `node`, `awk`, `gdb`, `crontab`, `at`, ...), also through a pipe, to a code-running option (`find
-  -exec`, `rsync -e`, `tar -I`, `tcpdump -z`, `--to-command=`, `--use-compress-program=`, `--rsh=`), or
-  to a runner such as `eval`, `ssh`, `sudo`, `xargs`, `flock`, `strace` or `systemd-run`. A quoted
+  `until`, `then`, `do`, `else`, `time` or `coproc`), the value of a `VAR=` prefix, or wrapped in further
+  quotes or a substitution, and when it goes to `.`/`source`, a shell, an interpreter or a program that
+  runs its input (`sh`, `bash`, `python`, `perl`, `node`, `awk`, `gdb`, `crontab`, `at`, ...), also
+  through a pipe or a process substitution and through a runner such as `env sh` or `sudo bash`, to a
+  code-running option (`find -exec`, `rsync -e` or `-avze`, `tar -I`, `--checkpoint-action`,
+  `tcpdump -z`, `--to-command=`, `--use-compress-program=`, `--rsh=`), or to a runner such as `eval`,
+  `ssh`, `sudo`, `xargs`, `flock`, `strace` or `systemd-run`. A quoted
   operand never hides an unquoted one on the same line, and constant `shell=True` commands and the
   `python-os-system` review hotspot are unchanged.
 - **Python digests declared non-security are no longer reported as weak cryptography.** A

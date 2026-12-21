@@ -46,7 +46,7 @@ var shellTrueRe = regexp.MustCompile(`(?i)shell\s*=\s*True`)
 // shellRunnerWords run their argument as a command or hand it to a shell that parses it again, so
 // a quoted value after one of them is code, not data.
 var shellRunnerWords = map[string]bool{
-	"eval": true, "exec": true, "command": true, "builtin": true, "source": true, ".": true, "ssh": true,
+	"eval": true, "exec": true, "command": true, "builtin": true, "ssh": true,
 	"su": true, "sudo": true, "doas": true, "pkexec": true, "runuser": true, "chroot": true, "env": true,
 	"xargs": true, "nohup": true, "nice": true, "ionice": true, "timeout": true, "time": true,
 	"watch": true, "setsid": true, "stdbuf": true, "taskset": true, "script": true, "parallel": true,
@@ -63,6 +63,18 @@ var shellInterpreterRe = regexp.MustCompile(`^(?:sh|bash|dash|zsh|ksh|mksh|ash|c
 	`tclsh[0-9.]*|wish|expect|awk|gawk|mawk|nawk|sed|gsed|pwsh|powershell|osascript|rscript|groovy|jshell|` +
 	`cmd|cmd\.exe|crontab|at|batch|gdb)$`)
 
+// shellSourceWords read a file as shell code. As a command word anything they receive is code; at
+// any other position `.` is a directory.
+var shellSourceWords = map[string]bool{".": true, "source": true}
+
+// shellClusteredCodeFlags are the short flags, per program, that take a command as their value and may
+// end a cluster of other short flags: `rsync -avze ssh`, `scp -Co ProxyCommand=...`.
+var shellClusteredCodeFlags = map[string]*regexp.Regexp{
+	"rsync": regexp.MustCompile(`^-[A-Za-z]*e$`),
+	"scp":   regexp.MustCompile(`^-[A-Za-z]*[So]$`),
+	"sftp":  regexp.MustCompile(`^-[A-Za-z]*[So]$`),
+}
+
 // shellProgramCodeFlags are the flags of common non-interpreter programs whose value or following
 // arguments are run as a command.
 var shellProgramCodeFlags = map[string][]string{
@@ -70,7 +82,7 @@ var shellProgramCodeFlags = map[string][]string{
 	"rsync":   {"-e"},
 	"scp":     {"-S", "-o"},
 	"sftp":    {"-S", "-o"},
-	"tar":     {"-I", "-F"},
+	"tar":     {"-I", "-F", "--checkpoint-action"},
 	"tcpdump": {"-z"},
 	"git":     {"-c", "--upload-pack", "--receive-pack", "--exec", "--config"},
 	"zip":     {"-TT"},
@@ -89,6 +101,9 @@ var shellLongCodeOptionRe = regexp.MustCompile(`^(?:--[a-z-]*(?:command|program|
 // assignment or a redirection, including a duplication such as `2>&1`.
 var shellPrefixWordRe = regexp.MustCompile(`^(?:\w+=|[0-9]*[<>])`)
 
+// shellAssignmentRe is a `VAR=value` word.
+var shellAssignmentRe = regexp.MustCompile(`^\w+=`)
+
 // shellBareRedirectRe is a redirection operator written apart from its target, which is the next word.
 var shellBareRedirectRe = regexp.MustCompile(`^[0-9]*(?:[<>]+)$`)
 
@@ -99,7 +114,7 @@ var shellDupRedirectRe = regexp.MustCompile(`[0-9]*[<>]&[0-9-]*`)
 // shellReservedWords open a compound command or negate one; the word after them is a command word.
 var shellReservedWords = map[string]bool{
 	"!": true, "{": true, "if": true, "elif": true, "while": true, "until": true, "then": true,
-	"do": true, "else": true, "time": true,
+	"do": true, "else": true, "time": true, "coproc": true,
 }
 
 // skipShellQuotedCommand keeps generic-command-injection-sink off a command whose every dynamic
@@ -160,20 +175,25 @@ func skipShellQuotedCommand(line string) bool {
 
 // quotedOperandsAreData reports whether every quoted operand in the command text cmd is an argument
 // of a plain command. cmd must hold at least one quoted operand; a constant command keeps the rule's
-// shell=True behaviour. An interpreter anywhere after a pipe reads what the earlier commands print, so
-// it makes every earlier quoted operand code.
+// shell=True behaviour. An interpreter reached by a pipe or a process substitution reads what the other
+// commands print, so it makes every quoted operand code, also when a runner (`env sh`, `sudo bash`)
+// starts it. A quoted value in a `VAR=value` prefix is code for variables such as GIT_SSH_COMMAND,
+// LD_PRELOAD or PAGER, so it is never skipped.
 func quotedOperandsAreData(cmd string) bool {
 	if !strings.Contains(cmd, quotedOperand) {
 		return false
 	}
 	cmd = shellDupRedirectRe.ReplaceAllString(strings.ReplaceAll(cmd, "&>", ">"), " ")
-	piped := strings.Contains(cmd, "|")
+	piped := strings.Contains(cmd, "|") || strings.Contains(cmd, "<(") || strings.Contains(cmd, ">(")
 	segments := strings.FieldsFunc(cmd, func(r rune) bool { return strings.ContainsRune(";&|()\n", r) })
 	for _, segment := range segments {
 		words := strings.Fields(segment)
 		// Assignments, redirections and reserved words come before the command word.
 		i := 0
 		for i < len(words) && (shellPrefixWordRe.MatchString(words[i]) || shellReservedWords[words[i]]) {
+			if shellAssignmentRe.MatchString(words[i]) && strings.Contains(words[i], quotedOperand) {
+				return false
+			}
 			if shellBareRedirectRe.MatchString(words[i]) {
 				i++
 			}
@@ -189,7 +209,10 @@ func quotedOperandsAreData(cmd string) bool {
 			return false
 		}
 		program := strings.ToLower(path.Base(words[i]))
-		if piped && shellInterpreterRe.MatchString(program) {
+		if piped && shellRunsInput(program, words[i+1:]) {
+			return false
+		}
+		if shellSourceWords[program] && strings.Contains(segment, quotedOperand) {
 			return false
 		}
 		if !strings.Contains(segment, quotedOperand) {
@@ -204,6 +227,9 @@ func quotedOperandsAreData(cmd string) bool {
 			if shellRunnerWords[name] || shellInterpreterRe.MatchString(name) || shellLongCodeOptionRe.MatchString(bare) {
 				return false
 			}
+			if re := shellClusteredCodeFlags[program]; re != nil && re.MatchString(bare) {
+				return false
+			}
 			for _, flag := range shellProgramCodeFlags[program] {
 				if bare == flag || strings.HasPrefix(bare, flag+"=") {
 					return false
@@ -212,6 +238,24 @@ func quotedOperandsAreData(cmd string) bool {
 		}
 	}
 	return true
+}
+
+// shellRunsInput reports whether a command, reached by a pipe or a process substitution, runs what it
+// reads: its program is an interpreter or a source word, or a runner whose later words name one
+// (`env sh`, `sudo -u root bash`, `/usr/bin/env python3`).
+func shellRunsInput(program string, rest []string) bool {
+	if shellInterpreterRe.MatchString(program) || shellSourceWords[program] {
+		return true
+	}
+	if !shellRunnerWords[program] {
+		return false
+	}
+	for _, w := range rest {
+		if name := strings.ToLower(path.Base(w)); shellInterpreterRe.MatchString(name) || shellSourceWords[name] {
+			return true
+		}
+	}
+	return false
 }
 
 // replaceShellQuoteCalls replaces every shell-quoting call, with its balanced argument list, by a
