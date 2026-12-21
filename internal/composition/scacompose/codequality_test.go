@@ -39,10 +39,14 @@ func TestCodeQualityWithoutRunnerQualifiesGrades(t *testing.T) {
 	}
 }
 
-// missingToolRunner stands in for a confined runner whose tool binary is absent.
-type missingToolRunner struct{}
+// missingToolRunner stands in for a confined runner whose tool binary is absent. It records the
+// synapse-ast subcommands it was asked to run.
+type missingToolRunner struct{ astCommands []string }
 
-func (missingToolRunner) Run(context.Context, ports.ToolSpec) (ports.ToolResult, error) {
+func (r *missingToolRunner) Run(_ context.Context, spec ports.ToolSpec) (ports.ToolResult, error) {
+	if spec.Name == "synapse-ast" && len(spec.Args) > 0 {
+		r.astCommands = append(r.astCommands, spec.Args[0])
+	}
 	return ports.ToolResult{}, fmt.Errorf("start tool: %w", os.ErrNotExist)
 }
 
@@ -53,9 +57,13 @@ func TestCodeQualityWithRunnerRunsASTChecksThroughIt(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "app.py"), []byte("def f():\n    return 1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	rep, err := codeQuality(config.Config{ASTBin: "synapse-ast"}, missingToolRunner{}, nil).BuildReport(context.Background(), dir)
+	runner := &missingToolRunner{}
+	rep, err := codeQuality(config.Config{ASTBin: "synapse-ast"}, runner, nil).BuildReport(context.Background(), dir)
 	if err != nil {
 		t.Fatalf("BuildReport: %v", err)
+	}
+	if got, want := runner.astCommands, []string{"quality", "metrics", "bugs"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("confined synapse-ast commands = %v, want %v", got, want)
 	}
 	unavailable := func(check string) rating.CheckOutcome {
 		return rating.CheckOutcome{Check: check, Status: rating.CheckUnavailable, Reason: "backend_unavailable"}

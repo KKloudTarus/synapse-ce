@@ -544,4 +544,19 @@ func TestOverviewHidesGradesTheAnalysisCannotSupport(t *testing.T) {
 	if r := measures.Ratings.Maintainability; r.Availability != AvailabilityAvailable || r.Grade == nil || *r.Grade != "A" {
 		t.Fatalf("measures maintainability=%+v", r)
 	}
+
+	// An unavailable structural check leaves maintainability unsupported as well.
+	newMaintainability := rating.GradeA
+	analysis.Rating.Gaps = []rating.Gap{{Dimension: rating.Maintainability, Missing: []rating.CheckOutcome{{Check: "structural", Status: rating.CheckUnavailable, Reason: "backend_unavailable"}}}}
+	analysis.NewCode.Rating.Maintainability = &newMaintainability
+	got, err = analyzedOverview(overviewTestProject(), analysis)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertRatingUnavailable(t, got.Overall.Maintainability, ReasonRatingNotAvailable)
+	assertRatingUnavailable(t, got.NewCode.Maintainability, ReasonRatingNotAvailable)
+	measures = mapDomainMeasures(&measure.Node{Kind: measure.NodeProject}, map[string]bool{"ratings": true}, &analysis)
+	if r := measures.Ratings.Maintainability; r.Availability != AvailabilityUnavailable || r.Grade != nil || r.Reason == nil || *r.Reason != "rating_not_available" {
+		t.Fatalf("measures maintainability=%+v", r)
+	}
 }
