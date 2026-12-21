@@ -107,6 +107,17 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   whose bytes no longer match their hash returns 409 and is not overwritten.
 ### Changed
 
+- **OWASP Top 10 2021 categories cover every published CWE list (#2083).** The lookup held 31 of the 197
+  memberships in the ten published "List of Mapped CWEs" sections, so a finding whose CWE sat in one of
+  the other 166 got no OWASP category. CWE-259, for example, is listed under both A02 and A07 and got
+  neither. The lookup now holds all ten lists at the pinned OWASP/Top10 revision `3a31f353`, and a CWE in
+  two lists carries both categories. One finding per published CWE now reports 10 categories observed,
+  196 mapped findings and 197 control memberships. New rollups record mapping version `owasp-2021-v2`.
+  Stored rollups keep the version and counts they were created with. The category summary in the CLI
+  report, HTML, DOCX and PDF now also prints the findings mapped and the category memberships, so a
+  finding in two lists is no longer read as two findings. PCI DSS, ISO 27001 and CIS assignments are
+  unchanged, and so is the AppSec Baseline.
+
 - **HTML and DOCX reports no longer download evidence that can never become an exhibit.** A capture now
   seals the server's sniff of its bytes (`content_type`) next to the blob digest. Exhibit selection skips the
   body of an artifact whose sealed type is not PNG, JPEG or GIF, and still reads and re-verifies every
