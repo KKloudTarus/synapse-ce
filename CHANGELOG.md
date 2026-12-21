@@ -142,6 +142,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A recon run with no in-scope results says why the count is empty.** A succeeded run stored only the
+  in-scope result count, so the Recon tab showed "0 in-scope" whether the tool reported nothing or every result
+  it reported was out of scope and dropped. Runs now also store how many results the tool reported before the
+  scope filter (migration 0291, `observed_count`), and the runs list names the state: no results reported, all
+  results out of scope, or results with the number dropped. Runs stored before this change carry no such
+  count and are labelled "outcome not recorded" instead of being read as empty. A failed run shows its stage
+  and a one-line reason. The list reads saved records only and starts no work.
+
 - **A `/.well-known/` keyword match no longer confirms a sensitive public artifact.** The passive DAST
   check proposed a `sensitive-public-artifact` claim for any served `/.well-known/` document whose body
   contained `source` or `private`, and the scan confirmed it at the same bar as a source map whose

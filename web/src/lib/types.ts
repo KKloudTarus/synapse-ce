@@ -1526,6 +1526,9 @@ export interface ReconRun {
   stage: string
   error?: string
   resultCount: number
+  // Results the tool reported before the scope filter. Present only on runs that succeeded after
+  // the server started recording it; absent means the outcome was not recorded.
+  observedCount?: number
   containment?: string // confinement posture, e.g. "sandboxed-live · egress-restricted…"
   evidenceId?: string
   startedAt: string | null
