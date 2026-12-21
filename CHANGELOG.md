@@ -9,6 +9,48 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **The offline AI triage evaluation reports native decisions by class.** The report counted only
+  verified false-positive consensus, so a run whose eight sound verdicts and one missing reply matched
+  three of nine labels looked no different from always answering sound. A new `decisions` block replays
+  each proposer verdict against its reviewed label and reports, for `sound`, `refuted` and `uncertain`,
+  support, predicted, correct, precision and recall, with `null` for a ratio that has no denominator.
+  Missing and invalid replies are counted on their own and never earn uncertainty credit, and
+  `majority_class_correct` shows what a constant prediction would score. Binary ratios, gate policy and
+  promotion checks are unchanged, and a report without the block still validates.
+- **`synapse-fptriage-eval --replay` reconciles a frozen triage panel offline.** The class and citation
+  scores of the recorded triage rounds could only be checked with a live model. A replay panel now holds
+  raw recorded replies per round and case, a rubric version, a scope statement and a frozen outcome. The
+  command runs them through the production parser and evaluator without a provider, reports each case's
+  label class, decision and citation outcome with per-class and citation totals and the always-`sound`
+  baseline, checks that its class counts equal the evaluation's `decisions` block, and exits `1` on any
+  difference. A case left out of a round or listed twice is refused, reordering the panel leaves the
+  report unchanged, and a changed rubric is reported. The committed panel checks the evaluator, not field
+  performance. See `docs/guide/ai-triage-evaluation.md`.
+- **SAST benchmark decisions can be replayed per language against adjudicated labels.**
+  `sastbench.ReplayPanels` scores each language panel on its own, so the Python and Java panels, which use
+  different input populations, are never pooled. Every case lands in one bucket: TP, FP, FN, TN,
+  unsupported or missing decision. A missing or unsupported positive lowers recall without counting as a
+  TP or an FN. Each panel reports TP, FP, FN, TN, precision, recall and F1 per property and in total, with
+  denominators and the label source, and an undefined ratio is `null` rather than 0 or 1. An agreeing
+  duplicate decision counts once; a conflicting one is refused. `synapse-bench -mode sast-panel-replay`
+  runs the replay on a `synapse-sast-panel-replay-v1` document and writes a `synapse-sast-panel-report-v1`
+  report. The input is refused when a member name repeats, differs only in case, or is followed by trailing
+  data, so one document cannot be read two ways. See `docs/guide/sast-post-triage-benchmark.md`.
+- **Recorded fleet delivery trials can be reconciled per client.** A new `internal/domain/deliverytrial`
+  package reduces each trial by client identity: scheduled and achieved rate, timely acknowledgements over
+  offered IDs, retries and repeated acknowledgements, latency percentiles, and one exclusive final status
+  per event after drain. It pairs dedicated and shared trials only when their workloads match, reports
+  paired differences with medians and ranges, and evaluates frozen criteria as met, not met or
+  inconclusive. A client arm with no acknowledgement contributes no latency, so its zero P95 never reads
+  as the fastest result. It reconciles recorded evidence and runs nothing. See
+  `docs/guide/fleet-blue-team.md`.
+- **Paired fleet delivery trials run from a frozen protocol.** A new `internal/usecase/fleet/deliverybench`
+  runner freezes each peer's schedule, batch size, retry policy, warm-up, observation interval, drain
+  deadline, pair count and criteria, then drives the same peers through a dedicated and a shared ingress in
+  a counterbalanced order. It records every send attempt and the stored identities after drain in the
+  `deliverytrial` format, keeps failed trials with their evidence, and records an optional single-peer
+  calibration apart from the pairs. Its tests replay the protocol against an in-process fake; delivery
+  measurements still need live peers. See `docs/guide/fleet-blue-team.md`.
 - **`scripts/cli_fullscope_cost.py` records the full-scope cost of a stock `synapse-cli` run.** It times
   repeated runs on a pinned dependency input and a separate panel under one frozen manifest, records wall
   time, CPU, peak memory and output bytes per attempt with the build, settings, cgroup limits and cache
@@ -113,6 +155,79 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   whose bytes no longer match their hash returns 409 and is not overwritten.
 ### Changed
 
+- **`synapse-mcp` resolves its engagement owner in one database transaction, whatever the owner's
+  position in the tenant directory.** Startup used to open one tenant-scoped transaction per tenant up to
+  the owner, so an owner late in a directory of 1,002 tenants took about ten times longer to start than one
+  near the front. The lookup now reads the directory and probes each tenant inside a single read-only
+  transaction, rebinding the tenant before each read so row-level security still filters every row, and
+  pipelines the probes in batches that start at 8 tenants and double up to 256, so an owner near the front
+  of the directory does not pay for a full batch. The answer, the runtime role, the two-connection pool
+  rule and the unresolved-owner and unavailable-store failures are unchanged.
+
+- **The tenant-isolation coverage measurement credits only completed owner outcomes (#2008).**
+  `TestTenantScopedRoutesAreCoveredByTheHostileHarness` used to credit any route the hostile harness
+  source mentioned, so a cross-tenant denial or a request the owner's role is refused counted the same as
+  a proven operation. A route now earns credit only with an owned read result the generated sweep
+  asserts, or a write whose stored effect tenantA reads back after its own request, and each route
+  counts once. The write sweep now reads tenantA's record before and after tenantA's write and lists
+  the 52 writes that change it; a write that only answers tenantA with a success is an owner status,
+  not a stored effect. Unrelated-tenant checks, absent-object controls, owner statuses and refused
+  requests are reported as their own categories and stay unmeasured. The honest count is 179 of 302
+  tenant-scoped routes, down from 223 under the old rule.
+
+- **Dependency paths and introducers are computed from one graph index per inventory (#2162).**
+  Attaching the path, direct flag and introducers to findings used to rebuild the reverse dependency edges
+  three times per finding and copy the partial path at every step. A `sbom.DependencyIndex` now reads the
+  edges once per inventory, and each query walks only the ancestors of its target. Results are unchanged,
+  including the choice among equal-length paths and the union over split package copies
+  (`PackageGraph.ReachIndexed`). On a 1,900-package synthetic inventory with split copies, explaining every
+  package went from a median 6.6 s and 2.9 GB allocated to 88 ms and 16.7 MB (six runs, GOMAXPROCS=2).
+
+- **Acknowledging spooled agent records no longer rescans the whole priority lane (#2131).**
+  An ACK now retires only the acknowledged run of records, found by binary search in the lane's
+  (epoch, sequence) order, and segment reclamation no longer filters the lane for a segment that has no
+  live records. Draining N records in batches of B goes from about N x N/B record visits to about N.
+  ACK results, persistence order, gap accounting and P3 eviction are unchanged.
+
+- **The JavaScript call-graph resolver allocates less while it builds its indexes.** Calls grouped by scope
+  and child symbols grouped by parent and name now share one backing array each, sized by a counting or
+  sorting pass, so a group no longer grows by repeated appends and the maps are created at their final size.
+  On the 8,192-call callback document `Resolve` allocates 29.3 MB instead of 31.7 MB (99,379 allocations
+  instead of 107,600); on the 4,096-call returned-function document it allocates 20.2 MB instead of 23.0 MB.
+  The call graph, ordered calls, coverage gaps and completeness are unchanged.
+
+- **Fleet desired-state reconciliation allocates per request, not per asset.** For 10,000 agents with
+  four desired capabilities each, a full reconciliation fell from 60,202 to 171 allocations and from
+  16.1 MB to 10.2 MB, and a healthy fleet's gap query from 60,201 allocations and 10.0 MB to 169 and
+  4.1 MB. Validation of an already canonical capability set allocates nothing, each agent's advertised
+  set is one bit mask, and bindings are grouped by one sort instead of a slice per asset. The gap query
+  counts uncovered rows first and writes them into one exactly sized slice, so a long gap list is not
+  copied as it grows and a fully covered fleet still returns an empty list. Rows, their order, gap
+  reasons and validation errors are unchanged.
+
+- **OWASP Top 10 2021 categories cover every published CWE list (#2083).** The lookup held 31 of the 197
+  memberships in the ten published "List of Mapped CWEs" sections, so a finding whose CWE sat in one of
+  the other 166 got no OWASP category. CWE-259, for example, is listed under both A02 and A07 and got
+  neither. The lookup now holds all ten lists at the pinned OWASP/Top10 revision `3a31f353`, and a CWE in
+  two lists carries both categories. One finding per published CWE now reports 10 categories observed,
+  196 mapped findings and 197 control memberships. New rollups record mapping version `owasp-2021-v2`.
+  Stored rollups keep the version and counts they were created with. The category summary in the CLI
+  report, HTML, DOCX and PDF now also prints the findings mapped and the category memberships, so a
+  finding in two lists is no longer read as two findings. PCI DSS, ISO 27001 and CIS assignments are
+  unchanged, and so is the AppSec Baseline.
+
+- **HTML and DOCX reports no longer download evidence that can never become an exhibit.** A capture now
+  seals the server's sniff of its bytes (`content_type`) next to the blob digest. Exhibit selection skips the
+  body of an artifact whose sealed type is not PNG, JPEG or GIF, and still reads and re-verifies every
+  artifact it could embed. A ledger with 50 screenshots behind 60 text captures now makes 50 object reads
+  instead of 110, with the same images in the same order. Links captured before this change carry no sealed
+  type and are read as before. A lost or altered body of a newly captured non-image artifact no longer fails
+  an HTML or DOCX export, because the report never shows that body; evidence chain verification is unchanged.
+- **The pattern SAST scan reuses rule results for repeated JavaScript lines within a file (#2159).**
+  A line whose raw text and lexed code match an earlier line in the same file now replays that line's rule
+  results instead of running every regular expression again. On 120 files that each repeat one export line
+  30 times, a scan took 772 to 940 ms instead of 2,625 to 2,684 ms. Reports, truncation flags, file counts and
+  limits are unchanged, and a file retains at most 4,096 remembered lines.
 - **`synapse-cli gate --format markdown` distinguishes an undecided quality gate from a failed one (#2155).**
   When static analysis stops at a safety cap with no settled failure and at least one unresolved condition,
   the Markdown summary now renders `❌ **Quality gate has no verdict**` alongside the incomplete notice,
@@ -154,6 +269,97 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   the stack against mocked providers and checks these rules.
 
 ### Fixed
+
+- **Ownership follows every installed copy of a split package.** When a Bun package version is installed
+  as copies that reach different packages, each copy is its own graph node. A vulnerability in such a
+  package was routed only to the lockfile's owners, because the ownership lookup asked the graph for the
+  package identity rather than its copies. It now reads the introducers of every copy, including split
+  introducers, and routes to their manifests. Packages with a single node resolve as before.
+- **C/C++ reachability keeps member calls and aliased names it can tie to a declared type.** The source
+  scanner reported only `ns::f(` and `new ns::T`, so `ns::T obj; obj.method()`, `ptr->method()` after
+  `auto ptr = new ns::T`, a `std::unique_ptr<ns::T>` receiver, `namespace a = ns; a::f()`, `using ns::f; f()`
+  and types named through `using T = ns::T` or `typedef` raised nothing. It now reports `ns::T::method` when
+  the receiver's qualified type is declared in an enclosing scope of the same file, and expands aliases and
+  using-declarations. On a two-file C++ panel it finds 14 of 14 compiler-resolved references, up from 2, and
+  reports none of 13 negative controls. String literals are now blanked before scanning, so `"ns::f("` no
+  longer counts as a call. A raw string (`R"(...)"`) is blanked to its own delimiter, and a digit separator
+  (`1'000`, `0xFF'FF`) opens no literal, so a call later on the same line is still read. A function the file
+  defines under a using-declared name (`void init() {}`) is not reported as a call to it. Receivers of
+  unknown type, names only `using namespace` could resolve, fields reached through another member and bare
+  declarations stay unresolved. Matching remains raise-only. Unresolved calls are no longer silent: a member call on a
+  receiver of unknown type, a member reached through another member, and a bare call only `using namespace` could
+  resolve are recorded with file and line, and a curated symbol such a call could reach now reads as unknown
+  (`cpp:unresolved_reference:<reason>`) instead of unreferenced. A proven reference still wins, and an unresolved call
+  never raises a finding on its own. Literal blanking is one forward pass, so a file of repeated digit
+  separators or unterminated raw-string openers is scanned in linear time (a 2 MiB adversarial file took
+  minutes before), and an unterminated raw string runs to the end of the file as a compiler lexes it. A local
+  whose type does not resolve (`Local s;`, a parameter, `auto s = make()`, `std::unique_ptr<Local> s`) now
+  shadows an outer `ns::A s`, so `s.close()` is recorded as unresolved instead of `ns::A::close`.
+
+- **A container that inherits a root user from its pod is reported as running as root.**
+  `kubernetes-run-as-root` read only the container securityContext, so a pod-level `runAsUser: 0` or
+  `runAsNonRoot: false` that a container did not override ran every container as root without a
+  finding. The rule now resolves `runAsUser` and `runAsNonRoot` per container, the container value
+  overriding the pod value, and reports each inheriting app, init and ephemeral container on its own
+  entry. Such a container is no longer also reported as `kubernetes-no-run-as-non-root`.
+  `runAsNonRoot: false` now counts as root only when no `runAsUser` applies on either level, because an
+  explicit non-zero `runAsUser` runs the process as that user. A `windowsOptions.runAsUserName` other than
+  `ContainerAdministrator` counts as such a user for a Windows container.
+
+- **Quality gate cards show New Code coverage and duplication as percentages.** The gate cards on the
+  Project Analysis and Activity pages printed `new_coverage` and `new_duplication` as bare numbers,
+  so a failed condition read `12.50 (<= 3)` while Line coverage read `80.0%`. Both now render with a percent
+  sign for the actual value and the threshold, the same as the other share-of-lines metrics. A percentage
+  just off its threshold, 0% or 100% keeps the decimals that show it, so a failed `>= 80%` condition reads
+  `79.96%` rather than `80.0%`.
+
+- **Shell-quoted Python commands are no longer reported as command injection.** The
+  `generic-command-injection-sink` rule (CWE-78) treated `os.system("ls " + shlex.quote(d))` the same
+  as an unquoted concatenation. A command whose every dynamic operand goes through `shlex.quote`,
+  `shlex.join` or `pipes.quote` is now skipped, for concatenation, `%` formatting, f-strings and
+  `shell=True`. A quoted operand never hides an unquoted one on the same line, and constant
+  `shell=True` commands and the `python-os-system` review hotspot are unchanged.
+- **Python digests declared non-security are no longer reported as weak cryptography.** A
+  `hashlib.md5`, `hashlib.sha1` or `hashlib.new("md5"|"sha1", ...)` call that passes
+  `usedforsecurity=False` (Python 3.9+) states the digest is a checksum or cache key, not a
+  security control, and FIPS-restricted interpreters require that keyword for MD5 and SHA-1. The
+  CWE-327 rules `weak-hash-md5`, `weak-hash-sha1`, `python-hashlib-md5`, `python-hashlib-sha1`,
+  `python-hashlib-new-md5` and `python-hashlib-new-sha1` now skip such a call. The same calls with
+  `usedforsecurity=True` or no keyword are still reported, a line that also holds an unflagged weak
+  digest is still reported, and password hashing (`password-md5-hash`, CWE-916) is unchanged.
+- **Java queries built from string constants are no longer reported as SQL injection.**
+  `java-sql-string-concat` and `generic-sql-dynamic-execute` matched any `"..." +` inside a JDBC call, so
+  `stmt.executeQuery("SELECT name FROM " + TABLE)` with `private static final String TABLE = "users"` was
+  reported twice as CWE-89. A Java file's query is now dropped only when every concatenated operand is a
+  literal or a `static final String` field initialised from literals, directly or through a local assigned
+  such an expression in the same method. A parameter, request value, non-final field, method call, a
+  constant initialised from a call, a parameter that shadows the constant, or a later `+=` still reports.
+
+- **Project grades say which required checks ran.** The API and worker Project analysis now runs the
+  structural and bug checks through the confined `synapse-ast` runner, as the quality CLI does. Each
+  grade records the checks it depends on in `rating.gaps`: maintainability needs duplication and
+  structural, reliability needs structural and bugs. An unavailable check marks the `code_quality`
+  engine partial, keeps a gate with a condition on that grade from passing, and makes the Project
+  overview and measures report that grade as unavailable (`rating_not_available`); a check that was not
+  requested is listed without changing coverage or the gate. Without a sandbox runner the
+  checks are reported `unavailable` with `confined_tool_runner_unavailable`, not silently skipped. A
+  `code_quality` engine that the scan budget stopped or skipped records every required check
+  `unavailable` with `deadline_exceeded` or `budget_exhausted`, so those grades stay qualified too. The
+  first analysis after upgrade can report the newly checked structural and bug findings as new issues,
+  which can fail a new-code gate condition such as `new_high` once; triage them through the issue statuses.
+  A failed structural, complexity or bug check no longer fails the whole scan: the other findings are
+  kept, the engine reads partial with `engine_error`, and the affected grades are qualified as failed.
+  The analysis response now reports `gate.incomplete`, and the analysis page shows "Gate incomplete" and
+  marks each qualified grade with a tooltip naming the missing checks.
+
+- **Bun peer gaps are reported as required, optional or workspace-supplied (#2174).** One counter for every
+  unresolved peer, and a warning CycloneDX output dropped, made an absent required peer look like an absent
+  optional one, and neither failed `--require-complete`. A peer now counts as missing when its selected slot is
+  absent or holds no version that satisfies the declared range, and as workspace-supplied when a compatible
+  local workspace provides it, without a fabricated registry component. A missing required peer marks
+  dependency resolution partial. Text and JSON output list the three counts, and a CycloneDX export prints
+  them once on stderr. An incompatible installed version keeps its edge. The owned producer is now
+  `ownsbom/0.27.0`, so an SBOM cached under 0.26.0 is regenerated.
 
 - **A Bun package installed twice with different peers is two graph nodes, so a path reaches only its own
   copy's peers (#2145).** The parser keyed every edge by the package URL, which merged the copies: two copies of

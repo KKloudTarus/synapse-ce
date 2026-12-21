@@ -24,9 +24,11 @@ func CategorySummary(rows []compliance.FrameworkCoverage) string {
 		c = &compliance.CategoryCoverage{Total: compliance.OWASPCategoryCount(), Supported: fc.Assessable, Observed: fc.Failed}
 	}
 	var ids []string
+	memberships := 0
 	for _, cs := range fc.Controls {
 		if cs.Status == compliance.ControlFailed {
 			ids = append(ids, cs.Control.ID)
+			memberships += cs.Findings
 		}
 	}
 	summary := fmt.Sprintf("%s categories, %d total, %d supported, %d observed", fc.Framework, c.Total, c.Supported, c.Observed)
@@ -43,5 +45,7 @@ func CategorySummary(rows []compliance.FrameworkCoverage) string {
 	if c.Observed == 0 {
 		return summary + " No supplied findings map to these categories. Compliance is undetermined."
 	}
-	return summary
+	// A finding can sit in more than one published list (CWE-259 is in A02 and A07), so the
+	// category memberships can exceed the findings mapped. Both come from the stored row.
+	return summary + fmt.Sprintf(" Findings mapped: %d; category memberships: %d.", fc.Findings, memberships)
 }

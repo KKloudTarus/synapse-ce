@@ -4,12 +4,13 @@
 // separately-gated layer, per the phase plan's "curated table first"). So a compliance tag is auditable: it
 // is a lookup, not a model output, and the report path stays LLM-free.
 //
-// Coverage: the CWEs Synapse actually emits today (the pattern-SAST rules – CWE-327/295/798) plus the common
+// Coverage: OWASP Top 10 2021 covers every CWE its published lists name. PCI and ISO cover the CWEs Synapse
+// actually emits today (the pattern-SAST rules – CWE-327/295/798) plus the common
 // injection/SSRF/deserialization classes (the taint packs + advisory findings). An UNMAPPED CWE returns no
 // controls – fail-open-to-nothing (never a fabricated mapping). Frameworks:
-// OWASP Top 10 2021: the category whose published "List of Mapped CWEs" names the CWE (OWASPReference pins
-// the source revision). A CWE can appear in more than one list (CWE-259 is in A02 and A07), so a CWE may
-// carry more than one category.
+// OWASP Top 10 2021: every category whose published "List of Mapped CWEs" names the CWE (OWASPReference
+// pins the source revision). A CWE can appear in more than one list (CWE-259 is in A02 and A07), so a CWE
+// may carry more than one category.
 // PCI DSS 4.0 req 6.2.4: secure-coding for the attack classes 6.2.4 explicitly enumerates (injection,
 // XSS, crypto, access control, auth) – NOT claimed for classes it doesn't name.
 // ISO/IEC 27001:2022 A.8.28: "Secure coding" – claimed for every code-weakness CWE reviewed for it.
@@ -70,11 +71,11 @@ type Reference struct {
 }
 
 // owaspReference pins the OWASP Top 10 2021 source. Each category page in the OWASP/Top10 repository
-// (2021/docs/en/A0N_2021-*.md) carries a "List of Mapped CWEs" section; the OWASP rows of cweControls are
-// those lists filtered to the CWEs Synapse maps. testdata/owasp2021_reference.json holds the complete
-// published lists at this revision and the test compares every (CWE, category) pair against it.
+// (2021/docs/en/A0N_2021-*.md) carries a "List of Mapped CWEs" section, and owaspMappedCWEs holds every
+// list in full. owasp-2021-v1 was a subset of those lists (the CWEs Synapse emitted then); owasp-2021-v2 is
+// the complete relation. A stored rollup keeps the version it was created with.
 var owaspReference = Reference{
-	MappingVersion: "owasp-2021-v1",
+	MappingVersion: "owasp-2021-v2",
 	Framework:      "OWASP-2021",
 	Edition:        "2021",
 	Source:         "https://github.com/OWASP/Top10/tree/3a31f35346c3f4e90f350395124382fa53af2afe/2021/docs/en",
@@ -109,56 +110,26 @@ var (
 	isoA828 = Control{"ISO-27001-2022", "A.8.28", "Secure coding"}
 )
 
-// cweControls is the curated CWE → controls table. ISO A.8.28 (secure coding) is claimed for every entry
-// reviewed for it (the OWASP-only baseline rows are not); PCI 6.2.4 is added only to the attack classes that
-// requirement explicitly enumerates.
+// cweControls is the curated CWE → non-OWASP controls table. OWASP Top 10 2021 memberships come from
+// owaspMappedCWEs instead, so every published list is complete and lives in one place. ISO A.8.28 (secure
+// coding) is claimed for every row reviewed for it; PCI 6.2.4 is added only to the attack classes that
+// requirement explicitly enumerates. A CWE absent from this table carries no PCI or ISO control.
 //
 // Sources (each mapping traces to PUBLISHED guidance – this is reference data, not inference):
-// OWASP Top 10 2021 per-category CWE lists (https://owasp.org/Top10/, pinned by OWASPReference): each
-// category page enumerates its "Mapped CWEs" – e.g. A03:2021-Injection lists CWE-79/89/78/94; A10:2021 lists
-// CWE-918; A08:2021 CWE-502; A07:2021 (not A02) lists CWE-295.
 // PCI DSS v4.0 requirement 6.2.4 (PCI SSC, 2022): secure-coding to prevent the attacks it explicitly names
 // – injection, XSS, broken access control, crypto failures, auth flaws. NOT claimed for classes it omits.
 // ISO/IEC 27001:2022 Annex A control 8.28 "Secure coding" – a code-weakness control, claimed per reviewed row.
 var cweControls = map[string][]Control{
-	"CWE-89":  {owaspA03, pci624, isoA828}, // SQL injection
-	"CWE-79":  {owaspA03, pci624, isoA828}, // cross-site scripting
-	"CWE-78":  {owaspA03, pci624, isoA828}, // OS command injection
-	"CWE-94":  {owaspA03, pci624, isoA828}, // code injection
-	"CWE-22":  {owaspA01, pci624, isoA828}, // path traversal (broken access control)
-	"CWE-918": {owaspA10, isoA828},         // SSRF (not enumerated by PCI 6.2.4 – not claimed)
-	"CWE-327": {owaspA02, pci624, isoA828}, // use of broken/risky cryptographic algorithm
-	"CWE-295": {owaspA07, isoA828},         // improper certificate validation (OWASP lists it under A07, not A02)
-	"CWE-798": {owaspA07, pci624, isoA828}, // use of hard-coded credentials
-	"CWE-502": {owaspA08, isoA828},         // deserialization of untrusted data
-
-	// CWEs the Synapse AppSec Baseline joins on whose OWASP 2021 category is published. Only the OWASP
-	// membership is asserted: PCI 6.2.4 and ISO A.8.28 have not been reviewed per CWE for these rows, so they
-	// are not claimed. CWE-943, CWE-1336 and CWE-732 are baseline CWEs that no OWASP 2021 list names; they
-	// stay unmapped rather than borrowing a neighbouring category.
-	"CWE-95":  {owaspA03}, // eval injection
-	"CWE-90":  {owaspA03}, // LDAP injection
-	"CWE-643": {owaspA03}, // XPath injection
-	"CWE-611": {owaspA05}, // XML external entity reference
-	"CWE-326": {owaspA02}, // inadequate encryption strength
-	"CWE-338": {owaspA02}, // cryptographically weak PRNG
-	"CWE-347": {owaspA02}, // improper verification of cryptographic signature
-	"CWE-916": {owaspA02}, // password hash with insufficient computational effort
-	"CWE-284": {owaspA01}, // improper access control
-	"CWE-601": {owaspA01}, // open redirect
-	"CWE-639": {owaspA01}, // authorization bypass through user-controlled key
-
-	// Additional published memberships in the independent assessment panel.
-	"CWE-200":  {owaspA01},
-	"CWE-352":  {owaspA01},
-	"CWE-862":  {owaspA01},
-	"CWE-863":  {owaspA01},
-	"CWE-434":  {owaspA04},
-	"CWE-614":  {owaspA05},
-	"CWE-1104": {owaspA06},
-	"CWE-287":  {owaspA07},
-	"CWE-521":  {owaspA07},
-	"CWE-117":  {owaspA09},
+	"CWE-89":  {pci624, isoA828}, // SQL injection
+	"CWE-79":  {pci624, isoA828}, // cross-site scripting
+	"CWE-78":  {pci624, isoA828}, // OS command injection
+	"CWE-94":  {pci624, isoA828}, // code injection
+	"CWE-22":  {pci624, isoA828}, // path traversal (broken access control)
+	"CWE-918": {isoA828},         // SSRF (not enumerated by PCI 6.2.4 – not claimed)
+	"CWE-327": {pci624, isoA828}, // use of broken/risky cryptographic algorithm
+	"CWE-295": {isoA828},         // improper certificate validation (not enumerated by PCI 6.2.4)
+	"CWE-798": {pci624, isoA828}, // use of hard-coded credentials
+	"CWE-502": {isoA828},         // deserialization of untrusted data
 }
 
 // ControlsFor returns the curated compliance controls a CWE maps to, in deterministic order (framework, then
@@ -169,12 +140,13 @@ func ControlsFor(cwe string) []Control {
 	if key == "" {
 		return nil
 	}
-	src := cweControls[key]
-	if len(src) == 0 {
+	other, owasp := cweControls[key], owaspByCWE[key]
+	if len(other) == 0 && len(owasp) == 0 {
 		return nil
 	}
-	out := make([]Control, len(src))
-	copy(out, src)
+	out := make([]Control, 0, len(other)+len(owasp))
+	out = append(out, other...)
+	out = append(out, owasp...)
 	sortControls(out)
 	return out
 }

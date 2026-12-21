@@ -1,0 +1,5 @@
+namespace: panel-privileged
+resources:
+  - ../../base
+patches:
+  - path: patch.yaml

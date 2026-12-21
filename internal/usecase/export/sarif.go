@@ -118,6 +118,7 @@ type SARIFLocation struct {
 	// line -> logicalLocation module. Exactly one is set per location.
 	PhysicalLocation *SARIFPhysicalLocation `json:"physicalLocation,omitempty"`
 	LogicalLocations []SARIFLogicalLocation `json:"logicalLocations,omitempty"`
+	Message          *SARIFText             `json:"message,omitempty"`
 }
 
 type SARIFPhysicalLocation struct {
@@ -388,7 +389,18 @@ func buildSARIF(findings []finding.Finding, version string, opts SARIFOptions) *
 					phys.Region = region
 				}
 			}
-			locations = []SARIFLocation{{PhysicalLocation: phys}}
+			location := SARIFLocation{PhysicalLocation: phys}
+			if f.Kind == finding.KindMisconfig && f.SourceLocation != nil {
+				switch f.SourceLocation.Origin {
+				case ports.MisconfigLocationResource:
+					location.Message = &SARIFText{Text: "Resource declaration"}
+				case ports.MisconfigLocationPatch:
+					location.Message = &SARIFText{Text: "Inline patch entry"}
+				case ports.MisconfigLocationRender:
+					location.Message = &SARIFText{Text: "Kustomization"}
+				}
+			}
+			locations = []SARIFLocation{location}
 		} else if !structuredRule && strings.HasPrefix(f.DedupKey, "sast:ai:") {
 			// A gated taint (E39) SAST finding is judgment-anchored, not file:line-anchored – group
 			// them under one stable rule id rather than leaking the per-finding anchor as the rule id.

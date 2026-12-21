@@ -76,6 +76,7 @@ var rawPoolExceptions = map[string]rawPoolException{
 	"db.go:AcquireSingletonLock":                                   {1, rawProcessControl},
 	"engagement_repo.go:ListPromotionReconciliationScopes":         {1, rawTenantEnumerate},
 	"engagement_repo.go:ListTenantIDs":                             {1, rawTenantEnumerate},
+	"engagement_repo.go:ResolveEngagementOwner":                    {1, "one read-only transaction that rebinds app.current_tenant per tenant to find a standalone engagement's recorded owner"},
 	"evidence_repo.go:ListEvidenceChains":                          {1, rawLegacyGlobal},
 	"evidence_repo.go:NewReadOnlyEvidenceStore":                    {1, rawCatalogInspect},
 	"identity_foundation.go:ActiveMembershipsForPerson":            {1, rawIdentityPerson},

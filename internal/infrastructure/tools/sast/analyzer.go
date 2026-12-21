@@ -308,6 +308,8 @@ type Analyzer struct {
 	// scope, when set, limits the findings the report keeps and the budget counts to the lines a caller can
 	// act on. Nil means the whole tree.
 	scope FindingScope
+	// noJSLineMemo turns off the per-file reuse of JavaScript rule results, so tests can compare the two.
+	noJSLineMemo bool
 }
 
 // FindingScope restricts an analysis to part of the tree, such as the lines a change introduced. The whole
@@ -820,6 +822,11 @@ func (a *Analyzer) scanLines(ctx context.Context, rel, ext string, lines []strin
 	requestFile := requestContextFile(lines)
 	jsServerFile := isJS && (project.jsServerFiles == nil || project.jsServerFiles[rel])
 	isPHP := phpExts[ext]
+	// A Java query built only from literals and string constants needs the file's constants, which are
+	// collected once, and only when a SQL concatenation rule matches.
+	isJava := javaExts[ext]
+	var javaConsts map[string]bool
+	javaConstsReady := false
 	// A translation catalogue is text for humans keyed by identifier, so a credential-shaped rule has
 	// nothing to find there. Decided once per file rather than per line.
 	localization := isLocalizationCatalogue(rel)
@@ -829,6 +836,7 @@ func (a *Analyzer) scanLines(ctx context.Context, rel, ext string, lines []strin
 		phpViews = phpLineViews(ext, rel, lines)
 		phpTextLines, phpCodeLines = phpContextLines(ext, lines, phpViews)
 	}
+	var jsMemo jsLineMemo
 	for i, text := range lines {
 		if err := ctx.Err(); err != nil {
 			return hits, status, err
@@ -862,6 +870,12 @@ func (a *Analyzer) scanLines(ctx context.Context, rel, ext string, lines []strin
 			continue // advance lexer state; callers mark the bounded scan incomplete
 		}
 		insideGoExitFunc := isGo && goExitFunc.advance(text)
+		// Every gate in front of jsRuleMatches is fixed for the whole file, so a JavaScript line whose raw and
+		// lexed text repeat an earlier line reaches the same rules with the same inputs. Reuse that answer.
+		var jsLine jsLineResult
+		if isJS && !a.noJSLineMemo {
+			jsLine = jsMemo.begin(text, matchText)
+		}
 		for ri := range a.rules {
 			if ri%64 == 0 {
 				if err := ctx.Err(); err != nil {
@@ -908,7 +922,11 @@ func (a *Analyzer) scanLines(ctx context.Context, rel, ext string, lines []strin
 			} else if isVB {
 				matched = vbGenericRuleMatches(r, text, matchText)
 			} else if isJS {
-				matched = jsRuleMatches(r, text, matchText)
+				if jsLine.replay {
+					matched = jsLine.replayed(ri)
+				} else if matched = jsRuleMatches(r, text, matchText); matched {
+					jsLine.recordMatch(ri)
+				}
 			} else if isPHP && r.id == "php:closing-tag" {
 				matched = phpClosingTagEligible(ext) && phpRuleMatches(r, phpText, matchText)
 			} else if isPHP && phpRuleNeedsCodePosition(r.id) {
@@ -926,6 +944,14 @@ func (a *Analyzer) scanLines(ctx context.Context, rel, ext string, lines []strin
 			if !matched {
 				// The concatenation that makes this sink dangerous may sit on an earlier line.
 				matched = crossLineMatch(r.id, ext, lines, i)
+			}
+			if matched && isJava && javaSQLConstantRules[r.id] {
+				if !javaConstsReady {
+					javaConsts, javaConstsReady = javaStringConstants(lines), true
+				}
+				if javaSQLSinkConstantOnly(lines, i, javaConsts) {
+					continue // the query is built only from literals and compile-time string constants
+				}
 			}
 			if matched && isPHP && phpRuleOwnsGeneric(r.id, a, ext, phpText, matchText) {
 				continue
@@ -947,6 +973,7 @@ func (a *Analyzer) scanLines(ctx context.Context, rel, ext string, lines []strin
 				}
 			}
 		}
+		jsMemo.finish(text, matchText, jsLine)
 	}
 	if phpExts[ext] {
 		for start := range lines {
