@@ -1,6 +1,19 @@
 package sast
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
+
+// swiftBooleanPreferenceRe matches a UserDefaults write or an @AppStorage property whose stored value
+// is a true/false literal. A flag such as "didShowPasswordHint" names a credential but holds none.
+var swiftBooleanPreferenceRe = regexp.MustCompile(`\.set\s*\(\s*(?:true|false)\s*,|@AppStorage\s*\([^)\n]*\)\s*(?:(?:private|fileprivate|internal|public)\s+)?var\s+\w+\s*(?::\s*Bool\s*)?=\s*(?:true|false)\b`)
+
+// skipSwiftBooleanPreference keeps the UserDefaults credential rule off comment lines and off
+// preferences that can only store a boolean.
+func skipSwiftBooleanPreference(line string) bool {
+	return commentOnlyLine(line) || swiftBooleanPreferenceRe.MatchString(line)
+}
 
 // swiftCodeTokenRules are the Swift pack rules that name an API token (a CommonCrypto constant, a
 // CryptoKit type, a Keychain class). They match only code: a string literal that mentions the token,
