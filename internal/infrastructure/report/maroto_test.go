@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -119,10 +120,6 @@ func TestPDFSectionStartPageBoundary(t *testing.T) {
 }
 
 func TestRenderPDFSectionHeadingsKeepFirstValues(t *testing.T) {
-	pdftotext, err := exec.LookPath("pdftotext")
-	if err != nil {
-		t.Skip("pdftotext is not installed")
-	}
 	insight := ports.ReportInsight{
 		HasScan:        true,
 		EvidenceIntact: true,
@@ -131,6 +128,11 @@ func TestRenderPDFSectionHeadingsKeepFirstValues(t *testing.T) {
 		UnpinnedInputs: []string{"vulnerability data"},
 	}
 	at := time.Date(2026, 6, 20, 12, 0, 0, 0, time.UTC)
+	cfg, err := documentConfig(at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bottomMargin := cfg.Margins.Bottom * 72 / 25.4
 	renderer := NewRenderer()
 	for count := 0; count <= 24; count++ {
 		t.Run(strconv.Itoa(count), func(t *testing.T) {
@@ -146,18 +148,13 @@ func TestRenderPDFSectionHeadingsKeepFirstValues(t *testing.T) {
 			if err != nil || !bytes.Equal(pdf, again) {
 				t.Fatalf("repeat export changed: %v", err)
 			}
-			pages := make(map[int][]string)
-			var previous pdfWord
-			for _, word := range pdfWordPositions(t, pdftotext, pdf) {
-				lines := pages[word.page]
-				if word.page != previous.page || word.y != previous.y {
-					lines = append(lines, word.text)
-				} else {
-					lines[len(lines)-1] += " " + word.text
+			runs := pdfPlacedRuns(t, pdf)
+			for _, run := range runs {
+				if run.text != "" && run.y < bottomMargin {
+					t.Errorf("%+v is below the %.2fpt bottom margin", run, bottomMargin)
 				}
-				pages[word.page] = lines
-				previous = word
 			}
+			previous := -1
 			for _, section := range []struct{ heading, first string }{
 				{"License summary", "Coverage: 0%"},
 				{"Scan completeness", "Required-engine coverage:"},
@@ -165,15 +162,17 @@ func TestRenderPDFSectionHeadingsKeepFirstValues(t *testing.T) {
 				{"Reproducibility", "Reproducibility score:"},
 			} {
 				headings := 0
-				for page, lines := range pages {
-					for i, line := range lines {
-						if line != section.heading {
-							continue
-						}
-						headings++
-						if i+1 == len(lines) || !strings.HasPrefix(lines[i+1], section.first) {
-							t.Errorf("page %d has heading %q without its first value %q", page, section.heading, section.first)
-						}
+				for i, run := range runs {
+					if run.text != section.heading {
+						continue
+					}
+					headings++
+					if i < previous {
+						t.Errorf("heading %q moved before the previous section", section.heading)
+					}
+					previous = i
+					if i+1 == len(runs) || runs[i+1].page != run.page || !strings.HasPrefix(runs[i+1].text, section.first) {
+						t.Errorf("page %d has heading %q without its first value %q", run.page, section.heading, section.first)
 					}
 				}
 				if headings != 1 {
@@ -185,10 +184,6 @@ func TestRenderPDFSectionHeadingsKeepFirstValues(t *testing.T) {
 }
 
 func TestPDFSectionStartWithWrappedFirstValue(t *testing.T) {
-	pdftotext, err := exec.LookPath("pdftotext")
-	if err != nil {
-		t.Skip("pdftotext is not installed")
-	}
 	cfg, err := documentConfig(time.Unix(0, 0).UTC())
 	if err != nil {
 		t.Fatal(err)
@@ -202,18 +197,27 @@ func TestPDFSectionStartWithWrappedFirstValue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	words := pdfWordPositions(t, pdftotext, doc.GetBytes())
-	positions := make([]pdfWord, 0, 4)
-	for _, label := range []string{"Heading", "Beginning", "Ending", "Following"} {
-		word, ok := wordPosition(words, label)
-		if !ok || word.page != 2 {
-			t.Fatalf("%s: got %+v, want page 2", label, word)
+	runs := pdfPlacedRuns(t, doc.GetBytes())
+	var lines []pdfPlacedRun
+	for _, match := range []func(string) bool{
+		func(s string) bool { return s == "Heading" },
+		func(s string) bool { return strings.HasPrefix(s, "Beginning") },
+		func(s string) bool { return strings.HasSuffix(s, "Ending") },
+		func(s string) bool { return s == "Following" },
+	} {
+		i := slices.IndexFunc(runs, func(r pdfPlacedRun) bool { return match(r.text) })
+		if i < 0 || runs[i].page != 2 {
+			t.Fatalf("line %d: got index %d in %+v, want it on page 2", len(lines), i, runs)
 		}
-		positions = append(positions, word)
+		lines = append(lines, runs[i])
 	}
-	for i := 1; i < len(positions); i++ {
-		if positions[i-1].bottom > positions[i].y {
-			t.Errorf("%+v overlaps %+v", positions[i-1], positions[i])
+	if lines[1].y == lines[2].y {
+		t.Fatalf("first value did not wrap: %+v", lines[1])
+	}
+	// Baselines grow upward; each line must clear the next line's font size.
+	for i := 1; i < len(lines); i++ {
+		if lines[i-1].y-lines[i].y < lines[i].size {
+			t.Errorf("%+v overlaps %+v", lines[i-1], lines[i])
 		}
 	}
 }
