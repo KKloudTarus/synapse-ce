@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -326,6 +327,53 @@ func TestRubyLocalSymbolSecondPassFailurePropagatesWithoutMatches(t *testing.T) 
 	_, err := resolveRubyLocalCalls(context.Background(), dir, walker, metadata, map[string]bool{})
 	if err == nil || !strings.Contains(err.Error(), "source changed between scan passes") {
 		t.Fatalf("ruby second-pass size failure = %v, want a source-changed error", err)
+	}
+}
+
+// TestLocalSymbolResultsDoNotRetainSourceBodies pins that the names a scan returns are copies, not slices of
+// a masked file body: holding the results must not keep megabytes of scanned source reachable.
+func TestLocalSymbolResultsDoNotRetainSourceBodies(t *testing.T) {
+	const files, fileBytes = 4, 1 << 20
+	cases := []struct {
+		name, ext, comment string
+		code               func(int) string
+		scan               func(context.Context, string) ([]string, []symreach.SymbolReference, error)
+	}{
+		{"php", ".php", "//", func(index int) string {
+			return "<?php\nfunction keep_" + strconv.Itoa(index) + "() {}\nkeep_" + strconv.Itoa(index) + "();\nnew Vendor\\Pkg" + strconv.Itoa(index) + "\\Thing();\n"
+		}, NewPHPSymbolScanner().ScanSymbolRefsWithProvenance},
+		{"ruby", ".rb", "#", func(index int) string {
+			return "def keep_" + strconv.Itoa(index) + "; end\nkeep_" + strconv.Itoa(index) + "\nVendor" + strconv.Itoa(index) + "::Thing.new\n"
+		}, NewRubySymbolScanner().ScanSymbolRefsWithProvenance},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tree := make([]tempSourceFile, 0, files)
+			for index := range files {
+				code := tc.code(index)
+				padding := strings.Repeat(tc.comment+" padding line\n", (fileBytes-len(code))/len(tc.comment+" padding line\n"))
+				tree = append(tree, tempSourceFile{name: "f" + strconv.Itoa(index) + tc.ext, body: code + padding})
+			}
+			dir := writeTempTree(t, tree)
+			var before, after runtime.MemStats
+			runtime.GC()
+			runtime.ReadMemStats(&before)
+			refs, local, err := tc.scan(context.Background(), dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			runtime.GC()
+			runtime.ReadMemStats(&after)
+			if len(refs) != files || len(local) != files {
+				t.Fatalf("scan found %d refs and %d local refs, want %d each", len(refs), len(local), files)
+			}
+			// Each aliased name would pin a whole masked body, so retention would reach files*fileBytes.
+			if retained := int64(after.HeapAlloc) - int64(before.HeapAlloc); retained > fileBytes/2 {
+				t.Fatalf("results retain %d heap bytes after GC, want under %d", retained, fileBytes/2)
+			}
+			runtime.KeepAlive(refs)
+			runtime.KeepAlive(local)
+		})
 	}
 }
 
