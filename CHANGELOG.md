@@ -174,6 +174,7 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 - **One-row table footers say “1 row”, not “1 rows” (#2182).** The shared table footer now uses the
   singular label when one row is displayed, both alone and in the filtered-total form, which reads
   “1 row shown · 3 total after current filters”. Plural counts and number formatting are unchanged.
+
 - **The PDF severity table says it includes closed findings (#2126).** The “Findings by severity” table
   counts every current record, including closed ones, while the executive summary counts open findings
   only, and the table said neither. Its heading now reads “Findings by severity (including closed

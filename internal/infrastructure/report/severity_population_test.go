@@ -81,10 +81,10 @@ func TestPDFSeverityTableDeclaresPopulation(t *testing.T) {
 				}
 			}
 
-			// Table rows are "severity count" pairs on one line; count occurrences
-			// so closed records stay visible next to the open-only executive row.
+			// Table rows are "severity count" pairs on one line, so closed
+			// records stay visible next to the open-only executive row.
 			for _, want := range tableCountWant(name) {
-				if n := strings.Count(text, want); n < 1 {
+				if !strings.Contains(text, want) {
 					t.Errorf("severity table missing %q: %s", want, text)
 				}
 			}
@@ -99,9 +99,18 @@ func TestPDFSeverityTableDeclaresPopulation(t *testing.T) {
 				}
 			}
 			if name == "closed-only" || name == "mixed" {
-				// Dispositions stay readable in the detail rows (reconciliation aid).
-				if !strings.Contains(text, "remediated") || !strings.Contains(text, "false positive") {
-					t.Errorf("closed dispositions not visible in detail rows: %s", text)
+				// Dispositions stay readable in the detail rows (reconciliation
+				// aid), not merely in the severity-table note that names them:
+				// keep only the text from the findings detail header onward, so
+				// the note and the executive posture line cannot satisfy this.
+				const detailHeader = "SEVERITY FINDING"
+				i := strings.Index(text, detailHeader)
+				if i < 0 {
+					t.Fatalf("findings detail header %q missing: %s", detailHeader, text)
+				}
+				detail := text[i:]
+				if !strings.Contains(detail, "remediated") || !strings.Contains(detail, "false positive") {
+					t.Errorf("closed dispositions not visible in detail rows: %s", detail)
 				}
 			}
 		})

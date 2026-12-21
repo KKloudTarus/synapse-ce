@@ -2,6 +2,7 @@ package report
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
@@ -34,7 +35,7 @@ func TestHTMLDOCXExecutiveCountsStayOpenOnly(t *testing.T) {
 			}
 			doc := run(closedOnly)
 			if sec := findSection(doc, "Executive Summary"); sec == nil ||
-				!contains(sec.Paragraphs, "Open findings in this report: 0.") {
+				!slices.Contains(sec.Paragraphs, "Open findings in this report: 0.") {
 				t.Errorf("%s: closed-only executive summary must count open only: %+v", format, sec)
 			}
 			tbl := findTable(doc, "Risk Overview")
@@ -54,7 +55,7 @@ func TestHTMLDOCXExecutiveCountsStayOpenOnly(t *testing.T) {
 			)
 			doc = run(mixed)
 			if sec := findSection(doc, "Executive Summary"); sec == nil ||
-				!contains(sec.Paragraphs, "Open findings in this report: 1.") {
+				!slices.Contains(sec.Paragraphs, "Open findings in this report: 1.") {
 				t.Errorf("%s: mixed executive summary must count open only: %+v", format, sec)
 			}
 			tbl = findTable(doc, "Risk Overview")
@@ -84,14 +85,4 @@ func severityRow(tbl *ports.ReportTable, sev string) []string {
 		}
 	}
 	return []string{"", ""}
-}
-
-// contains reports whether slice contains want.
-func contains(slice []string, want string) bool {
-	for _, s := range slice {
-		if s == want {
-			return true
-		}
-	}
-	return false
 }
