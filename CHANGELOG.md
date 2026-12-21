@@ -112,6 +112,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Active DAST records separate shared preparation from check work (#2018).** The active phase
+  sends one unmodified baseline per request shape before it knows whether a selected check applies,
+  so a parameter no check applies to still raised `requests` with no check exchange. The run result
+  and the sealed `dast_active_proofs` evidence now carry `accounting` (preparation and check requests,
+  and checked, not applicable, already confirmed, and not reached insertion points) and an
+  `activity` projection. A record without accounting, or one that does not add up, stays `unknown`,
+  keeps its request count, and earns no check credit. Live requests are unchanged.
+
 - **The capability catalog reports DAST history, verification and execution separately.** `dast`
   was one `enabled` flag, so a dispatch-only API that accepts durable verifier runs but never runs
   the scanner advertised the whole feature, and the DAST tab offered a scan whose routes were not
