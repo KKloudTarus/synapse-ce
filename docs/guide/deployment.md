@@ -190,9 +190,11 @@ Which engine uses the helpers depends on how the scan runs:
   rendered with the reason "helm rendering is not enabled for this scan", and an overlay falls back
   to the raw manifests with "kustomization rendering is not enabled for this scan". Findings for the
   inputs that were scanned are kept. The API's code-quality engine reports behavioral hotspots (AST
-  complexity and Git history) unavailable with the reason `confined_tool_runner_unavailable`. When
-  Java taint or Python tier-2 reachability is enabled, the API runs `synapse-ast` unsandboxed in this
-  dev stack and logs a warning saying so; the helper parses target source and never executes it. A host
+  complexity and Git history) unavailable with the reason `confined_tool_runner_unavailable`. Python
+  taint analysis is on by default and this stack enables the judgment lifecycle, so the API runs
+  `synapse-ast` unsandboxed here for every scan, and also for JavaScript or Java taint and Python or
+  JavaScript tier-2 reachability when those are enabled. It logs a warning saying so; the helper
+  parses target source and never executes it. Set `SYNAPSE_PYTAINT_ENABLED=false` to keep it off. A host
   with bubblewrap and the sandbox enabled renders charts and overlays confined, with egress denied.
 
 ## Execution modes: one product, three placements
