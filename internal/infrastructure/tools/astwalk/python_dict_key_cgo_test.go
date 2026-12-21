@@ -4,6 +4,8 @@ package astwalk
 
 import (
 	"context"
+	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -105,5 +107,74 @@ func TestQualityForPythonDuplicateDictKeyValues(t *testing.T) {
 				t.Fatalf("python-duplicate-dict-key findings = %d, want %d: %+v", n, tc.want, res.Findings)
 			}
 		})
+	}
+}
+
+// The finding points at the later key that overwrites the earlier value. Columns are byte offsets, so
+// the reported range must slice exactly that key out of the source line, including after non-ASCII text.
+func TestQualityForPythonDuplicateDictKeyRange(t *testing.T) {
+	for _, tc := range []struct {
+		name, src string
+		want      bool
+		line      int
+		key       string
+	}{
+		{"hex then decimal", "data = {0x20: 1, 32: 2}\n", true, 1, "32"},
+		{"distinct second key", "data = {0x20: 1, 33: 2}\n", false, 0, ""},
+		{"later key on its own line", "data = {\n    'a': 1,\n    'b': 2,\n    'a': 3,\n}\n", true, 4, "'a'"},
+		{"non-ascii prefix", "données = {'é': 1, \"é\": 2}\n", true, 1, `"é"`},
+		{"astral prefix", "x = {'😀': 1, '😀': 2}\n", true, 1, "'😀'"},
+		{"third key repeats the first", "d = {1: 'a', 2: 'b', 0x1: 'c'}\n", true, 1, "0x1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFile(t, root, "keys.py", tc.src)
+			res, err := QualityFor(context.Background(), root)
+			if err != nil {
+				t.Fatalf("QualityFor: %v", err)
+			}
+			var got []QualityFinding
+			for _, f := range res.Findings {
+				if f.Rule == "python-duplicate-dict-key" {
+					got = append(got, f)
+				}
+			}
+			if !tc.want {
+				if len(got) != 0 {
+					t.Fatalf("findings = %+v, want none", got)
+				}
+				return
+			}
+			if len(got) != 1 {
+				t.Fatalf("findings = %+v, want one", got)
+			}
+			f := got[0]
+			if f.Line != tc.line || f.EndLine != tc.line || f.StartColumn == nil || f.EndColumn == nil {
+				t.Fatalf("range = line %d..%d cols %v..%v, want line %d with columns", f.Line, f.EndLine, f.StartColumn, f.EndColumn, tc.line)
+			}
+			lines := strings.Split(tc.src, "\n")
+			text := lines[f.Line-1][*f.StartColumn:*f.EndColumn]
+			if text != tc.key {
+				t.Fatalf("selected %q (cols %d..%d), want %q", text, *f.StartColumn, *f.EndColumn, tc.key)
+			}
+		})
+	}
+}
+
+// Running the rule twice over the same tree must give the same record, so identity and SARIF bytes are
+// stable across exports.
+func TestQualityForPythonDuplicateDictKeyRangeIsStable(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, root, "keys.py", "data = {\n    'a': 1,\n    'a': 2,\n}\n")
+	first, err := QualityFor(context.Background(), root)
+	if err != nil {
+		t.Fatalf("QualityFor: %v", err)
+	}
+	second, err := QualityFor(context.Background(), root)
+	if err != nil {
+		t.Fatalf("QualityFor: %v", err)
+	}
+	if !reflect.DeepEqual(first.Findings, second.Findings) {
+		t.Fatalf("findings differ between runs:\n%+v\n%+v", first.Findings, second.Findings)
 	}
 }

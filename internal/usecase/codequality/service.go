@@ -41,6 +41,7 @@ type Service struct {
 	historyDepth           int
 	defaultHeadCommit      string
 	behavioralUnavailable  string
+	astUnavailable         string
 	complexityMin          int
 	emitComplexityFindings bool
 	includeTestSmells      bool
@@ -89,6 +90,13 @@ func WithGitHistory(collector ports.GitHistoryCollector, depth int, head ...stri
 // distinguishable from legacy analyses that predate behavioral hotspot snapshots.
 func WithBehavioralHotspotsUnavailable(reason string) Option {
 	return func(s *Service) { s.behavioralUnavailable = strings.TrimSpace(reason) }
+}
+
+// WithASTChecksUnavailable records why the structural and bug checks cannot run in this deployment,
+// for example because no confined tool runner is configured. Grades that depend on them are then
+// qualified as unavailable with reason, rather than as checks nobody asked for.
+func WithASTChecksUnavailable(reason string) Option {
+	return func(s *Service) { s.astUnavailable = strings.TrimSpace(reason) }
 }
 
 // WithComplexityMetricsOnly adds complexity measurement to reports without emitting maintainability findings
@@ -202,7 +210,7 @@ func (s *Service) analyze(ctx context.Context, root string) ([]finding.Finding, 
 			if !s.includeTestSmells && r.Severity == shared.SeverityInfo && isTestPath(r.File) {
 				continue // low-value info smell in test code – suppressed by default (see WithTestScopedSmells)
 			}
-			out = append(out, newFinding(r.Kind, r.RuleID, r.CWE, r.Severity, r.Title, r.Description, r.File, r.Line))
+			out = append(out, newRawFinding(r))
 		}
 	}
 	appendRaws(analysis.Findings)
@@ -337,6 +345,22 @@ func newFinding(kind, ruleID, cwe string, sev shared.Severity, title, desc, file
 		DedupKey:       dedup,
 		SourceLocation: &finding.SourceLocation{File: file, StartLine: line, EndLine: line},
 	}
+}
+
+// newRawFinding is newFinding for analyzer output, keeping the analyzer's exact source range when it
+// reports one. The identity still uses the start line only, so a range never changes a finding's ID or
+// DedupKey; a range that does not validate leaves the line-only location in place.
+func newRawFinding(r ports.CodeAnalysisRawFinding) finding.Finding {
+	f := newFinding(r.Kind, r.RuleID, r.CWE, r.Severity, r.Title, r.Description, r.File, r.Line)
+	if r.StartColumn == nil || r.EndColumn == nil {
+		return f
+	}
+	startColumn, endColumn := *r.StartColumn, *r.EndColumn
+	ranged := finding.SourceLocation{File: r.File, StartLine: r.Line, EndLine: r.EndLine, StartColumn: &startColumn, EndColumn: &endColumn}
+	if ranged.Validate() == nil {
+		f.SourceLocation = &ranged
+	}
+	return f
 }
 
 func deterministicID(dedupKey string) shared.ID {
@@ -482,6 +506,36 @@ func (s *Service) buildReport(ctx context.Context, root, headCommit string) (Rep
 		}
 		rep.BehavioralHotspots = &hotspots
 	}
-	rep.Rating = rating.Compute(findings, rep.Inventory.Totals().CodeLines)
+	rep.Rating = rating.Qualify(rating.Compute(findings, rep.Inventory.Totals().CodeLines), s.checkOutcomes(gaps.ast))
 	return rep, err
+}
+
+// checkOutcomes reports what happened to every check a grade can require. A check the service was
+// built without is unavailable when the deployment said why, and not requested otherwise.
+func (s *Service) checkOutcomes(ast []ASTOutcome) []rating.CheckOutcome {
+	recorded := make(map[string]ASTOutcome, len(ast))
+	for _, o := range ast {
+		recorded[o.Dimension] = o
+	}
+	absent := func(check string) rating.CheckOutcome {
+		if s.astUnavailable != "" {
+			return rating.CheckOutcome{Check: check, Status: rating.CheckUnavailable, Reason: s.astUnavailable}
+		}
+		return rating.CheckOutcome{Check: check, Status: rating.CheckNotRequested}
+	}
+	out := make([]rating.CheckOutcome, 0, 3)
+	if s.dup != nil {
+		out = append(out, rating.CheckOutcome{Check: "duplication", Status: rating.CheckCompleted})
+	} else {
+		out = append(out, rating.CheckOutcome{Check: "duplication", Status: rating.CheckNotRequested})
+	}
+	for _, check := range []string{"structural", "bugs"} {
+		o, ok := recorded[check]
+		if !ok {
+			out = append(out, absent(check))
+			continue
+		}
+		out = append(out, rating.CheckOutcome{Check: check, Status: rating.CheckStatus(o.Status), Reason: o.Reason})
+	}
+	return out
 }

@@ -207,36 +207,108 @@ func TestOWASP2021ReferenceDetectsAlteredDecision(t *testing.T) {
 	}
 }
 
-// TestOWASPRowsMatchPublishedLists checks every OWASP control in cweControls, inside or outside the panel:
-// each assigned category must list the CWE, every category that lists a mapped CWE must be assigned, and the
-// title must be the published one. A row added later is held to the same source.
+// TestOWASPRowsMatchPublishedLists holds the production table to the independent transcription: every
+// category list in owaspMappedCWEs equals the fixture's list at the pinned revision, titles match the
+// publisher, and cweControls carries no OWASP control of its own.
 func TestOWASPRowsMatchPublishedLists(t *testing.T) {
 	f := loadOWASPFixture(t)
-	published := f.published()
-	titles := map[string]string{}
-	for _, c := range f.Categories {
-		titles[c.ID] = c.Title
+	if len(owaspMappedCWEs) != len(f.Categories) {
+		t.Fatalf("production table has %d categories, fixture %d", len(owaspMappedCWEs), len(f.Categories))
+	}
+	for i, c := range f.Categories {
+		list := owaspMappedCWEs[i]
+		if list.category.ID != c.ID || list.category.Title != c.Title || list.category.Framework != "OWASP-2021" {
+			t.Errorf("category %d = %+v, want %s %q", i, list.category, c.ID, c.Title)
+		}
+		got := append([]string(nil), list.cwes...)
+		want := append([]string(nil), c.CWEs...)
+		sort.Strings(got)
+		sort.Strings(want)
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s lists %v, want the published %v", c.ID, got, want)
+		}
 	}
 	for cwe, controls := range cweControls {
-		assigned := map[string]bool{}
 		for _, c := range controls {
-			if c.Framework != "OWASP-2021" {
-				continue
-			}
-			assigned[c.ID] = true
-			if !published[c.ID][cwe] {
-				t.Errorf("%s is assigned %s, which does not list it at OWASP/Top10 %s", cwe, c.ID, f.Source.Revision)
-			}
-			if titles[c.ID] != c.Title {
-				t.Errorf("%s title %q, want the published %q", c.ID, c.Title, titles[c.ID])
+			if c.Framework == "OWASP-2021" {
+				t.Errorf("cweControls[%s] carries OWASP %s; OWASP memberships belong in owaspMappedCWEs", cwe, c.ID)
 			}
 		}
-		if len(assigned) == 0 {
-			continue // a row without OWASP claims none; unmapped CWEs are covered by the panel test
+	}
+}
+
+// publishedUnion returns the distinct CWEs across the ten published lists, sorted.
+func (f owaspFixture) publishedUnion() []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, c := range f.Categories {
+		for _, cwe := range c.CWEs {
+			if !seen[cwe] {
+				seen[cwe] = true
+				out = append(out, cwe)
+			}
 		}
-		for cat, cwes := range published {
-			if cwes[cwe] && !assigned[cat] {
-				t.Errorf("%s is listed under %s but not assigned it", cwe, cat)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// TestOWASP2021CompleteRelation scores every distinct published CWE against every category through both
+// lookup paths: 196 CWEs x 10 categories = 1,960 decisions, 197 memberships and 1,763 negatives.
+func TestOWASP2021CompleteRelation(t *testing.T) {
+	f := loadOWASPFixture(t)
+	categories := f.categoryIDs()
+	published := f.published()
+	union := f.publishedUnion()
+	if len(union) != 196 {
+		t.Fatalf("fixture union holds %d CWEs, want 196", len(union))
+	}
+	for name, lookup := range map[string]func(string) map[string]bool{
+		"ControlsFor":                 func(cwe string) map[string]bool { return owaspIDs(ControlsFor(cwe)) },
+		"ControlsForFinding(no rule)": func(cwe string) map[string]bool { return owaspIDs(ControlsForFinding(cwe, "")) },
+	} {
+		tally := compareOWASP(published, categories, union, lookup)
+		if len(tally.mismatches) != 0 || tally.truePos != 197 || tally.trueNeg != 1763 {
+			t.Errorf("%s: %d memberships, %d negatives, mismatches %v", name, tally.truePos, tally.trueNeg, tally.mismatches)
+		}
+	}
+	for _, got := range [][]Control{ControlsFor("CWE-259"), ControlsForFinding("259", "")} {
+		var ids []string
+		for _, c := range got {
+			if c.Framework == "OWASP-2021" {
+				ids = append(ids, c.ID)
+			}
+		}
+		if !reflect.DeepEqual(ids, []string{"A02:2021", "A07:2021"}) {
+			t.Errorf("CWE-259 OWASP categories = %v, want A02 and A07 once each", ids)
+		}
+	}
+
+	// Changing one expected decision in a copy of the reference fails the full comparison.
+	altered := f.published()
+	delete(altered["A07:2021"], "CWE-259")
+	tally := compareOWASP(altered, categories, union, func(cwe string) map[string]bool { return owaspIDs(ControlsFor(cwe)) })
+	if !reflect.DeepEqual(tally.mismatches, []string{"CWE-259: extra A07:2021"}) {
+		t.Errorf("altered reference mismatches = %v, want the one dropped membership", tally.mismatches)
+	}
+}
+
+// TestFullOWASPRelationAddsNoOtherFramework: across every published CWE, only the ten reviewed CWEs carry a
+// PCI or ISO control, and no CWE gains a CIS control.
+func TestFullOWASPRelationAddsNoOtherFramework(t *testing.T) {
+	f := loadOWASPFixture(t)
+	reviewed := map[string]bool{}
+	for cwe := range cweControls {
+		reviewed[cwe] = true
+	}
+	for _, cwe := range f.publishedUnion() {
+		for _, c := range ControlsForFinding(cwe, "") {
+			switch {
+			case c.Framework == "OWASP-2021":
+			case strings.HasPrefix(c.Framework, "CIS-"):
+				t.Errorf("%s gained CIS control %s %s", cwe, c.Framework, c.ID)
+			case !reviewed[cwe]:
+				t.Errorf("%s gained %s %s without a reviewed row", cwe, c.Framework, c.ID)
 			}
 		}
 	}

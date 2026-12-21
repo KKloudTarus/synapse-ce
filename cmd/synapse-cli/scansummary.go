@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/scanrun"
@@ -128,6 +129,23 @@ func writeScanCompletionSummary(w io.Writer, res *scauc.ScanResult) {
 	}
 	for _, note := range resultLimitNotes(res) {
 		_, _ = fmt.Fprintf(w, "synapse-cli: note: %s\n", note)
+	}
+}
+
+// writeSBOMCoverageDiagnostic closes a CycloneDX export on stderr when a required engine did not complete.
+// The document on stdout has no field for a failed step, so a failed inventory and an empty project export
+// the same metadata-only document; the recorded engine outcomes are the only thing that tells them apart.
+// It decides from those outcomes, never from the component count. Complete runs can still report
+// optional or workspace-supplied Bun peers, which the incomplete summary already lists as a warning.
+func writeSBOMCoverageDiagnostic(w io.Writer, res *scauc.ScanResult) {
+	complete := res.EngineCoverage.Complete()
+	if res.SBOM != nil {
+		if diagnostic := res.SBOM.BunPeers.Diagnostic(); diagnostic != "" && (complete || !slices.Contains(res.SourceWarnings, diagnostic)) {
+			_, _ = fmt.Fprintln(w, "synapse-cli:", diagnostic)
+		}
+	}
+	if !complete {
+		writeScanCompletionSummary(w, res)
 	}
 }
 
