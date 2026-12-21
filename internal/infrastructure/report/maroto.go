@@ -54,6 +54,10 @@ func (Renderer) Render(_ context.Context, eng *engagement.Engagement, findings [
 		return nil, err
 	}
 	m := maroto.New(cfg)
+	// A hair of footer space keeps float drift from starting a page early and leaving a blank page.
+	if err := m.RegisterFooter(row.New(0.001)); err != nil {
+		return nil, fmt.Errorf("register PDF footer: %w", err)
+	}
 	measure, err := newColumnMeasurer(m)
 	if err != nil {
 		return nil, err

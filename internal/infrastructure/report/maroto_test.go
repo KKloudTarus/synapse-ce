@@ -134,7 +134,8 @@ func TestRenderPDFSectionHeadingsKeepFirstValues(t *testing.T) {
 	}
 	bottomMargin := cfg.Margins.Bottom * 72 / 25.4
 	renderer := NewRenderer()
-	for count := 0; count <= 24; count++ {
+	// Counts past 24 also cover a page break where the PDF cursor ends just past the break line.
+	for count := 0; count <= 50; count++ {
 		t.Run(strconv.Itoa(count), func(t *testing.T) {
 			findings := make([]finding.Finding, count)
 			for i := range findings {
@@ -149,6 +150,9 @@ func TestRenderPDFSectionHeadingsKeepFirstValues(t *testing.T) {
 				t.Fatalf("repeat export changed: %v", err)
 			}
 			runs := pdfPlacedRuns(t, pdf)
+			if pages, last := bytes.Count(pdf, []byte("/Type /Page\n")), runs[len(runs)-1].page; pages != last {
+				t.Errorf("PDF has %d pages, but text ends on page %d", pages, last)
+			}
 			for _, run := range runs {
 				if run.text != "" && run.y < bottomMargin {
 					t.Errorf("%+v is below the %.2fpt bottom margin", run, bottomMargin)
@@ -180,6 +184,31 @@ func TestRenderPDFSectionHeadingsKeepFirstValues(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPDFSectionStartsKeepTheNextPageBreak(t *testing.T) {
+	cfg, err := documentConfig(time.Unix(0, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	usableHeight := cfg.Dimensions.Height - cfg.Margins.Top - cfg.Margins.Bottom
+	m := maroto.New(cfg)
+	const starts = 6
+	for i := range starts {
+		sectionWithFirstValue(m, fmt.Sprintf("Heading %d", i), text.NewCol(12, "First value", props.Text{Size: 9}))
+	}
+	// Each single-line start takes 4 + 7 + 5 mm; leave 2 mm so the next row must break.
+	m.AddRows(text.NewRow(usableHeight-starts*16-2, "Filler"))
+	m.AddRows(text.NewRow(5, "Next page"))
+	doc, err := m.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := pdfPlacedRuns(t, doc.GetBytes())
+	i := slices.IndexFunc(runs, func(r pdfPlacedRun) bool { return r.text == "Next page" })
+	if i < 0 || runs[i].page != 2 {
+		t.Fatalf("got index %d in %+v, want the next row on page 2", i, runs)
 	}
 }
 
