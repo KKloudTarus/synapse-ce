@@ -181,7 +181,9 @@ func (f *cancellingScanSession) CrawlWithRate(context.Context, safety.AdmittedAc
 }
 
 // cancellationAwareEvidenceStore refuses Head and Append once their context is done, as a
-// database-backed store does. It records whether each append ran under a deadline.
+// database-backed store does. It records whether the stopped-crawl record ran under a deadline;
+// writes made on the caller's live context before the cancellation, such as the approval
+// receipt, legitimately carry none.
 type cancellationAwareEvidenceStore struct {
 	inner          ports.EvidenceStore
 	appends        int
@@ -193,7 +195,11 @@ func (s *cancellationAwareEvidenceStore) Append(ctx context.Context, items []evd
 		return err
 	}
 	if _, ok := ctx.Deadline(); !ok {
-		s.unboundedWrite = true
+		for _, item := range items {
+			if item.Kind == EvidenceKindStoppedCrawl {
+				s.unboundedWrite = true
+			}
+		}
 	}
 	s.appends++
 	return s.inner.Append(ctx, items)
