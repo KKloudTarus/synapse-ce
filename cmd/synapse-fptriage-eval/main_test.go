@@ -63,3 +63,63 @@ func TestRunUsesIndependentVerifierTransportAndIdentity(t *testing.T) {
 		t.Fatalf("independence metadata missing from report: %+v", report.Run)
 	}
 }
+
+// The replay mode needs no model configuration: it reads the committed panel, replays it offline and
+// writes a reconciled report. Every model variable is cleared to prove no provider is consulted.
+func TestRunReplayReconcilesTheCommittedPanelOffline(t *testing.T) {
+	for _, key := range []string{"SYNAPSE_LLM_BASE_URL", "SYNAPSE_LLM_API_KEY", "SYNAPSE_FP_TRIAGE_MODEL", "SYNAPSE_VERIFIER_BASE_URL", "SYNAPSE_VERIFIER_API_KEY", "SYNAPSE_VERIFIER_MODEL"} {
+		t.Setenv(key, "")
+	}
+	output := filepath.Join(t.TempDir(), "replay.json")
+	panel := filepath.Join("..", "..", "internal", "usecase", "sca", "testdata", "fptriage-replay-panel-v1.json")
+	if err := runReplay(context.Background(), panel, output); err != nil {
+		t.Fatalf("runReplay: %v", err)
+	}
+	b, err := os.ReadFile(output)
+	if err != nil {
+		t.Fatalf("read replay report: %v", err)
+	}
+	var report sca.AIEvaluationReplayReport
+	if err := json.Unmarshal(b, &report); err != nil {
+		t.Fatalf("decode replay report: %v", err)
+	}
+	if !report.Reconciled || len(report.Rounds) != 3 || report.Totals.Cases != 27 || report.Scope == "" {
+		t.Fatalf("unexpected replay report: reconciled=%v rounds=%d totals=%+v", report.Reconciled, len(report.Rounds), report.Totals)
+	}
+}
+
+// A panel whose frozen outcome no longer matches still writes its report, so the mismatches can be
+// read, and the command fails.
+func TestRunReplayFailsWhenThePanelDoesNotReconcile(t *testing.T) {
+	src := filepath.Join("..", "..", "internal", "usecase", "sca", "testdata", "fptriage-replay-panel-v1.json")
+	b, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	panel, err := sca.LoadAIEvaluationReplayPanel(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	panel.Expected.Totals.Correct++
+	changed, err := json.Marshal(panel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	panelPath := filepath.Join(dir, "panel.json")
+	if err := os.WriteFile(panelPath, changed, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	output := filepath.Join(dir, "replay.json")
+	if err := runReplay(context.Background(), panelPath, output); err == nil {
+		t.Fatal("a panel that does not reconcile must fail the command")
+	}
+	written, err := os.ReadFile(output)
+	if err != nil {
+		t.Fatalf("the report must still be written: %v", err)
+	}
+	var report sca.AIEvaluationReplayReport
+	if err := json.Unmarshal(written, &report); err != nil || report.Reconciled || len(report.Mismatches) == 0 {
+		t.Fatalf("written report must carry the mismatches: err=%v report=%+v", err, report.Mismatches)
+	}
+}

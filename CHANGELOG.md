@@ -9,6 +9,23 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **The offline AI triage evaluation reports native decisions by class.** The report counted only
+  verified false-positive consensus, so a run whose eight sound verdicts and one missing reply matched
+  three of nine labels looked no different from always answering sound. A new `decisions` block replays
+  each proposer verdict against its reviewed label and reports, for `sound`, `refuted` and `uncertain`,
+  support, predicted, correct, precision and recall, with `null` for a ratio that has no denominator.
+  Missing and invalid replies are counted on their own and never earn uncertainty credit, and
+  `majority_class_correct` shows what a constant prediction would score. Binary ratios, gate policy and
+  promotion checks are unchanged, and a report without the block still validates.
+- **`synapse-fptriage-eval --replay` reconciles a frozen triage panel offline.** The class and citation
+  scores of the recorded triage rounds could only be checked with a live model. A replay panel now holds
+  raw recorded replies per round and case, a rubric version, a scope statement and a frozen outcome. The
+  command runs them through the production parser and evaluator without a provider, reports each case's
+  label class, decision and citation outcome with per-class and citation totals and the always-`sound`
+  baseline, checks that its class counts equal the evaluation's `decisions` block, and exits `1` on any
+  difference. A case left out of a round or listed twice is refused, reordering the panel leaves the
+  report unchanged, and a changed rubric is reported. The committed panel checks the evaluator, not field
+  performance. See `docs/guide/ai-triage-evaluation.md`.
 - **The agent reports telemetry queue wait, request duration and retries separately, by event class.**
   The only delivery latency signal was the age of the oldest unacknowledged WAL record, which cannot tell a
   record that waited behind another batch's retries from one whose own request was slow. Four histograms on
@@ -106,6 +123,17 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   development storage, is restored from the retried bytes; a read or restore failure returns 503; an object
   whose bytes no longer match their hash returns 409 and is not overwritten.
 ### Changed
+
+- **The tenant-isolation coverage measurement credits only completed owner outcomes (#2008).**
+  `TestTenantScopedRoutesAreCoveredByTheHostileHarness` used to credit any route the hostile harness
+  source mentioned, so a cross-tenant denial or a request the owner's role is refused counted the same as
+  a proven operation. A route now earns credit only with an owned read result the generated sweep
+  asserts, or a write whose stored effect tenantA reads back after its own request, and each route
+  counts once. The write sweep now reads tenantA's record before and after tenantA's write and lists
+  the 52 writes that change it; a write that only answers tenantA with a success is an owner status,
+  not a stored effect. Unrelated-tenant checks, absent-object controls, owner statuses and refused
+  requests are reported as their own categories and stay unmeasured. The honest count is 179 of 302
+  tenant-scoped routes, down from 223 under the old rule.
 
 - **Dependency paths and introducers are computed from one graph index per inventory (#2162).**
   Attaching the path, direct flag and introducers to findings used to rebuild the reverse dependency edges
