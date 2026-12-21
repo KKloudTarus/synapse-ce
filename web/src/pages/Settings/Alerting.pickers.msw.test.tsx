@@ -1,9 +1,9 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { http, HttpResponse } from 'msw'
 import { setupServer } from 'msw/node'
 import { resetCapabilityCache } from '../../lib/capabilities'
-import { Alerting } from './Alerting'
+import { renderAlerting } from './Alerting.testUtils'
 
 // #1421 replaced the rule form's raw identifier fields with directory pickers. The picker has its
 // own unit tests; these drive it inside the rule form, over the real API client, so the wiring is
@@ -90,42 +90,42 @@ afterEach(() => server.resetHandlers())
 afterAll(() => server.close())
 
 async function openRuleForm() {
-  render(<Alerting />)
-  await screen.findByText('Add routing rule', {}, { timeout: 10000 })
+  renderAlerting('rules')
+  fireEvent.click(await screen.findByRole('button', { name: 'Add rule' }, { timeout: 10000 }))
 }
 
 describe('rule form pickers over the real client', () => {
-  it('lists people from the directory with their ids, so two Ritas stay apart', async () => {
+  it('shows people by name and keeps their ids available', async () => {
     await openRuleForm()
     const people = screen.getAllByLabelText('People (optional)')[0]
     fireEvent.focus(people)
     fireEvent.click(people)
-    expect(await screen.findByText('Rita Reader (70db0073427a1ec832d97b106a2295c1)')).toBeInTheDocument()
-    expect(screen.getByText('Operator (bootstrap admin) (operator)')).toBeInTheDocument()
+    expect(await screen.findByText('Rita Reader')).toHaveAttribute('title', users[0].id)
+    expect(screen.getByText('Operator (bootstrap admin)')).toBeInTheDocument()
   })
 
   it('searches people on the server rather than filtering the first page', async () => {
     await openRuleForm()
     const people = screen.getAllByLabelText('People (optional)')[0]
     fireEvent.click(people)
-    await screen.findByText('Rita Reader (70db0073427a1ec832d97b106a2295c1)')
+    await screen.findByText('Rita Reader')
     fireEvent.change(people, { target: { value: 'Rita' } })
     await waitFor(() => expect(asked.users.some((query) => query === 'Rita')).toBe(true))
     // The picker empties its list on every query change, so the absence of the other person
     // proves nothing until this picker has shown the answer the server sent.
     const picker = within(people.closest('div') as HTMLElement)
-    expect(await picker.findByText('Rita Reader (70db0073427a1ec832d97b106a2295c1)')).toBeInTheDocument()
+    expect(await picker.findByText('Rita Reader')).toBeInTheDocument()
     expect(picker.queryByText('Searching…')).not.toBeInTheDocument()
     expect(picker.queryByRole('alert')).not.toBeInTheDocument()
-    expect(screen.queryByText('Operator (bootstrap admin) (operator)')).not.toBeInTheDocument()
+    expect(screen.queryByText('Operator (bootstrap admin)')).not.toBeInTheDocument()
   })
 
-  it('lists engagements with their ids', async () => {
+  it('lists engagements by name', async () => {
     await openRuleForm()
     const field = screen.getAllByLabelText('Engagements (optional)')[0]
     fireEvent.click(field)
-    expect(await screen.findByText('Acme external assessment (d9eca5e7678e69654934d159f17a4cd0)')).toBeInTheDocument()
-    expect(screen.getByText('Globex cloud audit (1bc6958010f4c6001be7801ad1650cc5)')).toBeInTheDocument()
+    expect(await screen.findByText('Acme external assessment')).toBeInTheDocument()
+    expect(screen.getByText('Globex cloud audit')).toBeInTheDocument()
     expect(asked.engagements).toBeGreaterThan(0)
   })
 
@@ -133,7 +133,7 @@ describe('rule form pickers over the real client', () => {
     await openRuleForm()
     const people = screen.getAllByLabelText('People (optional)')[0]
     fireEvent.click(people)
-    await screen.findByText('Rita Reader (70db0073427a1ec832d97b106a2295c1)')
+    await screen.findByText('Rita Reader')
     fireEvent.change(people, { target: { value: 'nobody-by-that-name' } })
     await waitFor(() => expect(asked.users.some((query) => query === 'nobody-by-that-name')).toBe(true))
     // The picker empties its list as soon as the query changes, so an empty list proves
@@ -143,14 +143,14 @@ describe('rule form pickers over the real client', () => {
     expect(await picker.findByText('No matches.')).toBeInTheDocument()
     expect(picker.queryByText('Searching…')).not.toBeInTheDocument()
     expect(picker.queryByRole('alert')).not.toBeInTheDocument()
-    expect(screen.queryByText('Rita Reader (70db0073427a1ec832d97b106a2295c1)')).not.toBeInTheDocument()
+    expect(screen.queryByText('Rita Reader')).not.toBeInTheDocument()
   })
 
   it('carries a chosen person into the rule the form submits', async () => {
     await openRuleForm()
     const people = screen.getAllByLabelText('People (optional)')[0]
     fireEvent.click(people)
-    fireEvent.click(await screen.findByText('Rita Reader (70db0073427a1ec832d97b106a2295c1)'))
+    fireEvent.click(await screen.findByText('Rita Reader'))
     // The chosen person stays visible in the form, with the id that disambiguates duplicates.
     await waitFor(() => expect(screen.getAllByText(/Rita Reader/).length).toBeGreaterThan(0))
     fireEvent.change(screen.getByPlaceholderText('High risk to security team'), { target: { value: 'High risk to Rita' } })

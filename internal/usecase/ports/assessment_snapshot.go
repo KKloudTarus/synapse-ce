@@ -2,6 +2,8 @@ package ports
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/assessmentsnapshot"
@@ -9,6 +11,17 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/scanrun"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 )
+
+// ErrAssessmentLifecycleRead identifies a lookup failure before publication.
+// The caller decides whether the underlying error is transient.
+var ErrAssessmentLifecycleRead = errors.New("read assessment lifecycle state")
+
+func AssessmentLifecycleReadError(err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%w: %w", ErrAssessmentLifecycleRead, err)
+}
 
 type AssessmentSnapshotDefault struct {
 	TenantID     shared.ID
@@ -32,10 +45,14 @@ type AssessmentSnapshotPage struct {
 }
 
 type AssessmentSnapshotRepository interface {
-	CreateFinalizedCAS(ctx context.Context, snapshot *assessmentsnapshot.Snapshot, expectedDefaultVersion int64) (*assessmentsnapshot.Snapshot, bool, error)
+	CreateMemberSnapshotCAS(ctx context.Context, snapshot *assessmentsnapshot.Snapshot, expectedDefaultVersion int64, predecessorID shared.ID) (*assessmentsnapshot.Snapshot, bool, error)
 	CreateLegacyProjection(ctx context.Context, snapshot *assessmentsnapshot.Snapshot) (*assessmentsnapshot.Snapshot, bool, error)
 	Get(ctx context.Context, tenantID, snapshotID shared.ID) (*assessmentsnapshot.Snapshot, error)
 	GetByRequestKey(ctx context.Context, tenantID, assessmentID shared.ID, requestKey string) (*assessmentsnapshot.Snapshot, error)
+	// GetDefaultBeforeSnapshot returns the default of the parent at finalization.
+	// Only legacy records with an unchanged relationship can use the live parent.
+	GetDefaultBeforeSnapshot(ctx context.Context, tenantID, assessmentID, snapshotID shared.ID) (shared.ID, error)
+	GetPredecessorSnapshotID(ctx context.Context, tenantID, assessmentID shared.ID, beforeNumber int, defaultVersion int64) (shared.ID, error)
 	GetDefault(ctx context.Context, tenantID, assessmentID shared.ID) (*assessmentsnapshot.Snapshot, AssessmentSnapshotDefault, error)
 	ListAssessmentSnapshots(ctx context.Context, query AssessmentSnapshotListQuery) (AssessmentSnapshotPage, error)
 }

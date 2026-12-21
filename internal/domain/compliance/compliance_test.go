@@ -68,7 +68,7 @@ func TestWiredComplianceSpecIsSynapseOwned(t *testing.T) {
 func TestControlsForSASTCWEs(t *testing.T) {
 	cases := map[string]string{
 		"CWE-327": "A02:2021", // weak crypto → Cryptographic Failures
-		"CWE-295": "A02:2021", // improper cert validation → Cryptographic Failures
+		"CWE-295": "A07:2021", // improper cert validation → Identification and Authentication Failures
 		"CWE-798": "A07:2021", // hardcoded creds → Identification and Authentication Failures
 	}
 	for cwe, wantOWASP := range cases {

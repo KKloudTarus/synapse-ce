@@ -1,13 +1,16 @@
 package messageformat
 
 import (
-	"encoding/json"
 	"html"
 	"strings"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/msgmarkdown"
-	"github.com/KKloudTarus/synapse-ce/internal/domain/msgtemplate"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
+)
+
+const (
+	googleChatTitleRunes   = 200
+	googleChatMessageBytes = 32000
 )
 
 // GoogleChat formats the chat fields as a message with one cardsV2 card. Card text fields take a
@@ -15,40 +18,43 @@ import (
 // in a value arrives as "&lt;users/all&gt;" and shows as text instead of mentioning everyone. The
 // message has no plain "text" field, which Chat would parse for mentions and Markdown. The header
 // title is plain text. Links are buttons that open the checked URL.
-//
-// A Chat message is limited to 32,000 bytes; the body is cut to googleChatBodyRunes of visible
-// text, which keeps the card inside that.
 func GoogleChat(message ports.RenderedMessage) (ports.FormattedMessage, error) {
-	links, err := checkLinks(message.Links)
-	if err != nil {
-		return ports.FormattedMessage{}, err
-	}
+	// The sender may add a thread key containing a hex-encoded SHA-256 digest.
+	const threadBytes = len(`,"thread":{"threadKey":""}`) + 64
+	return formatCard(message, googleChatTitleRunes, googleChatMessageBytes-threadBytes, googleChatCard)
+}
+
+func googleChatCard(message ports.RenderedMessage, title string, doc msgmarkdown.Document, links []link) any {
 	var widgets []any
-	if paragraph := googleChatHTML(truncateDocument(msgmarkdown.Parse(message.Fields["body"]), googleChatBodyRunes)); paragraph != "" {
+	if paragraph := googleChatHTML(doc); paragraph != "" {
 		widgets = append(widgets, map[string]any{"textParagraph": map[string]any{"text": paragraph}})
 	}
 	if len(links) > 0 {
+		if len(widgets) > 0 {
+			widgets = append(widgets, map[string]any{"divider": struct{}{}})
+		}
 		buttons := make([]any, len(links))
 		for i, l := range links {
-			buttons[i] = map[string]any{"text": l.label, "onClick": map[string]any{"openLink": map[string]any{"url": l.url}}}
+			button := map[string]any{"text": l.label, "onClick": map[string]any{"openLink": map[string]any{"url": l.url}}}
+			if len(links) == 1 {
+				button["type"] = "FILLED"
+			}
+			buttons[i] = button
 		}
 		widgets = append(widgets, map[string]any{"buttonList": map[string]any{"buttons": buttons}})
 	}
-	card := map[string]any{"sections": []any{map[string]any{"widgets": widgets}}}
-	if title := severityTitle(message.Severity, msgtemplate.Sanitize(message.Fields["title"]), googleChatTitleRunes); title != "" {
-		card["header"] = map[string]any{"title": title}
+	context := chatContext(message)
+	header := map[string]any{"title": context}
+	if title != "" {
+		header["subtitle"] = context
+		header["title"] = title
 	}
-	payload, err := json.Marshal(map[string]any{"cardsV2": []any{map[string]any{"cardId": "synapse-notification", "card": card}}})
-	if err != nil {
-		return ports.FormattedMessage{}, err
+	card := map[string]any{"header": header}
+	if len(widgets) > 0 {
+		card["sections"] = []any{map[string]any{"widgets": widgets}}
 	}
-	return ports.FormattedMessage{ContentType: "application/json", Body: payload}, nil
+	return map[string]any{"cardsV2": []any{map[string]any{"cardId": "synapse-notification", "card": card}}}
 }
-
-const (
-	googleChatTitleRunes = 200
-	googleChatBodyRunes  = 8000
-)
 
 // googleChatHTML renders paragraphs separated by a blank line and list items as "• " lines. Chat
 // card text keeps line breaks written as <br>.

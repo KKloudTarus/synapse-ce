@@ -292,7 +292,7 @@
     --color-text-primary: var(--color-neutral-900);
     --color-text-tertiary: var(--color-neutral-600);
     --color-text-error-primary: var(--color-red-600);
-    --color-text-warning-primary: var(--color-yellow-600);
+    --color-text-warning-primary: var(--color-yellow-700);
     --color-text-success-primary: var(--color-green-600);
     --color-text-white: var(--color-white);
     --color-text-secondary: var(--color-neutral-700);

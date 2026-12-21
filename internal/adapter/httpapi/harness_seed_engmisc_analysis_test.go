@@ -150,6 +150,14 @@ func (r engmiscDASTRuns) GetRun(ctx context.Context, _, runID shared.ID) (dastru
 	return r.store.GetDASTRun(ctx, "tenantA", runID)
 }
 
+func (r engmiscDASTRuns) GetRunStatus(ctx context.Context, tenantID, runID shared.ID) (dastrun.Run, dastrun.Outcome, error) {
+	run, err := r.GetRun(ctx, tenantID, runID)
+	if err != nil {
+		return dastrun.Run{}, dastrun.Outcome{}, err
+	}
+	return run, dastrun.ResolveOutcome(run, dastrun.Custody{}), nil
+}
+
 // seedEngmiscDASTRuns replaces the harness's one-run DAST stand-in. The matrix still reads the run
 // "dast-run-a", so that row is kept next to the "r1" the generated sweep asks for.
 func seedEngmiscDASTRuns(w *harnessWorld) {

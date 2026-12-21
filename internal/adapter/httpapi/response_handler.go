@@ -37,6 +37,9 @@ func (rt *Router) SetResponse(svc responseService, ids ports.IDGenerator) {
 	if svc != nil && ids != nil {
 		rt.responses = svc
 		rt.responseIDs = ids
+		if reader, ok := svc.(responseHaltStatusReader); ok {
+			rt.responseHaltStatus = reader
+		}
 	}
 }
 

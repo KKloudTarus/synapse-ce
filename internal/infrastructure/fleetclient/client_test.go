@@ -5,10 +5,14 @@ import (
 	"crypto/ed25519"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -296,6 +300,80 @@ func TestDetectionKeyAndBatchWireShape(t *testing.T) {
 	}
 }
 
+func TestSendDetectionBatchV2RequiresExactReceipt(t *testing.T) {
+	batch := fleetagent.AgentBatchV2{
+		Context: "synapse-agent-detection-batch:v3", Version: 3, AgentID: "agent-1", EngagementID: "eng-1",
+		Sequence: 1, KeyID: "key-1", Detections: []fleetagent.DetectionRefV2{{ID: "d1"}, {ID: "d2"}},
+	}
+	items := []fleetagent.DetectionBatchItemV2{{ID: "d1"}, {ID: "d2"}}
+	digest := hex.EncodeToString(fleetagent.DetectionBatchManifestDigest(batch))
+	prefix := `{"engagement_id":"eng-1","manifest_sha256":"` + digest + `","missing":0,"replay":false,`
+	full := prefix + `"sealed":2,"skipped":0,"confirmed_ids":["d2","d1"],"pending_ids":[],"unresolved_ids":[]}`
+	t.Run("lost body after headers", func(t *testing.T) {
+		var requests atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if requests.Add(1) == 1 {
+				w.Header().Set("Content-Length", "1024")
+				_, _ = io.WriteString(w, prefix)
+				return
+			}
+			_, _ = io.WriteString(w, strings.NewReplacer(`"sealed":2`, `"sealed":0`, `"skipped":0`, `"skipped":2`, "false", "true").Replace(full))
+		}))
+		t.Cleanup(srv.Close)
+		c := New(srv.URL, time.Second)
+		if err := c.SendDetectionBatchV2(t.Context(), "", batch, items); !IsNetworkError(err) || !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("partial response lost transport cause: %v", err)
+		}
+		if err := c.SendDetectionBatchV2(t.Context(), "", batch, items); err != nil {
+			t.Fatalf("replay: %v", err)
+		}
+	})
+	pending := prefix + `"sealed":1,"skipped":0,"confirmed_ids":["d1"],"pending_ids":["d2"],"unresolved_ids":[]}`
+	for _, tc := range []struct {
+		name    string
+		body    string
+		want    error
+		invalid bool
+	}{
+		{name: "fresh", body: full},
+		{name: "replay", body: strings.NewReplacer(`"sealed":2`, `"sealed":0`, `"skipped":0`, `"skipped":2`, "false", "true").Replace(full)},
+		{name: "pending", body: pending, want: ports.ErrDetectionPending},
+		{name: "unresolved", body: prefix + `"sealed":0,"skipped":1,"confirmed_ids":["d2"],"pending_ids":[],"unresolved_ids":["d1"]}`, want: ports.ErrDetectionUnresolved},
+		{name: "mixed unresolved and pending", body: prefix + `"sealed":0,"skipped":0,"confirmed_ids":[],"pending_ids":["d2"],"unresolved_ids":["d1"]}`, want: ports.ErrDetectionUnresolved},
+		{name: "empty", invalid: true},
+		{name: "counts only", body: `{"sealed":2,"skipped":0}`, invalid: true},
+		{name: "wrong engagement", body: strings.Replace(full, "eng-1", "eng-2", 1), invalid: true},
+		{name: "stale manifest", body: strings.Replace(full, digest, strings.Repeat("0", 64), 1), invalid: true},
+		{name: "duplicate id", body: strings.Replace(full, `"d2"`, `"d1"`, 1), invalid: true},
+		{name: "foreign id", body: strings.Replace(full, `"d2"`, `"d3"`, 1), invalid: true},
+		{name: "omitted id", body: strings.Replace(pending, `["d2"]`, "[]", 1), invalid: true},
+		{name: "overlapping outcomes", body: strings.Replace(pending, `["d2"]`, `["d1"]`, 1), invalid: true},
+		{name: "wrong count", body: strings.Replace(full, `"sealed":2`, `"sealed":1`, 1), invalid: true},
+		{name: "negative count", body: strings.Replace(full, `"sealed":2,"skipped":0`, `"sealed":3,"skipped":-1`, 1), invalid: true},
+		{name: "missing count", body: strings.Replace(full, `"skipped":0,`, "", 1), invalid: true},
+		{name: "null outcome", body: strings.Replace(full, `"pending_ids":[]`, `"pending_ids":null`, 1), invalid: true},
+		{name: "missing outcome", body: strings.Replace(full, `,"unresolved_ids":[]`, "", 1), invalid: true},
+		{name: "ambiguous receipt", body: strings.Replace(full, "{", `{"sealed":0,`, 1), invalid: true},
+		{name: "truncated", body: strings.TrimSuffix(full, "}"), invalid: true},
+		{name: "trailing value", body: full + "{}", invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			t.Cleanup(srv.Close)
+			err := New(srv.URL, time.Second).SendDetectionBatchV2(t.Context(), "", batch, items)
+			if tc.invalid {
+				if err == nil || IsNetworkError(err) || errors.Is(err, ports.ErrDetectionPending) || errors.Is(err, ports.ErrDetectionUnresolved) {
+					t.Fatalf("expected invalid receipt error, got %v", err)
+				}
+			} else if !errors.Is(err, tc.want) {
+				t.Fatalf("delivery result = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestDetectionBatchErrorTranslationIsEndpointSpecific(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -317,6 +395,10 @@ func TestDetectionBatchErrorTranslationIsEndpointSpecific(t *testing.T) {
 			var err error
 			if tc.detection {
 				err = client.SendDetectionBatch(context.Background(), "token", fleetagent.AgentBatch{}, nil)
+				v2Err := client.SendDetectionBatchV2(t.Context(), "token", fleetagent.AgentBatchV2{}, nil)
+				if v2Err == nil || errors.Is(v2Err, ports.ErrDetectionSigningKeyRejected) != tc.wantKeyErr {
+					t.Fatalf("v2 signing-key rejection = %v, want %t", v2Err, tc.wantKeyErr)
+				}
 			} else {
 				_, err = client.Heartbeat(context.Background(), "token", EnrolRequest{})
 			}

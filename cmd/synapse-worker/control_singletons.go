@@ -34,6 +34,7 @@ import (
 	evidenceuc "github.com/KKloudTarus/synapse-ce/internal/usecase/evidence"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/execution"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/fleetaudit"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/telemetryretention"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/orchestrator"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 	reconuc "github.com/KKloudTarus/synapse-ce/internal/usecase/recon"
@@ -305,4 +306,25 @@ func newAPISingletons(cfg config.Config, pool *pgxpool.Pool, repo *postgres.Enga
 		return apiSingletons{}, fmt.Errorf("response reconciliation: %w", err)
 	}
 	return out, nil
+}
+
+// telemetryBatchRetentionTask expires accepted raw batch events every telemetryretention.DefaultInterval,
+// or returns nil when SYNAPSE_TELEMETRY_BATCH_RETENTION is 0. The delete statement keeps every event a
+// detection provenance transition references, and each deleting step commits its audit obligation with
+// the deletion.
+func telemetryBatchRetentionTask(cfg config.Config, pool *pgxpool.Pool, tenants ports.TenantLister, auditLog ports.IdempotentAuditLogger, clock ports.Clock, log *slog.Logger) (func(context.Context), error) {
+	if cfg.TelemetryBatchRetention <= 0 {
+		log.Info("telemetry batch retention DISABLED; telemetry_batch_events grows without bound", "setting", "SYNAPSE_TELEMETRY_BATCH_RETENTION")
+		return nil, nil
+	}
+	transport, err := postgres.NewTelemetryTransportRepository(pool)
+	if err != nil {
+		return nil, fmt.Errorf("telemetry batch retention store: %w", err)
+	}
+	runner, err := telemetryretention.New(tenants, transport, transport, auditLog, clock, log, telemetryretention.Config{Retention: cfg.TelemetryBatchRetention})
+	if err != nil {
+		return nil, err
+	}
+	log.Info("telemetry batch retention ENABLED", "retention", cfg.TelemetryBatchRetention, "interval", telemetryretention.DefaultInterval, "batch_size", telemetryretention.DefaultBatchSize)
+	return func(ctx context.Context) { runner.RunPeriodic(ctx, telemetryretention.DefaultInterval) }, nil
 }

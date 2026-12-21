@@ -1,28 +1,50 @@
 # Governed document publishing
 
-[Documentation home](README.md) · [Configuration](configuration.md) · [Notification channels](notification-channels.md)
+Open **Publish report** on an Engagement or Project to release a report from
+stored data. **Notion supports manual PDF snapshots only.** Use a restricted
+document destination or a verified email channel for scheduled delivery.
 
-Synapse can publish a bounded, deterministic stored-source report to an existing
-Confluence Cloud or Data Center integration, a restricted Google Drive folder, a
-restricted SharePoint or OneDrive Business folder, or a restricted prefix of an
-S3-compatible bucket. It supports
-`engagement_report`, `assessment_closure_report`, and `project_quality_summary`.
-The API admits a durable command; a worker performs the remote write. The release
-actor, tenant, scope, current authority, source release policy, legal hold,
-destination revisions, evidence-chain integrity, and secret redaction are checked
-again before each sensitive remote step.
+An active tenant reviewer or administrator can publish, unpublish and manage
+schedules. A tenant administrator sets up destinations. An integration
+administrator can inspect and test a connection but cannot release a report
+with that role alone. A bootstrap session has no durable release authority.
 
-This requires PostgreSQL. The API enables publication only with the PostgreSQL
-document store. A `synapse-worker` with either the `all` or `integrations` profile
-advances scheduled report delivery and builds report artifacts. The `integrations`
-profile uses fail-closed dispatch-only scan ports while it reads verified stored
-report data; it does not claim scan, recon, or assessment-lifecycle jobs.
+Publishing requires PostgreSQL and a worker running the document publication
+loop. Scheduled delivery also requires notifications and a shared vault key.
+Use the [worker ownership table](background-ownership.md) to check the
+publication and schedule runners separately. The server checks current
+authority, scope, release policy, legal hold, destination and credential
+revisions, evidence integrity and redaction before sensitive writes.
 
-In the console, open **Settings → Integrations → Documentation**, then choose
-**Manage documentation**. The configuration editor is headed **External
-integrations** and lists the registered providers and their supported capabilities. The
-Documentation group is available when the API has the same durable PostgreSQL store
-that wires document publishing; it is not a separate feature switch.
+## Choose a destination
+
+The same destinations accept Engagement reports, Project quality summaries
+and Project assessment closure reports. The last column describes specific
+[past checks](#acceptance-status). A successful connection test alone cannot
+establish receipt, effective sharing or successful removal.
+
+| Destination | Manual release | Weekly or monthly | Recorded result |
+| --- | --- | --- | --- |
+| [Confluence Cloud and Data Center](#configure-confluence) | Restricted page and PDF | Yes | Cloud and Data Center pages, scheduled Data Center publication |
+| [Google Drive](#configure-google-drive) | Restricted My Drive folder | Yes | Personal sandbox PDF readback, update and purge |
+| [SharePoint and OneDrive Business](#configure-sharepoint-or-onedrive-business) | Restricted Business folder | Yes | Contract tests only in the cited record |
+| [S3-compatible bucket](#configure-an-s3-compatible-bucket) | Restricted prefix | Yes | TLS MinIO lab with an authenticated reader |
+| [Notion](#configure-notion-destination-managed-snapshots) | New PDF snapshot page | **No** | [Sandbox PDF readback and recoverable Trash](assets/ui/notion-publication/README.md) |
+| [Verified email channel](#scheduled-delivery) | No manual release in this panel | Yes | Scheduled email receipts |
+
+## Publish a report in the console
+
+1. As an administrator, open **Settings → Connections**. [Add, test and enable](integrations.md#add-and-enable-a-connection) the provider using the requirements below. If the console cannot confirm worker readiness, follow the [document connection API workflow](integrations.md#set-up-a-new-document-connection-through-the-api). Check the intended readers before releasing any data.
+2. Open **Publish report** on the source. For an **Engagement**, use **Engagement report**. For a **Project**, choose **Project quality summary** or a **Closure report** from a completed assessment cycle with an active closure manifest.
+3. Review the selected report and **Document connection**. If none is available, use **Set up document connections** as a tenant administrator or ask one to check that the connection is enabled and eligible. If the lookup failed, choose **Retry connections**. If a selection disappeared, explicitly choose the replacement.
+4. Choose **Publish report** once. Use **Refresh status** to follow the command and **Open** to inspect the resulting link. Check the revision, content hash and sharing status. For Notion, use **Publication history** to distinguish the current snapshot from earlier pages.
+5. To stop publication, review the [removal behavior](#release-and-unpublish) for that provider before confirming **Unpublish**. Disable any related schedule separately under [Scheduled delivery](#scheduled-delivery).
+
+If a restricted destination refused access to a new, empty page, the original
+reviewer can correct access and choose **Resume prepared publication** when
+offered. The server checks the original page, revision and sharing again before
+allowing a new attempt. For an uncertain outcome, preserve the command and
+receipts for recovery. Refreshing status never authorizes another release.
 
 ## Configure Confluence
 
@@ -154,13 +176,16 @@ completed only after fresh restriction proof.
 
 ## Configure Notion destination-managed snapshots
 
-A `notion` integration is eligible for manual publication only when its
-configuration explicitly sets `publication_profile` to
-`destination_managed_snapshot_v1`, it has credentials, and it is enabled. A
-missing or different value remains connection-only. This profile publishes a
-full PDF report and a concise page summary as a new child page below the
-configured container. It does not update a prior page: every republish creates
-a new snapshot, and the console exposes bounded retained snapshot history.
+Choose **Notion** with endpoint `https://api.notion.com`. Enter the **Container
+page ID**, **Intended reader group** and data classification `detail`. Store the
+**Internal integration token** in the write-only credential field. Set **Publication
+profile** to `destination_managed_snapshot_v1` to opt in to manual publication.
+Leaving the profile empty creates a connection only. An unrecognized profile is
+invalid. The connection must be enabled with valid credentials.
+
+Each release puts the PDF and a concise summary on a new child page. A later
+release creates a new snapshot. See the [26 October 2026 sandbox record](assets/ui/notion-publication/README.md)
+for PDF readback, history and the schedule refusal.
 
 This is a destination-managed-sharing profile. The Notion workspace owner
 controls effective workspace, inherited, guest, and anonymous-link access.
@@ -293,7 +318,7 @@ attachments, and publication folder. An S3-compatible bucket proves the complete
 version snapshot before deleting any exact version or delete marker under the
 publication prefix, then re-lists to confirm it is empty; a version held by Object
 Lock or a legal hold refuses the purge instead of reporting a removal the bucket did
-not perform. A retired link cannot be recreated for that target.
+not perform. A purged target stays retired. After Notion Trash, a later manual snapshot can reactivate the link.
 
 Each worker invocation checkpoints at most one acknowledged remote write and returns
 the command to the pending queue. The next invocation continues from the stored
@@ -302,7 +327,7 @@ budget. Checkpoint and yield require the same unexpired lease and intent/progres
 revisions; caller cancellation permits only a bounded local checkpoint, with no
 further provider request.
 
-A timeout, crash, expired lease, partial purge, or ambiguous provider response is
+For restricted destinations, a timeout, crash, expired lease, partial purge or ambiguous response can leave the command
 `uncertain`. Synapse does not retry an uncertain operation blindly. It reconciles
 the durable marker and requires a unique verified remote result before it can
 finish. Drive and SharePoint/OneDrive store the provider's opaque body revision
@@ -322,7 +347,7 @@ unpublish operations.
 
 ## Sharing after publication
 
-The integrations worker also checks existing, non-retired links. Each tenant tick
+The publication worker also checks existing, non-retired links. For Notion, a destination observation cannot verify who can read a page. The following restrictions apply to managed destinations. Each tenant tick
 claims one due link through an indexed queue, with a twelve-second pass
 budget and a ten-second observation budget. The remaining two seconds are reserved
 for audit/checkpoint persistence. The 45-second worker pass defers the next tenant
@@ -364,7 +389,7 @@ fresh reads. These choices preserve fencing and cost memory/JSON decoding for
 large reports; [queue measurements](https://github.com/KKloudTarus/synapse-ce/blob/4c851d90902a7db8925351d1f579b70064258fa3/docs/evidence/remaining-providers/queue-cost.json)
 record that bound and the remaining artifact-validation cost.
 
-The sweep reads the page identity and exact restricted-sharing proof using current
+For restricted destinations, the sweep reads the page identity and exact sharing proof using current
 destination credentials. For Confluence Cloud it also reads the public-link policy.
 It never uploads content or silently changes a remote ACL. A lost restriction
 records `document.restriction_lost` and shows **Restricted sharing lost**;
@@ -385,18 +410,22 @@ unconditional public-link block.
 
 ## Scheduled delivery
 
-Schedules are available only when PostgreSQL, notifications, a shared vault key,
-the API, and an `all` or `integrations` worker are configured. They run weekly or monthly in an IANA
-time zone. Weekly `weekday` uses Sunday `0` through Saturday `6`; monthly `day`
+1. Open **Scheduled delivery** in the report panel. Check the report source again. Choose **Document publishing** or **Verified email channel** and the destination. An eligible email channel can be used without a document connection. If none is available, an administrator can use **Set up email** to configure a [notification channel](notification-channels.md).
+2. Choose weekly or monthly delivery, the day, calendar time and IANA time zone. New schedules start with the browser time zone. Compare the next run in the selected zone and tenant zone. Changing the tenant display zone leaves saved schedules unchanged.
+3. Select **Schedule delivery** and check the saved next due time. Use **Refresh** to review recent runs, delivered, failed and uncertain counts. If a lookup fails, refresh before acting. For an uncertain run, check the provider's records before sending anything again.
+4. Choose **Disable** on the schedule and confirm to stop future runs. Existing deliveries and their history remain.
+
+Schedules use local calendar time in the selected IANA time zone.
+Weekly `weekday` uses Sunday `0` through Saturday `6`; monthly `day`
 uses `1` through `31` and clamps to the last day of shorter months. A nonexistent
 DST wall minute advances to the first real minute; an ambiguous wall minute uses
 the first occurrence. The selected UTC due instant is stored durably.
 
 Each due occurrence first revalidates the current document destination before it
 builds and freezes an artifact. The persisted `confluence` schedule destination is
-the legacy API value for every enabled document-publishing profile, including
+the legacy API value for eligible scheduled document profiles, including
 Google Drive, SharePoint, OneDrive Business, and S3-compatible buckets; the
-console labels it **Document publishing**. That validation resolves the current tenant integration, config,
+console labels it **Document publishing**. Validation resolves the current tenant integration, configuration,
 provider capability, and release preflight, so an unsupported destination is
 refused before artifact generation. A document schedule uses the frozen
 artifact for its command. An email schedule uses the same PDF as an attachment.
@@ -404,8 +433,8 @@ The occurrence, content hash, remote page state, and per-recipient delivery
 counters are available from
 `GET /api/v1/document-schedules/{id}/runs`.
 
-Email schedules select an existing enabled `detail` email notification channel
-whose recipients are currently verified. They do not accept raw recipient
+Email schedules select an enabled, unpaused `detail` email notification channel
+with 1 to 20 currently verified recipients. They do not accept raw recipient
 addresses, relay settings, or SMTP credentials in the schedule request. Recipient
 verification and relay configuration are checked again immediately before SMTP
 DATA. An SMTP result that is ambiguous after DATA is recorded as uncertain and is
@@ -441,9 +470,9 @@ rollback, or apply a forward repair. Never clear an uncertain operation to bypas
 the guard.
 
 Apply the new migrations with the migration-owner credential before starting
-updated APIs and workers. Upgrade all writers before enabling automatic ticket
-submission, grouped updates, or report schedules. Before rolling binaries back,
-disable the affected integrations and schedules and let in-flight work settle.
+updated APIs and workers. Upgrade all writers before enabling report schedules.
+Before rolling binaries back, disable the affected integrations and schedules
+and let in-flight work settle.
 Keep the durable command and delivery tables: rollback guards deliberately refuse
 to remove populated history. Use a forward migration to repair persisted data.
 The upgrade requires a maintenance window: drain all database clients before
@@ -463,8 +492,14 @@ addresses, report body, or PDF bytes in operational evidence.
 
 ## Acceptance status
 
-The supported provider profiles have contract tests for their restricted release,
-revision, reconciliation, and purge behavior. They are not live acceptance
-evidence. End-to-end execution against permitted provider sandboxes is explicitly
-deferred for this delivery; no live destination, ACL, or permanent-delete result is
-claimed until those resources and a recorded sandbox run are available.
+The [integration evidence index](notification-delivery-acceptance.md) records
+dates, revisions and environments. Recheck access, retention and retrieval in
+the intended deployment.
+
+- [Confluence and scheduled email](https://github.com/KKloudTarus/synapse-ce/blob/17d2e496884c817712e66152b2fdff6f0ffdfb5a/docs/evidence/jira-sync-report-publishing/verification-summary.md#live-acceptance-evidence) records Cloud and Data Center pages, a Data Center schedule and actual email receipts.
+- [Drive and Microsoft scope](https://github.com/KKloudTarus/synapse-ce/blob/139268f0751a9073cc8f1ae621accb4b8331c259/docs/evidence/remaining-providers/live/README.md) covers a personal Drive sandbox. The Microsoft profiles have contract coverage without native receipt evidence in that record.
+- [S3-compatible storage](https://github.com/KKloudTarus/synapse-ce/blob/46ada6347b37ac2d0cec95e8fb2b8b8f9225c214/docs/evidence/s3-document-destination/README.md#safety-acceptance-25-october-2026) covers the corrected MinIO and reader gateway flow on 25 October 2026. Other implementations require their own verification.
+- [Notion](assets/ui/notion-publication/README.md) records a manual Engagement report on 26 October 2026. It verifies PDF hashes, a new snapshot page, Trash, publication after Trash and schedule rejection. Workspace access remains the owner's responsibility.
+
+See [Documentation publishing foundation](docpublish-foundation.md) for target
+identity, revision checks and the shared write lifecycle.
