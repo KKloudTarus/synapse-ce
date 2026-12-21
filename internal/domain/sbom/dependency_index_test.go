@@ -216,7 +216,12 @@ func TestDependencyIndexEpochWrap(t *testing.T) {
 		{Ref: "b", DependsOn: []string{"a"}},
 	}
 	idx := NewDependencyIndex(deps)
-	idx.epoch = ^uint32(0) - 1
+	// The first walk stamps its nodes with epoch 1, the value the counter restarts at after the wrap; a stamp
+	// left over from it would read as visited and cut the walk short.
+	if got := idx.PathToRoot("b"); !slices.Equal(got, []string{"root", "a", "b"}) {
+		t.Fatalf("first walk: path = %v", got)
+	}
+	idx.epoch = ^uint32(0) // the next walk wraps the counter
 	for i := 0; i < 4; i++ {
 		if got := idx.PathToRoot("b"); !slices.Equal(got, []string{"root", "a", "b"}) {
 			t.Fatalf("walk %d near the wrap: path = %v", i, got)
