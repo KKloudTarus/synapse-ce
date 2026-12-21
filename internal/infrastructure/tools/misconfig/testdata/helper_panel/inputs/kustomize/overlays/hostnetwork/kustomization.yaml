@@ -1,0 +1,5 @@
+namespace: panel-hostnetwork
+resources:
+  - ../../base
+patches:
+  - path: patch.yaml

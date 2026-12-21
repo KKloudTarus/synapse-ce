@@ -293,6 +293,11 @@ func (r AIEvaluationReport) Validate() error {
 	if want := evaluationCitationMetrics(r.Results); !reflect.DeepEqual(r.Citations, want) {
 		return fmt.Errorf("AI evaluation report citation metrics do not match its results")
 	}
+	if r.Decisions != nil {
+		if want := evaluationDecisionMetrics(r.Results); !reflect.DeepEqual(r.Decisions, want) {
+			return fmt.Errorf("AI evaluation report decision metrics do not match its results")
+		}
+	}
 	if want := evaluationRunID(r); r.RunID != want {
 		return fmt.Errorf("AI evaluation report run id does not match its canonical content")
 	}

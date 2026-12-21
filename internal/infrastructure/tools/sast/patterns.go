@@ -797,9 +797,13 @@ func builtinRules() []rule {
 		},
 		{
 			id: "generic-command-injection-sink", cwe: "CWE-78", severity: shared.SeverityHigh, title: "Command execution sink receives dynamic input",
-			desc:   "A command execution API appears to receive request/user-controlled or dynamically concatenated input. Avoid shell execution; use argv arrays and strict allowlists.",
-			re:     regexp.MustCompile(`(?i)(os\.system|subprocess\.(run|Popen|call|check_output)|Runtime\.getRuntime\(\)\.exec|ProcessBuilder|system|shell_exec|passthru)\s*\([^;\n]*(\+|%|\$\{|f["']|request\.|req\.|params\[|\$_(GET|POST|REQUEST)|shell\s*=\s*True)`),
-			skipFn: commentOnlyLine,
+			desc: "A command execution API appears to receive request/user-controlled or dynamically concatenated input. Avoid shell execution; use argv arrays and strict allowlists.",
+			re:   genericCommandInjectionRe,
+			// A value passed through shlex.quote, shlex.join or pipes.quote is one shell token the
+			// shell cannot split or expand, so a command built only from literals and quoted
+			// operands is not injection. skipShellQuotedCommand removes the quoted operands and
+			// re-checks the shape, so an unquoted operand on the same line is still reported.
+			skipFn: skipShellQuotedCommand,
 		},
 		{
 			id: "go-command-dynamic", cwe: "CWE-78", severity: shared.SeverityHigh, title: "Go command execution receives dynamic input",
