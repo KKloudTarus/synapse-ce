@@ -1047,6 +1047,14 @@ that support expiry before restarting them. A rollback cannot restore deleted
 events. Recover them from a [pre-deletion backup](backup-restore-upgrade.md)
 on an isolated target.
 
+### Recon observed counts (0291)
+
+Migration `0291` adds the nullable `recon_runs.observed_count` column. It needs no backfill, and
+older binaries never write it, so roll back binaries with the schema retained. Its Down step drops
+the column, and applying `0291` again cannot restore the dropped values: every run stored before
+the downgrade then reads as "outcome not recorded" in the Recon tab. Keep a
+[backup](backup-restore-upgrade.md) taken before any schema downgrade if those counts matter.
+
 ## Metrics and access logging
 
 `SYNAPSE_METRICS_ENABLED` (default `false`) exposes Prometheus metrics, HTTP RED
