@@ -51,3 +51,42 @@ and a pinned local rules revision without runtime network access. Its SARIF is
 required for the comparator and retained with source/tool metadata. Semgrep
 scores are comparison data; the owned scanner's ratchet is evaluated against
 the independent Securibench answer key.
+
+## Per-language panel replay
+
+`sastbench.ReplayPanels` scores recorded engine decisions against adjudicated
+labels, one language panel at a time. Panels with different input populations,
+such as the Python and Java panels, are never pooled. The input is a
+`synapse-sast-panel-replay-v1` document: each panel names its language, its
+label source, its labelled cases (id, property such as a CWE, `positive` or
+`negative`) and the recorded decisions (`flagged`, `not_flagged` or
+`unsupported`).
+
+The scoring unit is one adjudicated case, and each case lands in exactly one
+bucket:
+
+| Case | Bucket |
+| --- | --- |
+| positive, flagged | TP |
+| positive, not flagged | FN |
+| negative, flagged | FP |
+| negative, not flagged | TN |
+| decision `unsupported` | unsupported |
+| no decision recorded | missing |
+
+Precision is TP over TP plus FP. Recall is TP over every labelled positive, so a
+missing or unsupported positive lowers recall without becoming a TP or an FN.
+F1 is the harmonic mean of the two. A ratio with no denominator is reported as
+`null` and listed in `undefined`, never as 0 or 1. Each panel reports totals and
+one cell per property, with both denominators and the label source.
+
+A case decided twice with the same decision counts once and is reported in
+`duplicate_decisions`. A case decided twice with different decisions, a
+decision for a case the panel does not label, and two panels for one language
+are refused. The result does not depend on the order of panels, cases or
+decisions.
+
+`internal/usecase/sastbench/testdata/panel-replay-synthetic.json` is a
+synthetic fixture that exercises every bucket. It is not the archived
+assessment panel; replaying that panel needs its sanitized observations and
+adjudicated labels in this format.

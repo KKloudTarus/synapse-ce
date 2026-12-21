@@ -9,6 +9,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **SAST benchmark decisions can be replayed per language against adjudicated labels.**
+  `sastbench.ReplayPanels` scores each language panel on its own, so the Python and Java panels, which use
+  different input populations, are never pooled. Every case lands in one bucket: TP, FP, FN, TN,
+  unsupported or missing decision. A missing or unsupported positive lowers recall without counting as a
+  TP or an FN. Each panel reports TP, FP, FN, TN, precision, recall and F1 per property and in total, with
+  denominators and the label source, and an undefined ratio is `null` rather than 0 or 1. An agreeing
+  duplicate decision counts once; a conflicting one is refused. See
+  `docs/guide/sast-post-triage-benchmark.md`.
 - **The agent reports telemetry queue wait, request duration and retries separately, by event class.**
   The only delivery latency signal was the age of the oldest unacknowledged WAL record, which cannot tell a
   record that waited behind another batch's retries from one whose own request was slow. Four histograms on
