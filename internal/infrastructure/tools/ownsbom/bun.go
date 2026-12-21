@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -64,8 +65,11 @@ func (Bun) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.D
 		return nil, nil, fmt.Errorf("parse bun.lock: %w", err)
 	}
 	baseScope := in.PathScope()
-	set := newComponentSet()
+	// slots maps a parent install path to the children installed directly under it, by request name, and
+	// names each child's own install key. A local or protocol entry keeps its key, so it still shadows a
+	// hoisted registry copy, but has no PURL in purls.
 	slots := make(map[string]map[string]string)
+	purls := make(map[string]string)
 	digests := make(bunDigests)
 	paths := slices.Sorted(maps.Keys(lock.Packages))
 	for _, key := range paths {
@@ -76,7 +80,7 @@ func (Bun) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.D
 		if slots[parent] == nil {
 			slots[parent] = make(map[string]string)
 		}
-		slots[parent][name] = "" // even a local package shadows a hoisted registry copy
+		slots[parent][name] = key
 		entry := lock.Packages[key]
 		var spec string
 		if len(entry) == 0 || json.Unmarshal(entry[0], &spec) != nil {
@@ -87,73 +91,213 @@ func (Bun) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.D
 			continue
 		}
 		ref := lockedNPMPURL(pkgName, version)
-		slots[parent][name] = ref
-		set.add(sbom.Component{Name: pkgName, Version: version, PURL: ref, Location: in.Path, Scope: baseScope})
+		purls[key] = ref
 		digests.record(ref, entry)
 	}
-	components := set.components()
-	for i := range components {
-		components[i].Checksums = digests.agreed(components[i].PURL)
-	}
 
-	var links lockedLinks
+	requests := make(map[string][]bunRequest, len(purls))
+	var unresolved [4]int
 	for _, key := range paths {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		parent, name := splitBunSlot(key)
-		entry, from := lock.Packages[key], slots[parent][name]
-		if from == "" || len(entry) < 3 {
+		entry := lock.Packages[key]
+		if purls[key] == "" || len(entry) < 3 {
 			continue
 		}
 		var deps bunDependencyMaps
 		if err := json.Unmarshal(entry[2], &deps); err != nil {
 			continue
 		}
-		// Index the visible levels once per parent so a long path is never
-		// copied for every request. The first installed key wins.
-		var levels []map[string]string
-		path := key
-		for depth := 0; ; depth++ {
-			if depth > maxNPMNestDepth {
-				return nil, nil, fmt.Errorf("%w: bun.lock nesting exceeds %d levels", shared.ErrValidation, maxNPMNestDepth)
-			}
-			if children := slots[path]; children != nil {
-				levels = append(levels, children)
-			}
-			if path == "" {
-				break
-			}
-			path, _ = splitBunSlot(path)
+		resolved, err := resolveBunRequests(key, deps, slots, purls, &unresolved)
+		if err != nil {
+			return nil, nil, err
 		}
-		unresolved := make(map[string]bool, len(deps.Unresolved))
-		for _, name := range deps.Unresolved {
-			unresolved[name] = true
+		requests[key] = resolved
+	}
+
+	copies, err := partitionBunCopies(ctx, paths, purls, requests)
+	if err != nil {
+		return nil, nil, err
+	}
+	refs := bunCopyRefs(paths, purls, copies, in.Root, in.Path)
+
+	var components []sbom.Component
+	emitted := make(map[int]bool)
+	for _, key := range paths {
+		ref, class := purls[key], copies[key]
+		if ref == "" || emitted[class] {
+			continue
 		}
-		optionalPeers := make(map[string]bool, len(deps.OptionalPeers))
-		for _, name := range deps.OptionalPeers {
-			optionalPeers[name] = true
+		emitted[class] = true
+		pkgName, version, _ := bunSpecNameVersion(bunEntrySpec(lock.Packages[key]))
+		c := sbom.Component{Name: pkgName, Version: version, PURL: ref, Location: in.Path, Scope: baseScope, Checksums: digests.agreed(ref)}
+		if id := refs[class]; id != ref {
+			c.DependencyRef = id
 		}
-		for i, requests := range []map[string]string{deps.Dependencies, deps.OptionalDependencies, deps.PeerDependencies} {
-			for name, rng := range requests {
-				kind := lockedKind(i)
-				if kind == lockedPeer && optionalPeers[name] {
-					kind = lockedOptionalPeer
-				}
-				var to string
-				if !unresolved[name] {
-					for _, children := range levels {
-						if target, found := children[name]; found {
-							to = target
-							break
-						}
-					}
-				}
-				links.add(from, to, rng, kind)
-			}
+		components = append(components, c)
+	}
+
+	links := lockedLinks{unresolved: unresolved}
+	for _, key := range paths {
+		for _, req := range requests[key] {
+			links.add(refs[copies[key]], refs[copies[req.target]], req.requested, req.kind)
 		}
 	}
 	return components, links.dependencies(ctx, "bun.lock", baseScope), nil
+}
+
+// bunRequest is one resolved dependency of an installed copy: the install key of the copy it reaches, the
+// range the copy declared and the request's kind.
+type bunRequest struct {
+	target    string
+	requested string
+	kind      lockedKind
+}
+
+// resolveBunRequests follows each request of the copy installed at key to the nearest visible slot: its
+// own children first, then each ancestor's, ending at the hoisted root. A request Bun marks unresolved, or
+// one that reaches no versioned slot, is counted and left out.
+func resolveBunRequests(key string, deps bunDependencyMaps, slots map[string]map[string]string, purls map[string]string, unresolved *[4]int) ([]bunRequest, error) {
+	// Index the visible levels once per copy so a long path is never copied for every request.
+	var levels []map[string]string
+	path := key
+	for depth := 0; ; depth++ {
+		if depth > maxNPMNestDepth {
+			return nil, fmt.Errorf("%w: bun.lock nesting exceeds %d levels", shared.ErrValidation, maxNPMNestDepth)
+		}
+		if children := slots[path]; children != nil {
+			levels = append(levels, children)
+		}
+		if path == "" {
+			break
+		}
+		path, _ = splitBunSlot(path)
+	}
+	skipped := make(map[string]bool, len(deps.Unresolved))
+	for _, name := range deps.Unresolved {
+		skipped[name] = true
+	}
+	optionalPeers := make(map[string]bool, len(deps.OptionalPeers))
+	for _, name := range deps.OptionalPeers {
+		optionalPeers[name] = true
+	}
+	var out []bunRequest
+	for i, declared := range []map[string]string{deps.Dependencies, deps.OptionalDependencies, deps.PeerDependencies} {
+		for _, name := range slices.Sorted(maps.Keys(declared)) {
+			kind := lockedKind(i)
+			if kind == lockedPeer && optionalPeers[name] {
+				kind = lockedOptionalPeer
+			}
+			target := ""
+			if !skipped[name] {
+				for _, children := range levels {
+					if slot, found := children[name]; found {
+						target = slot
+						break
+					}
+				}
+			}
+			if purls[target] == "" {
+				unresolved[kind]++
+				continue
+			}
+			out = append(out, bunRequest{target: target, requested: declared[name], kind: kind})
+		}
+	}
+	return out, nil
+}
+
+// partitionBunCopies groups the installed copies of each package version by what they reach. Two copies
+// share a group only when they declare the same requests and every request reaches copies in the same
+// group, all the way down; otherwise a path through one copy would reach the peers visible only to the
+// other. It refines a partition by PURL until no group splits, so cycles through peers are handled. Each
+// pass is O(E log E) for E resolved requests, and there are at most as many passes as copies.
+func partitionBunCopies(ctx context.Context, paths []string, purls map[string]string, requests map[string][]bunRequest) (map[string]int, error) {
+	class := make(map[string]int, len(purls))
+	ids := make(map[string]int)
+	for _, key := range paths {
+		if ref := purls[key]; ref != "" {
+			if _, ok := ids[ref]; !ok {
+				ids[ref] = len(ids)
+			}
+			class[key] = ids[ref]
+		}
+	}
+	for groups := len(ids); ; {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		next := make(map[string]int, len(class))
+		signatures := make(map[string]int, groups)
+		for _, key := range paths {
+			if purls[key] == "" {
+				continue
+			}
+			edges := make([]string, 0, len(requests[key]))
+			for _, req := range requests[key] {
+				edges = append(edges, fmt.Sprintf("%d|%d|%q", req.kind, class[req.target], req.requested))
+			}
+			slices.Sort(edges)
+			signature := fmt.Sprintf("%d\x00%s", class[key], strings.Join(edges, "\x00"))
+			id, ok := signatures[signature]
+			if !ok {
+				id = len(signatures)
+				signatures[signature] = id
+			}
+			next[key] = id
+		}
+		class = next
+		if len(signatures) == groups {
+			return class, nil
+		}
+		groups = len(signatures)
+	}
+}
+
+// bunCopyRefs names each group's graph node. A package version installed as one group keeps its PURL, so
+// the common lockfile emits exactly what it did before. A version whose copies reach different packages
+// gets one node per group, named by the lockfile and the group's first install path, and keeps its PURL on
+// each component for matching.
+func bunCopyRefs(paths []string, purls map[string]string, class map[string]int, root, lockPath string) map[int]string {
+	groupsPerPURL := make(map[string]map[int]bool)
+	first := make(map[int]string)
+	for _, key := range paths {
+		ref := purls[key]
+		if ref == "" {
+			continue
+		}
+		if groupsPerPURL[ref] == nil {
+			groupsPerPURL[ref] = make(map[int]bool)
+		}
+		groupsPerPURL[ref][class[key]] = true
+		if _, ok := first[class[key]]; !ok {
+			first[class[key]] = key
+		}
+	}
+	lockfile := filepath.ToSlash(filepath.Base(lockPath))
+	if rel, err := filepath.Rel(root, lockPath); root != "" && err == nil && filepath.IsLocal(rel) {
+		lockfile = filepath.ToSlash(rel)
+	}
+	refs := make(map[int]string, len(first))
+	for group, key := range first {
+		ref := purls[key]
+		if len(groupsPerPURL[ref]) == 1 {
+			refs[group] = ref
+			continue
+		}
+		refs[group] = "synapse:bun:" + lockfile + ":" + key
+	}
+	return refs
+}
+
+// bunEntrySpec returns the package spec an entry's first element holds, or "" when it holds none.
+func bunEntrySpec(entry bunPackageEntry) string {
+	var spec string
+	if len(entry) == 0 || json.Unmarshal(entry[0], &spec) != nil {
+		return ""
+	}
+	return spec
 }
 
 // bunDigests collects the integrity digests that the slots of one package version declare. It is keyed by the

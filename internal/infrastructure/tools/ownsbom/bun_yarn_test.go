@@ -29,12 +29,14 @@ func TestBunLockedSlots(t *testing.T) {
 		"%40lib/core@1.1.0 -> leaf@2.0.0 production false ^2",
 		"%40site/app@1.0.0 -> %40lib/core@1.0.0 production false npm:@lib/core@1.0.0",
 		"%40site/app@1.0.0 -> %40lib/core@1.1.0 production false ^1",
-		"%40site/app@1.0.0 -> wrapper@1.0.0 production false ^1",
+		// The two wrapper copies see different core peers, so each is its own node and neither parent
+		// reaches the other copy's peer.
+		"%40site/app@1.0.0 -> synapse:bun:bun.lock:@site/app/wrapper production false ^1",
 		"other@2.0.0 -> %40lib/core@1.0.0 production false ^1",
 		"other@2.0.0 -> debug@4.0.0 production true ^4",
-		"other@2.0.0 -> wrapper@1.0.0 production false ^1",
-		"wrapper@1.0.0 -> %40lib/core@1.0.0 peer false ^1",
-		"wrapper@1.0.0 -> %40lib/core@1.1.0 peer true ^1",
+		"other@2.0.0 -> synapse:bun:bun.lock:wrapper production false ^1",
+		"synapse:bun:bun.lock:@site/app/wrapper -> %40lib/core@1.1.0 peer true ^1",
+		"synapse:bun:bun.lock:wrapper -> %40lib/core@1.0.0 peer false ^1",
 	})
 }
 
