@@ -1583,18 +1583,28 @@ func variableUsedInLine(name, line string) bool {
 	return variableUsePosition(name, line) >= 0
 }
 
-// variableUsePosition returns the byte offset of the first whole-word use of name in line, using
-// the same boundary rule as variableUsedInLine, or -1 when name does not occur.
+// variableUsePosition returns the byte offset of the first case-insensitive, whole-word use of name
+// in line, or -1 when name does not occur. Identifier bytes are ASCII letters, digits, '_' and '$';
+// every other byte, including each byte of a non-ASCII rune, is a word boundary (a (?i) regex class
+// would also count KELVIN SIGN and LONG S as letters).
 func variableUsePosition(name, line string) int {
 	if name == "" {
 		return -1
 	}
-	re := regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_$])` + regexp.QuoteMeta(name) + `([^A-Za-z0-9_$]|$)`)
-	loc := re.FindStringSubmatchIndex(line)
-	if loc == nil {
-		return -1
+	for i, end := 0, len(name); end <= len(line); i, end = i+1, end+1 {
+		if i > 0 && variableIdentifierByte(line[i-1]) || end < len(line) && variableIdentifierByte(line[end]) {
+			continue
+		}
+		// Unlike (?i), a fold that changes UTF-8 width (KELVIN SIGN for k) never matches here.
+		if strings.EqualFold(line[i:end], name) {
+			return i
+		}
 	}
-	return loc[3] // end of the leading boundary group, where the name starts
+	return -1
+}
+
+func variableIdentifierByte(c byte) bool {
+	return c == '$' || isIdentifierByte(c)
 }
 
 func inferSink(ruleID, cwe string) string {

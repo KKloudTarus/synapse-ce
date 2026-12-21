@@ -3,6 +3,8 @@ package sast
 import (
 	"context"
 	"fmt"
+	"math/rand/v2"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -147,5 +149,85 @@ router.post("/search", async (req, res) => {
 		if sig[0] != first {
 			t.Fatalf("run %d of %d differs:\n first: %s\n  this: %s", i+1, runs, first, sig[0])
 		}
+	}
+}
+
+// regexVariableUsePosition is the regular-expression form of the word-boundary rule, kept as the
+// reference the byte scan in variableUsePosition must agree with.
+func regexVariableUsePosition(name, line string) int {
+	if name == "" {
+		return -1
+	}
+	re := regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_$])` + regexp.QuoteMeta(name) + `([^A-Za-z0-9_$]|$)`)
+	loc := re.FindStringSubmatchIndex(line)
+	if loc == nil {
+		return -1
+	}
+	return loc[3]
+}
+
+func TestVariableUsePositionMatchesRegexBoundaryRule(t *testing.T) {
+	cases := []struct{ name, line string }{
+		{"$x", "f($x)"}, {"x", "f($x)"}, {"$x", "f(a$x)"}, {"x$", "f(x$)"}, {"$", "a $ b"}, {"$", "a$b"},
+		{"_id", "obj._id"}, {"id", "_id id"}, {"_", "a _ b"}, {"_", "a_b"},
+		{"name", "obj.name"}, {"obj.name", "f(obj.name)"}, {"obj.name", "f(objxname)"}, {"name", "obj.name.length"},
+		{"name", "name2 name"}, {"name2", "name name2"}, {"x1", "x10 x1"}, {"1", "a1 1"},
+		{"Name", "NAME"}, {"nAmE", "f(Name)"}, {"name", "name name name"}, {"name", "names, name"},
+		{"name", "name"}, {"name", "x = name"}, {"name", "name = x"}, {"name", " name"}, {"name", "name "},
+		{"a+b", "f(a+b)"}, {"a(b", "f(a(b)"}, {"[x]", "y[x] "}, {".*", "a.* .*"}, {`a\b`, `f(a\b)`},
+		{"x", "é x"}, {"x", "éx"}, {"x", "xé"}, {"café", "CAFÉ = 1"}, {"é", "aé é"},
+		{"user", "username user"}, {"user", "`${user}`"}, {"user", "#{user}"},
+		{"name", ""}, {"", "name"}, {"longer than line", "short"},
+	}
+	for _, tc := range cases {
+		if got, want := variableUsePosition(tc.name, tc.line), regexVariableUsePosition(tc.name, tc.line); got != want {
+			t.Errorf("variableUsePosition(%q, %q) = %d, regex = %d", tc.name, tc.line, got, want)
+		}
+	}
+
+	// Seeded random names and lines over identifier bytes, '$', boundaries and a non-ASCII letter.
+	alphabet := []rune("aAbB1_$. (é")
+	rng := rand.New(rand.NewPCG(1, 2))
+	pick := func(n int) string {
+		var b strings.Builder
+		for range n {
+			b.WriteRune(alphabet[rng.IntN(len(alphabet))])
+		}
+		return b.String()
+	}
+	for range 20000 {
+		name, line := pick(1+rng.IntN(3)), pick(rng.IntN(16))
+		if got, want := variableUsePosition(name, line), regexVariableUsePosition(name, line); got != want {
+			t.Fatalf("variableUsePosition(%q, %q) = %d, regex = %d", name, line, got, want)
+		}
+	}
+}
+
+// For ASCII names the byte scan departs from the case-folding regex only at KELVIN SIGN and LONG S,
+// the two runes that fold to ASCII (k, s): they no longer match k or s, and next to a name they are a
+// boundary like every other non-ASCII rune. Non-ASCII names also stop matching across other folds
+// that change UTF-8 width, such as LATIN CAPITAL LETTER SHARP S.
+func TestVariableUsePositionWidthChangingFolds(t *testing.T) {
+	for _, tc := range []struct {
+		name, line string
+		want       int
+	}{
+		{"k", "f(\u212a)", -1}, {"s", "f(\u017f)", -1},
+		{"name", "\u212aname", 3}, {"name", "name\u017f", 0},
+	} {
+		if got := variableUsePosition(tc.name, tc.line); got != tc.want {
+			t.Errorf("variableUsePosition(%q, %q) = %d, want %d", tc.name, tc.line, got, tc.want)
+		}
+	}
+}
+
+func BenchmarkFirstVariableUseManyVariables(b *testing.B) {
+	vars := make(map[string]taintState, 200)
+	for i := range 200 {
+		vars[fmt.Sprintf("value%d", i)] = taintState{SourceLine: i}
+	}
+	line := "const rows = await db.query(`SELECT * FROM t WHERE a = ${value150} AND b = ${value7}`)"
+	for b.Loop() {
+		firstVariableUse(vars, line)
 	}
 }
