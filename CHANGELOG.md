@@ -295,6 +295,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `a->reset()` is recorded as unresolved), and an out-of-line definition such as `Foo::Foo() : a_(1) {}`
   is no longer reported as a call to itself.
 
+- **A replayed keyed audit record no longer appends a second row on a connection that bypasses
+  `audit_log` row-level security (#2077).** `postgres.AuditLog.RecordOnce` fell through to the plain
+  append path when `row_security_active('audit_log')` was false, so a matching replay of a keyed entry
+  such as `evidence.captured` wrote another row. Tenant-bound entries carrying a metadata
+  `idempotency_key` now take the idempotent global-chain path, keeping one row per key and the exact
+  timestamp comparison that reports `shared.ErrConflict` on a changed time. `RecordFirstObservation`
+  and unkeyed `Record` are unchanged.
+
 - **The Swift `regex-from-input` compliant example uses a plain string literal.** The rule catalog
   showed `#"^[A-Z]+$"#`, a raw string. The bundled Swift grammar parses raw strings unreliably in some
   CGO builds, so the example intermittently failed the catalog's own syntax check. The example is now
