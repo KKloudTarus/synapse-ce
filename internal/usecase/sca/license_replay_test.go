@@ -30,7 +30,7 @@ func sealedLicenseReplay(t *testing.T) (importedLicenseFixture, func() (bool, er
 		t.Fatal(err)
 	}
 	return f, func() (bool, error) {
-		return f.svc.resumeSealedAssessmentScanRun(f.ctx, f.eng.ID, id, started, request, result, digest)
+		return f.svc.resumeSealedAssessmentScanRun(f.ctx, importedLicenseRecovery, f.eng.ID, id, started, request, result, digest)
 	}
 }
 

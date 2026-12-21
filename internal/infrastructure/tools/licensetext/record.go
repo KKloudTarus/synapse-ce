@@ -1,20 +1,27 @@
 package licensetext
 
 import (
-	"path"
 	"slices"
-	"strings"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 )
 
 // Record binds this grant and its section to a notice on the selected package.
+// A suffixed file name narrows an unscoped grant to the bundled part it names, and a
+// documentation, artwork or aggregate notice is kept as evidence without licensing the code.
 func (g Grant) Record(c *sbom.Component, rel string) {
+	code := true
+	if ok, scope, isCode := NoticeName(rel); ok {
+		code = isCode
+		if g.Scope == "" {
+			g.Scope = scope
+		}
+	}
 	c.LicenseEvidence = append(c.LicenseEvidence, sbom.LicenseEvidence{
 		Value: g.SPDXID, Source: sbom.LicenseSourceLicenseFile, Path: rel, Confidence: g.Confidence,
 		Scope: g.Scope, Expression: g.Expression, StartLine: g.StartLine, EndLine: g.EndLine, Ambiguous: g.Ambiguous,
 	})
-	if strings.EqualFold(path.Ext(rel), ".docs") {
+	if !code {
 		return
 	}
 	id := g.SPDXID

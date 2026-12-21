@@ -2,14 +2,17 @@
 set -eu
 
 cd "$(dirname "$0")/../.."
+. ./packaging/tests/worker-stubs.sh
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export CALLS="$tmp/calls"
 cat >"$tmp/systemctl" <<'SH'
 #!/bin/sh
+[ "${1:-}" != --check-exec ] || exit 0
 printf '%s\n' "$*" >>"$CALLS"
 SH
 chmod 0755 "$tmp/systemctl"
+require_worker_stubs "$tmp/systemctl"
 
 check() {
     expected=$1

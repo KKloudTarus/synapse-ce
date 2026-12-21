@@ -136,9 +136,120 @@ func TestNewDuplicationBoundariesAndAbsence(t *testing.T) {
 	if v, present := measuresFor(nil, nil, changed)[qualitygate.MetricNewDuplication]; present {
 		t.Fatalf("new_duplication must be absent when no duplication report exists, got %g", v)
 	}
-	// The overall density keeps its long-standing behaviour and is out of this change's scope.
-	if v, present := measuresFor(nil, nil, changed)[qualitygate.MetricDuplicationPct]; !present || v != 0 {
-		t.Fatalf("duplication_density behaviour without a report must be unchanged (present 0), got %g present=%v", v, present)
+	// The overall density follows the same rule: no report, no value.
+	if v, present := measuresFor(nil, nil, changed)[qualitygate.MetricDuplicationPct]; present {
+		t.Fatalf("duplication_density must be absent when no duplication report exists, got %g", v)
+	}
+}
+
+// TestOverallDuplicationIsMeasuredOnlyWithAReport covers the overall density in the gate snapshot. A
+// missing report leaves the key absent so a configured limit fails closed as unmeasured; a supplied
+// report is a measured value, including the report that ran over no eligible code line.
+func TestOverallDuplicationIsMeasuredOnlyWithAReport(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		dup     *measure.DuplicationReport
+		present bool
+		want    float64
+	}{
+		{name: "no report", dup: nil, present: false},
+		{name: "100 lines none duplicated", dup: &measure.DuplicationReport{TotalLines: 100}, present: true, want: 0},
+		{name: "20 of 100 lines duplicated", dup: &measure.DuplicationReport{DuplicatedLines: 20, TotalLines: 100}, present: true, want: 20},
+		// The measures snapshot reports a node with no code lines as an available 0, so the gate
+		// agrees with Overview and Measures instead of calling the same analysis unmeasured.
+		{name: "report with no eligible lines", dup: &measure.DuplicationReport{}, present: true, want: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, present := measuresFor(nil, tc.dup, nil)[qualitygate.MetricDuplicationPct]
+			if present != tc.present || got != tc.want {
+				t.Fatalf("duplication_density = %g present=%v, want %g present=%v", got, present, tc.want, tc.present)
+			}
+		})
+	}
+}
+
+// TestOverallDuplicationGateDecision runs the snapshot through Evaluate with an overall limit alone and
+// combined with the coverage and new-code duplication conditions, so the unmeasured semantics reach the
+// gate decision and the other measured conditions keep theirs.
+func TestOverallDuplicationGateDecision(t *testing.T) {
+	limit := qualitygate.Condition{Metric: qualitygate.MetricDuplicationPct, Op: qualitygate.OpLE, Threshold: 3}
+	combined := []qualitygate.Condition{
+		limit,
+		{Metric: qualitygate.MetricCoveragePct, Op: qualitygate.OpGE, Threshold: 80},
+		{Metric: qualitygate.MetricNewDuplication, Op: qualitygate.OpLE, Threshold: 3},
+	}
+	// 20 changed lines: a.go 1..20.
+	changed := []FileChange{{Status: FileStatusModified, NewPath: "a.go", Added: []LineRange{{Start: 1, End: 20}}}}
+	coverage := &measure.CoverageReport{CoveredLines: 90, TotalLines: 100, Lines: measure.LineCoverage{"a.go": {}}}
+	for i := 1; i <= 20; i++ {
+		coverage.Lines["a.go"][i] = true
+	}
+	// 10 of the 20 changed lines sit in a duplicated block.
+	halfChanged := &measure.DuplicationReport{DuplicatedLines: 10, TotalLines: 100, Blocks: []measure.DuplicationBlock{{
+		Tokens: 50, Occurrences: []measure.CodeRange{{File: "a.go", StartLine: 1, EndLine: 10}, {File: "b.go", StartLine: 1, EndLine: 10}},
+	}}}
+
+	type want struct {
+		passed     bool
+		unmeasured map[string]bool
+		failed     map[string]bool
+	}
+	for _, tc := range []struct {
+		name       string
+		conditions []qualitygate.Condition
+		dup        *measure.DuplicationReport
+		coverage   *measure.CoverageReport
+		changes    []FileChange
+		want       want
+	}{
+		{
+			name: "limit only, no report", conditions: []qualitygate.Condition{limit},
+			want: want{passed: false, unmeasured: map[string]bool{qualitygate.MetricDuplicationPct: true}, failed: map[string]bool{qualitygate.MetricDuplicationPct: true}},
+		},
+		{
+			name: "limit only, measured zero", conditions: []qualitygate.Condition{limit}, dup: &measure.DuplicationReport{TotalLines: 100},
+			want: want{passed: true},
+		},
+		{
+			name: "limit only, 20 percent", conditions: []qualitygate.Condition{limit}, dup: &measure.DuplicationReport{DuplicatedLines: 20, TotalLines: 100},
+			want: want{passed: false, failed: map[string]bool{qualitygate.MetricDuplicationPct: true}},
+		},
+		{
+			name: "limit only, no eligible lines", conditions: []qualitygate.Condition{limit}, dup: &measure.DuplicationReport{},
+			want: want{passed: true},
+		},
+		{
+			name: "combined, nothing supplied", conditions: combined, changes: changed,
+			want: want{passed: false,
+				unmeasured: map[string]bool{qualitygate.MetricDuplicationPct: true, qualitygate.MetricCoveragePct: true, qualitygate.MetricNewDuplication: true},
+				failed:     map[string]bool{qualitygate.MetricDuplicationPct: true, qualitygate.MetricCoveragePct: true, qualitygate.MetricNewDuplication: true}},
+		},
+		{
+			name: "combined, coverage only", conditions: combined, coverage: coverage, changes: changed,
+			want: want{passed: false,
+				unmeasured: map[string]bool{qualitygate.MetricDuplicationPct: true, qualitygate.MetricNewDuplication: true},
+				failed:     map[string]bool{qualitygate.MetricDuplicationPct: true, qualitygate.MetricNewDuplication: true}},
+		},
+		{
+			name: "combined, 10 of 20 changed lines duplicated", conditions: combined, dup: halfChanged, coverage: coverage, changes: changed,
+			want: want{passed: false, failed: map[string]bool{qualitygate.MetricDuplicationPct: true, qualitygate.MetricNewDuplication: true}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := qualitygate.Evaluate(qualitygate.Gate{Key: "t", Conditions: tc.conditions}, measuresFor(tc.coverage, tc.dup, tc.changes))
+			if res.Passed != tc.want.passed {
+				t.Fatalf("gate passed = %v, want %v; results=%+v", res.Passed, tc.want.passed, res.Results)
+			}
+			for _, cr := range res.Results {
+				m := cr.Condition.Metric
+				if cr.Unmeasured != tc.want.unmeasured[m] {
+					t.Errorf("%s unmeasured = %v, want %v", m, cr.Unmeasured, tc.want.unmeasured[m])
+				}
+				if !cr.Passed != tc.want.failed[m] {
+					t.Errorf("%s passed = %v, want failed=%v", m, cr.Passed, tc.want.failed[m])
+				}
+			}
+		})
 	}
 }
 
