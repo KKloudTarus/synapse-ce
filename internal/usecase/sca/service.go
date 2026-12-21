@@ -6725,7 +6725,7 @@ func classifyVulns(doc *sbom.SBOM, vulns []vulnerability.Vulnerability) {
 	reachByCV := make(map[string]string, len(doc.Components))
 	for _, c := range doc.Components {
 		if c.FirstParty {
-			firstParty[c.Name] = true
+			firstParty[c.Name+"\x00"+c.Version] = true
 		}
 		if c.Scope != "" {
 			// Components that share a name and version (two PURL spellings of one package) are one match for a
@@ -6774,7 +6774,7 @@ func classifyVulns(doc *sbom.SBOM, vulns []vulnerability.Vulnerability) {
 				v.FixState = "unknown"
 			}
 		}
-		if firstParty[v.Component] {
+		if firstParty[v.Component+"\x00"+v.Version] {
 			v.FirstParty = true
 		}
 		v.Scope = scopeByCV[v.Component+"\x00"+v.Version]
