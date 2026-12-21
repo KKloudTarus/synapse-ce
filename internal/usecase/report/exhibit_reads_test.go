@@ -8,8 +8,11 @@ import (
 	"sync"
 	"testing"
 
+	evdom "github.com/KKloudTarus/synapse-ce/internal/domain/evidence"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/memory"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/evidence"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
@@ -172,6 +175,98 @@ func TestExhibitSelectionMatchesFullReadOnASnapshot(t *testing.T) {
 	again := renderExhibits(t, sealed, FormatHTML, TypeExternal)
 	if !slices.Equal(imageDigests(a), imageDigests(again)) || !slices.Equal(a.Paragraphs, again.Paragraphs) {
 		t.Fatal("a repeat export of the same snapshot selected different exhibits")
+	}
+}
+
+// countingBlobs and countingStore count object reads and ledger queries on the real capture path.
+type countingBlobs struct {
+	m            map[string][]byte
+	gets, nbytes int
+}
+
+func (b *countingBlobs) Put(_ context.Context, key string, data []byte) error {
+	b.m[key] = slices.Clone(data)
+	return nil
+}
+
+func (b *countingBlobs) Get(_ context.Context, key string) ([]byte, error) {
+	b.gets++
+	data, ok := b.m[key]
+	if !ok {
+		return nil, shared.ErrNotFound
+	}
+	b.nbytes += len(data)
+	return slices.Clone(data), nil
+}
+
+type countingStore struct {
+	ports.EvidenceStore
+	lists int
+}
+
+func (s *countingStore) ListByEngagement(ctx context.Context, engagementID shared.ID) ([]evdom.Evidence, error) {
+	s.lists++
+	return s.EvidenceStore.ListByEngagement(ctx, engagementID)
+}
+
+type discardAudit struct{}
+
+func (discardAudit) Record(context.Context, ports.AuditEntry) error { return nil }
+
+type sequentialIDs struct{ n int }
+
+func (g *sequentialIDs) NewID() shared.ID { g.n++; return shared.ID(fmt.Sprintf("ev-%d", g.n)) }
+
+// Captures made through the evidence service reach exhibit selection through the verified report
+// snapshot, so the real path skips the text bodies without a filename or client hint.
+func TestCapturedLedgerSkipsTextBodiesOnTheVerifiedPath(t *testing.T) {
+	ctx := shared.WithTenant(t.Context(), "tenant")
+	blobs := &countingBlobs{m: map[string][]byte{}}
+	store := &countingStore{EvidenceStore: memory.NewEvidenceStore()}
+	vault, err := evidence.NewService(store, blobs, discardAudit{}, fakeClock{}, &sequentialIDs{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger := exhibitLedger(50, 60, false)
+	var want []string
+	imageBytes := 0
+	for _, a := range ledger.artifacts {
+		link, err := vault.CaptureArtifact(ctx, "e1", "alice", a.Kind, a.Filename, ledger.bytesBySHA[a.SHA256], "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a.Kind == "screenshot" {
+			want = append(want, link.StorageRef)
+			imageBytes += a.Size
+		}
+	}
+	for _, typ := range []string{TypeExternal, TypeRetest} {
+		for _, format := range []string{FormatHTML, FormatDOCX} {
+			t.Run(typ+"/"+format, func(t *testing.T) {
+				blobs.gets, blobs.nbytes, store.lists = 0, 0, 0
+				rep, exhibits, err := vault.VerifyForReport(ctx, "e1")
+				if err != nil {
+					t.Fatal(err)
+				}
+				svc, html := newServiceFull(ports.ReportInsight{EvidenceIntact: rep.Intact, VerifiedExhibits: exhibits}, manyFindings(500), nil, vault)
+				docx := &captureRenderer{}
+				svc.RegisterFormat(FormatDOCX, docx)
+				if _, _, _, err := svc.Render(ctx, "tenant", "e1", Options{Format: format, Type: typ}); err != nil {
+					t.Fatal(err)
+				}
+				doc := html.last
+				if format == FormatDOCX {
+					doc = docx.last
+				}
+				sec := findSection(doc, "Evidence Exhibits")
+				if sec == nil || !slices.Equal(imageDigests(*sec), want) {
+					t.Fatal("embedded digests differ from the 50 captured PNGs in chain order")
+				}
+				if blobs.gets != 50 || blobs.nbytes != imageBytes || store.lists != 1 {
+					t.Fatalf("object reads = %d (%d bytes), ledger queries = %d; want 50 (%d bytes) and 1", blobs.gets, blobs.nbytes, store.lists, imageBytes)
+				}
+			})
+		}
 	}
 }
 
