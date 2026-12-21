@@ -431,3 +431,88 @@ func TestOwnStoredDropsOtherTrialsRows(t *testing.T) {
 		t.Fatalf("ownStored() = %v, want only this trial's row", got)
 	}
 }
+
+// TestDriveClientRefusesWhatTheDriverCannotRun covers the checks DriveClient makes because a live
+// peer calls it without Protocol.Validate: a zero batch size would never advance, and an event of
+// another client would be attributed to this one.
+func TestDriveClientRefusesWhatTheDriverCannotRun(t *testing.T) {
+	clock := &virtualClock{now: epoch}
+	ing := &fakeIngress{clock: clock, burst: 10, perSec: 10, store: &fakeStore{}, openErr: map[int]error{}}
+	sender, err := ing.Open(context.Background(), deliverytrial.ArmDedicated, []string{"peer-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := ClientPlan{Client: "peer-a", Events: 2, Interval: time.Second, BatchSize: 1}
+	events := offered("t1", epoch, 0, plan)
+	retry := RetryPolicy{Backoff: time.Second, MaxAttempts: 2}
+	deadline := epoch.Add(time.Minute)
+
+	foreign := append([]deliverytrial.OfferedEvent(nil), events...)
+	foreign[1].Client = "peer-b"
+	tests := []struct {
+		name   string
+		plan   ClientPlan
+		events []deliverytrial.OfferedEvent
+		retry  RetryPolicy
+	}{
+		{"zero batch size", ClientPlan{Client: "peer-a", Events: 2, Interval: time.Second}, events, retry},
+		{"no client name", ClientPlan{Events: 2, Interval: time.Second, BatchSize: 1}, events, retry},
+		{"no retry bound", plan, events, RetryPolicy{Backoff: time.Second}},
+		{"no backoff", plan, events, RetryPolicy{MaxAttempts: 2}},
+		{"event of another client", plan, foreign, retry},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			done := make(chan error, 1)
+			go func() {
+				_, err := DriveClient(context.Background(), tt.plan, tt.events, tt.retry, deadline, sender, clock)
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				if !errors.Is(err, ErrInvalidProtocol) {
+					t.Fatalf("err = %v, want ErrInvalidProtocol", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("DriveClient did not return")
+			}
+		})
+	}
+
+	attempts, err := DriveClient(context.Background(), plan, events, retry, deadline, sender, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(attempts) != 2 || attempts[0].Client != "peer-a" || attempts[1].Outcome != deliverytrial.OutcomeAccepted {
+		t.Fatalf("attempts = %+v, want two accepted sends by peer-a", attempts)
+	}
+}
+
+// TestSummarizeLeavesTheCalibrationOut runs a study with a calibration and checks the comparison
+// holds only the paired trials, while the calibration still reduces on its own.
+func TestSummarizeLeavesTheCalibrationOut(t *testing.T) {
+	r, _, _, _ := newFixture(100, 100)
+	p := baseProtocol()
+	p.Calibration = "peer-a"
+	rec, err := r.Run(context.Background(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Calibration == nil {
+		t.Fatal("no calibration trial recorded")
+	}
+	cmp, _, err := Summarize(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cmp.Pairs) != p.Pairs {
+		t.Fatalf("comparison holds %d pairs, want %d", len(cmp.Pairs), p.Pairs)
+	}
+	cal, err := deliverytrial.Reduce(*rec.Calibration)
+	if err != nil {
+		t.Fatalf("calibration does not reduce on its own: %v", err)
+	}
+	if cal.Pair != 0 {
+		t.Fatalf("calibration pair = %d, want 0", cal.Pair)
+	}
+}

@@ -141,7 +141,26 @@ func (r *Runner) RunTrial(ctx context.Context, p Protocol, spec TrialSpec) (deli
 // DriveClient runs one peer's schedule against its sender until the schedule is shipped or the
 // drain deadline passes, and returns the peer's attempt log. A live study runs it in each
 // independently enrolled peer process, so peers never wait on one another.
+//
+// It is called outside Protocol.Validate, so it checks what the driver relies on: a batch size of
+// at least one (zero would never advance through the schedule), a retry policy that bounds each
+// batch, and events that all belong to the plan's client (an attempt names one client, so a
+// foreign event would be attributed to the wrong peer).
 func DriveClient(ctx context.Context, plan ClientPlan, events []deliverytrial.OfferedEvent, retry RetryPolicy, drainDeadline time.Time, sender ports.DeliverySender, clock ports.DeliveryClock) ([]deliverytrial.Attempt, error) {
+	if plan.Client == "" || plan.BatchSize < 1 {
+		return nil, fmt.Errorf("%w: client plan needs a name and batch size >= 1", ErrInvalidProtocol)
+	}
+	if retry.Backoff <= 0 || retry.MaxAttempts < 1 {
+		return nil, fmt.Errorf("%w: retry backoff must be > 0 and max attempts >= 1", ErrInvalidProtocol)
+	}
+	if sender == nil || clock == nil {
+		return nil, errors.New("delivery driver needs a sender and a clock")
+	}
+	for _, e := range events {
+		if e.Client != plan.Client {
+			return nil, fmt.Errorf("%w: event %s belongs to %s, not %s", ErrInvalidProtocol, e.EventID, e.Client, plan.Client)
+		}
+	}
 	d := newClientDriver(plan, events, retry, drainDeadline)
 	for !d.done() {
 		if err := clock.WaitUntil(ctx, d.due); err != nil {
@@ -277,7 +296,8 @@ func (d *clientDriver) step(ctx context.Context, sender ports.DeliverySender, cl
 }
 
 // Summarize reduces every paired trial and compares the pairs under the protocol's frozen
-// criteria. The calibration trial is reduced on its own and never enters the comparison.
+// criteria. It ignores Record.Calibration, so the calibration never enters the comparison; reduce
+// it with deliverytrial.Reduce to report it on its own.
 func Summarize(rec Record) (deliverytrial.Comparison, []deliverytrial.Evaluation, error) {
 	results := make([]deliverytrial.TrialResult, 0, len(rec.Trials))
 	for _, t := range rec.Trials {
