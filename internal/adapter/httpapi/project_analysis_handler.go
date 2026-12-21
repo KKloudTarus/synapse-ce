@@ -26,8 +26,12 @@ type projectGateConditionResponse struct {
 }
 
 type projectGateResponse struct {
-	Passed  bool                           `json:"passed"`
-	Results []projectGateConditionResponse `json:"results"`
+	Passed bool `json:"passed"`
+	// Incomplete reports that the gate could not pass because the analysis it judged was incomplete:
+	// a cap truncated it, or a grade one of its conditions reads lacks a required check that was
+	// unavailable or failed. Omitted when false.
+	Incomplete bool                           `json:"incomplete,omitempty"`
+	Results    []projectGateConditionResponse `json:"results"`
 }
 
 type projectAnalysisResponse struct {
@@ -55,7 +59,7 @@ type projectAnalysisResponse struct {
 }
 
 func projectAnalysisDTO(analysis projectanalysis.Analysis) projectAnalysisResponse {
-	gate := projectGateResponse{Passed: analysis.Gate.Passed, Results: make([]projectGateConditionResponse, len(analysis.Gate.Results))}
+	gate := projectGateResponse{Passed: analysis.Gate.Passed, Incomplete: analysis.Gate.Incomplete, Results: make([]projectGateConditionResponse, len(analysis.Gate.Results))}
 	for i, result := range analysis.Gate.Results {
 		gate.Results[i] = projectGateConditionResponse{Metric: result.Condition.Metric, Op: string(result.Condition.Op), Threshold: result.Condition.Threshold, Actual: result.Actual, Passed: result.Passed, Unmeasured: result.Unmeasured}
 	}
