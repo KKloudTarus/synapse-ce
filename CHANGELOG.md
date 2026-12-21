@@ -289,13 +289,24 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   unknown type, names only `using namespace` could resolve, fields reached through another member and bare
   declarations stay unresolved. Matching remains raise-only. Unresolved calls are no longer silent: a member call on a
   receiver of unknown type, a member reached through another member, and a bare call only `using namespace` could
-  resolve are recorded with file and line, and a curated symbol such a call could reach now reads as unknown
-  (`cpp:unresolved_reference:<reason>`) instead of unreferenced. A proven reference still wins, and an unresolved call
-  never raises a finding on its own. Literal blanking is one forward pass, so a file of repeated digit
+  resolve are recorded with file and line, and a curated symbol such a call could reach carries
+  `cpp:unresolved_reference:<reason>` in the analyzer result and the reachability benchmark instead of reading as
+  unreferenced. The raise-only coordinator mints no claim from it, so the finding shows no verdict. A proven reference
+  still wins, and an unresolved call never raises a finding on its own. Literal blanking is one forward pass, so a file of repeated digit
   separators or unterminated raw-string openers is scanned in linear time (a 2 MiB adversarial file took
   minutes before), and an unterminated raw string runs to the end of the file as a compiler lexes it. A local
   whose type does not resolve (`Local s;`, a parameter, `auto s = make()`, `std::unique_ptr<Local> s`) now
-  shadows an outer `ns::A s`, so `s.close()` is recorded as unresolved instead of `ns::A::close`.
+  shadows an outer `ns::A s`, so `s.close()` is recorded as unresolved instead of `ns::A::close`. The same holds
+  for a structured binding, a lambda init-capture, a further declarator (`Other s, t;`), a `decltype` or
+  function-pointer declarator, and an operand spaced like an expression (`ns::kRate * s`). A declaration in a
+  condition, init-statement or brace-less control body is bound only in its own statement, a smart pointer
+  resolves its pointee only through `->`, and a bare (unqualified) call resolves through a using-declaration,
+  alias or typedef only within that declaration's braces, and not inside a class body or out-of-line member
+  function, where the name may be a member. An alias or typedef used as a declared type, a qualified call and a
+  namespace alias still resolve file-wide, so two classes that declare the same alias name for different types
+  can still borrow each other's. A template list in a declaration is bounded, so a crafted file can no longer
+  make the scan quadratic (128 KiB of `T<x y,` took 3 to 5 minutes), and a 2 MiB brace or semicolon flood peaks
+  at about 12 MiB instead of about 600 MiB.
 
 - **A container that inherits a root user from its pod is reported as running as root.**
   `kubernetes-run-as-root` read only the container securityContext, so a pod-level `runAsUser: 0` or
