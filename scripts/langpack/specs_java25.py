@@ -5,7 +5,7 @@ r = run_path(str(Path(__file__).with_name("java_rule_defaults.py")))["security_r
 
 # Java security pack: more Android WebView / storage hardening sinks.
 RULES = [
-    r(id="java-android-mixed-content", type="hotspot", qual="sec", sev="medium", cwe="CWE-319", owasp="A05:2021",
+    r(id="java-android-mixed-content", type="hotspot", qual="sec", sev="medium", cwe="CWE-319", owasp="A02:2021",
       title="WebView allows mixed content", desc="MIXED_CONTENT_ALWAYS_ALLOW loads HTTP content on HTTPS pages.",
       rationale="Allowing mixed content lets plaintext HTTP resources load into a secure page.",
       remediation="Use MIXED_CONTENT_NEVER_ALLOW.", source="https://cwe.mitre.org/data/definitions/319.html",

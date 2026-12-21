@@ -374,15 +374,11 @@ func groupHistorySightings(kept []ports.SecretRawFinding) (map[int]secretSpread,
 		best := idx[0]
 		files := make(map[string]struct{}, len(idx))
 		commits := make(map[string]struct{}, len(idx))
-		earliest := ""
 		for _, i := range idx {
 			sr := kept[i]
 			files[sr.File] = struct{}{}
 			if sr.Commit != "" {
 				commits[sr.Commit] = struct{}{}
-			}
-			if sr.FirstSeen != "" && (earliest == "" || sr.FirstSeen < earliest) {
-				earliest = sr.FirstSeen
 			}
 			if earlierSighting(sr, kept[best]) {
 				best = i
@@ -393,19 +389,25 @@ func groupHistorySightings(kept []ports.SecretRawFinding) (map[int]secretSpread,
 				skip[i] = true
 			}
 		}
-		spreads[best] = secretSpread{occurrences: len(idx), files: len(files), commits: len(commits), firstSeen: earliest}
+		// The earliest date shown is the representative's own, so the sentence and the dedup key name the
+		// same sighting. A dated sighting always outranks an undated one, so this is empty only when no
+		// sighting of the credential has a date.
+		spreads[best] = secretSpread{occurrences: len(idx), files: len(files), commits: len(commits), firstSeen: kept[best].FirstSeen}
 	}
 	return spreads, skip
 }
 
 // earlierSighting orders two sightings of one credential so the representative is canonical. A sighting with
-// a resolved date wins over one without, because an unattributed hit cannot be placed in time.
+// a resolved date wins over one without, because an unattributed hit cannot be placed in time. Dates are
+// compared as instants: FirstSeen keeps the author's UTC offset, so 2026-01-01T01:00:00+03:00 is earlier
+// than 2025-12-31T23:00:00Z even though it sorts later as a string. Sightings at the same instant fall
+// through to commit, file and line, then to the raw date text, so the order never depends on scan order.
 func earlierSighting(a, b ports.SecretRawFinding) bool {
 	if (a.FirstSeen == "") != (b.FirstSeen == "") {
 		return a.FirstSeen != ""
 	}
-	if a.FirstSeen != b.FirstSeen {
-		return a.FirstSeen < b.FirstSeen
+	if c := compareFirstSeen(a.FirstSeen, b.FirstSeen); c != 0 {
+		return c < 0
 	}
 	if a.Commit != b.Commit {
 		return a.Commit < b.Commit
@@ -413,7 +415,28 @@ func earlierSighting(a, b ports.SecretRawFinding) bool {
 	if a.File != b.File {
 		return a.File < b.File
 	}
-	return a.Line < b.Line
+	if a.Line != b.Line {
+		return a.Line < b.Line
+	}
+	return a.FirstSeen < b.FirstSeen
+}
+
+// compareFirstSeen orders two RFC 3339 dates by the instant they name: -1 when a is earlier, 1 when b is
+// earlier, 0 when they name the same instant. A date that parses outranks one that does not, and two
+// unparseable dates compare as text, so the order stays total and deterministic.
+func compareFirstSeen(a, b string) int {
+	ta, errA := time.Parse(time.RFC3339Nano, a)
+	tb, errB := time.Parse(time.RFC3339Nano, b)
+	switch {
+	case errA == nil && errB == nil:
+		return ta.Compare(tb)
+	case errA == nil:
+		return -1
+	case errB == nil:
+		return 1
+	default:
+		return strings.Compare(a, b)
+	}
 }
 
 // secretSpreadSentence states how widely one leaked credential appears, so an operator sees the one rotation

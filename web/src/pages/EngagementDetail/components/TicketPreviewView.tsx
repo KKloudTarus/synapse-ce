@@ -4,8 +4,17 @@ import type { TicketPreview } from '../../../lib/api'
 
 type RecordValue = Record<string, unknown>
 
-const value = (field: unknown) => typeof field === 'string' ? field : JSON.stringify(field)
 const isRecord = (value: unknown): value is RecordValue => typeof value === 'object' && value !== null && !Array.isArray(value)
+
+function value(field: unknown) {
+  if (typeof field === 'string') return field
+  if (Array.isArray(field) && field.length && field.every((item) => typeof item === 'string')) return field.join(' · ')
+  if (isRecord(field) && Object.keys(field).length === 1) {
+    const label = field.key ?? field.name ?? field.id
+    if (typeof label === 'string' && label.trim()) return label
+  }
+  return JSON.stringify(field)
+}
 
 function trustedURL(value: unknown, links: TicketPreview['links']): string | null {
   if (typeof value !== 'string' || !links?.some((link) => link.url === value)) return null
@@ -141,16 +150,20 @@ function renderedDescription(preview: TicketPreview) {
   return { providerReady: false, body: <Markdown className="text-xs text-secondary">{preview.description}</Markdown> }
 }
 
+export function previewDestination(preview: TicketPreview) {
+  return [preview.fields.project, preview.fields.issuetype].map(value).filter(Boolean).join(' · ')
+}
+
 /** Renders the immutable provider-ready ticket payload before an operator submits it. */
 export function TicketPreviewView({ preview, findingId }: { preview: TicketPreview; findingId?: string }) {
   const description = renderedDescription(preview)
   const destinationReady = Boolean(preview.provider && preview.endpoint)
-  const projectAndType = [preview.fields.project, preview.fields.issuetype].map(value).filter(Boolean).join(' · ')
+  const projectAndType = previewDestination(preview)
   const fields = Object.entries(preview.fields).filter(([key]) =>
     key !== 'summary' && key !== 'description' && (!destinationReady || (key !== 'project' && key !== 'issuetype')),
   )
-  const fieldRow = 'grid grid-cols-[minmax(4rem,auto)_minmax(0,1fr)] gap-2'
-  return <div className="min-w-0 space-y-2 rounded-lg border border-secondary bg-secondary/40 p-3">
+  const fieldRow = 'grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-2 sm:grid-cols-[minmax(0,10rem)_minmax(0,1fr)]'
+  return <div className="min-w-0 space-y-2 rounded-lg border border-secondary bg-secondary/40 p-3 wrap-anywhere">
     <p className="wrap-anywhere text-xs font-semibold text-primary">{findingId ? `Preview · ${findingId} · ` : 'Preview · '}{preview.dataClass}</p>
     {destinationReady ? <dl aria-label="Authoritative ticket destination" className="grid gap-1 rounded border border-secondary bg-primary/60 p-2 text-xs text-secondary">
       <div className={fieldRow}><dt className="font-medium text-primary">Provider</dt><dd className="wrap-anywhere">{preview.provider}</dd></div>
@@ -163,7 +176,7 @@ export function TicketPreviewView({ preview, findingId }: { preview: TicketPrevi
       <div key={key} className={fieldRow}><dt className="wrap-anywhere font-medium text-primary">{key}</dt><dd className="wrap-anywhere">{value(field)}</dd></div>,
     )}</dl>}
     {description.body}
-    {preview.wire !== undefined && preview.wire !== null && <details><summary className="cursor-pointer text-xs font-medium text-secondary">Exact provider request</summary><pre className="mt-2 max-h-80 overflow-auto wrap-anywhere whitespace-pre-wrap rounded border border-secondary p-2 text-xs text-secondary">{JSON.stringify(preview.wire, null, 2)}</pre></details>}
+    {preview.wire !== undefined && preview.wire !== null && <details><summary className="cursor-pointer text-xs font-medium text-secondary">Exact provider request</summary><pre className="mt-2 wrap-anywhere whitespace-pre-wrap rounded border border-secondary p-2 text-xs text-secondary">{JSON.stringify(preview.wire, null, 2)}</pre></details>}
     {!description.providerReady && preview.links?.length ? <ul className="space-y-1 text-xs">{preview.links.map((link) => {
       const href = trustedURL(link.url, preview.links)
       return href ? <li key={href}><a className="text-brand-secondary hover:underline" href={href} target="_blank" rel="noreferrer">{link.label}</a></li> : null

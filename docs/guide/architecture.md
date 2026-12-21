@@ -4,7 +4,7 @@
 
 Synapse is clean-architecture Go. Dependencies point inward only.
 
-External CI/CD connections use the same rule: provider-neutral domain/use-case contracts depend on a code-owned registry, while Jenkins lives in infrastructure. See [External CI/CD integrations](integrations.md).
+External CI/CD connections follow this rule. The domain and use cases share a provider registry, while adapters such as Jenkins live in infrastructure. See [CI/CD architecture](ci-integrations.md#architecture).
 
 ```
 domain  <-  usecase  <-  adapter / infrastructure

@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"crypto/ed25519"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -132,16 +133,28 @@ func TestIngestDetectionsEndpointAccepts(t *testing.T) {
 	h, agentSvc, priv, keyOf := setupFleetWithDetections(t, true)
 	token, agentID := enrolAgent(t, h, agentSvc)
 	body := signedDetectionBody(t, agentID, keyOf(agentID), priv)
-	w := fleetCall(h, http.MethodPost, "/api/v1/fleet/detections", token, body, true)
-	if w.Code != http.StatusOK {
-		t.Fatalf("ingest should be 200, got %d (%s)", w.Code, w.Body.String())
-	}
-	var resp struct {
-		Sealed  int `json:"sealed"`
-		Skipped int `json:"skipped"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || resp.Sealed != 1 {
-		t.Fatalf("accept response: %+v err=%v (%s)", resp, err, w.Body.String())
+	batch := body["batch_v2"].(fleetagent.AgentBatchV2)
+	digest := hex.EncodeToString(fleetagent.DetectionBatchManifestDigest(batch))
+	for attempt := range 2 {
+		w := fleetCall(h, http.MethodPost, "/api/v1/fleet/detections", token, body, true)
+		if w.Code != http.StatusOK {
+			t.Fatalf("ingest should be 200, got %d (%s)", w.Code, w.Body.String())
+		}
+		var resp struct {
+			EngagementID shared.ID   `json:"engagement_id"`
+			Manifest     string      `json:"manifest_sha256"`
+			Confirmed    []shared.ID `json:"confirmed_ids"`
+			Pending      []shared.ID `json:"pending_ids"`
+			Unresolved   []shared.ID `json:"unresolved_ids"`
+			Sealed       int         `json:"sealed"`
+			Skipped      int         `json:"skipped"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || resp.EngagementID != batch.EngagementID ||
+			resp.Manifest != digest || resp.Sealed != 1-attempt || resp.Skipped != attempt ||
+			len(resp.Confirmed) != 1 || resp.Confirmed[0] != batch.Detections[0].ID ||
+			resp.Pending == nil || resp.Unresolved == nil || len(resp.Pending)+len(resp.Unresolved) != 0 {
+			t.Fatalf("attempt %d receipt: %s err=%v", attempt, w.Body.String(), err)
+		}
 	}
 }
 
