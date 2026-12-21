@@ -77,8 +77,9 @@ type Comparison struct {
 }
 
 // Compare pairs reduced trials by Pair. Each pair must hold exactly one dedicated and one shared
-// trial of the same workload, with the same clients offering the same number of events. Any other
-// shape is refused with ErrUnmatched instead of being combined.
+// trial of the same workload, and every trial must drive the same clients offering the same number
+// of events at the same scheduled rate. Any other shape is refused with ErrUnmatched instead of
+// being combined.
 func Compare(results []TrialResult) (Comparison, error) {
 	if len(results) == 0 {
 		return Comparison{}, fmt.Errorf("%w: no trials", ErrUnmatched)
@@ -107,13 +108,14 @@ func Compare(results []TrialResult) (Comparison, error) {
 		}
 		cmp.Pairs = append(cmp.Pairs, mp)
 	}
-	clients := make([]string, 0, len(cmp.Pairs[0].Clients))
-	for _, pc := range cmp.Pairs[0].Clients {
+	ref := cmp.Pairs[0].Clients
+	clients := make([]string, 0, len(ref))
+	for _, pc := range ref {
 		clients = append(clients, pc.Client)
 	}
 	for _, mp := range cmp.Pairs[1:] {
-		if !sameClients(clients, mp.Clients) {
-			return Comparison{}, fmt.Errorf("%w: pair %d has a different client set", ErrUnmatched, mp.Pair)
+		if !sameClients(ref, mp.Clients) {
+			return Comparison{}, fmt.Errorf("%w: pair %d has a different client set or offered load", ErrUnmatched, mp.Pair)
 		}
 	}
 	for i, c := range clients {
@@ -154,8 +156,8 @@ func matchPair(id int, trials []TrialResult) (MatchedPair, error) {
 	}
 	for i, d := range mp.Dedicated.Clients {
 		s := mp.Shared.Clients[i]
-		if d.Client != s.Client || d.Offered != s.Offered {
-			return MatchedPair{}, fmt.Errorf("%w: pair %d: client %s offers %d dedicated and %s offers %d shared", ErrUnmatched, id, d.Client, d.Offered, s.Client, s.Offered)
+		if d.Client != s.Client || d.Offered != s.Offered || d.ScheduledRate != s.ScheduledRate {
+			return MatchedPair{}, fmt.Errorf("%w: pair %d: client %s offers %d at %g/s dedicated and %s offers %d at %g/s shared", ErrUnmatched, id, d.Client, d.Offered, d.ScheduledRate, s.Client, s.Offered, s.ScheduledRate)
 		}
 		mp.Clients = append(mp.Clients, paired(d.Client, d, s))
 	}
@@ -175,12 +177,15 @@ func paired(client string, d, s ClientResult) PairedClient {
 	return pc
 }
 
-func sameClients(want []string, got []PairedClient) bool {
+// sameClients reports whether a pair drives the same clients at the same offered load as the
+// reference pair. Within a pair both arms already match, so the dedicated side stands for both.
+func sameClients(want, got []PairedClient) bool {
 	if len(want) != len(got) {
 		return false
 	}
-	for i, c := range want {
-		if got[i].Client != c {
+	for i, w := range want {
+		g := got[i]
+		if g.Client != w.Client || g.Dedicated.Offered != w.Dedicated.Offered || g.Dedicated.ScheduledRate != w.Dedicated.ScheduledRate {
 			return false
 		}
 	}

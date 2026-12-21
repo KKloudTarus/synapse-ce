@@ -185,6 +185,10 @@ func TestReduceRefusesInconsistentRecords(t *testing.T) {
 		{"response before send", func(tr *Trial) {
 			tr.Attempts = append(tr.Attempts, Attempt{Client: "agent-control", EventIDs: []string{"c1"}, SentAt: at(5 * ms), RespondedAt: at(ms), Outcome: OutcomeRateLimited})
 		}},
+		{"send before the schedule", func(tr *Trial) {
+			tr.Offered = append([]OfferedEvent{}, tr.Offered...)
+			tr.Offered[0].ScheduledAt = at(time.Second) // c1 is sent at 100 ms
+		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -275,6 +279,21 @@ func TestCompareRefusesUnmatchedTrials(t *testing.T) {
 		{"missing arm", func(rs []TrialResult) []TrialResult { return rs[1:] }},
 		{"different offered count", func(rs []TrialResult) []TrialResult {
 			rs[1].Clients[0].Offered++
+			return rs
+		}},
+		{"different offered count in another pair", func(rs []TrialResult) []TrialResult {
+			rs[2].Clients[0].Offered++
+			rs[3].Clients[0].Offered++
+			return rs
+		}},
+		{"different scheduled rate", func(rs []TrialResult) []TrialResult {
+			// The same events offered over a longer observation interval are a lighter load.
+			rs[1].Clients[0].ScheduledRate /= 2
+			return rs
+		}},
+		{"different scheduled rate in another pair", func(rs []TrialResult) []TrialResult {
+			rs[4].Clients[0].ScheduledRate /= 2
+			rs[5].Clients[0].ScheduledRate /= 2
 			return rs
 		}},
 		{"no trials", func([]TrialResult) []TrialResult { return nil }},
