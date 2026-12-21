@@ -62,6 +62,7 @@ export interface EngagementWire {
   /** List-view enrichment; see `findings_count`. */
   last_scan_date?: string | null
   last_scan_status?: string | null
+  last_scan_stage?: string | null
 }
 
 export interface SourceBindingWire {
@@ -120,6 +121,7 @@ export const ENGAGEMENT_WIRE_KEYS = [
   'findings_count',
   'last_scan_date',
   'last_scan_status',
+  'last_scan_stage',
 ] as const
 
 /** Every key `projectView` serializes, in json-tag form. Ordered as the Go struct declares. */

@@ -142,6 +142,40 @@ describe('latestStoredDastOutcome', () => {
     const local = item('ev-local', DAST_ACTIVE_KIND, INCOMPLETE_ACTIVE)
     const imported = { ...item('ev-imported', DAST_PASSIVE_KIND, [PROOF, OTHER_PROOF]), imported: true }
     expect(latestStoredDastOutcome(ledger([local, imported]))).toMatchObject({ state: 'record', outcome: { evidenceId: 'ev-local' } })
-    expect(latestStoredDastOutcome(ledger([imported]))).toEqual({ state: 'empty' })
+    expect(latestStoredDastOutcome(ledger([imported]))).toEqual({ state: 'imported', importedSummaries: 1 })
+  })
+
+  it('reports imported scan summaries when no local outcome is stored', () => {
+    const importedActive = { ...item('ev-imp-a', DAST_ACTIVE_KIND, INCOMPLETE_ACTIVE), imported: true }
+    const importedPassive = { ...item('ev-imp-p', DAST_PASSIVE_KIND, [PROOF]), imported: true }
+    expect(latestStoredDastOutcome(ledger([importedActive, importedPassive]))).toEqual({ state: 'imported', importedSummaries: 2 })
+  })
+
+  it('makes no imported claim for an empty ledger or unrelated notes', () => {
+    expect(latestStoredDastOutcome(ledger([]))).toEqual({ state: 'empty' })
+    const notes = [
+      item('ev-note', 'operator_note', { text: 'kickoff' }),
+      { ...item('ev-imp-note', 'operator_note', { text: 'bundle' }), imported: true },
+      // An imported artifact filed under a DAST kind carries a blob reference and is no summary.
+      { ...item('ev-imp-blob', DAST_ACTIVE_KIND, INCOMPLETE_ACTIVE, 'blob-sha'), imported: true },
+    ]
+    expect(latestStoredDastOutcome(ledger(notes))).toEqual({ state: 'empty' })
+  })
+
+  it('keeps the latest local outcome when an import follows it', () => {
+    const local = item('ev-local', DAST_ACTIVE_KIND, INCOMPLETE_ACTIVE)
+    const later = { ...item('ev-imp', DAST_PASSIVE_KIND, []), imported: true }
+    expect(latestStoredDastOutcome(ledger([local, later]))).toMatchObject({ state: 'record', outcome: { evidenceId: 'ev-local' } })
+  })
+
+  it('withholds an imported-only history when the chain is not verified', () => {
+    const imported = { ...item('ev-imp', DAST_PASSIVE_KIND, []), imported: true }
+    expect(latestStoredDastOutcome(ledger([imported], false, 'link 1 hash mismatch'))).toEqual({ state: 'unverified', reason: 'link 1 hash mismatch' })
+  })
+
+  it('keeps an unreadable latest local record unknown beside imported summaries', () => {
+    const bad = { ...item('ev-bad', DAST_ACTIVE_KIND, {}), contentBase64: '%%%' }
+    const imported = { ...item('ev-imp', DAST_PASSIVE_KIND, []), imported: true }
+    expect(latestStoredDastOutcome(ledger([bad, imported]))).toEqual({ state: 'unreadable', evidenceId: 'ev-bad' })
   })
 })

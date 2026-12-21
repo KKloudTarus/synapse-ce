@@ -27,4 +27,21 @@ describe('ScanHealth', () => {
     render(<ScanHealth scan={scan} job={null} />)
     expect(screen.getByText('unknown')).toBeInTheDocument()
   })
+
+  it.each([
+    { name: 'a job waiting for a worker', stage: 'queued', status: 'Queued', duration: 'not started', executing: false },
+    { name: 'a running job without a recorded stage', stage: '', status: 'Submitted', duration: 'not reported', executing: false },
+    { name: 'a job a worker is executing', stage: 'generating SBOM', status: 'Running', duration: 'in progress', executing: true },
+  ])('reads $name beside a previous result from its recorded stage', ({ stage, status, duration, executing }) => {
+    const job: ScanJob = {
+      id: 'job', engagementId: 'eng', target: 'repo', kind: 'repository', status: 'running', stage, progress: 0, error: '', startedAt: '2026-12-15T10:00:00Z', finishedAt: null, debugEvents: [],
+    }
+    render(<ScanHealth scan={scan} job={job} />)
+    expect(screen.getByText(status)).toBeInTheDocument()
+    expect(screen.getByText(duration)).toBeInTheDocument()
+    if (!executing) {
+      expect(screen.queryByText('Running')).not.toBeInTheDocument()
+      expect(screen.queryByText('in progress')).not.toBeInTheDocument()
+    }
+  })
 })
