@@ -1046,12 +1046,26 @@ func firstKeyLineDepth(node *yaml.Node, key string, depth int) int {
 			}
 		}
 	case yaml.MappingNode:
+		// A merge key's values are searched only after the mapping's own keys, because the decoder lets an
+		// explicit key override a merged one. Without this an inline << written before an override would
+		// put the finding on the inherited line.
+		var merged []*yaml.Node
 		for i := 0; i+1 < len(node.Content); i += 2 {
 			k, v := node.Content[i], node.Content[i+1]
+			if isMergeKey(k) {
+				merged = append(merged, v)
+				continue
+			}
 			if k.Value == key {
 				return k.Line
 			}
 			if l := firstKeyLineDepth(v, key, depth+1); l != 0 {
+				return l
+			}
+		}
+		// yaml.v3 applies the last << of a mapping, so it is searched first.
+		for i := len(merged) - 1; i >= 0; i-- {
+			if l := firstKeyLineDepth(merged[i], key, depth+1); l != 0 {
 				return l
 			}
 		}

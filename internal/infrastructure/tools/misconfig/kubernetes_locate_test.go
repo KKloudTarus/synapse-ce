@@ -184,6 +184,75 @@ spec:
 	}
 }
 
+// Containers read through a merge key are located in their own entries, and inside one entry an explicit key
+// after an inline merge wins over the merged one, as it does in the decoder.
+func TestKubernetesContainerFindingsFollowMergeKeys(t *testing.T) {
+	cases := []struct {
+		name, manifest string
+		want           map[string]int
+	}{
+		{
+			name: "containers merged into the pod spec",
+			manifest: `apiVersion: v1
+kind: Pod
+metadata:
+  name: merged
+  namespace: prod
+spec:
+  <<:
+    containers:
+      - name: one
+        image: a:1@sha256:abc
+        securityContext:
+          privileged: true
+      - name: two
+        image: a:1@sha256:abc
+        securityContext:
+          privileged: true
+`,
+			want: map[string]int{
+				"kubernetes-privileged|container=one": 12,
+				"kubernetes-privileged|container=two": 16,
+			},
+		},
+		{
+			name: "override after an inline merge",
+			manifest: `apiVersion: v1
+kind: Pod
+metadata:
+  name: override
+  namespace: prod
+spec:
+  containers:
+    - name: one
+      image: a:1@sha256:abc
+      securityContext:
+        <<:
+          privileged: false
+          allowPrivilegeEscalation: true
+        privileged: true
+`,
+			want: map[string]int{
+				// The explicit privileged: true, not the merged privileged: false on line 12.
+				"kubernetes-privileged|container=one": 14,
+				// No override, so the merged key is the one the decoder used.
+				"kubernetes-allow-priv-escalation|container=one": 13,
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := scan(t, map[string]string{"pod.yaml": tc.manifest})
+			for key, line := range tc.want {
+				rule, res, _ := strings.Cut(key, "|")
+				if at := findingAt(got, rule, res); at != line {
+					t.Errorf("%s on %s: line %d, want %d", rule, res, at, line)
+				}
+			}
+		})
+	}
+}
+
 // A null item in a container list survives in the YAML tree but is left out of the decoded slice. Pairing
 // by raw position would shift every later container onto the null item and fall back to a whole-document
 // search, which finds the earlier sibling's key. Both the explicit key and the missing-key fallback of the
