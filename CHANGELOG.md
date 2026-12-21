@@ -149,6 +149,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A container that inherits a root user from its pod is reported as running as root.**
+  `kubernetes-run-as-root` read only the container securityContext, so a pod-level `runAsUser: 0` or
+  `runAsNonRoot: false` that a container did not override ran every container as root without a
+  finding. The rule now resolves `runAsUser` and `runAsNonRoot` per container, the container value
+  overriding the pod value, and reports each inheriting app, init and ephemeral container on its own
+  entry. Such a container is no longer also reported as `kubernetes-no-run-as-non-root`.
+
 - **The default PDF report carries the compliance control mapping.** HTML and DOCX showed the
   Compliance Control Mapping section, but the PDF omitted it, so a PDF reader could not see how many
   findings mapped to controls, which categories they shared, or that partial mapping cannot certify

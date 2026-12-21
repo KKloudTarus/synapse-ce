@@ -621,7 +621,11 @@ func checkK8sDoc(rel string, doc k8sDoc, node *yaml.Node) []ports.MisconfigRawFi
 				"A secret-named environment variable is assigned a literal value, which can leak through manifests, process inspection, logs, and debugging output. Load it from a Secret reference or a managed secret provider instead.", cline))
 		}
 		if sc == nil {
-			continue // the explicit-insecure checks below need a securityContext to inspect
+			// A container with no securityContext of its own still runs as the pod's user.
+			if root, _ := rootUser(nil, ref.pod); root {
+				out = append(out, inheritedRootFinding(rel, cres, cline))
+			}
+			continue // the remaining explicit-insecure checks need a securityContext to inspect
 		}
 		if sc.Privileged != nil && *sc.Privileged {
 			out = append(out, k8sContainerFinding(rel, cnode, cres, "kubernetes-privileged",
@@ -633,7 +637,9 @@ func checkK8sDoc(rel string, doc k8sDoc, node *yaml.Node) []ports.MisconfigRawFi
 				"Privilege escalation allowed", shared.SeverityMedium, "allowPrivilegeEscalation",
 				"securityContext.allowPrivilegeEscalation: true lets a process gain more privileges than its parent (e.g. via setuid). Set it to false.", cline))
 		}
-		if runsAsRoot(sc) {
+		if root, inherited := rootUser(sc, ref.pod); root && inherited {
+			out = append(out, inheritedRootFinding(rel, cres, cline))
+		} else if root {
 			out = append(out, k8sContainerFinding(rel, cnode, cres, "kubernetes-run-as-root",
 				"Container runs as root", shared.SeverityMedium, "runAsUser",
 				"The container is configured to run as root (runAsUser: 0 or runAsNonRoot: false). Set runAsNonRoot: true and a non-zero runAsUser.", cline))
@@ -987,26 +993,13 @@ func runAsUserSet(sc *ctnSecCtx, pod *podSecCtx) bool {
 }
 
 // runAsNonRootEnforced reports whether a non-root user is enforced by the container or, by inheritance,
-// the pod. An EXPLICIT root setting also counts as "enforced/handled" here so the missing-hardening rule
-// does not double-report with runsAsRoot (which flags the explicit case at a higher severity).
+// the pod. An EXPLICIT root setting, on either level, also counts as "enforced/handled" here so the
+// missing-hardening rule does not double-report with rootUser (which flags the explicit case).
 func runAsNonRootEnforced(sc *ctnSecCtx, pod *podSecCtx) bool {
-	if sc != nil {
-		if sc.RunAsNonRoot != nil {
-			return true // explicitly true (secure) or false (handled by runsAsRoot)
-		}
-		if sc.RunAsUser != nil {
-			return true // any explicit UID: >0 secure, 0 handled by runsAsRoot
-		}
+	if sc != nil && (sc.RunAsNonRoot != nil || sc.RunAsUser != nil) {
+		return true // explicitly secure, or explicit root handled by rootUser
 	}
-	if pod != nil {
-		if pod.RunAsNonRoot != nil && *pod.RunAsNonRoot {
-			return true
-		}
-		if pod.RunAsUser != nil && *pod.RunAsUser > 0 {
-			return true
-		}
-	}
-	return false
+	return pod != nil && (pod.RunAsNonRoot != nil || pod.RunAsUser != nil)
 }
 
 // seccompEnforced reports whether a seccomp profile is set on the container or, by inheritance, the pod.
@@ -1030,16 +1023,41 @@ func dropsAllCaps(sc *ctnSecCtx) bool {
 	return false
 }
 
-// runsAsRoot reports an EXPLICIT root configuration only (runAsUser 0, or runAsNonRoot false) – an unset
-// securityContext is left alone to keep false positives low.
-func runsAsRoot(sc *ctnSecCtx) bool {
-	if sc.RunAsUser != nil && *sc.RunAsUser == 0 {
-		return true
+// rootUser reports an EXPLICIT root configuration only (runAsUser 0, or runAsNonRoot false); a setting
+// nobody wrote is left to the missing-hardening rule. Each field is read from the container's
+// securityContext, or from the pod's when the container leaves it unset, because Kubernetes applies the
+// pod value to every container that does not override it. inherited is true when every field that made
+// the container root came from the pod.
+func rootUser(sc *ctnSecCtx, pod *podSecCtx) (root, inherited bool) {
+	var user *int
+	var nonRoot *bool
+	userFromPod, nonRootFromPod := false, false
+	if sc != nil {
+		user, nonRoot = sc.RunAsUser, sc.RunAsNonRoot
 	}
-	if sc.RunAsNonRoot != nil && !*sc.RunAsNonRoot {
-		return true
+	if user == nil && pod != nil && pod.RunAsUser != nil {
+		user, userFromPod = pod.RunAsUser, true
 	}
-	return false
+	if nonRoot == nil && pod != nil && pod.RunAsNonRoot != nil {
+		nonRoot, nonRootFromPod = pod.RunAsNonRoot, true
+	}
+	userRoot := user != nil && *user == 0
+	nonRootOff := nonRoot != nil && !*nonRoot
+	if !userRoot && !nonRootOff {
+		return false, false
+	}
+	inherited = (!userRoot || userFromPod) && (!nonRootOff || nonRootFromPod)
+	return true, inherited
+}
+
+// inheritedRootFinding reports a container that runs as root only through the pod's securityContext. It
+// sits on the container's entry, because the container has no root setting of its own to point at.
+func inheritedRootFinding(rel, cres string, cline int) ports.MisconfigRawFinding {
+	return ports.MisconfigRawFinding{
+		File: rel, Line: cline, RuleID: "kubernetes-run-as-root", Title: "Container runs as root",
+		Severity: shared.SeverityMedium, Resource: cres,
+		Description: "The container inherits a root user from the pod securityContext (runAsUser: 0 or runAsNonRoot: false) and does not override it. Set runAsNonRoot: true and a non-zero runAsUser on the pod, or override both on the container.",
+	}
 }
 
 func k8sContainerFinding(rel string, node *yaml.Node, resource, rule, title string, sev shared.Severity, key, desc string, fallback int) ports.MisconfigRawFinding {
