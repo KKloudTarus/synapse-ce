@@ -41,7 +41,9 @@ const (
 	// cached under 0.20.0 can lack those direct children and edges.
 	// 0.22.0: a bun.lock package carries the integrity digest its entries declare (#2127). An SBOM cached under
 	// 0.21.0 has no checksum on any Bun package.
-	ownsbomVersion = "ownsbom/0.22.0"
+	// 0.23.0: a hosted Dart package carries the sha256 its pubspec.lock description declares. An SBOM
+	// cached under 0.22.0 has no checksum on any Dart package.
+	ownsbomVersion = "ownsbom/0.23.0"
 	// maxManifestBytes caps a single manifest read so a hostile/corrupt repo cannot OOM the scan with an
 	// absurd file. Real manifests are KB–low-MB; exceeding this is malicious or wrong, so it fails loud.
 	maxManifestBytes = 64 << 20
