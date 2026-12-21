@@ -644,6 +644,17 @@ type ReportRetestReader interface {
 	LatestReportRetests(context.Context, shared.ID, []shared.ID) (map[shared.ID]finding.Retest, error)
 }
 
+// ReportFindingReader is the optional narrower findings read for report
+// generation: it returns exactly the findings a report may publish, in report
+// order, without the columns no renderer consumes. Implementations MUST apply
+// the same single gate as ListPublishableByEngagement (finding.Publishable) so
+// the report path cannot leak an unproven finding, and MUST scope the read to
+// the tenant bound to ctx. A repository that does not implement it keeps the
+// report service on ListPublishableByEngagement.
+type ReportFindingReader interface {
+	ListPublishableForReport(ctx context.Context, engagementID shared.ID) ([]finding.Finding, error)
+}
+
 // PromotionCommand bundles every input the store needs to atomically construct,
 // validate, and persist a PromotionEvent plus the matching finding mutation.
 // The store derives AfterFindingVersion from FindingVersion and Effect, and
