@@ -140,8 +140,10 @@ func buildProjectDependencyGraph(analysisID string, scan scauc.ScanResult) (Depe
 	byID := make(map[string]sbom.Component, len(scan.SBOM.Components))
 	byName := make(map[string][]string)
 	byNameVersion := make(map[string][]string)
+	// A parser can split one package version into several nodes; its package URL names all of them.
+	byPURL := make(map[string][]string)
 	for _, component := range scan.SBOM.Components {
-		id := sbom.ComponentID(component.Name, component.Version, component.PURL)
+		id := component.DependencyID()
 		if id == "" {
 			continue
 		}
@@ -152,6 +154,9 @@ func buildProjectDependencyGraph(analysisID string, scan scauc.ScanResult) (Depe
 		components = append(components, componentRef{component: component, id: id})
 		byName[component.Name] = append(byName[component.Name], id)
 		byNameVersion[component.Name+"\x00"+component.Version] = append(byNameVersion[component.Name+"\x00"+component.Version], id)
+		if component.PURL != "" {
+			byPURL[component.PURL] = append(byPURL[component.PURL], id)
+		}
 	}
 	sort.Slice(components, func(i, j int) bool { return components[i].id < components[j].id })
 	prodReach := sbom.ProductionReachable(scan.SBOM.Dependencies)
@@ -203,7 +208,7 @@ func buildProjectDependencyGraph(analysisID string, scan scauc.ScanResult) (Depe
 
 	vulnsByID := make(map[string][]DependencyGraphVulnerability)
 	for _, item := range scan.Vulnerabilities {
-		ids := componentIDsForVulnerability(item, byID, byNameVersion)
+		ids := componentIDsForVulnerability(item, byPURL, byNameVersion)
 		severity := item.Severity
 		if !severity.Valid() {
 			severity = shared.SeverityUnknown
@@ -233,7 +238,7 @@ func buildProjectDependencyGraph(analysisID string, scan scauc.ScanResult) (Depe
 	licenseVerdict := make(map[string]string)
 	for _, finding := range scan.Licenses {
 		for _, token := range finding.Components {
-			for _, id := range resolveLicenseComponentIDs(token, byID, byName, byNameVersion) {
+			for _, id := range resolveLicenseComponentIDs(token, byID, byPURL, byName, byNameVersion) {
 				if licenseVerdictRank(string(finding.Verdict)) > licenseVerdictRank(licenseVerdict[id]) {
 					licenseVerdict[id] = string(finding.Verdict)
 				}
@@ -390,16 +395,17 @@ func dependencyDepths(roots []string, children map[string][]string) map[string]i
 	return depth
 }
 
-func componentIDsForVulnerability(item vulnerability.Vulnerability, byID map[string]sbom.Component, byNameVersion map[string][]string) []string {
-	if item.PackagePURL != "" {
-		if _, ok := byID[item.PackagePURL]; ok {
-			return []string{item.PackagePURL}
-		}
+func componentIDsForVulnerability(item vulnerability.Vulnerability, byPURL, byNameVersion map[string][]string) []string {
+	if ids := byPURL[item.PackagePURL]; item.PackagePURL != "" && len(ids) > 0 {
+		return append([]string(nil), ids...)
 	}
 	return append([]string(nil), byNameVersion[item.Component+"\x00"+item.Version]...)
 }
 
-func resolveLicenseComponentIDs(token string, byID map[string]sbom.Component, byName, byNameVersion map[string][]string) []string {
+func resolveLicenseComponentIDs(token string, byID map[string]sbom.Component, byPURL, byName, byNameVersion map[string][]string) []string {
+	if ids := byPURL[token]; len(ids) > 0 {
+		return append([]string(nil), ids...)
+	}
 	if _, ok := byID[token]; ok {
 		return []string{token}
 	}
@@ -449,7 +455,7 @@ func dependencySubtree(doc *sbom.SBOM, root string) (*sbom.SBOM, error) {
 	}
 	valid := make(map[string]bool, len(doc.Components))
 	for _, component := range doc.Components {
-		valid[sbom.ComponentID(component.Name, component.Version, component.PURL)] = true
+		valid[component.DependencyID()] = true
 	}
 	if !valid[root] {
 		return nil, shared.ErrNotFound
@@ -482,7 +488,7 @@ func dependencySubtree(doc *sbom.SBOM, root string) (*sbom.SBOM, error) {
 	filtered.Raw = nil
 	filtered.Components = nil
 	for _, component := range doc.Components {
-		if selected[sbom.ComponentID(component.Name, component.Version, component.PURL)] {
+		if selected[component.DependencyID()] {
 			filtered.Components = append(filtered.Components, component)
 		}
 	}
