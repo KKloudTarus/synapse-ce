@@ -129,4 +129,9 @@ func TestLoginOverRejectedCertificateKeepsItsCategory(t *testing.T) {
 	if got := loginFailureReason(trusted.authenticate(context.Background())); got != reasonAuthenticationFailed {
 		t.Fatalf("rejected login: reason=%q, want %q", got, reasonAuthenticationFailed)
 	}
+	// Successful control: a trusted login that meets its success signal records no stop reason.
+	trusted.session.LoginRequest.Path = "/me"
+	if err := trusted.authenticate(context.Background()); err != nil {
+		t.Fatalf("trusted login that met its signal failed: %v", err)
+	}
 }
