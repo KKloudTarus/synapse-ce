@@ -25,11 +25,12 @@ func dependencyInsight(confident bool) ports.ReportInsight {
 	}
 }
 
-// executiveSummaryParagraph returns the Executive Summary paragraph starting with prefix.
-func executiveSummaryParagraph(t *testing.T, doc ports.ReportDocument, prefix string) string {
+// sectionParagraph returns the paragraph starting with prefix in the section with
+// the given heading.
+func sectionParagraph(t *testing.T, doc ports.ReportDocument, heading, prefix string) string {
 	t.Helper()
 	for _, s := range doc.Sections {
-		if s.Heading != "Executive Summary" {
+		if s.Heading != heading {
 			continue
 		}
 		for _, p := range s.Paragraphs {
@@ -38,13 +39,14 @@ func executiveSummaryParagraph(t *testing.T, doc ports.ReportDocument, prefix st
 			}
 		}
 	}
-	t.Fatalf("no Executive Summary paragraph starting %q in %d sections", prefix, len(doc.Sections))
+	t.Fatalf("no %s paragraph starting %q in %d sections", heading, prefix, len(doc.Sections))
 	return ""
 }
 
 // TestExecutiveSummaryNamesDependencyConfidence covers both values of the dependency
 // confidence flag with fixed engine outcomes: the label names the dependency inventory,
-// and flipping the flag alone leaves the coverage sentence and the posture unchanged.
+// and flipping the flag alone leaves the coverage and required-engine-coverage
+// paragraphs and the posture unchanged.
 func TestExecutiveSummaryNamesDependencyConfidence(t *testing.T) {
 	docs := map[bool]ports.ReportDocument{}
 	for _, confident := range []bool{true, false} {
@@ -67,11 +69,15 @@ func TestExecutiveSummaryNamesDependencyConfidence(t *testing.T) {
 			t.Fatalf("confident=%v: executive summary still says \"analysis confidence\"", confident)
 		}
 	}
-	for _, prefix := range []string{"Overall posture:", "Coverage – version:"} {
-		a := executiveSummaryParagraph(t, docs[true], prefix)
-		b := executiveSummaryParagraph(t, docs[false], prefix)
+	for _, p := range []struct{ heading, prefix string }{
+		{"Executive Summary", "Overall posture:"},
+		{"Executive Summary", "Coverage – version:"},
+		{"Scan & SBOM Insight", "Required-engine coverage:"},
+	} {
+		a := sectionParagraph(t, docs[true], p.heading, p.prefix)
+		b := sectionParagraph(t, docs[false], p.heading, p.prefix)
 		if a != b {
-			t.Fatalf("paragraph %q changed with the confidence flag alone:\n%q\nvs\n%q", prefix, a, b)
+			t.Fatalf("%s paragraph %q changed with the confidence flag alone:\n%q\nvs\n%q", p.heading, p.prefix, a, b)
 		}
 	}
 }

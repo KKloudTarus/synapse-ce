@@ -200,12 +200,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   a record stored before the rows existed gains none.
 
 - **HTML and DOCX summaries say “dependency confidence” (#2176).** The executive summary of the HTML and
-  DOCX reports labelled the scan's dependency completeness “analysis confidence”, the same generic phrase
-  the PDF had already replaced with “Dependency confidence”, so a reader of the summary could take the
-  stored flag for a verdict on the whole assessment. The sentence now reads “(dependency confidence:
-  confident)” or “(dependency confidence: preliminary)”, still driven by the same stored flag. Counts,
-  the coverage sentence, required-engine coverage, the import warning and the posture line are unchanged,
-  and repeat exports of fixed inputs stay byte-identical.
+  DOCX reports labelled the scan's dependency completeness “analysis confidence”, while the PDF already
+  labels it “Dependency confidence”, so a reader of the summary could take the stored flag for a verdict
+  on the whole assessment. The sentence now reads “(dependency confidence: confident)” or “(dependency
+  confidence: preliminary)”, still driven by the same stored flag. Counts, coverage, the import warning
+  and the posture line are unchanged, and repeat exports of fixed inputs stay byte-identical.
 
 - **A DAST approval is consumed only together with its consumption receipt (#2009).** A synchronous
   safe-probe or scan run marked its approval consumed and then sealed the `agent_approval_consumed`
