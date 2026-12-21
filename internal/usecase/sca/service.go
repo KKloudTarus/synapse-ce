@@ -1110,7 +1110,7 @@ func mergeResolvedJVM(doc *sbom.SBOM, resolved []sbom.Component, completeScopes 
 }
 
 // mergeResolvedDeps replaces the generator's dependency edges with a resolver's authoritative tree, so
-// PathToRoot / IsDirect / IntroducedBy / remediation.Solve run over the resolved graph rather than the
+// PathToRoot / IsDirect / IntroducedBy / PackageGraph.Reach run over the resolved graph rather than the
 // generator's (which for a manifest-only scan has no transitive edges at all). The resolver owns every
 // PURL type it emitted an edge for; edges of any other ecosystem are kept. No-op on an empty resolved
 // edge set, so a components-only resolver leaves the graph untouched.
@@ -6843,7 +6843,7 @@ func attachDependencyPaths(doc *sbom.SBOM, vulns []vulnerability.Vulnerability) 
 		}
 		// Direct: no COMPONENT depends on it, the one canonical rule. Introducers: the complete set of direct
 		// deps that introduce this component (Path is only one of them), so remediation lists every parent to
-		// bump for a transitive vuln reachable through several; the same set remediation.Solve returns, empty
+		// bump for a transitive vuln reachable through several, combined across split copies, empty
 		// when the component is absent or only in a cycle.
 		vulns[i].Path, vulns[i].Direct, vulns[i].Introducers = graph.Reach(doc.Dependencies, id)
 	}
