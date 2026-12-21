@@ -589,11 +589,12 @@ trial's start, observation end and drain deadline.
 
 `Compare` pairs one dedicated and one shared trial per pair, keeps the original run order and failure
 evidence, and reports per-client paired differences with their median and range. It refuses trials whose
-workload, client set or offered counts differ rather than combining them. Latency spreads use only the
+workload, client set, offered counts or scheduled rates differ, within a pair or across pairs, rather than
+combining them. Latency spreads use only the
 pairs whose arm recorded an acknowledgement, and the paired latency difference only the pairs where both
 arms did; the summary reports how many pairs each spread used. An attempt without a client or events, with
-an event listed twice, with an unknown outcome, or answered before it was sent is refused, as is an
-accepted attempt without a response time. `Evaluate` applies the criteria
+an event listed twice, with an unknown outcome, sent before an event's schedule, or answered before it
+was sent is refused, as is an accepted attempt without a response time. `Evaluate` applies the criteria
 frozen before the run. A verdict is `inconclusive` when there are too few pairs, when events stay unresolved
 after drain, when a trial carries failure evidence, or when no acknowledgement exists to measure. The
 package reconciles recorded evidence only. It does not run trials, and its results describe the recorded
