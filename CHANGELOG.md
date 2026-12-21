@@ -107,6 +107,36 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   whose bytes no longer match their hash returns 409 and is not overwritten.
 ### Changed
 
+- **Dependency paths and introducers are computed from one graph index per inventory (#2162).**
+  Attaching the path, direct flag and introducers to findings used to rebuild the reverse dependency edges
+  three times per finding and copy the partial path at every step. A `sbom.DependencyIndex` now reads the
+  edges once per inventory, and each query walks only the ancestors of its target. Results are unchanged,
+  including the choice among equal-length paths and the union over split package copies
+  (`PackageGraph.ReachIndexed`). On a 1,900-package synthetic inventory with split copies, explaining every
+  package went from a median 6.6 s and 2.9 GB allocated to 88 ms and 16.7 MB (six runs, GOMAXPROCS=2).
+
+- **Acknowledging spooled agent records no longer rescans the whole priority lane (#2131).**
+  An ACK now retires only the acknowledged run of records, found by binary search in the lane's
+  (epoch, sequence) order, and segment reclamation no longer filters the lane for a segment that has no
+  live records. Draining N records in batches of B goes from about N x N/B record visits to about N.
+  ACK results, persistence order, gap accounting and P3 eviction are unchanged.
+
+- **The JavaScript call-graph resolver allocates less while it builds its indexes.** Calls grouped by scope
+  and child symbols grouped by parent and name now share one backing array each, sized by a counting or
+  sorting pass, so a group no longer grows by repeated appends and the maps are created at their final size.
+  On the 8,192-call callback document `Resolve` allocates 29.3 MB instead of 31.7 MB (99,379 allocations
+  instead of 107,600); on the 4,096-call returned-function document it allocates 20.2 MB instead of 23.0 MB.
+  The call graph, ordered calls, coverage gaps and completeness are unchanged.
+
+- **Fleet desired-state reconciliation allocates per request, not per asset.** For 10,000 agents with
+  four desired capabilities each, a full reconciliation fell from 60,202 to 171 allocations and from
+  16.1 MB to 10.2 MB, and a healthy fleet's gap query from 60,201 allocations and 10.0 MB to 169 and
+  4.1 MB. Validation of an already canonical capability set allocates nothing, each agent's advertised
+  set is one bit mask, and bindings are grouped by one sort instead of a slice per asset. The gap query
+  counts uncovered rows first and writes them into one exactly sized slice, so a long gap list is not
+  copied as it grows and a fully covered fleet still returns an empty list. Rows, their order, gap
+  reasons and validation errors are unchanged.
+
 - **OWASP Top 10 2021 categories cover every published CWE list (#2083).** The lookup held 31 of the 197
   memberships in the ten published "List of Mapped CWEs" sections, so a finding whose CWE sat in one of
   the other 166 got no OWASP category. CWE-259, for example, is listed under both A02 and A07 and got
@@ -166,6 +196,16 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   the stack against mocked providers and checks these rules.
 
 ### Fixed
+
+- **A container that inherits a root user from its pod is reported as running as root.**
+  `kubernetes-run-as-root` read only the container securityContext, so a pod-level `runAsUser: 0` or
+  `runAsNonRoot: false` that a container did not override ran every container as root without a
+  finding. The rule now resolves `runAsUser` and `runAsNonRoot` per container, the container value
+  overriding the pod value, and reports each inheriting app, init and ephemeral container on its own
+  entry. Such a container is no longer also reported as `kubernetes-no-run-as-non-root`.
+  `runAsNonRoot: false` now counts as root only when no `runAsUser` applies on either level, because an
+  explicit non-zero `runAsUser` runs the process as that user. A `windowsOptions.runAsUserName` other than
+  `ContainerAdministrator` counts as such a user for a Windows container.
 
 - **Quality gate cards show New Code coverage and duplication as percentages.** The gate cards on the
   Project Analysis and Activity pages printed `new_coverage` and `new_duplication` as bare numbers,

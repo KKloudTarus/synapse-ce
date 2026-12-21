@@ -34,7 +34,16 @@ func NewPackageGraph(components []Component) PackageGraph {
 // any node is direct (IsDirect), and the sorted union of the direct dependencies that introduce it
 // (IntroducedBy). Path and introducers name each node by its ComponentID, so a split copy reads as its
 // package. An id with no node in deps has a nil path and no introducers.
+//
+// Reach reads deps once per call. A caller asking about many packages of one inventory builds one
+// DependencyIndex and calls ReachIndexed instead.
 func (g PackageGraph) Reach(deps []Dependency, id string) (path []string, direct bool, introducers []string) {
+	return g.ReachIndexed(NewDependencyIndex(deps), id)
+}
+
+// ReachIndexed is Reach over an index of the same inventory's dependencies, so the reverse edges are read once
+// for every package asked about. Each call walks only the ancestors of the package's own nodes.
+func (g PackageGraph) ReachIndexed(idx *DependencyIndex, id string) (path []string, direct bool, introducers []string) {
 	name := func(node string) string {
 		if id, ok := g.identity[node]; ok {
 			return id
@@ -42,11 +51,11 @@ func (g PackageGraph) Reach(deps []Dependency, id string) (path []string, direct
 		return node
 	}
 	for _, node := range g.nodes[id] {
-		if p := PathToRoot(deps, node); p != nil && (path == nil || len(p) < len(path)) {
+		if p := idx.PathToRoot(node); p != nil && (path == nil || len(p) < len(path)) {
 			path = p
 		}
-		direct = direct || IsDirect(deps, g.members, node)
-		for _, introducer := range IntroducedBy(deps, node) {
+		direct = direct || idx.IsDirect(g.members, node)
+		for _, introducer := range idx.IntroducedBy(node) {
 			introducers = append(introducers, name(introducer))
 		}
 	}
