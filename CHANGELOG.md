@@ -142,6 +142,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **The Python duplicate dictionary key finding points at the key that overwrites the earlier value.** The
+  finding carried only the line where the dictionary opened, so in a dense or multiline dictionary a reviewer
+  had to hunt for the repeated key. `python-duplicate-dict-key` now reports the line of the later key and its
+  exact range. `synapse-cli quality --sarif` writes that range as `startColumn`/`endColumn` in UTF-16 code
+  units, read from the scanned file; a record from an older sidecar, or a line the exporter cannot read,
+  keeps a line-only region. A multiline dictionary whose repeated key is on a later line now reports that
+  line, so its finding identity moves from the opening line to the key's line once.
+
 - **PyPI range matching reads the local segment of a private build (#1992).** A `fixed` bound on a local
   build such as `1.0+ubuntu.2` no longer clears an earlier build of the same lineage or a plain `1.0`.
   Builds of one lineage are ordered by their numeric segments. A relation the matcher cannot order, such

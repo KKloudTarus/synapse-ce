@@ -109,6 +109,12 @@ func QualityFor(ctx context.Context, root string) (Quality, error) {
 			for _, chunk := range chunks {
 				if finding.Line >= chunk.start && finding.Line <= chunk.end {
 					finding.File = chunk.location
+					if finding.EndLine > chunk.end {
+						// A range that runs past its cell cannot be expressed in cell coordinates.
+						finding.EndLine, finding.StartColumn, finding.EndColumn = 0, nil, nil
+					} else if finding.EndLine != 0 {
+						finding.EndLine -= chunk.start - 1
+					}
 					finding.Line -= chunk.start - 1
 					break
 				}

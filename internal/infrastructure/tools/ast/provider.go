@@ -290,6 +290,9 @@ func (p *Provider) Analyze(ctx context.Context, root string) (ports.CodeAnalysis
 			Description string          `json:"description"`
 			File        string          `json:"file"`
 			Line        int             `json:"line"`
+			EndLine     int             `json:"end_line"`
+			StartColumn *int            `json:"start_column"`
+			EndColumn   *int            `json:"end_column"`
 		} `json:"findings"`
 		Truncated bool `json:"truncated"`
 	}
@@ -301,9 +304,23 @@ func (p *Provider) Analyze(ctx context.Context, root string) (ports.CodeAnalysis
 	}
 	findings := make([]ports.CodeAnalysisRawFinding, 0, len(wire.Findings))
 	for _, f := range wire.Findings {
-		findings = append(findings, ports.CodeAnalysisRawFinding{Kind: f.Kind, RuleID: f.Rule, CWE: f.CWE, Severity: f.Severity, Title: f.Title, Description: f.Description, File: f.File, Line: f.Line})
+		raw := ports.CodeAnalysisRawFinding{Kind: f.Kind, RuleID: f.Rule, CWE: f.CWE, Severity: f.Severity, Title: f.Title, Description: f.Description, File: f.File, Line: f.Line}
+		if sidecarRangeUsable(f.Line, f.EndLine, f.StartColumn, f.EndColumn) {
+			raw.EndLine, raw.StartColumn, raw.EndColumn = f.EndLine, f.StartColumn, f.EndColumn
+		}
+		findings = append(findings, raw)
 	}
 	return ports.CodeAnalysisReport{Findings: findings, Truncated: wire.Truncated}, nil
+}
+
+// sidecarRangeUsable accepts a sidecar source range only when it is complete and ordered. An older
+// sidecar sends no range, and a partial or inverted one is dropped so the finding stays line-only
+// rather than carrying invented columns.
+func sidecarRangeUsable(line, endLine int, startColumn, endColumn *int) bool {
+	if startColumn == nil || endColumn == nil || line < 1 || endLine < line || *startColumn < 0 || *endColumn < 0 {
+		return false
+	}
+	return endLine > line || *endColumn >= *startColumn
 }
 
 // run executes the sidecar (sandboxed when a runner is set, else direct os/exec) and returns stdout, the
