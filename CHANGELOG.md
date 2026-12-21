@@ -1351,8 +1351,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   A target that cannot be read at all still fails.
 
 - **The deployment guide explains how to account for pending imported SBOM license jobs during an
-  upgrade (#1980).** A job queued by a build without #1889 (commit 8daa08d7, in no release tag) carries
-  no admitted document digest and fails after the upgrade with
+  upgrade (#1980).** A scan of an imported SBOM (license-only, and also `full` or `vulnerabilities` with
+  an empty target) queued by a build without #1889 (commit 8daa08d7, in no release tag) carries no
+  admitted document digest and fails after the upgrade with
   `admitted SBOM is no longer available for this scan`. The new "Upgrading with pending imported SBOM
   license jobs" section of the deployment guide says how to pause, record the intended digest from the
   artifact, reconcile each job, compare `GET /api/v1/engagements/{id}/sbom` before resubmitting, tell

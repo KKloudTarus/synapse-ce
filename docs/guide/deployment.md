@@ -708,13 +708,18 @@ without #1889 queues none. The worker only processes a document it can identify,
 document it cannot confirm fails with the recorded error
 `conflict: admitted SBOM is no longer available for this scan`.
 
-An upgrade replaces such a build. An imported SBOM license job still queued when the old workers stop
-fails this way when the new worker redelivers it. A job already claimed by an old worker either
+The check is not specific to license mode. A scan with an empty target against the import in `full`
+or `vulnerabilities` mode is queued the same way and is refused the same way, so record and reconcile
+those jobs too, and resubmit each in its original mode.
+
+An upgrade replaces such a build. An imported SBOM job still queued when the old workers stop
+fails this way when the new worker claims it. A job already claimed by an old worker either
 finishes under the old build's checks or is redelivered. Its outcome is recorded under its job ID like
 any other; if the new worker refuses it, reconcile it the same way. A job that finished before the
 upgrade needs nothing. No supported interface reports the digest a queued job was admitted with, so
-record the intended document before upgrading. The evidence covers queued work before claim only, not
-in-flight jobs, the standalone worker's recovery timing, or production recovery windows under load.
+record the intended document before upgrading. The refusal of queued work before claim has been
+reproduced; in-flight jobs, the standalone worker's recovery timing and production recovery windows
+under load have not been tested.
 
 ### Before the upgrade
 
@@ -725,8 +730,8 @@ in-flight jobs, the standalone worker's recovery timing, or production recovery 
    both queued and claimed jobs, so it cannot tell a queued job from a claimed one.
 3. For each engagement with an active imported SBOM, record every job that is still not terminal:
    - the engagement ID;
-   - the job ID of every non-terminal license job, from your submission record, verified on
-     `GET /api/v1/sca/scans/{id}` (`GET /api/v1/engagements/{id}/scan-status` shows only the latest
+   - the job ID and mode of every non-terminal imported SBOM job, from your submission record,
+     verified on `GET /api/v1/sca/scans/{id}` (`GET /api/v1/engagements/{id}/scan-status` shows only the latest
      job);
    - the SHA-256 of the intended document, computed from the artifact file itself with `sha256sum`,
      not read back from the server. A later import replaces the active document, so compute the
@@ -742,6 +747,9 @@ Reconcile each recorded job ID through `GET /api/v1/sca/scans/{id}`:
   is terminal.
 - `failed` with `admitted SBOM is no longer available for this scan` is the recorded refusal this
   note exists for. The job keeps its ID and its failure; it never resumes.
+- `failed` with any other reason, such as the stale-job sweeper's reclaim or a dead letter, did not
+  finish either. Read the reason in [troubleshooting](troubleshooting.md), then check the document and
+  resubmit the same way.
 - `succeeded` needs no action.
 
 Three states are easy to confuse and are not interchangeable:
@@ -767,24 +775,26 @@ For each engagement, compare the active import with the intended document:
    document should be scanned before submitting anything.
 
 When the digests match, submit a new license-only scan with an empty target through
-`POST /api/v1/sca/scans` (`engagement_id` set, `mode` set to `licenses`); the server uses the active
-import. Keep the old and new job IDs together: the failed job is the record that the original request
+`POST /api/v1/sca/scans` (`engagement_id` set, `mode` set to `licenses`, or to the recorded job's
+original mode); the server uses the active import. Keep the old and new job IDs together: the failed job is the record that the original request
 existed, and the new job is the one to wait on. Poll `GET /api/v1/sca/scans/{id}` (the new job's ID)
 until the status is terminal, then read `engine_coverage` on the job before claiming license
 coverage.
 
-With the assessment lifecycle enabled for the tenant (the snapshot and lifecycle read settings in
-[configuration](configuration.md#finding-ownership-and-assessment-lifecycle)) and the engagement in
-an open assessment cycle, an explicit record can be finalized. Read the default version first with
+With the assessment lifecycle enabled for the tenant (the assessment cycle, snapshot and lifecycle
+read settings in [configuration](configuration.md#finding-ownership-and-assessment-lifecycle)) and
+the engagement in an open assessment cycle, an explicit record can be finalized. Read the default version first with
 `GET /api/v1/engagements/{id}/snapshots` (its `default_version`, echoed in the `ETag` header), then
 finalize with `POST /api/v1/engagements/{id}/snapshots/finalize`, a body naming the runs to include
-(`{"selected_runs":[{"run_id":"<run-id>"}]}`), an `Idempotency-Key` header and that version in an
-`If-Match` header, so a finalize nobody expected is refused instead of superseding a snapshot another
+(`{"selected_runs":[{"run_id":"<run-id>"}]}`; a license job's run ID is its job ID, so name the new
+job once it has succeeded, never a run under a failed job), an `Idempotency-Key` header and that
+version in an `If-Match` header, so a finalize nobody expected is refused instead of superseding a snapshot another
 reviewer chose. A scan in a lifecycle-enabled deployment can already add a snapshot on completion, so
 send the version the read returns. Without the lifecycle the engagement has no cycle, and the
 snapshot routes are absent or disabled.
 
-Never: edit queue rows by hand (the scan's evidence is chained to them), forge or "correct" a digest
+Never: edit queue rows by hand (the queued payload is the admission record the worker checks the
+document against), forge or "correct" a digest
 to make an old job runnable, or submit a scan against whichever import is newest without checking it
 against the intended document. See [an imported license scan fails after an
 interruption](troubleshooting.md#an-imported-license-scan-fails-after-an-interruption) for what the

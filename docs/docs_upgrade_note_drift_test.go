@@ -7,12 +7,12 @@ import (
 	"testing"
 )
 
-// Guards the #1980 upgrade note in the deployment guide against drift from the code-defined facts
+// Guards the imported SBOM upgrade note in the deployment guide against drift from the code-defined facts
 // it quotes, so a stale instruction fails here instead of reaching an operator.
 
 const deploymentDoc = "guide/deployment.md"
 
-// upgradeSectionAnchor is the heading of the #1980 transition note.
+// upgradeSectionAnchor is the heading of the imported SBOM upgrade transition note.
 const upgradeSectionAnchor = "## Upgrading with pending imported SBOM license jobs"
 
 // readGuideDoc reads a guide document with CRLF normalized, so a Windows checkout parses as LF.
@@ -25,13 +25,13 @@ func readGuideDoc(t *testing.T, rel string) string {
 	return strings.ReplaceAll(string(raw), "\r\n", "\n")
 }
 
-// TestDeploymentUpgradeNoteExistsAndStaysLinked fails when the #1980 transition note is missing
+// TestDeploymentUpgradeNoteExistsAndStaysLinked fails when the upgrade transition note is missing
 // from the deployment guide or has lost the links from the imported-SBOM documentation that lead a
 // reader to it.
 func TestDeploymentUpgradeNoteExistsAndStaysLinked(t *testing.T) {
 	deployment := readGuideDoc(t, deploymentDoc)
 	if !strings.Contains(deployment, upgradeSectionAnchor) {
-		t.Fatalf("docs/guide/deployment.md has no %q section; the #1980 upgrade reconciliation note moved or was removed", upgradeSectionAnchor)
+		t.Fatalf("docs/guide/deployment.md has no %q section; the upgrade reconciliation note moved or was removed", upgradeSectionAnchor)
 	}
 
 	links := map[string]string{
@@ -71,10 +71,14 @@ func TestDeploymentUpgradeNoteNamesTheCodeFacts(t *testing.T) {
 		"Idempotency-Key",
 		// The sealed-run and snapshot distinctions.
 		"sealed",
+		// The refusal covers every imported SBOM scan mode, not only license-only scans.
+		"`vulnerabilities`",
+		// Finalize names the new job's run, never a run under a failed job.
+		"run ID is its job ID",
 	}
 	for _, needle := range needles {
 		if !strings.Contains(section, needle) {
-			t.Errorf("the upgrade note in docs/guide/deployment.md no longer mentions %q; the #1980 facts drifted", needle)
+			t.Errorf("the upgrade note in docs/guide/deployment.md no longer mentions %q; the code-defined facts drifted", needle)
 		}
 	}
 
