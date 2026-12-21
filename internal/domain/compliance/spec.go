@@ -173,6 +173,9 @@ func controlsByFramework() map[string][]Control {
 	for _, cs := range cweControls {
 		add(cs)
 	}
+	for _, cs := range owaspByCWE {
+		add(cs)
+	}
 	for _, cs := range ruleControls {
 		add(cs)
 	}

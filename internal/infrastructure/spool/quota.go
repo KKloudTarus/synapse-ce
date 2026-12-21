@@ -94,6 +94,9 @@ func (s *Spool) recordEvictionGapsLocked(refs []*recordRef) error {
 }
 
 func (s *Spool) segmentRefsLocked(target *segment) []*recordRef {
+	if lo, hi, ok := s.segmentRangeLocked(target); ok {
+		return append([]*recordRef(nil), s.records[target.priority][lo:hi]...)
+	}
 	var result []*recordRef
 	for _, ref := range s.records[target.priority] {
 		if ref.segment == target {
@@ -116,13 +119,7 @@ func (s *Spool) deleteSegmentLocked(target *segment) error {
 		}
 		s.writers[target.priority] = nil
 	}
-	keptRefs := s.records[target.priority][:0]
-	for _, ref := range s.records[target.priority] {
-		if ref.segment != target {
-			keptRefs = append(keptRefs, ref)
-		}
-	}
-	s.records[target.priority] = keptRefs
+	s.dropSegmentRefsLocked(target)
 	keptSegments := s.segments[:0]
 	for _, seg := range s.segments {
 		if seg != target {
@@ -140,8 +137,40 @@ func (s *Spool) deleteSegmentLocked(target *segment) error {
 	return syncDirectory(s.cfg.Dir)
 }
 
+// dropSegmentRefsLocked removes target's records from its lane. A segment with no
+// live records has none left to remove; an evicted P3 segment's records are one
+// contiguous run in the sorted lane. The full scan is kept only as a fallback.
+func (s *Spool) dropSegmentRefsLocked(target *segment) {
+	if target.live == 0 {
+		return
+	}
+	if lo, hi, ok := s.segmentRangeLocked(target); ok {
+		s.removeLaneRangeLocked(target.priority, lo, hi)
+		return
+	}
+	keptRefs := s.records[target.priority][:0]
+	for _, ref := range s.records[target.priority] {
+		s.recordWork++
+		if ref.segment != target {
+			keptRefs = append(keptRefs, ref)
+		}
+	}
+	clear(s.records[target.priority][len(keptRefs):])
+	s.records[target.priority] = keptRefs
+}
+
 func (s *Spool) removeEmptySegmentsLocked() (int64, error) {
 	var reclaimed int64
+	empty := false
+	for _, seg := range s.segments {
+		if seg.live == 0 {
+			empty = true
+			break
+		}
+	}
+	if !empty {
+		return 0, nil
+	}
 	for _, seg := range append([]*segment(nil), s.segments...) {
 		if seg.live != 0 {
 			continue
