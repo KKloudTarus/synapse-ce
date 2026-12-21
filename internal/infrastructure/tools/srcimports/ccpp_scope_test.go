@@ -193,6 +193,11 @@ func TestCppAliasesResolveInTheirOwnScope(t *testing.T) {
 			want: []string{"x::One::run"}, forbid: []string{"y::Two::run"},
 		},
 		{
+			name: "class template member with a parenthesized default template argument sees its class alias",
+			body: "using T = y::Two;\ntemplate<int N> struct S { using T = x::One; void f(); };\ntemplate<int N = (A ? 1 : 2)> void S<N>::f(){ T t; t.run(); }",
+			want: []string{"x::One::run"}, forbid: []string{"y::Two::run"},
+		},
+		{
 			name: "specialization qualifier with one nested template level sees its class alias",
 			body: "using T = y::Two;\ntemplate<class X> struct S { using T = x::One; void f(); };\ntemplate<> void S<std::vector<int>>::f(){ T t; t.run(); }",
 			want: []string{"x::One::run"}, forbid: []string{"y::Two::run"},
