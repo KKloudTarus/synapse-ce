@@ -149,6 +149,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **The empty Hosts list no longer promises package results on the first sync (#2124).** It said
+  packages "are scanned on the same sync", but the scan is a separate job that may wait for a worker.
+  The guidance now says the host appears after its first inventory and that package results follow
+  from that scan, so a new host can show a queued scan first.
+
 - **`synapse-cli scan --sbom` names a failed required step on stderr.** A truncated lockfile and an empty
   project exported the same metadata-only CycloneDX document with nothing on stderr, so a CI job saving the
   document could not tell a failed inventory from a project with no dependencies. When a required engine did
