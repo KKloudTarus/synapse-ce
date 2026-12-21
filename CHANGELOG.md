@@ -112,8 +112,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   the owner, so an owner late in a directory of 1,002 tenants took about ten times longer to start than one
   near the front. The lookup now reads the directory and probes each tenant inside a single read-only
   transaction, rebinding the tenant before each read so row-level security still filters every row, and
-  pipelines 256 tenants per round trip. The answer, the runtime role, the two-connection pool rule and the
-  unresolved-owner and unavailable-store failures are unchanged.
+  pipelines the probes in batches that start at 8 tenants and double up to 256, so an owner near the front
+  of the directory does not pay for a full batch. The answer, the runtime role, the two-connection pool
+  rule and the unresolved-owner and unavailable-store failures are unchanged.
 
 - **Dependency paths and introducers are computed from one graph index per inventory (#2162).**
   Attaching the path, direct flag and introducers to findings used to rebuild the reverse dependency edges

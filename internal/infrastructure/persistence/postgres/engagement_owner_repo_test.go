@@ -16,9 +16,19 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 )
 
-// beginCounter counts the transactions a pool opens. pgx starts every transaction by sending a
-// BEGIN statement through the query path, so a QueryTracer sees each one.
-type beginCounter struct{ begins atomic.Int64 }
+// beginCounter counts the transactions a pool opens and the statements it pipelines. pgx starts
+// every transaction by sending a BEGIN statement through the query path, so a QueryTracer sees each
+// one; a BatchTracer sees every pipelined batch with its queued statements.
+type beginCounter struct{ begins, queued atomic.Int64 }
+
+func (c *beginCounter) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	c.queued.Add(int64(data.Batch.Len()))
+	return ctx
+}
+
+func (c *beginCounter) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (c *beginCounter) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 func (c *beginCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(data.SQL)), "begin") {
@@ -100,13 +110,23 @@ func TestResolveEngagementOwnerUsesOneTransactionAtAnyRank(t *testing.T) {
 			if err := NewEngagementRepository(admin).Create(ctx, e); err != nil {
 				t.Fatalf("seed engagement: %v", err)
 			}
+			var rank int64
+			if err := admin.QueryRow(ctx, `SELECT count(*) FROM tenants WHERE id <> '' AND id COLLATE "C" <= $1 COLLATE "C"`, owner.String()).Scan(&rank); err != nil {
+				t.Fatal(err)
+			}
 			counter.begins.Store(0)
+			counter.queued.Store(0)
 			got, err := repo.ResolveEngagementOwner(ctx, engagementID)
 			if err != nil || got != owner {
 				t.Fatalf("owner = %q, err = %v, want %q", got, err, owner)
 			}
 			if n := counter.begins.Load(); n != 1 {
 				t.Fatalf("owner lookup opened %d transactions, want 1", n)
+			}
+			// Each probed tenant queues two statements. Doubling batches from the first size probe
+			// fewer than 2*rank+first tenants, so an early owner does not pay for a full batch.
+			if probed, limit := counter.queued.Load()/2, 2*rank+engagementOwnerFirstProbeBatch; probed >= limit {
+				t.Fatalf("owner at directory rank %d probed %d tenants, want fewer than %d", rank, probed, limit)
 			}
 		})
 	}

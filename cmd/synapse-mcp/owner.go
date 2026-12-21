@@ -7,6 +7,7 @@ import (
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/postgres"
 )
 
 // engagementOwnerReader is the slice of the engagement repository the MCP composition needs to
@@ -22,6 +23,9 @@ type engagementOwnerReader interface {
 type engagementOwnerResolver interface {
 	ResolveEngagementOwner(ctx context.Context, id shared.ID) (shared.ID, error)
 }
+
+// A rename on the PostgreSQL repository must not silently fall back to the per-tenant loop.
+var _ engagementOwnerResolver = (*postgres.EngagementRepository)(nil)
 
 // resolveEngagementOwner returns the tenant recorded on engagementID. The MCP server takes no
 // tenant from its client, yet every tenant-scoped store reads nothing without one, so the owner is

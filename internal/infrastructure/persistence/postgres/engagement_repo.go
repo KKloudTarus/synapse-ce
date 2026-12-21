@@ -417,11 +417,15 @@ func (r *EngagementRepository) ListTenantIDs(ctx context.Context) ([]shared.ID, 
 	return out, rows.Err()
 }
 
-// engagementOwnerProbeBatch is how many tenants one pipelined round trip asks for the engagement.
-// Each tenant costs two statements (rebind, then the predicated read), so a batch is 512
-// statements: large enough that 1,002 tenants take two round trips, small enough that a hit early
-// in the directory discards little queued work.
-const engagementOwnerProbeBatch = 256
+// Probe batches start at engagementOwnerFirstProbeBatch tenants and double up to
+// engagementOwnerMaxProbeBatch. Each tenant costs two statements (rebind, then the predicated
+// read), and a batch runs to its end even after a hit, so a fixed 256-tenant batch made an owner
+// near the front pay for 512 statements. Doubling keeps the tenants probed below 2R+8 for owner
+// rank R, while a late owner still needs only a few round trips: 8 for rank 1,002.
+const (
+	engagementOwnerFirstProbeBatch = 8
+	engagementOwnerMaxProbeBatch   = 256
+)
 
 // ResolveEngagementOwner returns the tenant recorded on the standalone engagement id, the same
 // answer a GetByIDInTenant loop over ListTenantIDs gives, in one read-only transaction.
@@ -431,9 +435,9 @@ const engagementOwnerProbeBatch = 256
 // transaction. Each probe rebinds app.current_tenant with set_config(..., true) and then reads
 // through the same predicate as GetByIDInTenant, so row-level security filters every read under
 // the runtime role and a row counts only when its recorded tenant equals the tenant bound. Probes
-// are pipelined engagementOwnerProbeBatch tenants at a time: for T tenants and owner rank R this
-// is 1 transaction and ceil(R/engagementOwnerProbeBatch) probe round trips. An engagement no
-// tenant owns returns ErrNotFound.
+// are pipelined in doubling batches: for owner rank R this is 1 transaction and about
+// log2(R/8) probe round trips, plus one per further 256 tenants. An engagement no tenant owns
+// returns ErrNotFound.
 func (r *EngagementRepository) ResolveEngagementOwner(ctx context.Context, id shared.ID) (owner shared.ID, err error) {
 	if id.IsZero() {
 		return "", fmt.Errorf("%w: engagement owner lookup needs an engagement id", shared.ErrValidation)
@@ -451,8 +455,8 @@ func (r *EngagementRepository) ResolveEngagementOwner(ctx context.Context, id sh
 	if err != nil {
 		return "", err
 	}
-	for start := 0; start < len(tenants); start += engagementOwnerProbeBatch {
-		end := min(start+engagementOwnerProbeBatch, len(tenants))
+	for start, size := 0, engagementOwnerFirstProbeBatch; start < len(tenants); start, size = start+size, min(2*size, engagementOwnerMaxProbeBatch) {
+		end := min(start+size, len(tenants))
 		owner, err = probeEngagementOwner(ctx, tx, id, tenants[start:end])
 		if err != nil || !owner.IsZero() {
 			return owner, err
