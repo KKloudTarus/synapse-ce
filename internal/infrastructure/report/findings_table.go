@@ -15,7 +15,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
 )
 
-func addFindingTable(m core.Maroto, findings []finding.Finding) {
+func addFindingTable(m core.Maroto, measure *columnMeasurer, findings []finding.Finding) {
 	for i, f := range findings {
 		title := f.Title
 		if f.ID != "" {
@@ -26,7 +26,7 @@ func addFindingTable(m core.Maroto, findings []finding.Finding) {
 		}
 		detail := &findingTableRow{Row: row.New().Add(
 			text.NewCol(2, string(f.Severity), props.Text{Size: 8, Style: fontstyle.Bold, Color: sevColor(f.Severity)}),
-			text.NewCol(6, title, props.Text{Size: 8}),
+			text.NewCol(6, measure.fit(title, 6, 8), props.Text{Size: 8}),
 			text.NewCol(2, statusText(f.Status), props.Text{Size: 8}),
 			text.NewCol(2, fmt.Sprintf("%.2f", f.RiskScore), props.Text{Size: 8, Align: align.Right}),
 		)}

@@ -56,10 +56,14 @@ func TestFindingTableStartsOnNextPageWhenFirstRowDoesNotFit(t *testing.T) {
 	}
 	usable := cfg.Dimensions.Height - cfg.Margins.Top - cfg.Margins.Bottom
 	m := maroto.New(cfg)
+	measure, err := newColumnMeasurer(m)
+	if err != nil {
+		t.Fatal(err)
+	}
 	// Leave room for the title and labels, but not the wrapped first row.
 	m.AddRows(text.NewRow(usable-18, "Previous page content"))
 	findings := findingTableFixture(1)
-	addFindingTable(m, findings)
+	addFindingTable(m, measure, findings)
 	m.AddRows(text.NewRow(usable, "Later section"))
 	doc, err := m.Generate()
 	if err != nil {

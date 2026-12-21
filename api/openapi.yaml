@@ -12806,6 +12806,11 @@ components:
         last_scan_status:
           description: Status of the latest scan job (running, succeeded, failed). Present with last_scan_date.
           type: string
+        last_scan_stage:
+          description: >-
+            Recorded stage of the latest scan job. A running job whose stage is still queued has been
+            admitted but not claimed by a worker. Present with last_scan_date when the job records a stage.
+          type: string
         project_id:
           type: string
           description: Present when the engagement is the analysis context of a code-quality Project.

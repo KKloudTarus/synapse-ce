@@ -202,7 +202,7 @@ func (s *Service) analyze(ctx context.Context, root string) ([]finding.Finding, 
 			if !s.includeTestSmells && r.Severity == shared.SeverityInfo && isTestPath(r.File) {
 				continue // low-value info smell in test code – suppressed by default (see WithTestScopedSmells)
 			}
-			out = append(out, newFinding(r.Kind, r.RuleID, r.CWE, r.Severity, r.Title, r.Description, r.File, r.Line))
+			out = append(out, newRawFinding(r))
 		}
 	}
 	appendRaws(analysis.Findings)
@@ -337,6 +337,22 @@ func newFinding(kind, ruleID, cwe string, sev shared.Severity, title, desc, file
 		DedupKey:       dedup,
 		SourceLocation: &finding.SourceLocation{File: file, StartLine: line, EndLine: line},
 	}
+}
+
+// newRawFinding is newFinding for analyzer output, keeping the analyzer's exact source range when it
+// reports one. The identity still uses the start line only, so a range never changes a finding's ID or
+// DedupKey; a range that does not validate leaves the line-only location in place.
+func newRawFinding(r ports.CodeAnalysisRawFinding) finding.Finding {
+	f := newFinding(r.Kind, r.RuleID, r.CWE, r.Severity, r.Title, r.Description, r.File, r.Line)
+	if r.StartColumn == nil || r.EndColumn == nil {
+		return f
+	}
+	startColumn, endColumn := *r.StartColumn, *r.EndColumn
+	ranged := finding.SourceLocation{File: r.File, StartLine: r.Line, EndLine: r.EndLine, StartColumn: &startColumn, EndColumn: &endColumn}
+	if ranged.Validate() == nil {
+		f.SourceLocation = &ranged
+	}
+	return f
 }
 
 func deterministicID(dedupKey string) shared.ID {

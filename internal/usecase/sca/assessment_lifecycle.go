@@ -206,35 +206,67 @@ func invalidLicenseRecord(err error) bool {
 	return errors.Is(err, shared.ErrValidation) || errors.As(err, &syntax) || errors.As(err, &mismatch)
 }
 
-// resumeSealedAssessmentScanRun lets an imported license redelivery reuse the native run
-// an interrupted earlier delivery sealed under the same job ID. It returns
-// false with no error for other modes or a missing run, so the caller persists one. A run that
-// exists is reused only when its tenant, assessment, lane identity, admitted digest
-// and stored hashes all agree with this delivery. Any disagreement fails closed:
-// the existing row alone never proves the earlier delivery published this result.
-func (s *Service) resumeSealedAssessmentScanRun(ctx context.Context, engagementID, runID shared.ID, startedAt time.Time, request ports.AcquireRequest, result *ScanResult, sourceDigest string) (bool, error) {
-	if result == nil || result.ScanMode != ScanModeLicenses || s.runs == nil || s.runProvenance == nil || runID.IsZero() {
+// errSealedScanRunResumeRefused is the same refusal for an async repository, image
+// or source scan. The operator starts a new scan.
+var errSealedScanRunResumeRefused = errors.New("sealed scan run does not match this delivery; start a new scan")
+
+// sealedRunRecovery names what a redelivery must prove beyond the shared checks, and
+// the refusal the operator sees when it cannot.
+type sealedRunRecovery struct {
+	// importedLicense resumes only license mode, refuses a delivery without an admitted
+	// SBOM digest and keeps a temporary read retryable. Repository scans take their
+	// revision from the commit.
+	importedLicense bool
+	// target names what the lane target must match, for the refusal reason.
+	target  string
+	refused error
+}
+
+var (
+	importedLicenseRecovery = sealedRunRecovery{importedLicense: true, target: "the admitted SBOM", refused: errSealedRunResumeRefused}
+	scanPipelineRecovery    = sealedRunRecovery{target: "this delivery's target", refused: errSealedScanRunResumeRefused}
+)
+
+// readError keeps a temporary imported license read retryable. A pipeline read
+// failure stays an ordinary delivery failure.
+func (r sealedRunRecovery) readError(err error) error {
+	if r.importedLicense {
+		return importedLicenseReadError(err)
+	}
+	return err
+}
+
+// resumeSealedAssessmentScanRun lets a redelivery reuse the native run an interrupted
+// earlier delivery sealed under the same job ID: imported license jobs and the
+// async scan pipeline. It returns false with no error for a mode the recovery does
+// not cover or a missing run, so the caller persists one. A run that exists is
+// reused only when its tenant, assessment, lane identity, admitted digest (when
+// recovery requires one) and stored hashes all agree with this delivery. Any
+// disagreement fails closed: the existing row alone never proves the earlier
+// delivery published this result.
+func (s *Service) resumeSealedAssessmentScanRun(ctx context.Context, recovery sealedRunRecovery, engagementID, runID shared.ID, startedAt time.Time, request ports.AcquireRequest, result *ScanResult, sourceDigest string) (bool, error) {
+	if result == nil || (recovery.importedLicense && result.ScanMode != ScanModeLicenses) || s.runs == nil || s.runProvenance == nil || runID.IsZero() {
 		return false, nil
 	}
 	item, err := s.engagements.GetByID(ctx, engagementID)
 	if err != nil {
-		return false, fmt.Errorf("load scan-run engagement: %w", importedLicenseReadError(err))
+		return false, fmt.Errorf("load scan-run engagement: %w", recovery.readError(err))
 	}
 	tenantID := shared.TenantOrDefault(item.TenantID)
 	if bound, ok := shared.TenantFrom(ctx); ok && shared.TenantOrDefault(bound) != tenantID {
 		return false, fmt.Errorf("%w: scan-run tenant context mismatch", shared.ErrValidation)
 	}
 	refuse := func(reason string) (bool, error) {
-		return false, fmt.Errorf("%w: run %s: %s: %w", shared.ErrConflict, runID, reason, errSealedRunResumeRefused)
+		return false, fmt.Errorf("%w: run %s: %s: %w", shared.ErrConflict, runID, reason, recovery.refused)
 	}
-	// A storage outage must leave the delivery queued. Invalid stored data
-	// cannot recover through repeated reads of the same sealed record.
+	// Invalid stored data cannot recover through repeated reads of the same sealed
+	// record. Other read failures follow the recovery's readError.
 	readFailure := func(record string, err error) (bool, error) {
 		if invalidLicenseRecord(err) {
 			_, refusal := refuse("the stored " + record + " failed validation")
 			return false, fmt.Errorf("%w: %w", refusal, err)
 		}
-		return false, fmt.Errorf("load sealed %s for resume: %w", record, importedLicenseReadError(err))
+		return false, fmt.Errorf("load sealed %s for resume: %w", record, recovery.readError(err))
 	}
 	existing, err := s.runProvenance.GetScanRun(shared.WithTenant(ctx, tenantID), tenantID, runID.String())
 	if errors.Is(err, shared.ErrNotFound) {
@@ -243,7 +275,7 @@ func (s *Service) resumeSealedAssessmentScanRun(ctx context.Context, engagementI
 	if err != nil {
 		return readFailure("scan run", err)
 	}
-	if strings.TrimSpace(sourceDigest) == "" {
+	if recovery.importedLicense && strings.TrimSpace(sourceDigest) == "" {
 		return refuse("the delivery has no admitted SBOM digest")
 	}
 	if existing.TenantID != tenantID || existing.EngagementID != engagementID || existing.ID != runID.String() {
@@ -323,7 +355,10 @@ func (s *Service) resumeSealedAssessmentScanRun(ctx context.Context, engagementI
 	if hex.EncodeToString(digest[:]) != stored.ContentHash {
 		return refuse("the stored evidence differs from this delivery's result")
 	}
-	const producer = "license"
+	producer, primaryStatus := "sca", expectedStatus
+	if result.ScanMode == ScanModeLicenses {
+		producer, primaryStatus = "license", scanrun.StatusPartial
+	}
 	primary := false
 	for _, lane := range existing.Lanes {
 		if lane.LaneKey == producer && lane.Producer == producer {
@@ -337,7 +372,7 @@ func (s *Service) resumeSealedAssessmentScanRun(ctx context.Context, engagementI
 	// seal, never against the other stored statuses: a failed primary lane under a
 	// partial header must not read as the expected partial outcome.
 	outcomes := assessmentProducerOutcomes(result.EngineOutcomes)
-	expectedLanes := expectedAssessmentLaneStatuses(producer, scanrun.StatusPartial, outcomes, evidence)
+	expectedLanes := expectedAssessmentLaneStatuses(producer, primaryStatus, outcomes, evidence)
 	if len(existing.Lanes) != len(expectedLanes) {
 		return refuse("the run lanes differ from this delivery's result")
 	}
@@ -346,7 +381,7 @@ func (s *Service) resumeSealedAssessmentScanRun(ctx context.Context, engagementI
 			return refuse("a lane does not reference the stored evidence")
 		}
 		if lane.Target != expected.Target {
-			return refuse("a lane target differs from the admitted SBOM")
+			return refuse("a lane target differs from " + recovery.target)
 		}
 		if lane.ResultRef != expected.ResultRef {
 			return refuse("a lane result reference differs from this delivery")

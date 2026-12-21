@@ -14,9 +14,24 @@ import { Tooltip, TooltipTrigger } from '../../../components/base/tooltip/toolti
 import { StatusPill } from './StatusPill'
 import { EngagementRowActions } from './EngagementRowActions'
 import { SeverityBuckets } from '../../../components/synapse/SeverityCount'
-import { ScanStatusPill, scanStateOf } from '../../../components/synapse/ScanStatusPill'
+import { ScanStatusPill, scanStateOf, type ScanState } from '../../../components/synapse/ScanStatusPill'
+import { scanExecutionOf } from '../../../lib/scanExecution'
 import type { Engagement } from '../../../lib/types'
 import type { SortField, SortDirection } from '../types'
+
+/** A running job reads as waiting, executing or pending from its recorded stage; never execution by default. */
+function lastScanStateOf(engagement: Pick<Engagement, 'lastScanStatus' | 'lastScanStage'>): ScanState {
+  switch (scanExecutionOf(engagement.lastScanStatus, engagement.lastScanStage)) {
+    case 'queued':
+      return 'queued'
+    case 'executing':
+      return 'running'
+    case 'unknown':
+      return 'pending'
+    default:
+      return scanStateOf(engagement.lastScanStatus ?? 'succeeded')
+  }
+}
 
 const columns = [
   { field: 'name', label: 'Name', className: 'rounded-tl-xl' },
@@ -285,9 +300,9 @@ export const EngagementTable: FC<EngagementTableProps> = ({
                       <span className="shrink-0 text-xs font-medium text-tertiary @5xl:hidden">Last scan</span>
                       {engagement.lastScanDate ? (
                         <div className="flex flex-wrap items-center gap-1.5" title={engagement.lastScanDate}>
-                          <ScanStatusPill state={scanStateOf(engagement.lastScanStatus ?? 'succeeded')} />
+                          <ScanStatusPill state={lastScanStateOf(engagement)} />
                           <span className="font-mono text-xs text-tertiary">
-                            {engagement.lastScanStatus === 'running' ? `started ${formatRelativeTime(engagement.lastScanDate)}` : formatRelativeTime(engagement.lastScanDate)}
+                            {engagement.lastScanStatus === 'running' ? `submitted ${formatRelativeTime(engagement.lastScanDate).replace(/^Just now$/, 'just now')}` : formatRelativeTime(engagement.lastScanDate)}
                           </span>
                         </div>
                       ) : (
