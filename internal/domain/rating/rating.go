@@ -38,6 +38,108 @@ type Report struct {
 	TechDebtMinutes int     `json:"tech_debt_minutes"` // remediation effort of maintainability issues
 	DebtRatioPct    float64 `json:"debt_ratio_pct"`    // tech debt / estimated development cost
 	LinesOfCode     int     `json:"lines_of_code"`
+	// Gaps lists the grades that rest on checks which did not run. Such a grade is a lower bound on the
+	// real issue count, never an unqualified pass. Empty when every required check ran, and on reports
+	// produced before check outcomes were recorded.
+	Gaps []Gap `json:"gaps,omitempty"`
+}
+
+// CheckStatus says whether a check a grade depends on ran.
+type CheckStatus string
+
+const (
+	CheckCompleted    CheckStatus = "completed"
+	CheckUnavailable  CheckStatus = "unavailable"
+	CheckFailed       CheckStatus = "failed"
+	CheckNotRequested CheckStatus = "not_requested"
+)
+
+// Valid reports whether s is a known check status.
+func (s CheckStatus) Valid() bool {
+	switch s {
+	case CheckCompleted, CheckUnavailable, CheckFailed, CheckNotRequested:
+		return true
+	}
+	return false
+}
+
+// CheckOutcome records one check's result. Reason is a stable code, never provider text.
+type CheckOutcome struct {
+	Check  string      `json:"check"`
+	Status CheckStatus `json:"status"`
+	Reason string      `json:"reason,omitempty"`
+}
+
+// Gap names a dimension whose grade lacks one or more required checks.
+type Gap struct {
+	Dimension Dimension      `json:"dimension"`
+	Missing   []CheckOutcome `json:"missing"`
+}
+
+// requiredChecks lists the code-quality checks each grade depends on. Security is graded from the rule
+// engine, which runs on every analysis, so it requires none of the optional checks.
+var requiredChecks = map[Dimension][]string{
+	Maintainability: {"duplication", "structural"},
+	Reliability:     {"bugs", "structural"},
+}
+
+// RequiredChecks returns the sorted checks dim's grade depends on.
+func RequiredChecks(dim Dimension) []string {
+	return append([]string(nil), requiredChecks[dim]...)
+}
+
+// Qualify returns rep with a Gap for every dimension that has a required check whose outcome is not
+// completed. A required check absent from outcomes counts as not requested, so a caller that ran nothing
+// never earns an unqualified grade. Gaps are ordered by dimension, then check.
+func Qualify(rep Report, outcomes []CheckOutcome) Report {
+	byCheck := make(map[string]CheckOutcome, len(outcomes))
+	for _, o := range outcomes {
+		byCheck[o.Check] = o
+	}
+	rep.Gaps = nil
+	for _, dim := range []Dimension{Maintainability, Reliability, Security} {
+		var missing []CheckOutcome
+		for _, check := range requiredChecks[dim] {
+			o, ok := byCheck[check]
+			if !ok || !o.Status.Valid() {
+				o = CheckOutcome{Check: check, Status: CheckNotRequested}
+			}
+			if o.Status != CheckCompleted {
+				missing = append(missing, o)
+			}
+		}
+		if len(missing) > 0 {
+			rep.Gaps = append(rep.Gaps, Gap{Dimension: dim, Missing: missing})
+		}
+	}
+	return rep
+}
+
+// Unsupported reports whether dim's grade lacks a required check that was meant to run and could not:
+// one that was unavailable or failed. A check nobody requested qualifies the grade without making it
+// unsupported, so an intentionally narrower run stays distinguishable from a broken one.
+func (r Report) Unsupported(dim Dimension) bool {
+	for _, g := range r.Gaps {
+		if g.Dimension != dim {
+			continue
+		}
+		for _, o := range g.Missing {
+			if o.Status == CheckUnavailable || o.Status == CheckFailed {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Qualified reports whether dim's grade rests on every check it requires.
+func (r Report) Qualified(dim Dimension) bool {
+	for _, g := range r.Gaps {
+		if g.Dimension == dim {
+			return false
+		}
+	}
+	return true
 }
 
 // Tunables (deterministic defaults; documented). effortMinutes is the remediation effort assumed per
