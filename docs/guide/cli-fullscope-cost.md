@@ -1,6 +1,6 @@
 # CLI full-scope cost baseline
 
-`scripts/cli_fullscope_cost.py` records what one full `synapse-cli` run costs on a pinned dependency input, with every check left enabled. It times the stock binary only. It is a measurement harness for EPIC #1931, not a benchmark framework; the engine-neutral framework is [the benchmark core](benchmark-core.md).
+`scripts/cli_fullscope_cost.py` records what one full `synapse-cli` run costs on a pinned dependency input, with every check left enabled. It times the stock binary only. It is a measurement harness, not a benchmark framework; the engine-neutral framework is [the benchmark core](benchmark-core.md).
 
 The harness answers one question: what does the unchanged CLI cost on this input under these conditions? A run with an analysis dimension turned off answers a different question, and the harness gives it no equal-coverage credit.
 
@@ -29,19 +29,19 @@ Write the manifest before any run and do not edit it afterwards. Every receipt c
 
 | Field | Meaning |
 | --- | --- |
-| `cli` | The stock binary. Its SHA-256 is recorded with every attempt. |
+| `cli` | The stock binary. A relative path or bare name is resolved against the working directory, never looked up on `PATH`, and that file is both hashed and run. Its SHA-256 is recorded with every attempt. |
 | `args` | Argument list; `{input}` is replaced with the input's absolute path. No shell is involved. |
 | `inputs` | The original dependency input and a separate metadata panel. Each attempt records the input's digest over relative path, size and content. |
 | `repetitions` | At least 3. The manifest is refused otherwise. |
 | `order` | `interleaved` runs original, panel, original, panel; `blocked` runs all repetitions of one input first. |
-| `settings` | The only `SYNAPSE_*` variables the child sees. Every other `SYNAPSE_*` variable in the caller's environment is removed. Names containing TOKEN, SECRET, PASSWORD, KEY, CREDENTIAL or DSN are recorded as `<redacted>`. |
+| `settings` | The only `SYNAPSE_*` variables the child sees. Every other `SYNAPSE_*` variable in the caller's environment is removed. The Go runtime settings `GOMAXPROCS`, `GOMEMLIMIT`, `GOGC`, `GODEBUG` and `GOTRACEBACK` are also removed from the caller's environment unless listed here, and the session records the ones in effect. Names containing TOKEN, SECRET, PASSWORD, KEY, CREDENTIAL, DSN, SEED or PRIVATE, and values holding credentials in a URL (`scheme://user:pass@host`, or a query key such as `access_token` or `X-Amz-Signature`), are recorded as `<redacted>`. |
 | `cache` | A label for the cache condition (`cold`, `warm`) and the cache directory, whose presence and file count are recorded. The harness does not clear the cache; prepare it before the session. |
 | `build` | Free-form build facts copied into the session record. |
 | `normalize.drop_keys` | Volatile keys removed anywhere in the JSON output before hashing. The absolute input path is also replaced with `<input>`. Choose these before looking at either result. |
 
 ### Detection sources and the scan cache
 
-A full-mode offline scan needs a detection source. With `SYNAPSE_DETECTION_SOURCES` empty and no synced advisory store, `synapse-cli scan --offline` exits 3 with `no detection sources resolved` before any engine runs, so every attempt lands in `not_counted`. Either list a source in `settings` and sync its data before the session, or pin `--mode licenses` in `args` and state in the result that vulnerability matching was not part of the measured scope.
+A full-mode offline scan needs a detection source. With `SYNAPSE_DETECTION_SOURCES` empty and no synced advisory store, `synapse-cli scan --offline` exits 3 with `no detection sources resolved` before any engine runs, so every attempt lands in `not_counted`. List a source in `settings` and sync its data before the session. A run with `--mode licenses` or any other reduced mode skips analysis the full scope includes, so it is a trial of the harness, not a full-scope baseline, and its result must say so.
 
 The SBOM cache changes what a run costs: on a warm cache the inventory stage reads the cached entry instead of rebuilding it. To measure the full processing cost, set `"SYNAPSE_SCAN_CACHE_ENABLED": "false"` in `settings` and label the cache `disabled`. A warm-cache session is a separate measurement with its own manifest.
 
@@ -74,6 +74,7 @@ Hashing the input, parsing and normalizing the output and writing the receipt ha
 `summarize` reports, per input, the median, minimum and maximum of each value over successful attempts, and exits 1 unless all of these hold:
 
 - one manifest and one CLI binary across all receipts;
+- every attempt each session scheduled has a receipt, summed over the sessions that scheduled the input, so a session cut short is not complete;
 - at least 3 successful repetitions per input;
 - one input identity per input;
 - one normalized output digest per input;
