@@ -249,6 +249,7 @@ synapse-cli scan <path|image-ref> [flags]
 | `--fail-on critical\|high\|medium\|low\|info` | Exit non-zero if a finding at or above this severity is present. Default is high. |
 | `--require-complete` | After the report is written, exit non-zero unless every required scan engine completed with complete coverage. This is opt-in; it does not change the existing finding-severity gate. |
 | `--image` | Treat the argument as a container image reference, pulled daemonlessly in-process, instead of a local path. |
+| `--platform os/arch[/variant]\|all` | With `--image`, choose the platform of a multi-platform image (an OCI image index or Docker manifest list), such as `linux/arm64` or `linux/arm/v7`. Default is `linux/amd64`. A bare `linux/arm64` also matches an index entry that carries a variant (`linux/arm64/v8`); a requested variant must match exactly. `all` lists the runnable platforms of the index and scans each one in turn, with one report and one `--fail-on` gate per platform; BuildKit attestation manifests (`unknown/unknown`) are not platforms and are skipped. See [Multi-platform images](#multi-platform-images). |
 | `--offline` | Make the scan run without network egress. Detection uses the local sources only, the owned advisory store, plus Grype's pre-synced database when `SYNAPSE_DETECTION_SOURCES` names it (Grype is not in the default set), and every network-capable resolver and enricher is switched off: npm, composer, poetry, Bundler, Maven, Gradle, the Maven Central JAR SHA-1 lookup, KEV/EPSS, online NVD CVSS backfill, deps.dev and PyPI license metadata, and AI false-positive triage. `SYNAPSE_OFFLINE=true` does the same. Recall drops in exchange; the run makes no outbound request. The owned advisory store is read from Postgres, so an offline scan needs `SYNAPSE_DB_DSN` pointing at a corpus loaded with `sync-advisories`, or Grype listed in `SYNAPSE_DETECTION_SOURCES` with its database pre-synced. With neither, a `full` or `vulnerabilities` scan stops with exit code 3 and `no detection sources resolved` rather than report a dependency scan that matched nothing; `--mode licenses` needs neither. Target acquisition is the one step outside the flag: a registry `--image` reference or a remote git URL is still fetched, so on an air-gapped runner point the scan at a local path or a local OCI layout. |
 | `--ignore-unfixed` | Ignore vulnerabilities that have no fix available. |
 | `--min-confidence low\|medium\|high\|very_high` | Drop findings below this confidence. Findings that carry no confidence (SAST/misconfig) are kept. Useful to cut lower-signal secret matches. |
@@ -354,6 +355,62 @@ synapse-cli scan . --mode licenses
 # scan a container image, offline
 synapse-cli scan alpine:3.19 --image --offline
 ```
+
+### Multi-platform images
+
+A registry tag often points at an image index that holds one image per platform. A scan pulls exactly
+one of them: `linux/amd64` unless `--platform` names another. An index that holds a single runnable image
+(an arm64-only tag, say) is scanned without `--platform`; an index with several images and no `linux/amd64`
+entry needs `--platform`. When the tag is an index, the report says so and names the platforms it did
+not scan. The JSON report carries the same facts as a `source_warnings` entry and in
+`image.index_digest` and `image.unscanned_platforms`:
+
+```text
+  image: registry.example/app:1 @ sha256:4c1f... (linux/amd64)
+    index: sha256:9e0a..., not scanned: linux/arm64, linux/arm/v7 (use --platform to pick one, or --platform all)
+```
+
+```bash
+# scan the arm64 image of a multi-platform tag
+synapse-cli scan registry.example/app:1 --image --platform linux/arm64
+
+# scan every platform; the step fails if any platform fails the gate
+synapse-cli scan registry.example/app:1 --image --platform all --fail-on high
+```
+
+Rules that apply to `--platform`:
+
+- It needs `--image`. Without it, or with a value that is not `os/arch`, `os/arch/variant` or `all`, the
+  CLI exits 2 before anything is pulled. A value with leading or trailing spaces (`" all "`) also exits 2;
+  the value is never trimmed.
+- A platform the index does not list stops the scan with exit 3, and the error names the platforms the
+  index does list. A tag that names a single-platform image is scanned as is when `--platform` is not set;
+  with an explicit `--platform` the image's own platform must match, or the scan exits 3. The same check
+  applies to a local `docker save` archive.
+- `all` cannot be combined with `--json`, `--sarif`, `--sarif-out` or `--sbom`, which each produce one
+  document. Run one scan per `--platform` for those outputs.
+- `all` resolves the tag once and pins every platform's pull to that index digest, selecting each entry
+  by its manifest digest. A tag pushed again during the run cannot mix two pushes into one result: the
+  pulls keep reading the index the run started from, and a pull fails if the registry no longer serves
+  it. Two entries whose platform names render alike (for example, names that differ past the 64-character
+  display limit) are still scanned separately, and so are two entries with different digests on the same
+  platform. A descriptor the index repeats with the same digest is scanned once. A tag that names a single
+  image is pinned to that manifest.
+- Under `all`, each platform's report starts with a `== platform os/arch (sha256:...) ==` header naming the
+  entry's manifest digest. The exit code covers
+  every platform: `3` if any platform could not be scanned (a missing platform outranks a gate result,
+  because part of the image was never analyzed), else `1` if any platform failed the gate, else `0`. A tag
+  that is not an index is scanned once.
+- Without `--platform`, an index resolves as it did before platform selection: the first entry that is
+  `linux/amd64` (with any variant) is pulled, and a nested index in that slot is followed.
+- Otherwise an index entry that is itself an index is not followed. It is listed as not scanned, in the report, in
+  `source_warnings` and in `image.unscanned_platforms`, and under `all` the run exits 3 after scanning the
+  other platforms, with an error that names it as a nested image index not followed.
+- With `--server` and `--engagement`, `all` records each platform's findings as a separate ingest.
+- `all` scans at most 32 platforms. An index that lists more is refused with exit 3, and a list of
+  platforms in a report or error stops after 32 entries with a `+N more` item.
+- Each platform pull keeps the same limits as a single pull: the registry allow-list, the 256-layer cap and
+  the workspace byte cap (`SYNAPSE_MAX_WORKSPACE_BYTES`) apply to every platform's image.
 
 The exit code is 0 when no finding meets the `--fail-on` threshold and, when enabled, `--require-complete` finds complete required-engine coverage. See
 [Exit codes](#exit-codes) for the full contract, which distinguishes a gate result from a usage error.
@@ -618,8 +675,8 @@ misconfigured invocation:
 | --- | --- |
 | `0` | The command succeeded and no gate threshold was crossed. |
 | `1` | A gate result: a finding at or above `--fail-on`, required engine coverage incomplete under `--require-complete`, a failed quality gate, coverage below its threshold, a rating below `--fail-below`, complexity or duplication over its limit, SARIF results refused by `validate-sarif`, or a failed rule-pack gate or replay. Either the analysis completed, or static analysis stopped at a safety cap and the failure is settled because the findings it missed cannot undo it: with `total_critical = 1`, a `total_critical <= 0` condition fails under a cap or under `--new-code-only` and the gate exits `1`. |
-| `2` | Invalid usage, in `scan` or any other subcommand: an unknown or incomplete flag, a missing required argument, or an invalid value such as `--fail-on none`. `scan`, `sync-advisories`, `gate` and `rating` also return `2` when a `SYNAPSE_*` boolean, duration or integer setting does not parse (see [Configuration](configuration.md)). Nothing was analyzed. |
-| `3` | A runtime failure: the command could not complete, for example the target could not be read, a required tool failed, or the server refused a push. `gate` and `rating --fail-below` also exit `3` when static analysis stopped at a safety cap and the findings it missed could still change the verdict in either direction: a pass could become a failure, or a provisional failure could become a pass, as with `new_issues = 2` against a `new_issues >= 3` condition. `gate --new-code-only` exits `3` the same way when findings outside the change could still flip a whole-tree condition, as with a passed `total_critical <= 0`, and no other condition has already failed; a condition they cannot change, such as `total_critical >= 0`, keeps its verdict. No gate verdict was reached. |
+| `2` | Invalid usage, in `scan` or any other subcommand: an unknown or incomplete flag, a missing required argument, or an invalid value such as `--fail-on none` or `--platform arm64`. `scan`, `sync-advisories`, `gate` and `rating` also return `2` when a `SYNAPSE_*` boolean, duration or integer setting does not parse (see [Configuration](configuration.md)), unless an earlier step fails first: `scan --platform all` reads the image's platform list from the registry before it checks settings, so a registry or reference error there exits `3`. Nothing was analyzed. |
+| `3` | A runtime failure: the command could not complete, for example the target could not be read, the image has no image for the requested `--platform`, a required tool failed, or the server refused a push. `gate` and `rating --fail-below` also exit `3` when static analysis stopped at a safety cap and the findings it missed could still change the verdict in either direction: a pass could become a failure, or a provisional failure could become a pass, as with `new_issues = 2` against a `new_issues >= 3` condition. `gate --new-code-only` exits `3` the same way when findings outside the change could still flip a whole-tree condition, as with a passed `total_critical <= 0`, and no other condition has already failed; a condition they cannot change, such as `total_critical >= 0`, keeps its verdict. Under `--platform all`, any platform that could not be scanned makes the whole run exit `3`. No complete gate verdict was reached. |
 
 Treat `1` as "inspect the findings", `2` as "fix the pipeline definition" and `3` as "the scanner did not
 finish; retry or investigate". Retrying an exit `2` unchanged will always fail again. Releases before this

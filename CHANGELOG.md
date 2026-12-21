@@ -9,6 +9,24 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **`synapse-cli scan --image` picks a platform and can scan every platform of a multi-platform image.**
+  The pull was pinned to `linux/amd64`, so an arm64-only image could not be scanned and the arm64 image of a
+  multi-platform tag never was. `--platform os/arch[/variant]` selects the image to pull, and
+  `--platform all` scans each runnable platform with its own report and gate (exit `3` if any platform could
+  not be scanned, else `1` if any failed the gate). A platform the index does not list is refused with the
+  list of platforms it does carry, and an explicit platform must match a single-platform image or archive.
+  A padded value such as `" all "` is refused with exit `2` rather than trimmed.
+  When a tag is an index and only one platform was scanned, `image.index_digest` records the index digest.
+  `source_warnings` and `image.unscanned_platforms` name the omitted platforms, so a clean
+  `linux/amd64` result is not read as a clean image. BuildKit attestation manifests are not treated as
+  platforms, and an index entry that names no platform is read as `linux/amd64`, as the pull read it before. Without `--platform`, an index resolves as it did before: the first
+  `linux/amd64` entry, following a nested index there. Otherwise an entry that is itself an index is not
+  followed: it is listed as not scanned, and `--platform all` exits `3`. `--platform all` resolves the tag once and pins every pull to that index digest, selecting
+  each entry by manifest digest, so a tag pushed again mid-run cannot mix two pushes, and two entries whose
+  names render alike or whose platforms are identical are both scanned. A repeated descriptor is scanned once. Each platform's pull keeps the registry allow-list, layer cap and
+  workspace byte cap, and platform names read from a registry are sanitized and listed at most 32 at a
+  time.
+
 - **Swift has a security rule pack in pattern SAST (#2095).** A Swift tree was admitted, reported
   complete, and produced only language-agnostic findings, because no SAST rule targeted Swift. Fourteen
   `swift-` rules now cover SQL statements and `NSPredicate` format strings built with `\( )`
