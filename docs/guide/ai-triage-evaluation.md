@@ -201,6 +201,45 @@ finding plus source context, so the proposer verdict cannot anchor its assessmen
 temperature zero. A provider failure, invalid response, missing identity, missing verifier, or incomplete
 consensus remains covered as a non-exemption; no error path grants gate authority.
 
+## Replay a frozen panel offline
+
+`--replay` replays a sanitized panel of recorded model replies through the production reply parser,
+triager and evaluator. It calls no provider and needs no model variables:
+
+```bash
+go run ./cmd/synapse-fptriage-eval \
+  --replay internal/usecase/sca/testdata/fptriage-replay-panel-v1.json \
+  --output ai-triage-replay.json
+```
+
+A panel (`synapse-ai-triage-replay-panel-v1`) holds a dataset, a run identity, a `rubric_version`, a
+`scope` statement, one or more rounds of raw proposer and verifier replies per case, and a frozen
+`expected` outcome. Every round must list every case exactly once. A case left out of a round, a case
+listed twice, and a reply for an unknown case are refused before any replay, so a repeated case cannot
+read as additional support. An empty `proposer` reply records that no reply arrived; the evaluator
+scores it as a `missing` decision.
+
+The report (`synapse-ai-triage-replay-report-v1`) lists, per round and case, the label class
+(`sound`, `refuted`, `uncertain`), the proposer decision (one of those, `missing` or `invalid`) and
+the citation outcome. Each round and the totals carry exact counters: decided, missing, invalid and
+correct cases, per-class support, predictions and correct predictions, the citation totals, and
+`always_sound_correct`, the score of a baseline that answers `sound` for every case. The per-case
+citation counts must add up to the evaluator's own `citations` block, or the replay fails. Critique
+rationale and remediation text are not copied into the report.
+
+Rounds and cases are sorted by identifier, so reordering the panel leaves the report bytes
+unchanged. The replay then compares itself with `expected` by round and case identifier and lists
+each difference in `mismatches`. A changed rubric changes `rubric_sha256` and is listed first. The
+command writes the report either way and exits `1` when `reconciled` is false.
+
+The committed panel replays three rounds over nine synthetic cases, three per label, with one
+adjudicator and one model. Each round has eight `sound` decisions and one missing reply: 3 correct,
+the same as the always-`sound` baseline, with 33 valid citations, 17 relevant and 16 incidental,
+eight complete cases and no strict pass. It checks the evaluator. Repeating the same inputs does not
+enlarge the independent sample, so it says nothing about field performance; that needs an
+independent, representative sample. `make ai-triage-verify` runs the replay with the existing
+offline checks.
+
 ## Report contract
 
 The `synapse-ai-triage-evaluation-v4` JSON report identifies the dataset, proposer/verifier providers and model families, independence

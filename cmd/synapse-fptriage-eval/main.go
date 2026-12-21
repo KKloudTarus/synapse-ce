@@ -1,5 +1,6 @@
 // Command synapse-fptriage-eval runs the production false-positive triager in shadow mode over a
 // versioned, human-reviewed golden dataset and emits a deterministic machine-readable report.
+// With -replay it instead replays a frozen panel of recorded replies offline, without a model.
 package main
 
 import (
@@ -20,8 +21,16 @@ import (
 func main() {
 	datasetPath := flag.String("dataset", "internal/usecase/sca/testdata/fptriage-golden-v2.json", "versioned golden dataset JSON")
 	outputPath := flag.String("output", "-", "report path, or - for stdout")
+	replayPath := flag.String("replay", "", "replay panel JSON; replays recorded replies offline instead of calling a model")
 	flag.Parse()
 
+	if *replayPath != "" {
+		if err := runReplay(context.Background(), *replayPath, *outputPath); err != nil {
+			fmt.Fprintf(os.Stderr, "synapse-fptriage-eval: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := run(context.Background(), *datasetPath, *outputPath); err != nil {
 		fmt.Fprintf(os.Stderr, "synapse-fptriage-eval: %v\n", err)
 		os.Exit(1)
@@ -73,10 +82,39 @@ func run(ctx context.Context, datasetPath, outputPath string) error {
 		return err
 	}
 
+	return writeReport(outputPath, report)
+}
+
+// runReplay replays a frozen panel through the production triager and evaluator with recorded
+// replies, writes the report, and fails when the replay does not reconcile with the panel.
+func runReplay(ctx context.Context, panelPath, outputPath string) error {
+	b, err := os.ReadFile(panelPath)
+	if err != nil {
+		return fmt.Errorf("read replay panel: %w", err)
+	}
+	panel, err := sca.LoadAIEvaluationReplayPanel(b)
+	if err != nil {
+		return err
+	}
+	report, err := sca.ReplayAIEvaluationPanel(ctx, panel)
+	if err != nil {
+		return err
+	}
+	if err := writeReport(outputPath, report); err != nil {
+		return err
+	}
+	if !report.Reconciled {
+		return fmt.Errorf("replay does not reconcile with the frozen panel: %d mismatches", len(report.Mismatches))
+	}
+	return nil
+}
+
+func writeReport(outputPath string, report any) error {
 	var out *os.File
 	if outputPath == "-" {
 		out = os.Stdout
 	} else {
+		var err error
 		out, err = os.Create(outputPath)
 		if err != nil {
 			return fmt.Errorf("create report: %w", err)
