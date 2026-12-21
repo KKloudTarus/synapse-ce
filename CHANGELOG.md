@@ -933,6 +933,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   crawl stopped by a cancelled request still records its partial outcome: that one write runs on a
   context detached from the cancellation and bounded to 10 seconds. Complete crawls are unchanged.
 
+- **SBOM cache lookups fingerprint the workspace in one streaming pass (#2156).** The cache key now
+  hashes each regular file's relative path, size and modification time in walk order without
+  building, sorting and joining a full record list, cutting lookup allocations. Workspace walk or
+  metadata errors and cancellation after the walk now abort the key instead of risking a partial
+  fingerprint, a cache hit is rechecked against cancellation, and entries written by the previous
+  digest format miss once and are rewritten. The cache still keys on workspace metadata plus
+  producer version, not file contents, and still skips an empty tree or one over 300,000 files.
+
 - **Interrupted license scans of imported SBOMs can now resume after sealing (#1981).**
   The worker verifies the sealed run against the original job, SBOM, inventory generation,
   component details and license verdicts. It preserves finding statuses, assignees and newer
