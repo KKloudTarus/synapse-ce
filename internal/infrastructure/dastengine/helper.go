@@ -90,7 +90,7 @@ func RunHelper(ctx context.Context, in io.Reader, out io.Writer) error {
 	}
 	runner := helperRunner{base: base, client: client, session: plan.Session, authorize: authorize, interval: time.Second / time.Duration(plan.RatePerSec)}
 	if err := runner.authenticate(ctx); err != nil {
-		return json.NewEncoder(out).Encode(ports.DASTOutcome{Incomplete: true, Reason: "authentication_failed"})
+		return json.NewEncoder(out).Encode(ports.DASTOutcome{Incomplete: true, Reason: loginFailureReason(err)})
 	}
 	if plan.Crawl != nil {
 		outcome, crawl, err := runCrawlResult(ctx, &runner, *plan.Crawl)
@@ -190,14 +190,16 @@ func (r *helperRunner) runCandidate(ctx context.Context, candidate dastsurface.R
 		return ports.DASTObservation{}, false, ""
 	}
 	if err := r.live(ctx); err != nil && !r.reauthenticate(ctx) {
-		return ports.DASTObservation{}, true, "session_lost"
+		// A session check whose certificate was rejected did not lose the session to the target; it
+		// never reached it, so the certificate category is kept.
+		if reason := certificateFailureReason(err); reason != "" {
+			return ports.DASTObservation{}, true, reason
+		}
+		return ports.DASTObservation{}, true, reasonSessionLost
 	}
 	observation, err := r.request(ctx, method, executionURL)
 	if err != nil {
-		if errors.Is(err, errAuthorizationDenied) {
-			return ports.DASTObservation{}, true, "request_not_authorized"
-		}
-		return ports.DASTObservation{}, true, "request_failed"
+		return ports.DASTObservation{}, true, requestFailureReason(err)
 	}
 	return observation, false, ""
 }
@@ -309,6 +311,11 @@ func (r *helperRunner) send(ctx context.Context, req *http.Request, authorizeRed
 		if errors.Is(err, errAuthorizationDenied) {
 			return nil, errAuthorizationDenied
 		}
+		// The client's error carries the URL and the verifier's text, so only the fixed
+		// certificate category survives; every other failure keeps the generic message.
+		if reason := certificateFailureReason(err); reason != "" {
+			return nil, certificateRejection{reason: reason}
+		}
 		return nil, errors.New("send DAST request")
 	}
 	if authorizeRedirect && response.StatusCode >= 300 && response.StatusCode < 400 && response.Header.Get("Location") != "" {
@@ -368,10 +375,10 @@ func (r *helperRunner) resolve(p string) (string, error) {
 
 func success(response *http.Response, signal dastsession.SuccessSignal) error {
 	if signal.StatusCode != 0 && response.StatusCode != signal.StatusCode {
-		return errors.New("session signal did not match")
+		return errSessionSignal
 	}
 	if signal.HeaderPresent != "" && response.Header.Get(signal.HeaderPresent) == "" {
-		return errors.New("session signal did not match")
+		return errSessionSignal
 	}
 	if signal.CookiePresent != "" {
 		present := false
@@ -381,13 +388,17 @@ func success(response *http.Response, signal dastsession.SuccessSignal) error {
 			}
 		}
 		if !present {
-			return errors.New("session signal did not match")
+			return errSessionSignal
 		}
 	}
 	if signal.BodyContains != "" {
 		body, err := io.ReadAll(io.LimitReader(response.Body, maxProofBodyBytes+1))
-		if err != nil || !strings.Contains(string(body), signal.BodyContains) {
-			return errors.New("session signal did not match")
+		if err != nil {
+			// The body could not be read, so the signal was never compared: not a credential verdict.
+			return fmt.Errorf("read session response: %w", err)
+		}
+		if !strings.Contains(string(body), signal.BodyContains) {
+			return errSessionSignal
 		}
 	}
 	return nil

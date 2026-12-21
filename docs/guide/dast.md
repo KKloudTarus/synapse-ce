@@ -151,9 +151,17 @@ the sealed record id, the phase, `complete` or `incomplete`, the reason, and the
 request, insertion-point, skipped and proof counts. A complete passive phase appears with its proof
 count. A passive crawl that stops early makes no claim, but the approver seals a
 `dast_passive_incomplete` record with the stop reason (`page_or_request_limit`, `wall_clock`,
-`context_cancelled`, `authentication_failed`, `request_not_authorized`, `request_failed`,
-`session_lost`), the number of requests the crawl issued, and the number of discovered requests it
-did not issue. The record is written even when the scan request was cancelled after the partial
+`context_cancelled`, `authentication_failed`, `login_request_failed`, `request_not_authorized`,
+`request_failed`, `session_lost`, `certificate_expired`, `certificate_mismatched`,
+`certificate_untrusted`), the number of requests the crawl issued, and the number of discovered
+requests it did not issue. `authentication_failed` means the login response arrived and missed its
+success signal; it is the only reason that points at the credentials. A login that failed in transport
+for any other reason is `login_request_failed`. When the client rejects the target's certificate
+during verification, the login, session check or request records the certificate category instead:
+`certificate_expired`, `certificate_mismatched` (the certificate names another host) or
+`certificate_untrusted` (unknown issuer or any other verification failure). The category comes from
+the verifier's error type only; no certificate field, host name or verifier text is stored, and
+verification policy is unchanged. The record is written even when the scan request was cancelled after the partial
 result existed: that single write runs detached from the cancellation and is bounded to 10 seconds.
 The report shows that phase as `incomplete` with those counts, so a stopped scan reads
 differently from one that never ran. The record stores no insertion-point or proof count, so those

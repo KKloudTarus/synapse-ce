@@ -142,6 +142,16 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A DAST scan stopped by a rejected certificate no longer reads as a credential failure.** Any login
+  that failed before a response, including a TLS certificate the client rejected, was stored as
+  `authentication_failed`. The helper now records `certificate_expired`, `certificate_mismatched` or
+  `certificate_untrusted` from the verifier's error type, `login_request_failed` for other transport
+  failures, and `authentication_failed` only when a login response missed its success signal. The
+  session check and crawl requests keep the certificate category too, instead of `session_lost` or
+  `request_failed`. The stopped-crawl record and the report carry the category; a record without a
+  cause still reads as `unknown`. No certificate field, host name or verifier text is stored, and
+  verification policy is unchanged.
+
 - **An advisory range that opens at `introduced: 0` now starts before every version (#1991).** The
   matcher rewrote the OSV open start to the literal release `0.0.0`. A pre-release, a Go
   pseudo-version, a PEP 440 dev release or a distro tilde version of zero sorts below `0.0.0`, so
