@@ -341,6 +341,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   tenant's audit deliveries as well as its steps, so a blocked audit sink delays only that tenant; a step
   the budget cuts off is reported as an unknown outcome and its intent, if it committed, stays pending.
 
+- **The engagement creation form shows small source sizes and qualifies server paths (#2153).** The
+  creation form printed a selected archive's size as one decimal in MiB, so a package of 1 byte through
+  52,428 bytes read as `0.0 MiB`. It now shares the Re-test form's formatter, which shows whole KiB below
+  one MiB and never `0 KiB`; the formatter moved to `web/src/lib/format.ts`, and the form reads the same
+  `MAX_SOURCE_BYTES` limit the Re-test hook exports instead of its own copy. The linked-target hint no
+  longer lists a server path as an unqualified choice: it now says a server path works only if the
+  operator has enabled local paths and the path is inside an allowed directory, while the server keeps
+  deciding through `SYNAPSE_LOCAL_SCAN_ROOTS`.
+
 - **`synapse-cli gate` and `rating` no longer grade a capped static analysis as complete.** Both read the
   static-analysis findings but ignored its completeness flag. When the analysis stopped at a safety cap (the
   per-file or whole-report finding budget, the source budget or the walk limit), the gate evaluated its

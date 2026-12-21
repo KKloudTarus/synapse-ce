@@ -1,13 +1,9 @@
 import { File02, RefreshCw01, Upload01, XClose } from '@untitledui/icons'
 import { useId, useRef, useState } from 'react'
 import { Spinner, cn } from '../ui'
+import { formatSize } from '../../lib/format'
 import type { useRetestSource } from '../../hooks/useRetestSource'
 import { SourcePackageSummary } from './SourcePackageSummary'
-
-function formatSize(bytes: number) {
-  if (bytes < 1024 * 1024) return `${Math.max(1, Math.ceil(bytes / 1024))} KiB`
-  return `${(bytes / 1024 / 1024).toFixed(1)} MiB`
-}
 
 export function RetestSourceChoice({ selection, disabled = false, onChange }: { selection: ReturnType<typeof useRetestSource>; disabled?: boolean; onChange?: () => void }) {
   const id = useId()

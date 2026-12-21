@@ -31,3 +31,10 @@ export function statusLabel(status: string): string {
 export function findingKindLabel(kind: string): string {
   return toTitleCase(kind)
 }
+
+// formatSize renders an upload size for display: whole KiB below one MiB (never "0 KiB"),
+// otherwise one decimal place in MiB. Shared by the source upload forms.
+export function formatSize(bytes: number) {
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.ceil(bytes / 1024))} KiB`
+  return `${(bytes / 1024 / 1024).toFixed(1)} MiB`
+}
