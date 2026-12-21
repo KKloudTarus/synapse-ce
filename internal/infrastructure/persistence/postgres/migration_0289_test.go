@@ -14,13 +14,14 @@ import (
 // TestMigration0289BindsReconRunsToTheirEngagementTenant: the expand migration gives every
 // existing recon run its engagement's tenant, and from then on the database fills, checks and freezes
 // that tenant whichever binary writes. A row whose owner cannot be resolved stays NULL and no tenant
-// reads it through the store. Deleting an engagement still removes its recon history.
+// reads it through the store. Deleting an engagement still removes its recon history. It stops at 292:
+// the 0293 contract release attributes or deletes that NULL row and forces row-level security.
 func TestMigration0289BindsReconRunsToTheirEngagementTenant(t *testing.T) {
 	const (
 		tenantA, tenantB = "recon-mig-a", "recon-mig-b"
 		engA, engB, engX = "recon-mig-eng-a", "recon-mig-eng-b", "recon-mig-eng-x"
 	)
-	pool, owner := ownershipMigrationDatabase(t, 287, 0, func(db *sql.DB) {
+	pool, owner := ownershipMigrationDatabase(t, 287, 292, func(db *sql.DB) {
 		for _, q := range []struct {
 			sql  string
 			args []any

@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/recon"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
@@ -48,9 +50,13 @@ func TestReconRunStoreKeepsObservedCountAndLegacyUnknown(t *testing.T) {
 			t.Fatalf("save %s: %v", runs[i].ID, err)
 		}
 	}
-	// A row written by a binary that predates observed_count.
-	if _, err := pool.Exec(ctx, `INSERT INTO recon_runs(id,engagement_id,tool,target,status,result_count,started_at,finished_at)
-		VALUES ('legacy-empty',$1,'subfinder','example.com','succeeded',0,$2,$3)`, eng.ID.String(), at, finished); err != nil {
+	// A row written by a binary that predates observed_count. recon_runs forces row-level security, so
+	// the raw insert binds the tenant as every writer must.
+	if err := WithTenant(ctx, pool, tenant.String(), func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO recon_runs(id,engagement_id,tool,target,status,result_count,started_at,finished_at)
+			VALUES ('legacy-empty',$1,'subfinder','example.com','succeeded',0,$2,$3)`, eng.ID.String(), at, finished)
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 

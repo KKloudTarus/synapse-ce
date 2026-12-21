@@ -1071,6 +1071,17 @@ the column, and applying `0291` again cannot restore the dropped values: every r
 the downgrade then reads as "outcome not recorded" in the Recon tab. Keep a
 [backup](backup-restore-upgrade.md) taken before any schema downgrade if those counts matter.
 
+### Recon run tenant enforcement (0293)
+
+Migration `0293` is the contract step for `0289`. It makes `recon_runs.tenant_id` NOT NULL and
+forces row-level security on `recon_runs`. Deploy the release that carries `0289` and let every
+instance run it before you apply `0293`: a binary from before `0289` reads `recon_runs` with no
+tenant bound, and forced row-level security hides every run from it.
+
+`0293` gives a run that `0289` left without a tenant the tenant of its engagement. It deletes a run
+whose engagement no tenant owns and logs the count as a notice. Its Down step removes the policy and
+the NOT NULL constraint but cannot restore deleted rows.
+
 ## Metrics and access logging
 
 `SYNAPSE_METRICS_ENABLED` (default `false`) exposes Prometheus metrics, HTTP RED
