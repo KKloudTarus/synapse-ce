@@ -111,6 +111,14 @@ type SBOM struct {
 	// Warnings, it belongs to one generation and is never persisted or cached (json:"-").
 	UnresolvedRequiredSelection bool `json:"-"`
 
+	// BunArchiveOmissions counts the dependency requests a bun.lock's workspaces declared as required
+	// (dependencies/devDependencies) against a direct HTTP(S) archive, in THIS generation. Such a locator
+	// identifies an artifact, not a version, so the parser keeps the lock's pinned components but cannot
+	// represent the archive as one. A non-zero count means dependency resolution covered a subset of what
+	// the lock requires, even when every retained component is pinned and the graph is clean. Like
+	// Warnings it belongs to one generation and is never persisted or cached (json:"-").
+	BunArchiveOmissions int `json:"-"`
+
 	Audit shared.Audit
 }
 

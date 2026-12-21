@@ -24,6 +24,11 @@ type producerNotes struct {
 	// deduplication and of the maxProducerNotes bound, so the resolution decision can read it
 	// even when the note text itself was clipped away.
 	missingRequiredSelection bool
+	// bunArchiveOmissions counts the required bun.lock dependency requests that name a direct
+	// HTTP(S) archive, summed across every bun.lock of one generation. The archive counter stays
+	// outside add's dedup and note bound: a lock with more omissions than the bound must still
+	// disclose a count, though never the locators.
+	bunArchiveOmissions int
 }
 
 // maxProducerNotes bounds the notes of one scan. A pathological tree must not turn the report into a list.
@@ -126,6 +131,35 @@ func (n *producerNotes) hasMissingRequiredSelection() bool {
 	return n.missingRequiredSelection
 }
 
+// maxBunArchiveOmissions saturates the archive-omission counter. Beyond it the
+// disclosure says "1000+": the exact size of a hostile lock is not the point,
+// only that required coverage is missing.
+const maxBunArchiveOmissions = 1000
+
+// addBunArchiveOmissions adds count required-archive omissions to one
+// generation's counter. A nil collector discards it, like add.
+func addBunArchiveOmissions(n *producerNotes, count int) {
+	if n == nil || count <= 0 {
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.bunArchiveOmissions += count
+	if n.bunArchiveOmissions > maxBunArchiveOmissions {
+		n.bunArchiveOmissions = maxBunArchiveOmissions
+	}
+}
+
+// bunArchiveOmissionsOf returns the generation's saturated omission count.
+func bunArchiveOmissionsOf(n *producerNotes) int {
+	if n == nil {
+		return 0
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.bunArchiveOmissions
+}
+
 type scanPOMFetcherKey struct{}
 
 // withScanPOMFetcher carries the fetcher of one generation to the Maven parser.
@@ -146,6 +180,16 @@ func fetcherFor(ctx context.Context, own POMFetcher) POMFetcher {
 // generationWarnings joins the notes of one generation with what its scan-scoped fetcher could not do.
 func generationWarnings(notes *producerNotes, scanFetcher, shared POMFetcher) []string {
 	out := notes.lines()
+	// Required bun.lock archive omissions are disclosed before anything else and outside add's dedup and
+	// note bound: a lock with more omissions than the bound must still say so. The line names the lock
+	// section and a count and nothing else — a locator can carry credentials.
+	if count := bunArchiveOmissionsOf(notes); count > 0 {
+		display := fmt.Sprintf("count %d", count)
+		if count >= maxBunArchiveOmissions {
+			display = "count 1000+"
+		}
+		out = append(out, "bun.lock workspaces omitted required remote archive declarations ("+display+")")
+	}
 	if scanFetcher == nil {
 		return out
 	}

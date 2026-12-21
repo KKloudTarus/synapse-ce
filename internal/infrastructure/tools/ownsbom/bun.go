@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -57,11 +58,43 @@ type bunLock struct {
 	LockfileVersion int                        `json:"lockfileVersion"`
 	Packages        map[string]bunPackageEntry `json:"packages"`
 	Workspaces      map[string]bunWorkspace    `json:"workspaces"`
+	// Overrides is the root overrides section; Bun also writes package.json resolutions here. It stays raw
+	// so a section of an unexpected shape cannot make the lock unparseable.
+	Overrides json.RawMessage `json:"overrides"`
 }
 
+// bunWorkspace is one member of the lock's workspaces section. Name and Version are what the peer targets
+// read; requests keeps the member's own JSON so the archive-omission count can decode only its three
+// dependency maps later. Keeping those maps out of this struct matters: a member whose dependency map is
+// malformed must not make the whole lock unparseable, and the same struct also reads a member's
+// package.json in readBunWorkspaceManifest's caller, where extra typed fields must not fail either.
 type bunWorkspace struct {
-	Name    string `json:"name"`
-	Version string `json:"version"`
+	Name     string `json:"name"`
+	Version  string `json:"version"`
+	requests json.RawMessage
+}
+
+// UnmarshalJSON decodes only the name and version, then retains the member object for the tolerant request
+// decode. A null member becomes the zero value and declares nothing.
+func (w *bunWorkspace) UnmarshalJSON(data []byte) error {
+	var nameVersion struct {
+		Name    string `json:"name"`
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(data, &nameVersion); err != nil {
+		return err
+	}
+	w.Name, w.Version = nameVersion.Name, nameVersion.Version
+	w.requests = append(w.requests[:0], data...)
+	return nil
+}
+
+// bunWorkspaceRequests is the tolerant view the archive-omission count reads: the three dependency maps as
+// raw values, so one malformed map costs that member's count and nothing else.
+type bunWorkspaceRequests struct {
+	Dependencies         json.RawMessage `json:"dependencies"`
+	DevDependencies      json.RawMessage `json:"devDependencies"`
+	OptionalDependencies json.RawMessage `json:"optionalDependencies"`
 }
 
 // bunPeerTarget names the package an install key supplies, so a peer request can be checked against it. A
@@ -111,6 +144,12 @@ func (Bun) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.D
 		entry := lock.Packages[key]
 		var spec string
 		if len(entry) == 0 || json.Unmarshal(entry[0], &spec) != nil {
+			continue
+		}
+		// A bare HTTP(S) row is an archive locator, not a package identity. Skip it before the name split:
+		// a filename such as pkg@1.2.3.tgz would otherwise look like a name and a version. The slot above
+		// still shadows a hoisted copy, as any row does.
+		if isBunArchiveSpec(spec) {
 			continue
 		}
 		pkgName, version, ok := bunSpecNameVersion(spec)
@@ -186,12 +225,113 @@ func (Bun) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.D
 			links.add(refs[copies[key]], refs[copies[req.target]], req.requested, req.kind)
 		}
 	}
+	archiveOmissions, err := countBunArchiveRequests(ctx, lock.Workspaces, bunOverrideSpecs(lock.Overrides))
+	if err != nil {
+		return nil, nil, err
+	}
 	if notes := producerNotesFrom(ctx); notes != nil {
 		notes.bunPeers.MissingRequired += peers.MissingRequired
 		notes.bunPeers.MissingOptional += peers.MissingOptional
 		notes.bunPeers.Workspace += peers.Workspace
 	}
+	addBunArchiveOmissions(producerNotesFrom(ctx), archiveOmissions)
 	return components, links.dependencies(ctx, "bun.lock", baseScope), nil
+}
+
+// countBunArchiveRequests counts each workspace member's effective required dependency request against a
+// direct HTTP(S) archive once, following npmEdgeSpecs: runtime wins a duplicate, optionalDependencies marks
+// the request optional, peers are ignored. The lock's packages rows decide nothing here: an archive request
+// is an omission of the member whether or not a row describes the artifact. A root override replaces the
+// request's spec, so an archive overridden to a registry version is installed from the registry and is not
+// counted, while an override that is itself an archive is. Context checks keep a hostile lock cancellable.
+func countBunArchiveRequests(ctx context.Context, members map[string]bunWorkspace, overrides map[string]string) (int, error) {
+	names := slices.Sorted(maps.Keys(members))
+	count := 0
+	for _, name := range names {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		for _, edge := range bunWorkspaceEdgeSpecs(members[name]) {
+			if err := ctx.Err(); err != nil {
+				return 0, err
+			}
+			spec := edge.rangeStr
+			if override, ok := overrides[edge.name]; ok {
+				spec = override
+			}
+			if edge.optional || !isBunArchiveSpec(spec) {
+				continue
+			}
+			count++
+		}
+	}
+	return count, nil
+}
+
+// bunWorkspaceEdgeSpecs decodes one member's three dependency maps and returns its effective edges. A
+// member whose maps do not decode contributes nothing: malformed metadata must not reject the readable
+// tree, and it establishes no omission either.
+func bunWorkspaceEdgeSpecs(member bunWorkspace) []npmEdgeSpec {
+	var requests bunWorkspaceRequests
+	if len(member.requests) == 0 || json.Unmarshal(member.requests, &requests) != nil {
+		return nil
+	}
+	deps, ok := decodeBunDependencyMap(requests.Dependencies)
+	if !ok {
+		return nil
+	}
+	devDeps, ok := decodeBunDependencyMap(requests.DevDependencies)
+	if !ok {
+		return nil
+	}
+	optDeps, ok := decodeBunDependencyMap(requests.OptionalDependencies)
+	if !ok {
+		return nil
+	}
+	return npmEdgeSpecs(npmV3Pkg{Dependencies: deps, DevDependencies: devDeps, OptionalDependencies: optDeps}, sbom.ScopeProduction)
+}
+
+// bunOverrideSpecs reads the lock's root overrides as package name to spec. A section that is not an object
+// overrides nothing, and an entry whose value is not a string leaves that request's own spec in force.
+func bunOverrideSpecs(raw json.RawMessage) map[string]string {
+	var entries map[string]json.RawMessage
+	if len(raw) == 0 || json.Unmarshal(raw, &entries) != nil {
+		return nil
+	}
+	out := make(map[string]string, len(entries))
+	for name, value := range entries {
+		var spec string
+		if json.Unmarshal(value, &spec) == nil {
+			out[name] = spec
+		}
+	}
+	return out
+}
+
+// decodeBunDependencyMap reads one raw dependency map. Absent and null maps decode as empty.
+func decodeBunDependencyMap(raw json.RawMessage) (map[string]string, bool) {
+	if len(raw) == 0 {
+		return nil, true
+	}
+	var out map[string]string
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, false
+	}
+	return out, true
+}
+
+// isBunArchiveSpec reports whether spec names a direct HTTP(S) archive: a trimmed URL with an http or
+// https scheme and a hostname. Everything else Bun can install — a registry range, a git+ URL, a
+// workspace:, link: or file: target, a local path, an alias — is out of scope here: registry and local
+// requests are either representable or covered elsewhere, and a git host is not an archive the inventory
+// would summarize. Errors are discarded: an unparseable locator establishes nothing, including an omission.
+func isBunArchiveSpec(spec string) bool {
+	spec = strings.TrimSpace(spec)
+	u, err := url.Parse(spec)
+	if err != nil || u.Hostname() == "" {
+		return false
+	}
+	return strings.EqualFold(u.Scheme, "http") || strings.EqualFold(u.Scheme, "https")
 }
 
 // bunRequest is one resolved dependency of an installed copy: the install key of the copy it reaches, the

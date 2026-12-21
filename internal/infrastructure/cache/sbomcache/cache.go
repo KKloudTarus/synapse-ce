@@ -3,11 +3,10 @@
 // digest of the workspace CONTENT and the SBOM producer VERSION, so an unchanged tree re-scanned with the
 // same producer reuses the cataloged SBOM, and a producer bump makes every prior entry a miss.
 //
-// The workspace digest is metadata-based (path + size + mtime), which is deliberately CHEAPER than reading
-// and hashing every byte – the whole point is to be faster than the Syft cataloging pass it replaces. That
-// matches Trivy's filesystem-cache posture: a content edit that preserves BOTH size and mtime (pathological;
-// editors and git checkouts always bump mtime) is the only stale case, and it is bounded by the fact that a
-// producer version bump always invalidates. The cache is opt-in.
+// The workspace digest is metadata-based (path + size + mtime): deliberately cheaper than reading and
+// hashing every byte, and bounded by the fact that a producer version bump always invalidates. It is a
+// cache key, never proof of content — a same-path edit restoring both size and mtime is the stale case.
+// The cache is opt-in.
 package sbomcache
 
 import (
@@ -52,7 +51,8 @@ type envelope struct {
 }
 
 // Load returns the cached SBOM for (dir, producerVersion) when present. Any miss reason (no version,
-// uncomputable digest, absent/corrupt file) returns ok=false with no error, so the caller just regenerates.
+// uncomputable digest, absent/corrupt file, cancelled context) returns ok=false with no error, so the
+// caller just regenerates.
 func (c *Cache) Load(ctx context.Context, dir, producerVersion string) (*sbom.SBOM, bool, error) {
 	key := c.key(ctx, dir, producerVersion)
 	if key == "" {
@@ -67,6 +67,9 @@ func (c *Cache) Load(ctx context.Context, dir, producerVersion string) (*sbom.SB
 		return nil, false, nil // a corrupt entry is a miss, not a failure
 	}
 	env.SBOM.Raw = env.Raw // restore the non-serialized original document
+	if ctx.Err() != nil {
+		return nil, false, nil // cancelled during the read/decode: never serve a hit half-looked-up
+	}
 	return env.SBOM, true, nil
 }
 
@@ -124,15 +127,23 @@ func (c *Cache) key(ctx context.Context, dir, producerVersion string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// workspaceMetaDigest is a cheap, order-independent fingerprint of the tree: sorted (relpath, size,
-// mtime) over regular files, skipping .git. Returns "" if the tree is too large to fingerprint cheaply
-// (then the scan just runs uncached) or on context cancellation.
+// workspaceMetaDigest streams SHA-256 over one NUL-delimited record per regular file — relative path,
+// decimal size, decimal UnixNano mtime — in filepath.WalkDir's deterministic lexical traversal order,
+// skipping .git, symlinks and other nonregular entries. Records batch in one reusable buffer flushed in
+// large writes; the record order is the walk order, so batching cannot change the digest. Walk and
+// metadata errors abort the digest (no silent partial fingerprint), as do context cancellation, zero
+// files, and more than maxDigestFiles files; a legacy-format entry from before this format misses until a
+// fresh result is stored under the new key.
 func workspaceMetaDigest(ctx context.Context, dir string) string {
-	var lines []string
+	sum := sha256.New()
+	// Fixed format tag: a digest of this stream must never equal one of a different stream layout.
+	sum.Write([]byte("synapse-sbomcache-meta-v1\x00"))
 	count := 0
+	const flushAt = 32 << 10 // flush the record batch once it reaches this size
+	var buf []byte           // one reusable record buffer
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return nil
+			return err // walk or stat failure: no silent partial fingerprint
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -151,21 +162,32 @@ func workspaceMetaDigest(ctx context.Context, dir string) string {
 		}
 		info, e := d.Info()
 		if e != nil {
-			return nil
+			return e // the metadata this digest keys on is unreadable: abort
 		}
 		rel := strings.TrimPrefix(strings.TrimPrefix(path, dir), string(os.PathSeparator))
-		lines = append(lines, rel+"\x00"+strconv.FormatInt(info.Size(), 10)+"\x00"+strconv.FormatInt(info.ModTime().UnixNano(), 10))
+		buf = append(buf, rel...)
+		buf = append(buf, 0)
+		buf = strconv.AppendInt(buf, info.Size(), 10)
+		buf = append(buf, 0)
+		buf = strconv.AppendInt(buf, info.ModTime().UnixNano(), 10)
+		buf = append(buf, 0)
+		if len(buf) >= flushAt {
+			sum.Write(buf) // hash.Hash never returns an error
+			buf = buf[:0]
+		}
 		return nil
 	})
 	if err != nil {
-		return "" // too large, cancelled, or a walk error → skip caching
+		return "" // too large, cancelled, or a walk/metadata error → skip caching
 	}
-	if len(lines) == 0 {
+	sum.Write(buf) // final partial batch; hash.Hash never returns an error
+	if ctx.Err() != nil {
+		return "" // cancelled while walking: never key on a half-seen tree
+	}
+	if count == 0 {
 		return "" // empty or missing tree: nothing to key on, and every empty tree would collide → skip
 	}
-	sort.Strings(lines)
-	sum := sha256.Sum256([]byte(strings.Join(lines, "\n")))
-	return hex.EncodeToString(sum[:])
+	return hex.EncodeToString(sum.Sum(nil))
 }
 
 // errTooLarge stops the digest walk once the tree exceeds the cheap-fingerprint cap.
