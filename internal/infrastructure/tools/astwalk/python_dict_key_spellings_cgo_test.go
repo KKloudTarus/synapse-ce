@@ -117,6 +117,8 @@ func TestPythonDictKeySpellingEdges(t *testing.T) {
 		{"different adjacent text stays distinct", `'a' 'b'`, `'a' 'c'`, false},
 		{"adjacent text is not decoded text", `'a' 'b'`, "'ab'", false},
 		{"adjacent text with an f-string part is unsupported", `'a' f'{x}' 'b'`, `'a' f'{x}' 'b'`, false},
+		{"identical adjacent text with a non-interpolated f-string part matches source spelling", `'a' f'abc' 'b'`, `'a' f'abc' 'b'`, true},
+		{"identical adjacent text with a bytes part matches source spelling", `'a' b'b'`, `'a' b'b'`, true},
 		{"interpolated text is unsupported", "f'{x}'", "f'{x}'", false},
 		{"bytes are unsupported", `b'\x61'`, `b'a'`, false},
 		{"bytes and text stay distinct", `b'\x61'`, "'a'", false},
