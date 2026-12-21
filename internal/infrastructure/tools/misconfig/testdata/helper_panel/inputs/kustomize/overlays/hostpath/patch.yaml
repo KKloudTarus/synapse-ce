@@ -1,0 +1,16 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:
+  template:
+    spec:
+      volumes:
+        - name: docker-socket
+          hostPath:
+            path: /var/run/docker.sock
+      containers:
+        - name: web
+          volumeMounts:
+            - name: docker-socket
+              mountPath: /var/run/docker.sock
