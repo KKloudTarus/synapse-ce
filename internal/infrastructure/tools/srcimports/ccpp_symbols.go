@@ -58,13 +58,23 @@ var (
 
 	// A variable or parameter declaration `Type name` followed by its terminator. The type may be qualified,
 	// templated, const, a pointer or a reference. Unqualified types bind only when an alias resolves them.
-	// The template list is bounded: `,` and `=` end a match without ending a template list, so an unbounded
-	// list would keep every earlier attempt alive to the end of the file and make the scan quadratic.
-	cppDeclRE = regexp.MustCompile(`((?:::)?[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)\s*(<[^;{}()]{0,128}>)?\s*(?:const\s*)?[*&]*\s*\b([A-Za-z_][A-Za-z0-9_]*)\s*([;=({,)\[])`)
+	// The template list (which may hold `std::function<void()>`) is bounded: `,` and `=` end a match without
+	// ending a template list, so an unbounded list would keep every earlier attempt alive to the end of the
+	// file and make the scan quadratic.
+	cppDeclRE = regexp.MustCompile(`((?:::)?[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)\s*(<[^;{}]{0,128}>)?\s*(?:const\s*)?[*&]*\s*\b([A-Za-z_][A-Za-z0-9_]*)\s*([;=({,)\[]|:[^:])`)
+	// A structured binding `auto [a, b]`, whose names have no type the file states.
+	cppStructuredBindingRE = regexp.MustCompile(`\bauto\s*[*&]*\s*\[([^\[\];{}()]{1,256})\]`)
+	// A lambda init-capture `[name = expr]` or `[a, name = expr]`, bound in the lambda body.
+	cppInitCaptureRE = regexp.MustCompile(`[\[,]\s*&?\s*([A-Za-z_][A-Za-z0-9_]*)\s*=[^=]`)
+	// A further declarator `, name` of a declaration statement (`Other s, t;`).
+	cppMoreDeclRE = regexp.MustCompile(`,\s*[*&]*\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:[;,=\[{(]|:[^:])`)
+	// A declaration whose type the file does not spell: `decltype(x) name` or a function pointer `(*name)(`.
+	cppOpaqueDeclRE = regexp.MustCompile(`(?:\bdecltype\s*\([^;{}]{0,256}\)\s*[*&]*\s*|\(\s*[*&^]\s*)([A-Za-z_][A-Za-z0-9_]*)\s*([;=({,)\[]|:[^:])`)
+	cppIdentRE      = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
 	// `auto name = new Type`, `auto name = Type{` or `auto name = std::make_unique<Type>(`.
 	cppAutoDeclRE = regexp.MustCompile(`\bauto\s*[*&]*\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(new\s+)?((?:::)?[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)\s*(<[^;{}()]*>)?\s*([({])`)
 	// A member call `recv.method(` or `recv->method(`.
-	cppMemberCallRE = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_]*)\s*(?:\.|->)\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^;{}()]*>)?\s*\(`)
+	cppMemberCallRE = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_]*)\s*(\.|->)\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^;{}()]*>)?\s*\(`)
 )
 
 // cppSmartPointers are the owning wrappers whose single template argument names the receiver's type.
@@ -375,8 +385,7 @@ func cppFileRefs(body string, add func(string), miss cppMiss) {
 			continue
 		}
 		if _, ok := names.names[name]; ok {
-			emit(name)
-			continue
+			continue // resolved by the scope walk, which skips a name bound as a variable or local function
 		}
 		// Only a using-directive could resolve this name. A name the file defines itself, or a keyword that
 		// takes parentheses, is not a call into a namespace.
@@ -384,7 +393,7 @@ func cppFileRefs(body string, add func(string), miss cppMiss) {
 			miss(name, symreach.UnresolvedUsingNamespace, names.opened, m[2])
 		}
 	}
-	cppMemberRefs(body, names, add, miss)
+	cppScopeRefs(body, names, bare, add, miss)
 }
 
 // cppParenKeywords are keywords and operators written like a call (`if (`, `sizeof(`), which name nothing.
@@ -397,10 +406,12 @@ var cppParenKeywords = map[string]bool{
 }
 
 // cppCallKeywords may directly precede a call expression. Any other identifier before `name(` makes it a
-// declaration or definition (`void init() {}`), which names a function without calling it.
+// declaration or definition (`void init() {}`), which names a function without calling it. Before
+// `name;` they likewise start an expression, not a declaration of name.
 var cppCallKeywords = map[string]bool{
 	"return": true, "throw": true, "co_return": true, "co_await": true, "co_yield": true,
 	"case": true, "else": true, "do": true, "sizeof": true, "decltype": true,
+	"delete": true, "new": true, "goto": true, "not": true, "and": true, "or": true,
 }
 
 // cppDeclaresName reports whether the identifier starting at start is preceded by a type or other
@@ -440,108 +451,242 @@ func cppStandsAlone(body string, start int) bool {
 	return true
 }
 
-// cppEvent is one ordered step of the member-call scope walk.
+// cppBinding is what a name is bound to in the scope walk. An empty typ is a name declared with a type the
+// file cannot resolve: it shadows outer bindings and resolves nothing. smart marks a std::unique_ptr or
+// std::shared_ptr of typ, whose own members (`p.reset()`) are reached with `.` and typ's with `->`.
+type cppBinding struct {
+	typ   string
+	smart bool
+}
+
+// cppEvent is one ordered step of the scope walk, at the position of the name it concerns.
 type cppEvent struct {
-	pos      int
-	kind     int // cppOpen, cppClose, cppEnd, cppDecl, cppCall
-	name     string
-	typ      string
-	param    bool
-	receiver string
-	method   string
+	pos     int
+	kind    int
+	name    string // the declared name, the receiver, or the bare callee
+	typ     string // the declared type, or the bare callee's qualified name
+	method  string
+	start   int  // where a declaration statement starts
+	term    byte // the byte that ended a declaration
+	smart   bool // a smart-pointer declaration, or a call through `->`
+	capture bool // a lambda init-capture, bound in the body that follows
 }
 
 const (
-	cppOpen = iota
-	cppClose
-	cppEnd
-	cppDecl
-	cppCall
+	cppDecl = iota // a declaration; typ is "" when the type is not resolved
+	cppMore        // `, name`, which may continue a declaration statement
+	cppCall        // `recv.method(` or `recv->method(`
+	cppBare        // `name(` for a using-declared name
 )
 
-// cppMemberRefs walks the file in order, tracking the declared type of each variable by brace scope, and
-// reports `Type::method` for a member call whose receiver is bound in an enclosing scope. A parameter
-// (a declaration ended by `,` or `)`) is bound only inside the body that follows it. A member call whose
-// receiver is not bound, other than `this`, and a member call reached through another member go to miss.
-func cppMemberRefs(body string, names cppNames, add func(string), miss cppMiss) {
-	known := cppKnownTypes(body, names)
-	var events []cppEvent
-	for i := 0; i < len(body); i++ {
-		switch body[i] {
-		case '{':
-			events = append(events, cppEvent{pos: i, kind: cppOpen})
-		case '}':
-			events = append(events, cppEvent{pos: i, kind: cppClose})
-		case ';':
-			events = append(events, cppEvent{pos: i, kind: cppEnd})
-		}
-	}
-	// A declaration whose type does not resolve still binds its name, to the unknown type "", so a call
-	// through it stops the scope lookup instead of borrowing the type of an outer variable of the same name.
-	autoTyped := map[int]bool{}
-	for _, m := range cppAutoDeclRE.FindAllStringSubmatchIndex(body, -1) {
-		typ, ok := cppAutoType(body, m, names, known)
-		if !ok {
-			typ = ""
-		}
-		autoTyped[m[2]] = true
-		events = append(events, cppEvent{pos: m[2], kind: cppDecl, name: body[m[2]:m[3]], typ: typ})
-	}
+// cppMaxNesting bounds the brace and parenthesis nesting the walk tracks. Deeper input is not real code, and
+// the walk stops there, so such a file can only lose references.
+const cppMaxNesting = 1024
+
+// cppMaxInitializer bounds how far an `auto` initializer is followed to find where the declaration ends.
+const cppMaxInitializer = 512
+
+// cppControlKeywords open a parenthesized condition, where a declaration needs an initializer.
+var cppControlKeywords = map[string]bool{"if": true, "while": true, "for": true, "switch": true, "constexpr": true}
+
+// cppScopeFrame is one brace scope: its own bindings, and the enclosing statement state restored on `}`.
+type cppScopeFrame struct {
+	vars      map[string]cppBinding
+	parenBase int
+	control   int
+	multi     bool
+}
+
+// cppScopeRefs walks the file in order, tracking the declared type of each variable by brace scope. It reports
+// `Type::method` for a member call whose receiver is bound to a resolved type in the nearest scope that binds
+// it, and a using-declared name called where no variable or local function of that name is bound. Any
+// ambiguous shape binds the name as unresolved or not at all, so a doubtful call stays unreported:
+//
+//   - a declaration inside parentheses (a parameter, or a condition or init-statement) is bound only in the
+//     body that follows; inside a condition only `T x = ...`, `T x{...}`, `T x : range` and `T x;` declare;
+//   - a structured binding, a lambda init-capture, a declarator after a comma, and a declaration whose type is
+//     not resolved shadow outer bindings and resolve nothing;
+//   - a smart pointer resolves its pointee only through `->`, and a pointer to one resolves nothing;
+//   - a declarator spaced like an operand (`ns::kRate * s`, `a & b`) and a declaration that is the brace-less
+//     body of a control statement bind nothing typed.
+//
+// A member call that is not resolved this way, other than through `this`, and a member call reached through
+// another member go to miss, so the missing information stays visible.
+func cppScopeRefs(body string, names cppNames, bare [][]int, add func(string), miss cppMiss) {
+	var decls [][]int
 	for _, m := range cppDeclRE.FindAllStringSubmatchIndex(body, -1) {
+		if !cppExpressionBefore(body, m[2]) {
+			decls = append(decls, m)
+		}
+	}
+	known := cppKnownTypes(body, names, decls)
+	var events []cppEvent
+	for _, m := range decls {
 		raw := body[m[2]:m[3]]
-		if cppNotAType[raw] || raw == "auto" && autoTyped[m[6]] {
+		if cppNotAType[raw] || cppCallKeywords[raw] {
 			continue
 		}
-		typ, ok := cppDeclaredType(body, m, names)
-		if !ok {
-			typ = ""
+		typ, smart, _ := cppDeclaredType(body, m, names)
+		afterType := m[3]
+		if m[4] >= 0 {
+			afterType = m[5]
 		}
-		term := body[m[8]:m[9]]
-		events = append(events, cppEvent{pos: m[6], kind: cppDecl, name: body[m[6]:m[7]], typ: typ, param: term == "," || term == ")"})
+		if declarator := body[afterType:m[6]]; strings.ContainsAny(declarator, "*&") {
+			if cppOperandSpacing(declarator) || smart && strings.Contains(declarator, "*") {
+				typ, smart = "", false
+			}
+		}
+		events = append(events, cppEvent{pos: m[6], kind: cppDecl, name: body[m[6]:m[7]], typ: typ, smart: smart, start: m[2], term: body[m[8]]})
+	}
+	// Appended after the declarations above, so the stable sort lets a resolved `auto` type win over the
+	// unresolved declaration cppDeclRE records at the same position.
+	for _, m := range cppAutoDeclRE.FindAllStringSubmatchIndex(body, -1) {
+		if typ, smart, ok := cppAutoType(body, m, names, known); ok {
+			events = append(events, cppEvent{pos: m[2], kind: cppDecl, name: body[m[2]:m[3]], typ: typ, smart: smart, start: m[0], term: '='})
+		}
+	}
+	for _, m := range cppStructuredBindingRE.FindAllStringSubmatchIndex(body, -1) {
+		for _, n := range cppIdentRE.FindAllStringIndex(body[m[2]:m[3]], -1) {
+			events = append(events, cppEvent{pos: m[2] + n[0], kind: cppDecl, name: body[m[2]+n[0] : m[2]+n[1]], start: m[0], term: '='})
+		}
+	}
+	for _, m := range cppOpaqueDeclRE.FindAllStringSubmatchIndex(body, -1) {
+		events = append(events, cppEvent{pos: m[2], kind: cppDecl, name: body[m[2]:m[3]], term: body[m[4]]})
+	}
+	for _, m := range cppInitCaptureRE.FindAllStringSubmatchIndex(body, -1) {
+		events = append(events, cppEvent{pos: m[2], kind: cppDecl, name: body[m[2]:m[3]], capture: true})
+	}
+	for _, m := range cppMoreDeclRE.FindAllStringSubmatchIndex(body, -1) {
+		events = append(events, cppEvent{pos: m[2], kind: cppMore, name: body[m[2]:m[3]]})
 	}
 	for _, m := range cppMemberCallRE.FindAllStringSubmatchIndex(body, -1) {
 		if !cppStandsAlone(body, m[2]) {
-			miss(body[m[4]:m[5]], symreach.UnresolvedChainedMember, nil, m[2])
+			miss(body[m[6]:m[7]], symreach.UnresolvedChainedMember, nil, m[2])
 			continue
 		}
-		events = append(events, cppEvent{pos: m[2], kind: cppCall, receiver: body[m[2]:m[3]], method: body[m[4]:m[5]]})
+		events = append(events, cppEvent{pos: m[2], kind: cppCall, name: body[m[2]:m[3]], method: body[m[6]:m[7]], smart: body[m[4]:m[5]] == "->"})
+	}
+	for _, m := range bare {
+		name := body[m[2]:m[3]]
+		if _, ok := names.names[name]; !ok || !cppStandsAlone(body, m[2]) || cppDeclaresName(body, m[2]) {
+			continue
+		}
+		if q, ok := names.resolve(name); ok {
+			events = append(events, cppEvent{pos: m[2], kind: cppBare, name: name, typ: q})
+		}
 	}
 	sort.SliceStable(events, func(a, b int) bool { return events[a].pos < events[b].pos })
 
-	scopes := []map[string]string{{}}
-	pending := map[string]string{}
-	for _, ev := range events {
-		switch ev.kind {
-		case cppOpen:
-			scopes = append(scopes, pending)
-			pending = map[string]string{}
-		case cppClose:
-			if len(scopes) > 1 {
-				scopes = scopes[:len(scopes)-1]
-			}
-		case cppEnd:
-			pending = map[string]string{}
-		case cppDecl:
-			if ev.param {
-				pending[ev.name] = ev.typ
-			} else {
-				scopes[len(scopes)-1][ev.name] = ev.typ
-			}
-		case cppCall:
-			bound := false
-			for i := len(scopes) - 1; i >= 0; i-- {
-				if typ, ok := scopes[i][ev.receiver]; ok {
-					if typ != "" {
-						add(typ + "::" + ev.method)
-						bound = true
-					}
-					break
-				}
-			}
-			if !bound && ev.receiver != "this" {
-				miss(ev.method, symreach.UnresolvedUnknownReceiver, nil, ev.pos)
+	frames := []cppScopeFrame{{}}
+	var pending map[string]cppBinding // bindings for the next brace scope: parameters, conditions, captures
+	var parens []bool                 // open parentheses, true for a control-statement condition
+	control, multi := 0, false        // open conditions in this scope; a declaration statement is in progress
+	controlClose := -2                // where the last control-statement condition closed; -2 is none
+	bind := func(m *map[string]cppBinding, name string, b cppBinding) {
+		if *m == nil {
+			*m = map[string]cppBinding{}
+		}
+		(*m)[name] = b
+	}
+	lookup := func(name string) (cppBinding, bool) {
+		if b, ok := pending[name]; ok {
+			return b, true
+		}
+		for i := len(frames) - 1; i >= 0; i-- {
+			if b, ok := frames[i].vars[name]; ok {
+				return b, true
 			}
 		}
+		return cppBinding{}, false
+	}
+	handle := func(ev cppEvent) {
+		top := &frames[len(frames)-1]
+		inParens := len(parens) > top.parenBase
+		switch ev.kind {
+		case cppDecl:
+			switch {
+			case ev.capture:
+				bind(&pending, ev.name, cppBinding{})
+			case inParens:
+				// `if (mask & s)` is an expression: a condition declares only with an initializer.
+				if control > 0 && strings.IndexByte("=:{;", ev.term) < 0 {
+					return
+				}
+				bind(&pending, ev.name, cppBinding{typ: ev.typ, smart: ev.smart})
+			case cppPrevByte(body, ev.start) == controlClose:
+				// `if (x) ns::A s = mk();`: the declaration ends with its statement.
+			case ev.term == ',':
+				bind(&top.vars, ev.name, cppBinding{})
+				multi = true
+			default:
+				bind(&top.vars, ev.name, cppBinding{typ: ev.typ, smart: ev.smart})
+				multi = multi || strings.IndexByte("={[", ev.term) >= 0
+			}
+		case cppMore:
+			if inParens && parens[len(parens)-1] {
+				bind(&pending, ev.name, cppBinding{})
+			} else if !inParens && multi {
+				bind(&top.vars, ev.name, cppBinding{})
+			}
+		case cppCall:
+			if b, ok := lookup(ev.name); ok && b.typ != "" && (!b.smart || ev.smart) {
+				add(b.typ + "::" + ev.method)
+			} else if ev.name != "this" {
+				miss(ev.method, symreach.UnresolvedUnknownReceiver, nil, ev.pos)
+			}
+		case cppBare:
+			if _, ok := lookup(ev.name); !ok {
+				add(ev.typ)
+			}
+		}
+	}
+	k := 0
+	for i := 0; i < len(body); i++ {
+		for k < len(events) && events[k].pos <= i {
+			handle(events[k])
+			k++
+		}
+		switch body[i] {
+		case '(':
+			c := cppControlParen(body, i)
+			parens = append(parens, c)
+			if c {
+				control++
+			}
+		case ')':
+			if len(parens) > frames[len(frames)-1].parenBase {
+				if parens[len(parens)-1] {
+					control--
+					controlClose = i
+				}
+				parens = parens[:len(parens)-1]
+			}
+		case '{':
+			frames = append(frames, cppScopeFrame{vars: pending, parenBase: len(parens), control: control, multi: multi})
+			pending, control, multi = nil, 0, false
+		case '}':
+			if len(frames) > 1 {
+				f := frames[len(frames)-1]
+				frames = frames[:len(frames)-1]
+				pending, parens, control, multi = nil, parens[:f.parenBase], f.control, f.multi
+			}
+		case ';':
+			if len(parens) == frames[len(frames)-1].parenBase {
+				pending, multi = nil, false
+			}
+		}
+		if len(frames) > cppMaxNesting || len(parens) > cppMaxNesting {
+			// Past the bound no scope is trusted: the remaining member calls are unresolved.
+			for ; k < len(events); k++ {
+				if ev := events[k]; ev.kind == cppCall && ev.name != "this" {
+					miss(ev.method, symreach.UnresolvedUnknownReceiver, nil, ev.pos)
+				}
+			}
+			return
+		}
+	}
+	for ; k < len(events); k++ {
+		handle(events[k])
 	}
 }
 
@@ -555,49 +700,118 @@ var cppNotAType = map[string]bool{
 	"default": true, "friend": true, "virtual": true, "static": true, "inline": true, "extern": true,
 }
 
-// cppDeclaredType resolves the type of a cppDeclRE match. A smart pointer binds its template argument; an
-// unqualified type binds only through an alias.
-func cppDeclaredType(body string, m []int, names cppNames) (string, bool) {
-	raw := body[m[2]:m[3]]
-	typ, ok := names.resolve(raw)
+// cppExpressionBefore reports whether the text before a cppDeclRE match at start makes it an operand rather
+// than a declaration: an operator (`y = ns::kScale * s`) or an expression keyword (`return a * s`).
+func cppExpressionBefore(body string, start int) bool {
+	i := start - 1
+	for i >= 0 && (body[i] == ' ' || body[i] == '\t' || body[i] == '\n' || body[i] == '\r') {
+		i--
+	}
+	if i < 0 {
+		return false
+	}
+	if strings.IndexByte("=+-*/%&|^!~?.[", body[i]) >= 0 {
+		return true
+	}
+	end := i + 1
+	for i >= 0 && cppIdentByte(body[i]) {
+		i--
+	}
+	return cppCallKeywords[body[i+1:end]]
+}
+
+// cppOperandSpacing reports whether a `*` or `&` declarator is spaced like a binary operator, with blanks on
+// both sides or on neither (`T * s`, `T&s`), so the match may be an operand rather than a declaration.
+func cppOperandSpacing(declarator string) bool {
+	blank := func(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' }
+	return blank(declarator[0]) == blank(declarator[len(declarator)-1])
+}
+
+// cppPrevByte returns the index of the last non-blank byte before start, or -1.
+func cppPrevByte(body string, start int) int {
+	i := start - 1
+	for i >= 0 && (body[i] == ' ' || body[i] == '\t' || body[i] == '\n' || body[i] == '\r') {
+		i--
+	}
+	return i
+}
+
+// cppControlParen reports whether the parenthesis at open starts the condition of if, while, for or switch.
+func cppControlParen(body string, open int) bool {
+	i := open - 1
+	for i >= 0 && (body[i] == ' ' || body[i] == '\t' || body[i] == '\n' || body[i] == '\r') {
+		i--
+	}
+	end := i + 1
+	for i >= 0 && cppIdentByte(body[i]) {
+		i--
+	}
+	return cppControlKeywords[body[i+1:end]]
+}
+
+// cppDeclaredType resolves the type of a cppDeclRE match. A smart pointer binds its template argument and
+// reports smart; an unqualified type binds only through an alias.
+func cppDeclaredType(body string, m []int, names cppNames) (string, bool, bool) {
+	typ, ok := names.resolve(body[m[2]:m[3]])
 	if !ok {
-		return "", false
+		return "", false, false
 	}
 	if cppSmartPointers[typ] {
 		if m[4] < 0 {
-			return "", false
+			return "", false, false
 		}
-		return names.resolve(strings.TrimSpace(strings.Trim(body[m[4]:m[5]], "<>")))
+		typ, ok = names.resolve(strings.TrimSpace(strings.Trim(body[m[4]:m[5]], "<>")))
+		return typ, ok, ok
 	}
-	return typ, true
+	return typ, false, true
 }
 
 // cppAutoType resolves the type an `auto` declaration constructs. `new T`, `T{...}` and
 // `std::make_unique<T>(...)` name a type directly; `T(...)` binds only when T is a type the file declares
-// elsewhere, since it is otherwise indistinguishable from a function call returning an unknown type.
-func cppAutoType(body string, m []int, names cppNames, known map[string]bool) (string, bool) {
+// elsewhere, since it is otherwise indistinguishable from a function call returning an unknown type. The
+// declaration must end right after the initializer, so `auto c = T{}.build()` does not bind c to T.
+func cppAutoType(body string, m []int, names cppNames, known map[string]bool) (string, bool, bool) {
 	typ, ok := names.resolve(body[m[6]:m[7]])
-	if !ok {
-		return "", false
+	if !ok || !cppInitializerEnds(body, m[10]) {
+		return "", false, false
 	}
 	if cppMakeHelpers[typ] {
 		if m[8] < 0 {
-			return "", false
+			return "", false, false
 		}
-		return names.resolve(strings.TrimSpace(strings.Trim(body[m[8]:m[9]], "<>")))
+		typ, ok = names.resolve(strings.TrimSpace(strings.Trim(body[m[8]:m[9]], "<>")))
+		return typ, ok, ok
 	}
-	if m[4] >= 0 || body[m[10]:m[11]] == "{" || known[typ] {
-		return typ, true
+	if m[4] >= 0 || body[m[10]] == '{' || known[typ] {
+		return typ, false, true
 	}
-	return "", false
+	return "", false, false
+}
+
+// cppInitializerEnds reports whether the bracket at open closes within cppMaxInitializer bytes and is
+// followed by the end of the declaration (`;`, `,` or `)`).
+func cppInitializerEnds(body string, open int) bool {
+	depth := 0
+	for i := open; i < len(body) && i < open+cppMaxInitializer; i++ {
+		switch body[i] {
+		case '(', '{', '[':
+			depth++
+		case ')', '}', ']':
+			if depth--; depth == 0 {
+				rest := strings.TrimLeft(body[i+1:], " \t\r\n")
+				return rest != "" && strings.IndexByte(";,)", rest[0]) >= 0
+			}
+		}
+	}
+	return false
 }
 
 // cppKnownTypes is the set of qualified types the file declares a variable of, instantiates with new, or
 // names in an alias declaration or typedef. A using-declaration may name a function, so it does not count.
-func cppKnownTypes(body string, names cppNames) map[string]bool {
+func cppKnownTypes(body string, names cppNames, decls [][]int) map[string]bool {
 	known := map[string]bool{}
-	for _, m := range cppDeclRE.FindAllStringSubmatchIndex(body, -1) {
-		if typ, ok := cppDeclaredType(body, m, names); ok {
+	for _, m := range decls {
+		if typ, _, ok := cppDeclaredType(body, m, names); ok {
 			known[typ] = true
 		}
 	}
