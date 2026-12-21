@@ -295,6 +295,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `a->reset()` is recorded as unresolved), and an out-of-line definition such as `Foo::Foo() : a_(1) {}`
   is no longer reported as a call to itself.
 
+- **A license-only scan no longer warns about vulnerability feeds it did not use (#1969).** A stale or
+  unreadable vulnerability-DB marker from a detection source no longer produces a freshness warning in
+  `--mode licenses` or after a failed SBOM producer, while full and vulnerability scans keep the warning.
+  The CLI also omits the semantic-taint "selected but NOT run here" and image-mode SAST-skipped notices
+  in license mode, where those stages are recorded as `not_selected` rather than attempted.
+
 - **The Swift `regex-from-input` compliant example uses a plain string literal.** The rule catalog
   showed `#"^[A-Z]+$"#`, a raw string. The bundled Swift grammar parses raw strings unreliably in some
   CGO builds, so the example intermittently failed the catalog's own syntax check. The example is now
