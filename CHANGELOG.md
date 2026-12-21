@@ -151,6 +151,23 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   explicit `httpx` failure flags become `failed` with their codes. Historical runs gain the verdict
   without re-running anything, and a run whose output cannot be read reports why.
 
+- **A finding on a rendered kustomization points at the line that set the field (#1935).** Every
+  finding on a resource used to name the kind line of the manifest that declared it, so a field an
+  overlay patch added was reported against the base file. The location is now the last patch that
+  set the field (strategic merge, JSON 6902 or inline literal), or the base line when no patch
+  touched it. When a patch adds to a block the base declares, such as `env`, `capabilities` or
+  `annotations`, the finding points at the patch only if the base block alone would not trigger it.
+  Bases referenced as directories are followed through `namePrefix`, `nameSuffix` and
+  `namespace`. A finding about the resource as a whole, a field a selector-targeted or component
+  patch reaches, a block two patches write into, or a value a transformer changed keeps the
+  declaration and its description says so. So does every block after the 64th patched block of one
+  resource, which bounds the extra work on a large render.
+  A value set by a folded inline patch points at that patch's entry in the kustomization, labelled
+  as a patch location. A generated resource is reported against the kustomization and labelled as
+  such. Rules, severities and resources do not change. A re-scan gives kustomize findings new dedup
+  keys, because the key includes the line, the render and the resource. Two overlays over one base
+  keep one stored finding each even when both point at the same base line.
+
 - **A recon run with no in-scope results says why the count is empty.** A succeeded run stored only the
   in-scope result count, so the Recon tab showed "0 in-scope" whether the tool reported nothing or every result
   it reported was out of scope and dropped. Runs now also store how many results the tool reported before the

@@ -1,0 +1,12 @@
+resources:
+  - ../base
+patches:
+  - path: by-label.yaml
+    target:
+      labelSelector: tier=batch
+configMapGenerator:
+  - name: worker-settings
+    literals:
+      - DB_PASSWORD=fixture-value
+generatorOptions:
+  disableNameSuffixHash: true
