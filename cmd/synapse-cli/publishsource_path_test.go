@@ -16,25 +16,32 @@ import (
 // A project key or analysis id is a single path segment of the publish and readback URLs. A "/",
 // "..", "?" or "%" in either one must not add, remove or reinterpret segments of the request path.
 func TestSourcePublishURLKeepsIdentifiersInOneSegment(t *testing.T) {
-	base, err := sourcePublishBaseURL("https://synapse.example/prefix/")
-	if err != nil {
-		t.Fatal(err)
-	}
 	cases := []struct {
 		project, analysis string
 		wantPath          string
+		server            string
 	}{
-		{"project", "analysis", "/prefix/api/v1/projects/project/analyses/analysis"},
-		{"team/app", "a1", "/prefix/api/v1/projects/team%2Fapp/analyses/a1"},
-		{"../../admin", "a1", "/prefix/api/v1/projects/..%2F..%2Fadmin/analyses/a1"},
-		{"p", "../../projects/other/analyses/x", "/prefix/api/v1/projects/p/analyses/..%2F..%2Fprojects%2Fother%2Fanalyses%2Fx"},
-		{"..", "a1", "/prefix/api/v1/projects/%2E%2E/analyses/a1"},
-		{"p", ".", "/prefix/api/v1/projects/p/analyses/%2E"},
-		{"a?b#c", "a1", "/prefix/api/v1/projects/a%3Fb%23c/analyses/a1"},
-		{"a%2Fb", "a1", "/prefix/api/v1/projects/a%252Fb/analyses/a1"},
+		{"project", "analysis", "/prefix/api/v1/projects/project/analyses/analysis", ""},
+		{"team/app", "a1", "/prefix/api/v1/projects/team%2Fapp/analyses/a1", ""},
+		{"../../admin", "a1", "/prefix/api/v1/projects/..%2F..%2Fadmin/analyses/a1", ""},
+		{"p", "../../projects/other/analyses/x", "/prefix/api/v1/projects/p/analyses/..%2F..%2Fprojects%2Fother%2Fanalyses%2Fx", ""},
+		{"..", "a1", "/prefix/api/v1/projects/%2E%2E/analyses/a1", ""},
+		{"p", ".", "/prefix/api/v1/projects/p/analyses/%2E", ""},
+		{"a?b#c", "a1", "/prefix/api/v1/projects/a%3Fb%23c/analyses/a1", ""},
+		{"a%2Fb", "a1", "/prefix/api/v1/projects/a%252Fb/analyses/a1", ""},
+		// An escaped slash ending the base path belongs to its last segment; it is not a separator to trim.
+		{"team/app", "a1", "/prefix%2F/api/v1/projects/team%2Fapp/analyses/a1", "https://synapse.example/prefix%2F"},
 	}
 	for _, tc := range cases {
-		t.Run(tc.project+"|"+tc.analysis, func(t *testing.T) {
+		t.Run(tc.project+"|"+tc.analysis+"|"+tc.server, func(t *testing.T) {
+			server := tc.server
+			if server == "" {
+				server = "https://synapse.example/prefix/"
+			}
+			base, err := sourcePublishBaseURL(server)
+			if err != nil {
+				t.Fatal(err)
+			}
 			check := func(raw, suffix string) {
 				t.Helper()
 				u, err := url.Parse(raw)

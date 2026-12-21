@@ -184,9 +184,16 @@ func analysisFilesURL(base *url.URL, projectKey, analysisID string) string {
 func analysisURL(base *url.URL, projectKey, analysisID string, tail ...string) string {
 	rawSegments := append([]string{"api", "v1", "projects", projectKey, "analyses", analysisID}, tail...)
 	escapedSegments := append([]string{"api", "v1", "projects", pathSegment(projectKey), "analyses", pathSegment(analysisID)}, tail...)
+	// Trim the base's trailing separator from both forms together, and only when it is a literal "/": an
+	// escaped "%2F" ends Path in "/" too, and trimming only Path would make RawPath disagree with it, so
+	// String would drop RawPath and re-encode the identifiers with their slashes unescaped.
+	prefix, rawPrefix := base.Path, base.EscapedPath()
+	if strings.HasSuffix(rawPrefix, "/") {
+		prefix, rawPrefix = strings.TrimSuffix(prefix, "/"), strings.TrimSuffix(rawPrefix, "/")
+	}
 	u := *base
-	u.Path = strings.TrimSuffix(base.Path, "/") + "/" + strings.Join(rawSegments, "/")
-	u.RawPath = strings.TrimSuffix(base.EscapedPath(), "/") + "/" + strings.Join(escapedSegments, "/")
+	u.Path = prefix + "/" + strings.Join(rawSegments, "/")
+	u.RawPath = rawPrefix + "/" + strings.Join(escapedSegments, "/")
 	return u.String()
 }
 
