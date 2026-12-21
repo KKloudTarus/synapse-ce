@@ -23,12 +23,13 @@ func TestBunPeerCoverageAcrossCLIOutputModes(t *testing.T) {
 		name, workspace, target, optional string
 		want                              sbom.BunPeerCoverage
 		registry                          bool
+		partial                           bool // dependency resolution partial, so --require-complete fails
 	}{
-		{name: "required absent", want: sbom.BunPeerCoverage{MissingRequired: 1}},
+		{name: "required absent", want: sbom.BunPeerCoverage{MissingRequired: 1}, partial: true},
 		{name: "optional absent", optional: `,"optionalPeers":["helper"]`, want: sbom.BunPeerCoverage{MissingOptional: 1}},
 		{name: "workspace supplied", workspace: `,"packages/helper":{"name":"helper","version":"1.0.0"}`, target: `,"helper":["helper@workspace:packages/helper"]`, want: sbom.BunPeerCoverage{Workspace: 1}},
 		{name: "registry supplied", target: `,"helper":["helper@1.0.0"]`, registry: true},
-		{name: "workspace incompatible", workspace: `,"packages/helper":{"name":"helper","version":"2.0.0"}`, target: `,"helper":["helper@workspace:packages/helper"]`, want: sbom.BunPeerCoverage{MissingRequired: 1}},
+		{name: "workspace incompatible", workspace: `,"packages/helper":{"name":"helper","version":"2.0.0"}`, target: `,"helper":["helper@workspace:packages/helper"]`, want: sbom.BunPeerCoverage{MissingRequired: 1}, partial: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			work, project := t.TempDir(), t.TempDir()
@@ -50,7 +51,7 @@ func TestBunPeerCoverageAcrossCLIOutputModes(t *testing.T) {
 						args = append(args, "--require-complete")
 					}
 					out, stderr, code := runOfflineLicenseScan(t, bin, work, project, "", args...)
-					if (code != 0) != (strict && tc.want.HasMissingRequired()) {
+					if (code != 0) != (strict && tc.partial) {
 						t.Fatalf("%v: exit %d; stderr: %s", args, code, stderr)
 					}
 					diagnostic := tc.want.Diagnostic()
@@ -79,7 +80,7 @@ func TestBunPeerCoverageAcrossCLIOutputModes(t *testing.T) {
 							t.Fatalf("%v: peer coverage = %+v, want %+v", args, got, tc.want)
 						}
 						wantCoverage := scanrun.CoverageComplete
-						if tc.want.HasMissingRequired() {
+						if tc.partial {
 							wantCoverage = scanrun.CoveragePartial
 						}
 						if !slices.ContainsFunc(report.EngineOutcomes, func(o scanrun.EngineOutcome) bool {
