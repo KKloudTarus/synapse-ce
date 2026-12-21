@@ -164,8 +164,13 @@ func (Renderer) Render(_ context.Context, eng *engagement.Engagement, findings [
 		m.AddAutoRow(text.NewCol(12, paragraph, props.Text{Size: 8, Color: gray()}))
 	}
 
-	// Severity summary.
-	section(m, "Findings by severity")
+	// Severity summary. The table keeps every current record, including closed
+	// ones, so the disposition history stays reconcilable next to the open-only
+	// executive summary; the label and note say which population is counted.
+	section(m, "Findings by severity (including closed findings)")
+	m.AddAutoRow(text.NewCol(12,
+		"Includes closed findings (remediated or false positive) and excludes first-party historical advisories. The executive summary counts open findings only.",
+		props.Text{Size: 8, Color: gray()}))
 	counts := severityCounts(current)
 	if len(counts) == 0 {
 		m.AddRow(5, text.NewCol(12, "No current findings are included in this report.", props.Text{Size: 9, Color: gray()}))
@@ -472,15 +477,20 @@ func hdr() props.Text {
 func gray() *props.Color { return &props.Color{Red: 110, Green: 116, Blue: 130} }
 
 func sevColor(s shared.Severity) *props.Color {
+	// Severity words sit on the plain white page. These match the web
+	// light-theme severity *text* tokens in web/src/index.css
+	// (--color-criticaltext .. --color-lowtext), which were tuned to clear
+	// WCAG AA (4.5:1) on light backgrounds; the previous saturated colors
+	// measured 1.6-4.0:1. Keep the two palettes in sync.
 	switch s {
 	case shared.SeverityCritical:
-		return &props.Color{Red: 255, Green: 0, Blue: 0}
+		return &props.Color{Red: 0xc0, Green: 0x24, Blue: 0x3c} // #c0243c
 	case shared.SeverityHigh:
-		return &props.Color{Red: 255, Green: 0, Blue: 0}
+		return &props.Color{Red: 0xa9, Green: 0x4a, Blue: 0x15} // #a94a15
 	case shared.SeverityMedium:
-		return &props.Color{Red: 255, Green: 192, Blue: 0}
+		return &props.Color{Red: 0x8e, Green: 0x5d, Blue: 0x0b} // #8e5d0b
 	case shared.SeverityLow:
-		return &props.Color{Red: 0, Green: 176, Blue: 80}
+		return &props.Color{Red: 0x17, Green: 0x5c, Blue: 0xd3} // #175cd3
 	default:
 		return gray()
 	}

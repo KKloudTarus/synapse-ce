@@ -137,11 +137,27 @@ export function gateMetricLabel(metric: ProjectOverviewGateMetric): string {
       return 'Maximum outgoing coupling'
     case 'max_instability':
       return 'Maximum instability'
+    case 'security_hotspots_reviewed':
+      return 'Security Hotspots Reviewed'
+    case 'new_security_hotspots_reviewed':
+      return 'New Security Hotspots Reviewed'
+    case 'new_coverage':
+      return 'New Code coverage'
+    case 'new_duplication':
+      return 'New Code duplication'
   }
 }
 
 export function formatGateEvidenceValue(metric: ProjectOverviewGateMetric, value: number): string {
-  if (metric === 'coverage' || metric === 'duplication_density') return formatOverviewPercentage(value)
+  if (
+    metric === 'coverage'
+    || metric === 'duplication_density'
+    || metric === 'new_coverage'
+    || metric === 'new_duplication'
+    || metric.endsWith('_reviewed')
+  ) {
+    return formatOverviewPercentage(value)
+  }
   if (metric.endsWith('_rating')) return gradeFromNumericGateValue(value)
   return Number.isInteger(value) ? formatOverviewCount(value) : value.toLocaleString(undefined, { maximumFractionDigits: 2 })
 }
