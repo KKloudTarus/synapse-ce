@@ -295,6 +295,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `a->reset()` is recorded as unresolved), and an out-of-line definition such as `Foo::Foo() : a_(1) {}`
   is no longer reported as a call to itself.
 
+- **SARIF export keeps two redacted secret observations at one path and line distinct (#1995).** A
+  secret finding now records its introducing revision in `properties["synapse.historyRevision"]`, and
+  findings stored before structured source locations recover `file:line` from their `:history` dedup key
+  instead of losing their location. A secret finding's own description no longer fills the shared rule's
+  full description, so redacted match text and author metadata stay out of the rule definition.
+
 - **The Swift `regex-from-input` compliant example uses a plain string literal.** The rule catalog
   showed `#"^[A-Z]+$"#`, a raw string. The bundled Swift grammar parses raw strings unreliably in some
   CGO builds, so the example intermittently failed the catalog's own syntax check. The example is now
