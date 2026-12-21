@@ -8,8 +8,28 @@ import (
 	"testing"
 )
 
+// TestMain runs every git command in this package without the developer's global and system
+// configuration. A machine-level core.hooksPath or commit template otherwise rejects the fixture
+// commits on one host and accepts them on another, so the suite would not mean the same thing
+// everywhere.
+func TestMain(m *testing.M) {
+	for key, value := range map[string]string{
+		"GIT_CONFIG_GLOBAL":   os.DevNull,
+		"GIT_CONFIG_SYSTEM":   os.DevNull,
+		"GIT_CONFIG_NOSYSTEM": "1",
+	} {
+		if err := os.Setenv(key, value); err != nil {
+			panic(err)
+		}
+	}
+	os.Exit(m.Run())
+}
+
 func initGitRepo(t *testing.T) string {
 	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is required to build the history fixtures")
+	}
 	dir := t.TempDir()
 	run := func(args ...string) {
 		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)

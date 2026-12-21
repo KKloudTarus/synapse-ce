@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -17,6 +18,7 @@ import (
 
 func TestRunCandidateRetainsFailedTwentyFourCellDiagnostic(t *testing.T) {
 	sourceRoot, corpusRoot, commit := candidateTestSource(t)
+	requireCorpusCapturePlatform(t, corpusRoot)
 	catalog, err := decodeCatalogFile(filepath.Join(corpusRoot, "catalog.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -192,5 +194,35 @@ func TestRunCandidateRetainsFailedTwentyFourCellDiagnostic(t *testing.T) {
 	}
 	if partialReport.RetainedAttemptRecords != partial.RetainedAttemptRecords || partialReport.Gate.Accepted {
 		t.Fatalf("partial report misstates retained attempts or acceptance: %+v", partialReport)
+	}
+}
+
+// requireCorpusCapturePlatform skips when the host cannot run the corpus captures. Every capture
+// manifest pins one trusted environment, and its GOOS/GOARCH is part of the pinned environment
+// digest, so capture preparation refuses any other runtime by design. The test then names the
+// pinned platform instead of failing with a platform mismatch.
+func requireCorpusCapturePlatform(t *testing.T, corpusRoot string) {
+	t.Helper()
+	platforms := map[string]bool{}
+	for _, name := range candidateCorpusTemplateFiles() {
+		body, err := os.ReadFile(filepath.Join(corpusRoot, "capture-manifests", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var manifest struct {
+			Environment EnvironmentDescriptor `json:"environment"`
+		}
+		if err := json.Unmarshal(body, &manifest); err != nil {
+			t.Fatalf("decode capture manifest %s: %v", name, err)
+		}
+		platforms[manifest.Environment.GOOS+"/"+manifest.Environment.GOARCH] = true
+	}
+	if len(platforms) != 1 {
+		t.Fatalf("capture manifests pin %d platforms, want one: %v", len(platforms), platforms)
+	}
+	for pinned := range platforms {
+		if host := runtime.GOOS + "/" + runtime.GOARCH; host != pinned {
+			t.Skipf("the corpus captures are pinned to %s by the trusted environment digest; this host is %s", pinned, host)
+		}
 	}
 }

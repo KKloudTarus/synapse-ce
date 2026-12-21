@@ -123,6 +123,9 @@ func TestFileChangesKeepsCopyAndSourceHunksSeparate(t *testing.T) {
 
 func gitFileChanges(t *testing.T, dir string, args ...string) string {
 	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is required to build the diff fixtures")
+	}
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
 	// Run git without the developer's global and system configuration. A machine-level
 	// core.hooksPath or commit template makes these fixtures fail for one engineer and pass for
