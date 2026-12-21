@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"slices"
 	"testing"
 	"time"
@@ -629,5 +630,147 @@ func TestReportFindingParityMalformedSourceLocation(t *testing.T) {
 	}
 	if _, err := repo.ListPublishableForReport(ectx, eid); err == nil {
 		t.Fatal("narrow read accepted a malformed source_location")
+	}
+}
+
+// TestReportFindingRealRole runs both report reads through a pool logged in as a
+// NOSUPERUSER NOBYPASSRLS role, so the tenant isolation of the narrow read is
+// exercised by row-level security and not only by the engagement ID: every other
+// report test connects as the postgres superuser, which bypasses RLS entirely.
+// The fixtures seed as the superuser; the runtime role only reads and cleans up.
+func TestReportFindingRealRole(t *testing.T) {
+	dsn := os.Getenv("SYNAPSE_TEST_DB_DSN")
+	if dsn == "" {
+		t.Skip("set SYNAPSE_TEST_DB_DSN to run the postgres integration test")
+	}
+	ctx := context.Background()
+	if err := MigrateLocked(ctx, dsn); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	adminPool, err := Connect(ctx, dsn)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	// t.Cleanup, not defer: the fixture cleanups below use this pool, and Go runs
+	// deferred closes before t.Cleanup callbacks (the hazard aup_audit_test.go
+	// documents). Registered first, so LIFO closes it after every other cleanup.
+	t.Cleanup(adminPool.Close)
+
+	role := uniqueProbeRole(t, dsn, "report_finding_runtime")
+	runtimePool, err := runtimeAUPPool(ctx, adminPool, dsn, role)
+	if err != nil {
+		t.Fatalf("runtime role setup: %v", err)
+	}
+	defer runtimePool.Close()
+	// runtimeAUPPool grants only audit_log; the report reads touch findings,
+	// engagements, tenants and cspm_observations.
+	if _, err := adminPool.Exec(ctx, "GRANT SELECT ON findings, engagements, tenants, cspm_observations TO "+role); err != nil {
+		t.Fatalf("runtime role grants: %v", err)
+	}
+	// The assertions below are vacuous unless the connected role really is
+	// constrained by RLS: superuser and BYPASSRLS both bypass it entirely.
+	var super, bypass bool
+	if err := runtimePool.QueryRow(ctx, `SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname=current_user`).Scan(&super, &bypass); err != nil {
+		t.Fatalf("inspect runtime role: %v", err)
+	}
+	if super || bypass {
+		t.Fatalf("runtime role %s bypasses RLS (super=%v bypass=%v); assertions would be vacuous", role, super, bypass)
+	}
+	if err := CheckRLSRuntimeRole(ctx, runtimePool); err != nil {
+		t.Fatalf("runtime role must satisfy the RLS runtime guard: %v", err)
+	}
+
+	repo := NewFindingRepository(runtimePool)
+	tenant, other := shared.ID("rfp-role-a"), shared.ID("rfp-role-b")
+	ectx, otherCtx := shared.WithTenant(ctx, tenant), shared.WithTenant(ctx, other)
+	for _, tn := range []shared.ID{tenant, other} {
+		seedReportTenant(t, adminPool, tn)
+	}
+	// The shared test database outlives one run, so fixture IDs must be unique
+	// per run: a leftover row from an aborted run must never collide on the
+	// findings primary key.
+	prefix := "rr" + randHex(t)
+	eid := shared.ID("rfp-role-" + randHex(t))
+	e, err := engagement.New(eid, tenant, "report-parity-real-role", "", time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := NewEngagementRepository(adminPool).Create(ectx, e); err != nil {
+		t.Fatalf("create engagement: %v", err)
+	}
+	// Cleanup also runs on failure, and drops the role (uniqueProbeRole) plus all
+	// fixture rows. cspm_observations first; findings/engagements/tenants last.
+	cleanupReportFixture(t, adminPool, tenant, eid, "DELETE FROM cspm_observations WHERE engagement_id=$1")
+	seedReportFindings(t, ectx, adminPool, NewFindingRepository(adminPool), tenant, eid, []reportFindingFixture{
+		{id: shared.ID(prefix + "-1"), title: "Owned eligible", kind: finding.KindManual, status: finding.StatusConfirmed, evidenceScore: 90, dedup: "d-1"},
+		{id: shared.ID(prefix + "-2"), title: "Owned withheld", kind: finding.KindExploitation, status: finding.StatusConfirmed, evidenceScore: 10, proposedBy: "agent:r", dedup: "d-2"},
+		{id: shared.ID(prefix + "-3"), title: "Cloud located", kind: finding.KindCloudPosture, status: finding.StatusOpen, dataFlow: reportTieDataFlow(), dedup: "d-3"},
+	})
+	// Active observation on the cloud finding only: the cloud_posture EXISTS
+	// applies on both reads.
+	if err := NewCloudObservationStore(adminPool).ReconcileCloudObservations(ectx, tenant, eid, "cspm-probe", shared.ID("ev-"+randHex(t)), nil, []shared.ID{shared.ID(prefix + "-3")}, nil, true); err != nil {
+		t.Fatalf("reconcile cloud observations: %v", err)
+	}
+
+	full, err := repo.ListPublishableByEngagement(ectx, eid)
+	if err != nil {
+		t.Fatalf("full read under runtime role: %v", err)
+	}
+	narrow, err := repo.ListPublishableForReport(ectx, eid)
+	if err != nil {
+		t.Fatalf("narrow read under runtime role: %v", err)
+	}
+	wantIDs := []shared.ID{shared.ID(prefix + "-1"), shared.ID(prefix + "-3")}
+	if !slices.Equal(reportFindingIDs(narrow), wantIDs) {
+		t.Fatalf("narrow IDs = %v, want %v", reportFindingIDs(narrow), wantIDs)
+	}
+	// Both reads agree with each other and carry the same report-relevant values;
+	// the unpublishable rr-2 is absent from the narrow read as finding.Publishable
+	// leaves it out of the full one.
+	if !slices.EqualFunc(full, narrow, sameReportFinding) {
+		t.Fatalf("narrow findings differ from full findings under the runtime role: full=%+v narrow=%+v", full, narrow)
+	}
+	// The cloud_posture finding must round-trip its stored trace identically on
+	// both reads; the EXISTS decision above already proved parity of the gate.
+	cloudID := shared.ID(prefix + "-3")
+	for _, fs := range [][]finding.Finding{full, narrow} {
+		for _, f := range fs {
+			if f.ID != cloudID {
+				continue
+			}
+			if !finding.EqualDataFlowTrace(f.DataFlow, reportTieDataFlow()) {
+				t.Fatalf("cloud finding trace mismatch: %+v", f.DataFlow)
+			}
+		}
+	}
+
+	// Another tenant's context with the same engagement ID: both reads return the
+	// same empty result under the runtime role's RLS, leaking nothing.
+	for name, read := range map[string]func(context.Context) ([]finding.Finding, error){
+		"full":   func(c context.Context) ([]finding.Finding, error) { return repo.ListPublishableByEngagement(c, eid) },
+		"narrow": func(c context.Context) ([]finding.Finding, error) { return repo.ListPublishableForReport(c, eid) },
+	} {
+		got, err := read(otherCtx)
+		if err != nil {
+			t.Fatalf("%s read under foreign tenant: %v", name, err)
+		}
+		if len(got) != 0 {
+			t.Fatalf("%s read under foreign tenant saw %d findings, want 0", name, len(got))
+		}
+	}
+	// A malformed stored source_location is refused by both reads under the role.
+	if err := WithContextTenant(ectx, adminPool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ectx, `INSERT INTO findings (id, tenant_id, engagement_id, title, status, kind, dedup_key, source_location)
+			VALUES ($3, $2, $1, 'bad location', 'open', 'manual', 'd-bad', '{"file":"../escape.tf","start_line":1,"end_line":1}')`,
+			eid.String(), tenant.String(), prefix+"-bad")
+		return err
+	}); err != nil {
+		t.Fatalf("seed bad location row: %v", err)
+	}
+	if _, err := repo.ListPublishableByEngagement(ectx, eid); err == nil {
+		t.Fatal("full read under runtime role accepted a malformed source_location")
+	}
+	if _, err := repo.ListPublishableForReport(ectx, eid); err == nil {
+		t.Fatal("narrow read under runtime role accepted a malformed source_location")
 	}
 }
