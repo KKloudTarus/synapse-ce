@@ -34,9 +34,9 @@ import (
 // online path later retracted until the dump is re-synced (the corpus-freshness warning surfaces staleness).
 type MaterializingAdvisoryWriter struct {
 	materializer *AdvisoryMaterializer
-	sourceType   string                     // adapter_type: osv | csaf | oval
-	sourceID     string                     // stable id of the bulk source row (== source_key)
-	onSkip       func(id string, err error) // called when a single record is skipped instead of aborting the ingest; may be nil
+	sourceType   string                               // adapter_type: osv | csaf | oval
+	sourceID     string                               // stable id of the bulk source row (== source_key)
+	onSkip       func(a advisory.Advisory, err error) // called with the rejected record when it is skipped instead of aborting the ingest; may be nil
 }
 
 var _ ports.AdvisoryWriter = (*MaterializingAdvisoryWriter)(nil)
@@ -50,7 +50,7 @@ var bulkAdvisoryAdapters = map[string]bool{"osv": true, "csaf": true, "oval": tr
 // materializes each advisory as one of that source's observations. sourceKey is the stable, unique feed
 // identity (used as both the primary id and the source_key); adapterType is one of osv/csaf/oval. onSkip, if
 // non-nil, is called for each advisory dropped on a per-record data error instead of aborting the run.
-func NewMaterializingAdvisoryWriter(ctx context.Context, pool *pgxpool.Pool, sourceKey, displayName, adapterType string, onSkip func(id string, err error)) (*MaterializingAdvisoryWriter, error) {
+func NewMaterializingAdvisoryWriter(ctx context.Context, pool *pgxpool.Pool, sourceKey, displayName, adapterType string, onSkip func(a advisory.Advisory, err error)) (*MaterializingAdvisoryWriter, error) {
 	if pool == nil {
 		return nil, fmt.Errorf("%w: advisory pool is nil", shared.ErrValidation)
 	}
@@ -112,7 +112,7 @@ func (w *MaterializingAdvisoryWriter) Upsert(ctx context.Context, a advisory.Adv
 		// later advisory unwritten); skip it and continue. An infrastructure error still aborts.
 		if isSkippableRecord(err) {
 			if w.onSkip != nil {
-				w.onSkip(a.ID, err)
+				w.onSkip(a, err)
 			}
 			return nil
 		}

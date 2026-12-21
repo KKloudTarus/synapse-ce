@@ -39,13 +39,17 @@ func dastPhaseRow(phase ports.ReportDASTPhase) []string {
 	if reason == "" {
 		reason = "-"
 	}
-	requests, points, skipped := "-", "-", "-"
-	if phase.HasRequestCounts {
-		requests, points, skipped = strconv.Itoa(phase.Requests), strconv.Itoa(phase.InsertionPoints), strconv.Itoa(phase.Skipped)
-	}
-	proofs := "-"
-	if phase.State != ports.ReportDASTPhaseUnreadable {
-		proofs = strconv.Itoa(phase.Proofs)
-	}
+	requests, skipped := measuredCell(phase.HasRequestCounts, phase.Requests), measuredCell(phase.HasRequestCounts, phase.Skipped)
+	points := measuredCell(phase.HasInsertionPoints, phase.InsertionPoints)
+	proofs := measuredCell(phase.HasProofs, phase.Proofs)
 	return []string{phase.EvidenceID, phase.Phase, phase.State, reason, requests, points, skipped, proofs}
+}
+
+// measuredCell prints a count the record stores, and "-" for one it does not, so an unrecorded
+// count never reads as a measured zero.
+func measuredCell(measured bool, count int) string {
+	if !measured {
+		return "-"
+	}
+	return strconv.Itoa(count)
 }

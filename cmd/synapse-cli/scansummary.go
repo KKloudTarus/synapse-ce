@@ -126,6 +126,32 @@ func writeScanCompletionSummary(w io.Writer, res *scauc.ScanResult) {
 	for _, warning := range res.SourceWarnings {
 		_, _ = fmt.Fprintf(w, "synapse-cli: warning: %s\n", warning)
 	}
+	for _, note := range resultLimitNotes(res) {
+		_, _ = fmt.Fprintf(w, "synapse-cli: note: %s\n", note)
+	}
+}
+
+// resultLimitNotes returns one line for each capped engine whose result is complete but reached its
+// limit. Such a row carries no source warning, because any warning marks the run partial and the row is
+// complete, yet a reader of the human output must still see the reached limit and the zero omissions the
+// JSON records.
+func resultLimitNotes(res *scauc.ScanResult) []string {
+	var notes []string
+	for _, a := range res.ResultAccounting {
+		if !a.Complete || !a.ResultLimitReached {
+			continue
+		}
+		notes = append(notes, resultAccountingLabel(a.Engine)+" "+a.Summary())
+	}
+	return notes
+}
+
+// resultAccountingLabel names an engine the way its source warnings do.
+func resultAccountingLabel(engine string) string {
+	if engine == "sast" {
+		return "static analysis"
+	}
+	return engine
 }
 
 func reasonText(reason scanrun.EngineReason, fallback string) string {

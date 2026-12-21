@@ -976,3 +976,27 @@ func TestListReconToolsReportsRiskAndKinds(t *testing.T) {
 		t.Errorf("risk classes wrong: %+v", out.Tools)
 	}
 }
+
+// Read-only classification decides whether an MCP client may retry a failed call. Every advertised
+// tool is classified, and every propose tool and start_recon are writes.
+func TestIsReadOnlyToolClassifiesEveryTool(t *testing.T) {
+	writes := map[string]bool{
+		ToolStartRecon: true, ToolProposePlan: true, ToolProposeFinding: true, ToolProposeReachability: true,
+		ToolProposeSASTValidation: true, ToolProposeCritique: true, ToolProposeRiskNarrative: true,
+		ToolProposeThreat: true, ToolProposeWriteupDraft: true, ToolProposeAttackChain: true,
+		ToolProposeVexJustification: true, ToolProposeInvestigation: true,
+	}
+	for name, write := range writes {
+		if IsReadOnlyTool(name) == write {
+			t.Fatalf("%s: read-only = %v, want %v", name, IsReadOnlyTool(name), !write)
+		}
+	}
+	for name := range readOnlyTools {
+		if writes[name] {
+			t.Fatalf("%s is listed as both read-only and a write", name)
+		}
+	}
+	if IsReadOnlyTool("unknown_tool") {
+		t.Fatal("an unknown tool must not be read-only")
+	}
+}

@@ -45,6 +45,22 @@ export interface Capability {
   values: string[]
   /** Not shipped in this build: always disabled, and `switch` is empty. */
   planned: boolean
+  /**
+   * What the server observed, separate from `enabled` (configuration). Absent on a server built
+   * before readiness was reported; callers then fall back to `enabled`.
+   */
+  readiness?: CapabilityReadiness
+}
+
+/** Wire shape: `readinessView` in internal/adapter/httpapi/capability_handler.go. */
+export interface CapabilityReadiness {
+  state: 'available' | 'unavailable' | 'unknown'
+  source: 'configuration' | 'this_process' | 'none'
+  reason: string
+  /** RFC 3339 time of the observation; empty when there is none. */
+  observedAt: string
+  /** Seconds since `observedAt` when the catalog was read; null when there is no observation. */
+  observedAgeSeconds: number | null
 }
 
 /** Offensive rules of engagement. riskCeiling is '' | 'low' | 'medium' | 'high' | 'prohibited'. */
@@ -1396,11 +1412,16 @@ export interface EvidenceItem {
   storageRef: string // blob sha256 for an artifact; '' for a sealed summary
   createdBy: string
   createdAt: string | null
+  // True for a link that arrived in an imported engagement bundle instead of being sealed here.
+  imported?: boolean
 }
 
 export interface EvidenceLedger {
   items: EvidenceItem[]
+  // True only when the server reported an explicit boolean true.
   intact: boolean
+  // False when the server sent no boolean verdict. intact is then false too.
+  intactReported?: boolean
   head: string
   verified: number
   error?: string
