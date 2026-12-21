@@ -61,6 +61,9 @@ type engagementView struct {
 	FindingsCount  *engagementFindingsView `json:"findings_count,omitempty"`
 	LastScanDate   *time.Time              `json:"last_scan_date,omitempty"`
 	LastScanStatus string                  `json:"last_scan_status,omitempty"`
+	// LastScanStage is the recorded stage of that job. A running job still at the admission stage
+	// "queued" has not been claimed by a worker, so the console can show it as waiting.
+	LastScanStage string `json:"last_scan_stage,omitempty"`
 }
 
 // engagementFindingsView counts an engagement's open findings of every kind by severity.
