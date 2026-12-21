@@ -29,6 +29,12 @@ type CoverageSnapshot struct {
 // RecordCoverage persists both an aggregate coverage window and one sensor
 // state record per class. All records are P0 and never shed: absence of health
 // evidence must never make an unobserved host appear clean.
+//
+// An empty or nil coverage list is a valid observation: the agent looked and
+// could not confirm any class. It is stored as an aggregate record with no
+// classes and no per-class records. Delivery expands it into one explicit
+// unobserved gap per class (detection.UnobservedCoverage); it never becomes
+// an active class.
 func RecordCoverage(ctx context.Context, durable ports.TelemetrySpool, coverage []detection.ClassCoverage, observedAt time.Time) error {
 	if durable == nil {
 		return fmt.Errorf("%w: coverage spool is required", shared.ErrValidation)
