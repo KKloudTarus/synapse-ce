@@ -95,6 +95,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **The Hosts search hint stays readable on narrow screens (#2181).** On a 390 px viewport, the single
+  long placeholder on the Hosts search input clipped mid-word and hid OS and cloud instance search.
+  The input now keeps the `"Search hosts"` accessible name with a short `"Search hosts"` placeholder
+  and wraps its supported-field guidance (`host, machine ID, agent, OS, and cloud instance`) in
+  visible help text associated via `aria-describedby`, without changing search matching.
+
 - **A hosted Dart package keeps the SHA-256 its `pubspec.lock` declares (#2134).** The owned SBOM read each
   hosted package's name, version and registry from `pubspec.lock` but dropped the `sha256` in its
   description, so a Dart inventory carried no checksum where the Cargo, npm and pnpm inventories did. A
