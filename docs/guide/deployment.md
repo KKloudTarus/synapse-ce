@@ -135,6 +135,27 @@ difference, and it is load-bearing: JVM software composition analysis shells out
 When you do not need JVM-from-source SCA, build `--target api` and get the same HTTP server in a
 third of the size.
 
+That toolchain layer caches independently of your Go code. In the `full` stage the
+`RUN apt-get install ... && curl gradle` line is the first instruction after
+`FROM debian:bookworm-slim`, and the compiled binaries arrive afterwards through
+`COPY --from=build`. BuildKit keys that `RUN` on the base image and the command text alone, so a
+change under `cmd/` or `internal/` rebuilds only the Go compile stage. A measured rebuild after
+editing `cmd/synapse-api/main.go`:
+
+```
+#16 [build 6/6] RUN CGO_ENABLED=0 go build ...          DONE 70.5s
+#17 [full 2/7]  RUN apt-get update && apt-get install   CACHED
+```
+
+Keep it that way. Moving `COPY --from=build` above the toolchain `RUN`, or inserting an `ARG` or a
+`COPY` of repository content before it, would put every JVM install back on the critical path of
+every rebuild.
+
+Only the first build pays for the toolchain, about a minute of apt plus the Gradle download from
+`services.gradle.org`. If your Docker daemon has restricted egress, that download fails with
+`curl` exit 35 and the layer never caches; `docker build --network=host` runs the build in the
+daemon's network namespace and gets past it.
+
 ### Analysis helpers in the `full` image
 
 The `full` image carries the three helpers the code-quality and IaC engines shell out to, so a scan
@@ -173,27 +194,6 @@ Which engine uses the helpers depends on how the scan runs:
   Java taint or Python tier-2 reachability is enabled, the API runs `synapse-ast` unsandboxed in this
   dev stack and logs a warning saying so; the helper parses target source and never executes it. A host
   with bubblewrap and the sandbox enabled renders charts and overlays confined, with egress denied.
-
-That toolchain layer caches independently of your Go code. In the `full` stage the
-`RUN apt-get install ... && curl gradle` line is the first instruction after
-`FROM debian:bookworm-slim`, and the compiled binaries arrive afterwards through
-`COPY --from=build`. BuildKit keys that `RUN` on the base image and the command text alone, so a
-change under `cmd/` or `internal/` rebuilds only the Go compile stage. A measured rebuild after
-editing `cmd/synapse-api/main.go`:
-
-```
-#16 [build 6/6] RUN CGO_ENABLED=0 go build ...          DONE 70.5s
-#17 [full 2/7]  RUN apt-get update && apt-get install   CACHED
-```
-
-Keep it that way. Moving `COPY --from=build` above the toolchain `RUN`, or inserting an `ARG` or a
-`COPY` of repository content before it, would put every JVM install back on the critical path of
-every rebuild.
-
-Only the first build pays for the toolchain, about a minute of apt plus the Gradle download from
-`services.gradle.org`. If your Docker daemon has restricted egress, that download fails with
-`curl` exit 35 and the layer never caches; `docker build --network=host` runs the build in the
-daemon's network namespace and gets past it.
 
 ## Execution modes: one product, three placements
 
