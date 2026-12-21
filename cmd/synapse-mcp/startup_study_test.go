@@ -67,7 +67,10 @@ type studyCell struct {
 
 // TestMCPStartupStudy reads its inputs from the environment:
 //
-//	STUDY_DSNS           comma-separated superuser DSNs, one per independent deployment
+//	STUDY_DSNS           comma-separated superuser DSNs, one per independent deployment; each
+//	                     must name an empty, disposable database, because the harness migrates
+//	                     it and writes append-only evidence and audit rows (it refuses a
+//	                     database that already has tables)
 //	STUDY_PARENT_BIN     synapse-mcp built from the parent revision
 //	STUDY_CANDIDATE_BIN  synapse-mcp built from the candidate revision
 //	STUDY_RUNS           timed starts per arm and position (default 9)
@@ -97,7 +100,7 @@ func TestMCPStartupStudy(t *testing.T) {
 	var launches []studyLaunch
 	for d, dsn := range dsns {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Minute)
-		fx, runtimeDSN, cleanup := prepareStudyDeployment(t, ctx, dsn, d)
+		fx, runtimeDSN := prepareStudyDeployment(t, ctx, dsn, d)
 		// Rotate the position order per deployment so no position always runs first.
 		order := append(append([]int{}, positions[d%len(positions):]...), positions[:d%len(positions)]...)
 		for _, pos := range order {
@@ -121,7 +124,6 @@ func TestMCPStartupStudy(t *testing.T) {
 				}
 			}
 		}
-		cleanup()
 		cancel()
 	}
 
@@ -140,7 +142,7 @@ func TestMCPStartupStudy(t *testing.T) {
 		}
 	}
 	for _, l := range launches {
-		if !l.Warmup && (!l.Reconciled || l.Failure != "") {
+		if !l.Reconciled || l.Failure != "" {
 			t.Errorf("launch %+v did not reconcile", l)
 		}
 	}
@@ -152,18 +154,35 @@ type studyFixture struct {
 	rb    readbackFixture
 }
 
-func prepareStudyDeployment(t *testing.T, ctx context.Context, dsn string, index int) (studyFixture, string, func()) {
+func prepareStudyDeployment(t *testing.T, ctx context.Context, dsn string, index int) (studyFixture, string) {
 	t.Helper()
-	if err := postgres.Migrate(ctx, dsn); err != nil {
-		t.Fatalf("deployment %d migrate: %v", index+1, err)
-	}
 	admin, err := postgres.Connect(ctx, dsn)
 	if err != nil {
 		t.Fatalf("deployment %d connect: %v", index+1, err)
 	}
+	t.Cleanup(admin.Close)
+	// The harness writes append-only evidence and audit rows, so it only touches a database
+	// with no tables yet; a rerun or a misconfigured DSN stops here before any write.
+	var tables int
+	if err := admin.QueryRow(ctx, `SELECT count(*) FROM pg_tables WHERE schemaname = 'public'`).Scan(&tables); err != nil {
+		t.Fatalf("deployment %d inspect: %v", index+1, err)
+	}
+	if tables != 0 {
+		t.Fatalf("deployment %d: database already has %d tables in schema public; STUDY_DSNS must name empty, disposable databases", index+1, tables)
+	}
+	if err := postgres.Migrate(ctx, dsn); err != nil {
+		t.Fatalf("deployment %d migrate: %v", index+1, err)
+	}
 	role := fmt.Sprintf("mcp_study_%d_%d", index+1, time.Now().UnixNano())
+	if _, err := admin.Exec(ctx, "CREATE ROLE "+role+" LOGIN PASSWORD '"+studyRolePass+"' NOSUPERUSER NOBYPASSRLS"); err != nil {
+		t.Fatalf("deployment %d create runtime role: %v", index+1, err)
+	}
+	t.Cleanup(func() {
+		bg := context.Background()
+		_, _ = admin.Exec(bg, "DROP OWNED BY "+role)
+		_, _ = admin.Exec(bg, "DROP ROLE IF EXISTS "+role)
+	})
 	for _, stmt := range []string{
-		"CREATE ROLE " + role + " LOGIN PASSWORD '" + studyRolePass + "' NOSUPERUSER NOBYPASSRLS",
 		"GRANT USAGE ON SCHEMA public TO " + role,
 		"GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA public TO " + role,
 		"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO " + role,
@@ -181,14 +200,7 @@ func prepareStudyDeployment(t *testing.T, ctx context.Context, dsn string, index
 
 	rb := seedReadback(t, ctx, admin, studyOwner, "study", true)
 	seedReadback(t, ctx, admin, studyOwner, "study-empty", false)
-	fx := studyFixture{admin: admin, rb: rb}
-	cleanup := func() {
-		bg := context.Background()
-		_, _ = admin.Exec(bg, "DROP OWNED BY "+role)
-		_, _ = admin.Exec(bg, "DROP ROLE IF EXISTS "+role)
-		admin.Close()
-	}
-	return fx, runtimeDSN, cleanup
+	return studyFixture{admin: admin, rb: rb}, runtimeDSN
 }
 
 // setOwnerPosition rewrites the unreferenced filler tenants so the owner sits at the given rank
