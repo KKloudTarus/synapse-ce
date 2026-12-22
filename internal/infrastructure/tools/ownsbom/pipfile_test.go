@@ -46,6 +46,23 @@ func TestPipfileIncludesCustomCategories(t *testing.T) {
 	}
 }
 
+func TestPipfileCustomCategoryShapes(t *testing.T) {
+	parse := func(lock string) ([]sbom.Component, error) {
+		items, _, err := (Pipfile{}).Parse(t.Context(), ParseInput{Path: "Pipfile.lock", Content: []byte(lock)})
+		return items, err
+	}
+	const defaults = `{"default": {"requests": {"version": "==2.31.0"}}, `
+	for _, value := range []string{`"text"`, `7`, `true`, `null`, `["requests"]`} {
+		items, err := parse(defaults + `"extra": ` + value + `}`)
+		if err != nil || len(items) != 1 || items[0].Name != "requests" {
+			t.Errorf("top-level value %s: components %+v, error %v", value, items, err)
+		}
+	}
+	if _, err := parse(defaults + `"docs": {"sphinx": "==7.0.0"}}`); err == nil {
+		t.Error("a malformed package in a custom category was dropped silently")
+	}
+}
+
 const pipfileLockFixture = `{
   "_meta": {"hash": {"sha256": "abc"}},
   "default": {
