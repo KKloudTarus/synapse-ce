@@ -286,6 +286,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **PDF findings rows are separated when a title wraps.** Each finding row now keeps 1.5 mm
+  below it, so a wrapped title's last line no longer sits one line pitch from the next finding.
+  Before, every baseline in the table was 8 pt apart, inside a row and between rows alike.
 - **The Engagements page no longer reports zero engagements when the list fails to load.** After a
   failed first load it shows the error and a Retry button, with no zero totals, no "0 engagements
   found" and no "No engagements yet". When a later refresh fails, the page keeps the list that last
