@@ -204,7 +204,7 @@ var dimensions = map[string]string{
 	"source_warnings": DimensionErrors, "risk_unavailable": DimensionErrors, "ai_triage_alerts": DimensionErrors,
 
 	"engine_outcomes": DimensionStatus, "execution_mode": DimensionStatus, "scan_mode": DimensionStatus,
-	"includes_previous_results": DimensionStatus, "debug_events": DimensionStatus,
+	"includes_previous_results": DimensionStatus, "debug_events": DimensionStatus, "gate": DimensionStatus,
 	"ai_triage_telemetry": DimensionStatus,
 
 	"target": DimensionInputs, "source_ref": DimensionInputs, "source_commit": DimensionInputs,

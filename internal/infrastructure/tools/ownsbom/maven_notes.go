@@ -120,6 +120,12 @@ func (n *producerNotes) markMissingRequiredSelection() {
 	n.missingRequiredSelection = true
 }
 
+// missingPackage records a package that a lock requires from a source outside the package registry.
+func (n *producerNotes) missingPackage(lock, name, source string) {
+	n.markMissingRequiredSelection()
+	n.add(lock + " requires " + name + " from " + source + ", which the inventory does not list")
+}
+
 // hasMissingRequiredSelection reports whether this generation saw a required selection its lock
 // cannot supply. It is independent of the note list and its bound.
 func (n *producerNotes) hasMissingRequiredSelection() bool {

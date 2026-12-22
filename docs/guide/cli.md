@@ -247,6 +247,7 @@ synapse-cli scan <path|image-ref> [flags]
 | --- | --- |
 | `--mode full\|vulnerabilities\|licenses` | What to scan. Default is full. `licenses` matches no vulnerability, so it needs no detection source or advisory database, `--offline` included. |
 | `--fail-on critical\|high\|medium\|low\|info` | Exit non-zero if a finding at or above this severity is present. Default is high. |
+| `--fail-on-unknown` | Also exit non-zero if a finding without a severity is present. A finding whose advisory carries no severity (common for Go advisories read offline) ranks below every `--fail-on` threshold, `info` included, so by default it is reported but not judged: stderr prints `N finding(s) without a severity reported but not judged by --fail-on <level>`, and the `--json` document's `gate.unrated_not_judged` and the SARIF run property `synapse.gate.unrated_not_judged` carry the same count. With this flag those findings fail the run and are counted in `gate.unrated_judged`. Findings accepted by `.synapseignore` or VEX, needs-verify findings, and test-scope findings without `--include-test` are exempt either way. |
 | `--require-complete` | After the report is written, exit non-zero unless every required scan engine completed with complete coverage. This is opt-in; it does not change the existing finding-severity gate. |
 | `--image` | Treat the argument as a container image reference, pulled daemonlessly in-process, instead of a local path. |
 | `--platform os/arch[/variant]\|all` | With `--image`, choose the platform of a multi-platform image (an OCI image index or Docker manifest list), such as `linux/arm64` or `linux/arm/v7`. Default is `linux/amd64`. A bare `linux/arm64` also matches an index entry that carries a variant (`linux/arm64/v8`); a requested variant must match exactly. `all` lists the runnable platforms of the index and scans each one in turn, with one report and one `--fail-on` gate per platform; BuildKit attestation manifests (`unknown/unknown`) are not platforms and are skipped. See [Multi-platform images](#multi-platform-images). |
@@ -257,7 +258,7 @@ synapse-cli scan <path|image-ref> [flags]
 | `--detection-priority comprehensive\|precise` | `comprehensive` (default) reports every match. `precise` moves single-source, non-KEV findings into a needs-verify queue that does not trip `--fail-on`. |
 | `--include-test` | Also gate on findings in test, fixture, and example paths, and on dependencies a manifest declares test-only (a Maven `<scope>test</scope>` dependency, a Gradle dependency used only by test configurations). They are reported but gate-exempt by default. |
 | `--verify-secrets` | Actively confirm each detected credential is live by making one minimal read-only API call to its provider's public host (GitHub, GitLab, OpenAI), stamping the finding verified/unverified/unknown. Opt-in and off by default, and IGNORED under `--offline` (which forbids network egress). It sends the raw leaked secret over the network to the public provider host, so use it only against credentials you are authorized to test; a self-managed-instance token is still sent to the public host and yields `unknown`. The secret is never logged or written to output; a verified live credential is raised to `very_high` confidence, and an unverified or unknown verdict never removes a finding. |
-| `--json` | Print the full scan result as JSON to stdout, for machine consumption in CI. When the scan finishes, stderr gets a short engine-coverage summary (how many required engines completed, each one that did not with its execution and reason, and the engines excluded on purpose) followed by every source warning in full, so a partial scan is visible without reading the document. The document's `result_accounting` array says, for each engine whose output is capped (static analysis keeps at most 500 findings), how many files were retained, evaluated and not evaluated, how many findings were retained and omitted, and whether the result is complete; see [Capped results](#capped-results). |
+| `--json` | Print the full scan result as JSON to stdout, for machine consumption in CI. When the scan finishes, stderr gets a short engine-coverage summary (how many required engines completed, each one that did not with its execution and reason, and the engines excluded on purpose) followed by every source warning in full, so a partial scan is visible without reading the document. The document's `result_accounting` array says, for each engine whose output is capped (static analysis keeps at most 500 findings), how many files were retained, evaluated and not evaluated, how many findings were retained and omitted, and whether the result is complete; see [Capped results](#capped-results). The `gate` object records the `--fail-on` decision: `fail_on`, `fail_on_unknown`, `at_or_above` (findings at or above the threshold that gate), `unrated_judged` and `unrated_not_judged` (findings without a severity, judged only with `--fail-on-unknown`), `background_exempt` and `ai_exempt`. |
 | `--sarif` | Print a SARIF 2.1.0 report to stdout, ready to upload to GitHub code scanning. Covers every finding kind; SAST, secret and misconfig findings carry a file and line so the platform annotates the exact source line, and a dependency finding points at the manifest that declares it, by a path relative to the scanned directory (a manifest outside it gets no location rather than an absolute path). Every result carries `partialFingerprints["synapseFindingKey/v1"]`, the SHA-256 of the finding's dedup key: the same finding gets the same value in every run and on every runner, so an importer can de-duplicate across runs. Two results that would share a value get none. Findings exempted from the CI gate by verified AI consensus remain present and carry an external suppression with the policy version and reason. `--fail-on` still sets the exit code. |
 | `--sarif-out <file>` | Write the same SARIF report to `<file>` and keep the human report on stdout. Prefer this in a pipeline: `--sarif` owns stdout, so redirecting it to a file leaves the job log with nothing but the exit code. |
 | `--sbom` | Print the generated CycloneDX SBOM to stdout instead of a findings report. The document has no field for a failed step, so when a required engine did not complete (for example a lockfile that does not parse) stderr gets the same engine-coverage summary as `--json`, naming each step that failed or did not run. A complete export prints no summary. The decision comes from the recorded engine outcomes, never from the component count, so an empty project stays quiet. The exit code is unchanged: only `--require-complete` turns incomplete coverage into exit `1`. |
@@ -419,13 +420,17 @@ Rules that apply to `--platform`:
 The exit code is 0 when no finding meets the `--fail-on` threshold and, when enabled, `--require-complete` finds complete required-engine coverage. See
 [Exit codes](#exit-codes) for the full contract, which distinguishes a gate result from a usage error.
 
-When a pnpm lock's own project declares a direct, nonoptional external package whose exact alias and
-peer snapshot the lock does not hold, the inventory keeps the packages it could read but
-`dependency_resolution` reports `partial` with `dependency_unresolved`, even when every retained
-version is pinned. The per-generation flag is independent of warning text, so rewording a warning
-cannot change coverage; optional-only declarations, local workspace links and misses owned only by
-another importer do not trigger it. `--require-complete` then exits 1, while the default gate and the
-retained license decisions stay unchanged.
+When a pnpm lock requires an external package whose exact alias and peer snapshot the lock does not hold,
+as a direct dependency of any importer or through other packages, the inventory keeps the packages it
+could read but `dependency_resolution` reports `partial` with `dependency_unresolved`, even when every
+retained version is pinned. `--require-complete` then exits 1, while the default gate and the retained
+license decisions stay unchanged. The per-generation flag is independent of warning text, so rewording a
+warning cannot change coverage. Local workspace links and packages reached only through optional
+dependencies, such as builds for another platform, do not trigger it. A missing optional package is still
+named in `source_warnings`.
+
+`source_warnings` are part of the text and `--json` reports. CycloneDX has no field for them, so `--sbom`
+prints them on stderr, for a complete scan too.
 
 ### Push results to the console
 
@@ -493,11 +498,32 @@ replaces with a registry version, and the archive is never fetched. Because requ
 incomplete, `--require-complete` exits `1`; with `--sbom` the coverage summary and warning go to
 stderr. The default exit code is unchanged.
 
+pnpm 11 and later can write two YAML documents to `pnpm-lock.yaml`: one for pnpm itself and
+`configDependencies`, then one for the project. The project's packages, edges and scopes come from the last
+document. The packages of the first document are installed too, so the inventory lists them as development
+dependencies, without edges. A lock that cannot be read to its end, or that holds more than two documents,
+fails the inventory. A lock with another document layout, without the project's document, or with a `lockfileVersion` other than 5, 6, 9 or 12 is
+reported as `partial` with `dependency_unresolved` and a warning. This includes the experimental version 13
+format of pnpm 12.
+
 A `pnpm-lock.yaml` that requires a remote tarball or a git-hosted package is reported the same way, for a
 direct or transitive dependency of any importer, development dependencies included. `source_warnings`
 carries `pnpm-lock.yaml requires NAME from a remote tarball or git source, which the inventory does not
 list`, with the declared name and never the URL. A package reached only through optional dependencies does
 not count, nor do `link:`, `workspace:` and `file:` references.
+
+A `Gemfile.lock` or `Pipfile.lock` package that does not come from the package registry is never listed as
+the registry package with the same name. Development packages count like the others.
+
+| Source | Report |
+| --- | --- |
+| Git or other version control, an archive URL, a Bundler plugin source | `source_warnings` names the package, and dependency resolution is `partial` with `dependency_unresolved` |
+| A path that the scan does not read: outside the scanned folder, not a folder, not there, or below a skipped folder such as `vendor` | The same |
+| Another folder of the scanned project | One warning per lock names the packages, and coverage does not change |
+| The folder of the lock itself, such as `PATH` with `remote: .` | Nothing, because it is the project |
+
+The warnings never carry the URL or path. The dependencies of these packages are in the lock too, so they are
+listed as usual.
 
 ### Engines the CLI does not run
 
@@ -706,7 +732,7 @@ misconfigured invocation:
 | Code | Meaning |
 | --- | --- |
 | `0` | The command succeeded and no gate threshold was crossed. |
-| `1` | A gate result: a finding at or above `--fail-on`, required engine coverage incomplete under `--require-complete`, a failed quality gate, coverage below its threshold, a rating below `--fail-below`, complexity or duplication over its limit, SARIF results refused by `validate-sarif`, or a failed rule-pack gate or replay. Either the analysis completed, or static analysis stopped at a safety cap and the failure is settled because the findings it missed cannot undo it: with `total_critical = 1`, a `total_critical <= 0` condition fails under a cap or under `--new-code-only` and the gate exits `1`. |
+| `1` | A gate result: a finding at or above `--fail-on` (or, with `--fail-on-unknown`, a finding without a severity), required engine coverage incomplete under `--require-complete`, a failed quality gate, coverage below its threshold, a rating below `--fail-below`, complexity or duplication over its limit, SARIF results refused by `validate-sarif`, or a failed rule-pack gate or replay. Either the analysis completed, or static analysis stopped at a safety cap and the failure is settled because the findings it missed cannot undo it: with `total_critical = 1`, a `total_critical <= 0` condition fails under a cap or under `--new-code-only` and the gate exits `1`. |
 | `2` | Invalid usage, in `scan` or any other subcommand: an unknown or incomplete flag, a missing required argument, or an invalid value such as `--fail-on none` or `--platform arm64`. `scan`, `sync-advisories`, `gate` and `rating` also return `2` when a `SYNAPSE_*` boolean, duration or integer setting does not parse (see [Configuration](configuration.md)), unless an earlier step fails first: `scan --platform all` reads the image's platform list from the registry before it checks settings, so a registry or reference error there exits `3`. Nothing was analyzed. |
 | `3` | A runtime failure: the command could not complete, for example the target could not be read, the image has no image for the requested `--platform`, a required tool failed, or the server refused a push. `gate` and `rating --fail-below` also exit `3` when static analysis stopped at a safety cap and the findings it missed could still change the verdict in either direction: a pass could become a failure, or a provisional failure could become a pass, as with `new_issues = 2` against a `new_issues >= 3` condition. `gate --new-code-only` exits `3` the same way when findings outside the change could still flip a whole-tree condition, as with a passed `total_critical <= 0`, and no other condition has already failed; a condition they cannot change, such as `total_critical >= 0`, keeps its verdict. Under `--platform all`, any platform that could not be scanned makes the whole run exit `3`. No complete gate verdict was reached. |
 
