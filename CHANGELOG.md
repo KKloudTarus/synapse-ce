@@ -300,6 +300,18 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A scanned folder can no longer steer Syft.** This concerns scans that use Syft. With `go` on `PATH`, Syft ran
+  `go` in the scanned folder, which could contact a host named in an untrusted `go.mod`, even with `--offline`, and
+  could rewrite `go.mod` and `go.sum`. Syft also loaded `.syft.yaml` from the current folder, so
+  `cd repo && synapse-cli scan .` used the repository's own file, which could contact a host, write a file elsewhere
+  or hide packages. Synapse now turns the Go tooling off, also when `SYFT_GOLANG_USE_PACKAGES_LIB=true` is set, and
+  starts Syft in an empty folder. If you keep a `.syft.yaml` in the current folder, name it in `SYFT_CONFIG` or move
+  it to your home folder; a file inside the scanned folder is ignored. On machines with `go`, the Syft inventory no
+  longer lists the scanned Go module itself or licenses read from the local module cache, and a few packages change
+  scope from `production` to `unknown`. The production image has no `go`, so its inventory does not change.
+- **An offline Syft scan no longer checks for a new Syft version.** Each scan asked `toolbox-data.anchore.io`, also
+  with `--offline`.
+
 - **A subfinder search that finds nothing no longer fails as not observed.** Subfinder ran with `-silent`,
   which suppresses the source table of `-stats`, so every search without names ended `failed` at stage
   `no-source-answered`. Subfinder now runs without `-silent`, and Synapse reads the table from standard
