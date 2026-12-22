@@ -154,6 +154,9 @@ func (s *Service) ImportedSBOMMetadata(ctx context.Context, tenantID, engagement
 
 // ---- minimal CycloneDX JSON parser (components only) ----
 
+// importedCycloneDXSource is the SBOM source of an imported CycloneDX document.
+const importedCycloneDXSource = "imported-cyclonedx"
+
 type parsedCycloneDX struct {
 	SpecVersion string
 	sbom.SBOM
@@ -161,7 +164,7 @@ type parsedCycloneDX struct {
 
 func (p parsedCycloneDX) document(target string, created time.Time, raw []byte) *sbom.SBOM {
 	p.TargetRef = target
-	p.Source = "imported-cyclonedx"
+	p.Source = importedCycloneDXSource
 	p.DependencyResolver = "cyclonedx-local-v1"
 	p.Raw = append([]byte(nil), raw...)
 	p.Audit = shared.Audit{CreatedAt: created, UpdatedAt: created}
