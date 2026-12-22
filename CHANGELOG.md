@@ -1550,6 +1550,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   did before. A batch that commits while a pass runs waits for the rest of it and for the next one, up to
   two passes where it used to wait for one.
 
+- **A versioned Go `replace` carries the replacement's recorded content checksum and effective source (#2175).**
+  A Go SBOM now records `GoModule.ContentModule` for a module supplied by a versioned `replace` from another
+  path or version, and a CycloneDX SBOM exports `synapse:go:module-content-h1:module` beside the recorded
+  `h1:` checksum. The `go.sum` checksum for the replacement coordinate is used only when the build selects
+  that replacement. A local or unresolved replacement keeps the checksum and source empty, and a version
+  raised beyond a version-specific replacement takes its own recorded checksum with no source. Selected
+  build lists supply effective replacements, so cached Go SBOMs regenerate after the bump to
+  `ownsbom/0.31.0`.
+
 - **A native worker host built from the package now starts its egress broker (#1559).** Nothing on
   the host set `net.ipv4.ip_forward=1`, which the broker requires, so on the staging AMI the broker hit
   its start limit 25 seconds after boot, the worker never ran its launch gate, and the health hook
