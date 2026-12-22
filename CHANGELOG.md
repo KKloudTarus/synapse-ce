@@ -293,6 +293,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   evaluates: a measured value, including 0, is shown, and the changed-line reason is kept only when the
   analysis did not measure it (no added line ranges, or no line coverage or duplication report).
 
+- **SPDX 2.3 exports retain recorded package dependency relationships.** Required, optional,
+  development, test, and provided edges between unambiguously identified packages keep their
+  recorded endpoints and relationship types.
+
 - **Confirming a DAST judgment reviews its sealed proof first (#2022).** A proposed DAST judgment whose
   sealed passive proof contradicts itself, cannot be read or is missing is refused with an explicit
   reason instead of being confirmed and emitted as a finding. The worker applies the same review and
