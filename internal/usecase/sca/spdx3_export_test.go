@@ -78,6 +78,7 @@ func TestSPDX3SchemaIsTheOfficialCopy(t *testing.T) {
 // two packages that share one dependency ID (so their edges cannot be exported).
 func spdx3Fixture() *sbom.SBOM {
 	return &sbom.SBOM{
+		Source: importedCycloneDXSource,
 		Components: []sbom.Component{
 			{Name: "app", Version: "1.0.0", PURL: "pkg:npm/app@1.0.0", Licenses: []sbom.License{{SPDXID: "MIT", Name: "MIT", Category: sbom.LicensePermissive}}},
 			{Name: "lib", Version: "2.0.0", PURL: "pkg:npm/lib@2.0.0", Supplier: "Lib Org", SHA1: "da39a3ee5e6b4b0d3255bfef95601890afd80709",
@@ -117,6 +118,8 @@ func TestSPDX3ExportsValidateAgainstTheOfficialSchema(t *testing.T) {
 		"no scan inventory":            nil,
 		"empty inventory":              {},
 		"every edge and license shape": spdx3Fixture(),
+		"subject component":            spdxFixtures()["imported document with a subject component"],
+		"declared subject":             spdxFixtures()["imported document with a declared subject"],
 		"random graph":                 spdx3RandomGraph(7, 120),
 	}
 	for name, doc := range cases {
@@ -154,6 +157,7 @@ type spdx3Node struct {
 	Scope             string   `json:"scope"`
 	LicenseExpression string   `json:"simplelicensing_licenseExpression"`
 	Element           []string `json:"element"`
+	RootElement       []string `json:"rootElement"`
 	Profiles          []string `json:"profileConformance"`
 }
 
@@ -168,8 +172,12 @@ func spdx3Nodes(t *testing.T, raw []byte) []spdx3Node {
 	return document.Graph
 }
 
-// spdx3PackageKey reduces a package identifier from either export to the part both share (index and hash).
+// spdx3PackageKey reduces a package identifier from either export to the part both share (index and hash), or
+// "project" for the project package.
 func spdx3PackageKey(id string) string {
+	if strings.HasPrefix(id, "SPDXRef-Project-") || strings.HasPrefix(id, spdx3IRIBase+"pkg:project-") {
+		return "project"
+	}
 	if key, ok := strings.CutPrefix(id, "SPDXRef-Package-"); ok {
 		return key
 	}
@@ -179,7 +187,7 @@ func spdx3PackageKey(id string) string {
 	return ""
 }
 
-// edges23 lists the SPDX 2.3 package edges as dependent > dependency [kind].
+// edges23 lists every SPDX 2.3 relationship between packages, the project included, as from > to [kind].
 func edges23(doc *sbom.SBOM) []string {
 	var out []string
 	for _, r := range buildSPDX(doc, "app", time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)).Relationships {
@@ -188,6 +196,8 @@ func edges23(doc *sbom.SBOM) []string {
 			continue
 		}
 		switch r.RelationshipType {
+		case "CONTAINS":
+			out = append(out, from+" > "+to+" [contains]")
 		case "DEPENDS_ON":
 			out = append(out, from+" > "+to+" [runtime]")
 		case "DEV_DEPENDENCY_OF":
@@ -223,6 +233,8 @@ func edges3(t *testing.T, raw []byte) []string {
 				kind = "runtime"
 			case n.RelationshipType == "dependsOn":
 				kind = n.Scope
+			case n.RelationshipType == "contains":
+				kind = "contains"
 			case n.RelationshipType == "hasOptionalDependency":
 				kind = "optional"
 			case n.RelationshipType == "hasProvidedDependency":
@@ -239,6 +251,11 @@ func edges3(t *testing.T, raw []byte) []string {
 
 func TestSPDX3CarriesTheSPDX23PackageEdges(t *testing.T) {
 	cases := map[string]*sbom.SBOM{"every edge kind": spdx3Fixture()}
+	for name, doc := range spdxFixtures() {
+		if doc != nil && len(doc.Components) > 0 {
+			cases[name] = doc
+		}
+	}
 	for seed := range uint64(20) {
 		cases[fmt.Sprintf("random graph %d", seed)] = spdx3RandomGraph(seed, 80)
 	}
@@ -275,6 +292,11 @@ func spdx3RandomGraph(seed uint64, n int) *sbom.SBOM {
 		doc.Components = append(doc.Components, sbom.Component{Name: fmt.Sprintf("p%03d", i), Version: "1.0.0", PURL: fmt.Sprintf("pkg:npm/p%03d@1.0.0", i)})
 	}
 	scopes := []string{"", "", "", sbom.ScopeDevelopment, sbom.ScopeTest, "provided"}
+	for _, scope := range scopes {
+		doc.Dependencies = append(doc.Dependencies, sbom.Dependency{
+			Ref: "project-root", ProjectRoot: true, Scope: scope, DependsOn: []string{doc.Components[rng.IntN(n)].PURL},
+		})
+	}
 	for i := range n {
 		var targets []string
 		for range rng.IntN(5) {
@@ -389,11 +411,13 @@ func TestSPDX3StatesWhatItLeavesOut(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
-		"same package edges as the SPDX 2.3 export",
+		"same edges as the SPDX 2.3 export",
+		// The maven package is a dependency of lib, so it is known to be transitive.
+		"direct dependencies of the project: (no purl). ",
 		"no concluded license is asserted",
 		"LicenseRef- identifier stands for a recorded value",
-		// The project row edge and the edge to the shared dependency ID cannot be exported.
-		"2 recorded dependency edge(s) were left out",
+		// The edge to the shared dependency ID cannot be exported.
+		"1 recorded dependency edge(s) were left out",
 		// devtool (proprietary), testkit (unresolved) and provided (name only).
 		"3 package(s) declare a license with a LicenseRef- identifier",
 		// opt (NOASSERTION), unlicensed and both twins.
@@ -404,7 +428,7 @@ func TestSPDX3StatesWhatItLeavesOut(t *testing.T) {
 		}
 	}
 	for _, n := range spdx3Nodes(t, marshalSPDX3(t, &sbom.SBOM{})) {
-		if n.Type == "SpdxDocument" && (strings.Contains(n.Comment, "left out") || strings.Contains(n.Comment, "have no recorded license") || strings.Contains(n.Comment, "package(s) declare")) {
+		if n.Type == "SpdxDocument" && (strings.Contains(n.Comment, "left out") || strings.Contains(n.Comment, "does not record") || strings.Contains(n.Comment, "have no recorded license") || strings.Contains(n.Comment, "package(s) declare")) {
 			t.Errorf("empty inventory reports omissions: %q", n.Comment)
 		}
 	}
@@ -435,10 +459,8 @@ func TestStoredScanExportsMatchAcrossSPDXVersions(t *testing.T) {
 		t.Fatal(err)
 	}
 	var edges23Count, licensed23 int
-	// SPDX 2.3 also describes the scanned project and links it to every package; the 3.0.1 export has no
-	// project package yet, so only edges between inventoried components are compared.
 	for _, r := range doc23.Relationships {
-		if r.RelationshipType == "DESCRIBES" || strings.HasPrefix(r.SPDXElementID, "SPDXRef-Project-") || strings.HasPrefix(r.RelatedSPDXElement, "SPDXRef-Project-") {
+		if r.RelationshipType == "DESCRIBES" || r.RelationshipType == "CONTAINS" {
 			continue
 		}
 		edges23Count++
@@ -463,4 +485,72 @@ func TestStoredScanExportsMatchAcrossSPDXVersions(t *testing.T) {
 	if licensed3 == 0 || licensed3 != licensed23 {
 		t.Fatalf("SPDX 3.0.1 declares %d licenses, SPDX 2.3 declares %d", licensed3, licensed23)
 	}
+}
+
+// An importer's project rows and an imported subject both mark direct dependencies, and the document describes
+// that project.
+func TestSPDX3MarksTheDirectDependenciesOfTheProject(t *testing.T) {
+	fixtures := spdxFixtures()
+	for name, tc := range map[string]struct {
+		project string
+		direct  []string
+		gaps    string
+	}{
+		"owned producer with project rows":           {"app", []string{"direct-dev development", "direct-prod"}, ""},
+		"imported document with a subject component": {"service", []string{"lib"}, ""},
+		"imported document with a declared subject":  {"portal", []string{"lib"}, ""},
+		"syft producer without project rows":         {"app", nil, "pypi"},
+		"empty inventory":                            {"app", nil, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			nodes := spdx3Nodes(t, marshalSPDX3(t, fixtures[name]))
+			names := map[string]string{}
+			var document spdx3Node
+			for _, n := range nodes {
+				switch n.Type {
+				case "software_Package":
+					names[n.SpdxID] = n.Name
+				case "SpdxDocument":
+					document = n
+				}
+			}
+			if len(document.RootElement) != 1 || names[document.RootElement[0]] != tc.project {
+				t.Fatalf("document describes %v, want only %q", document.RootElement, tc.project)
+			}
+			root := document.RootElement[0]
+			if !slices.Contains(document.Element, root) {
+				t.Error("the project is missing from the document elements")
+			}
+			var direct []string
+			for _, n := range nodes {
+				if n.From == root && n.RelationshipType == "dependsOn" {
+					direct = append(direct, strings.TrimSpace(names[n.To[0]]+" "+n.Scope))
+				}
+			}
+			slices.Sort(direct)
+			if !slices.Equal(direct, tc.direct) {
+				t.Errorf("direct dependencies = %v, want %v", direct, tc.direct)
+			}
+			if gaps := spdxCommentGaps(document.Comment); gaps != tc.gaps {
+				t.Errorf("comment names %q, want %q", gaps, tc.gaps)
+			}
+			if strings.Contains(document.Comment, "left out") {
+				t.Errorf("comment reports a dropped edge: %q", document.Comment)
+			}
+		})
+	}
+}
+
+// The project package carries the version and package URL of an imported subject, as in SPDX 2.3.
+func TestSPDX3ProjectKeepsTheVersionAndPURLOfItsSubject(t *testing.T) {
+	doc := &sbom.SBOM{DeclaredSubject: &sbom.Component{Name: "portal", Version: "9.0.0", PURL: "pkg:generic/portal@9.0.0"}}
+	for _, n := range buildSPDX3(doc, "app", time.Unix(0, 0).UTC()).Graph {
+		if pkg, ok := n.(spdx3Package); ok && pkg.Name == "portal" {
+			if pkg.PackageVersion != "9.0.0" || pkg.PackageURL != "pkg:generic/portal@9.0.0" {
+				t.Fatalf("project version %q, package URL %q", pkg.PackageVersion, pkg.PackageURL)
+			}
+			return
+		}
+	}
+	t.Fatal("the export has no project package")
 }

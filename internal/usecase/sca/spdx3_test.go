@@ -78,8 +78,8 @@ func checkSPDX3Creator(t *testing.T, components []sbom.Component) []byte {
 	if !slices.Contains(elements, creatorRefs[0]) {
 		t.Errorf("creator %q is missing from document elements %v", creatorRefs[0], elements)
 	}
-	if len(roots) != 1 || !slices.Contains(elements, roots[0]) || (roots[0] == creatorRefs[0]) != (len(components) == 0) {
-		t.Errorf("document roots %v do not match %d packages and elements %v", roots, len(components), elements)
+	if len(roots) != 1 || !slices.Contains(elements, roots[0]) || roots[0] == creatorRefs[0] {
+		t.Errorf("document roots %v are not one project among the elements %v", roots, elements)
 	}
 	return exported
 }
@@ -105,9 +105,9 @@ func TestBuildSPDX3DeterministicAndValid(t *testing.T) {
 	if a.Context != spdx3Context {
 		t.Errorf("@context = %q", a.Context)
 	}
-	// Graph: CreationInfo + SpdxDocument + creator + 2 packages + 1 relationship.
-	if len(a.Graph) != 6 {
-		t.Fatalf("graph has %d nodes, want 6", len(a.Graph))
+	// Graph: CreationInfo + SpdxDocument + project + 2 packages + creator + 1 relationship.
+	if len(a.Graph) != 7 {
+		t.Fatalf("graph has %d nodes, want 7", len(a.Graph))
 	}
 
 	s := string(ja)
@@ -127,12 +127,13 @@ func TestBuildSPDX3DeterministicAndValid(t *testing.T) {
 	if !ok {
 		t.Fatalf("graph[1] is not the SpdxDocument: %T", a.Graph[1])
 	}
-	if len(doc0.RootElement) != 2 {
-		t.Errorf("document rootElement should list 2 packages, got %d", len(doc0.RootElement))
+	project, ok := a.Graph[2].(spdx3Package)
+	if !ok || !slices.Equal(doc0.RootElement, []string{project.SpdxID}) {
+		t.Errorf("document rootElement = %v, want the project %+v", doc0.RootElement, a.Graph[2])
 	}
-	pkg0, ok := a.Graph[2].(spdx3Package)
+	pkg0, ok := a.Graph[3].(spdx3Package)
 	if !ok || pkg0.Name != "express" {
-		t.Errorf("first package should be express (sorted), got %+v", a.Graph[2])
+		t.Errorf("first package should be express (sorted), got %+v", a.Graph[3])
 	}
 }
 

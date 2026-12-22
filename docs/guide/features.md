@@ -254,18 +254,25 @@ The API defaults to SPDX 3.0.1. Use `GET /api/v1/engagements/{id}/export/spdx?ve
 for SPDX 2.3. The SPDX 2.3 document describes one package for the scanned project. The project
 `CONTAINS` every inventoried package and `DEPENDS_ON` the packages its manifests declare (a
 development or test declaration becomes `DEV_DEPENDENCY_OF` or `TEST_DEPENDENCY_OF` the project), so a
-direct dependency differs from a transitive one. When the stored graph records no project-level
-dependency, as with an imported document that has no dependency row for its subject,
-`creationInfo.comment` says so. An empty inventory exports the project alone, with `packages` and
-`relationships` as arrays. `creationInfo.creators` names Synapse plus the tool that produced the
-stored inventory: Syft when the scan used it, or the generator an imported document declares.
-The SPDX 3.0.1 export carries the same package dependency edges as SPDX 2.3, with development
-and test edges as lifecycle-scoped relationships, and one declared license expression per package that
+direct dependency differs from a transitive one. The owned producer records those declarations for
+`package-lock.json`, `pnpm-lock.yaml` and `pubspec.lock` only, and an imported document can carry
+them for its subject. When packages come from any other source, such as a `Gemfile.lock`, a
+`go.mod` or a `yarn.lock`, `creationInfo.comment` names their package types, because the document
+cannot tell which of them are direct. The SPDX exports show a scanned folder, or the local path an
+imported document names as its subject, by its last element only. Every SBOM export redacts the
+credentials of a URL that names the project or a component. An empty inventory exports the
+project alone, with `packages` and `relationships` as arrays. `creationInfo.creators` names
+Synapse plus the tool that produced the stored inventory: Syft when the scan used it, or the
+generator an imported document declares.
+The SPDX 3.0.1 export describes the same project package and carries the same dependency edges as
+SPDX 2.3, those of the project included, with development and test edges as lifecycle-scoped
+relationships. Its document `comment` holds the same note on package types without recorded direct
+dependencies. The export has one declared license expression per package that
 has a recorded license. In both SPDX versions a license value that is not on the SPDX License List is
 written as a `LicenseRef-`, also inside an expression (`LicenseRef-proprietary OR MIT`), and SPDX 2.3
 defines each one in `hasExtractedLicensingInfos`. CycloneDX uses the same expression, or the license
-name for a single value. The SPDX 3.0.1 export asserts no concluded license, gives no license relationship to a package
-without a recorded license, and leaves out an edge whose endpoint does not identify one exported
+name for a single value. The SPDX 3.0.1 export asserts no concluded license, gives no license
+relationship to a package without a recorded license, and leaves out an edge whose endpoint does not identify one exported
 package; the document `comment` counts those omissions.
 SPDX is export-only; it is not an accepted SBOM import format.
 
