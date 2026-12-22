@@ -51,7 +51,7 @@ coverage in 21 of 21 runs.
    matched the corresponding frozen YAML files.
 3. Run `synapse-cli scan --offline --json` separately on the inputs and on each fresh
    output directory. Compare the multiset of input, rule, resource and title after removing
-   the display location suffix. Overlay findings point at the shared base file, so take
+   the display location suffix. Overlay findings can point at the shared base file, so take
    their input from the overlay named in the description's `Rendered by` clause. Take the
    chart from its path and each independent input from its file name. All six normalized
    lists were identical. The [common outcome list](outcomes.txt) preserves duplicates.
