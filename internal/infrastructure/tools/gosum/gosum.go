@@ -9,6 +9,8 @@ import (
 	"encoding/base64"
 	"strconv"
 	"strings"
+
+	"golang.org/x/mod/module"
 )
 
 // contentAlgorithm is the only go.sum hash scheme Go defines: a SHA-256 over the sorted list of file
@@ -112,11 +114,15 @@ func (r Replacements) add(directive string) {
 	if len(left) == 2 {
 		version = left[1]
 	}
-	if path == "" || version != "" && !strings.HasPrefix(version, "v") {
+	if path == "" {
 		return
 	}
 	// An unreadable target still replaces the module; it only leaves the source unknown.
 	right, ok := replacementTokens(target)
+	if version != module.CanonicalVersion(version) {
+		// Go resolves such a version as a query, so any version of this path may be the replaced one.
+		version, ok = "", false
+	}
 	var replacement Replacement
 	if ok && len(right) == 2 && right[0] != "" && strings.HasPrefix(right[1], "v") && !localReplacementPath(right[0]) {
 		replacement = Replacement{Path: right[0], Version: right[1], Versioned: true}

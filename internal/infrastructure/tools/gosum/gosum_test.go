@@ -253,6 +253,9 @@ func TestParseReplacementsDecodesPathsLikeGoMod(t *testing.T) {
 		"raw quoted paths":              {"replace `a` => `b` v2.0.0", "a", sumB, "b@v2.0.0"},
 		"invalid escape in target":      {`replace a => "\q" v2.0.0`, "a", "", ""},
 		"module named replace in block": {"replace (\n\treplace => ../local\n)", "replace", "", ""},
+		"short replaced version":        {"replace a v1.0 => b v2.0.0", "a", "", ""},
+		"replaced version with build":   {"replace a v1.0.0+meta => ../local", "a", "", ""},
+		"replaced branch":               {"replace a master => ../local", "a", "", ""},
 		"module named replace":          {"replace replace => b v2.0.0", "replace", sumB, "b@v2.0.0"},
 	} {
 		t.Run(name, func(t *testing.T) {
