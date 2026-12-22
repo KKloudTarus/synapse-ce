@@ -286,6 +286,16 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Licenses in Go module subfolders are reported.** A license file below a vendored module's root
+  (for example `internal/bundled/LICENSE` or `third_party/zlib/LICENSE`) was ignored, so coverage could
+  read 100% while part of the shipped code had a different license. Each such notice is now listed with
+  its path and the folder it covers (`notices` in `--json` license rows, `synapse:license:evidence` in
+  CycloneDX). A notice for shipped code is added to the module's licenses as a folder-scoped grant
+  marked for review; it never replaces the root license. A module whose only notice is in a subfolder
+  stays unknown with reason `license_only_in_subfolder`, so it does not count toward coverage. Notices
+  in `testdata`, example, sample and demo folders, and in folders the Go tool ignores (`_x`, `.x`), are
+  kept as evidence only. A nested module listed in `vendor/modules.txt` keeps its own notices.
+
 - **`packaging/scripts/build-worker-package.sh` stops before it deletes earlier output when `nfpm` is
   missing.** The message names the tool. The packaging and AWS staging checks no longer pipe into
   `grep -q`, which could fail at random or hide a forbidden setting.

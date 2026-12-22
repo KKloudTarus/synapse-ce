@@ -475,6 +475,8 @@ const (
 	ReasonFirstPartyModule    = "first_party_module" // the project's own module
 	ReasonNoVersion           = "no_version"         // version unresolvable (UNKNOWN)
 	ReasonLocalComponent      = "local_component"    // no PURL (local dir / CI action)
+	// ReasonLicenseOnlyInSubfolder: a notice covers only a subfolder; the rest of the package has none.
+	ReasonLicenseOnlyInSubfolder = "license_only_in_subfolder"
 )
 
 // LicenseCoverage summarizes how much of the SBOM has a resolved license.
