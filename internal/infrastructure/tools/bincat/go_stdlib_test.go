@@ -5,7 +5,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"runtime"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -38,11 +37,22 @@ func TestGoReleaseSemver(t *testing.T) {
 		{"go1.21rc2", "1.21.0-rc.2", true},
 		{"go1.19beta1", "1.19.0-beta.1", true},
 		{"go1.20.1 X:boringcrypto", "1.20.1", true},
+		{"go1.27.3-X:arenas", "1.27.3", true},
+		{"go1.27.3-X:arenas,nodwarf5", "1.27.3", true},
+		{"go1.27rc1-X:arenas", "1.27.0-rc.1", true},
 		{" go1.22.5 ", "1.22.5", true},
 		{"", "", false},
 		{"devel go1.22-1a2b3c4d Tue Jan 2 15:04:05 2024 +0000", "", false},
 		{"go1.21.5-custom", "", false},
 		{"go1.21.5+vendor", "", false},
+		{"go1.21.3 mycorp-patched", "", false},
+		{"go1.21.3 (Red Hat 1.21.3-4.el9_4)", "", false},
+		{"go1.21.3 (Red Hat 1.21.3-4.el9_4) X:strictfipsruntime", "", false},
+		{"go1.21.3 X:arenas mycorp-patched", "", false},
+		{"go1.27.3-X:arenas (vendor)", "", false},
+		{"go1.27.3-mycorp X:arenas", "", false},
+		{"go1.27.3 X:", "", false},
+		{"go1.27.3-X:", "", false},
 		{"go1", "", false},
 		{"go1.21.0rc1", "", false},
 		{"go01.21.0", "", false},
@@ -78,35 +88,13 @@ func TestBuildInfoModulesIgnoreGoVersion(t *testing.T) {
 	}
 }
 
-// goBinaryWithVersion copies the running test binary and rewrites the Go version recorded in its build
-// information to version, which must have the same length as runtime.Version().
-func goBinaryWithVersion(t *testing.T, dst, version string) {
+// writeGoBinary writes an executable whose build information records version, on any test platform.
+func writeGoBinary(t *testing.T, dst, version string) {
 	t.Helper()
-	self, err := os.Executable()
-	if err != nil {
-		t.Skipf("cannot locate test binary: %v", err)
-	}
-	data, err := os.ReadFile(self)
-	if err != nil {
-		t.Skipf("cannot read test binary: %v", err)
-	}
-	magic := []byte("\xff Go buildinf:")
-	start := bytes.Index(data, magic)
-	if start < 0 {
-		t.Skip("test binary carries no build information")
-	}
-	current := []byte(runtime.Version())
-	at := bytes.Index(data[start:], current)
-	if at < 0 || at > 64 {
-		t.Skip("cannot locate the Go version in the build information header")
-	}
-	at += start
-	patched := slices.Clone(data)
-	copy(patched[at:at+len(current)], version)
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(dst, patched, 0o755); err != nil {
+	if err := os.WriteFile(dst, goELF(t, version, ""), 0o755); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -172,20 +160,17 @@ func scaOutcome(t *testing.T, result *sca.ScanResult) scanrun.EngineOutcome {
 // Each Go binary's standard library is matched at its own Go version, binaries sharing a version share one
 // component with both paths, and a binary whose Go version is not a release is disclosed as not assessed.
 func TestGoStdlibMatchedPerBinaryAndDisclosedWhenUnassessed(t *testing.T) {
-	if len(runtime.Version()) != len("go1.21.3") {
-		t.Skipf("the version rewrite needs an 8-byte Go version, have %q", runtime.Version())
-	}
 	root := t.TempDir()
-	goBinaryWithVersion(t, filepath.Join(root, "usr", "bin", "old"), "go1.21.3")
-	goBinaryWithVersion(t, filepath.Join(root, "opt", "app", "old-copy"), "go1.21.3")
-	goBinaryWithVersion(t, filepath.Join(root, "usr", "bin", "new"), "go1.22.5")
+	writeGoBinary(t, filepath.Join(root, "usr", "bin", "old"), "go1.21.3")
+	writeGoBinary(t, filepath.Join(root, "opt", "app", "old-copy"), "go1.21.3")
+	writeGoBinary(t, filepath.Join(root, "usr", "bin", "new"), "go1.22.5")
 
 	clean := stdlibScan(t, root)
 	if outcome := scaOutcome(t, clean); outcome.Coverage != scanrun.CoverageComplete {
 		t.Fatalf("release-only image: sca outcome = %+v, warnings = %q", outcome, clean.SourceWarnings)
 	}
 
-	goBinaryWithVersion(t, filepath.Join(root, "usr", "local", "bin", "custom"), "gox.27.0")
+	writeGoBinary(t, filepath.Join(root, "usr", "local", "bin", "custom"), "go1.21.3 (Red Hat 1.21.3-4.el9_4)")
 	result := stdlibScan(t, root)
 
 	stdlib := map[string][]string{}
@@ -232,5 +217,36 @@ func TestGoStdlibMatchedPerBinaryAndDisclosedWhenUnassessed(t *testing.T) {
 	}
 	if !disclosed {
 		t.Fatalf("no standard library disclosure in %q", result.SourceWarnings)
+	}
+}
+
+// A Go executable whose build information records no version is disclosed, and so are its unread modules.
+// Any other executable, including one that only mentions the build information marker, is not.
+func TestGoBinaryWithoutAVersionIsDisclosed(t *testing.T) {
+	const marker = "\xff Go buildinf:"
+	noVersion := goELF(t, "", "dep\texample.org/shared\tv1.0.0\n")
+	for _, tc := range []struct {
+		name string
+		data []byte
+		want int
+	}{
+		{"empty version", noVersion, 1},
+		{"no marker", bytes.Replace(noVersion, []byte(marker), []byte("some other data"[:len(marker)]), 1), 0},
+		{"marker as a plain string", bytes.Replace(noVersion, []byte(marker+"\x08"), []byte(marker+"\x00"), 1), 0},
+		{"release version", goELF(t, "go1.27.3", ""), 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.WriteFile(filepath.Join(root, "app"), tc.data, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			report, err := New().CatalogInstalledReport(t.Context(), root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if report.UnassessedGoStdlib != tc.want || len(report.UnassessedGoStdlibPaths) != tc.want || report.Unreadable != tc.want {
+				t.Fatalf("unassessed = %d %q, unreadable = %d, want %d", report.UnassessedGoStdlib, report.UnassessedGoStdlibPaths, report.Unreadable, tc.want)
+			}
+		})
 	}
 }

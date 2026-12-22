@@ -129,9 +129,11 @@ func (e *Engagement) SetLiveRecon(enabled bool, now time.Time) {
 	e.Audit.UpdatedAt = now
 }
 
-// authClockSkew tolerates small clock differences between the operator's host and
-// the server when enforcing the authorization window.
-const authClockSkew = 2 * time.Minute
+// AuthorizationClockSkew tolerates small clock differences between the operator's host
+// and the server when enforcing the authorization window: a run is accepted from this
+// long before AuthorizedFrom until this long after AuthorizedTo. The engagement guide and
+// the console state the same value, and a docs test keeps them in step.
+const AuthorizationClockSkew = 2 * time.Minute
 
 // SetAuthorizationWindow validates and sets the window, stamping UpdatedAt (like
 // the other mutators). from must be before to when both are present.
@@ -174,10 +176,10 @@ func (e *Engagement) Internal() bool {
 
 // IsAuthorizedAt reports whether testing is legally authorized at time t.
 func (e *Engagement) IsAuthorizedAt(t time.Time) bool {
-	if e.AuthorizedFrom != nil && t.Before(e.AuthorizedFrom.Add(-authClockSkew)) {
+	if e.AuthorizedFrom != nil && t.Before(e.AuthorizedFrom.Add(-AuthorizationClockSkew)) {
 		return false
 	}
-	if e.AuthorizedTo != nil && t.After(e.AuthorizedTo.Add(authClockSkew)) {
+	if e.AuthorizedTo != nil && t.After(e.AuthorizedTo.Add(AuthorizationClockSkew)) {
 		return false
 	}
 	return true
