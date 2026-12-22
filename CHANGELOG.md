@@ -663,6 +663,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   such as a long package reference, breaks at the column edge in the priority list and the findings table
   instead of running past the page edge. Every character stays in the PDF; only line breaks are added.
 
+- **Code-health CLI gates reject nonfinite thresholds (#2349).** Coverage and duplication commands exit `2`
+  for `NaN` or infinite percentages.
+
 - **A Project gate no longer passes an overall duplication limit without a duplication report (#2169).**
   An analysis imported with no duplication report now leaves `duplication_density` out of the gate
   snapshot, the same way a missing coverage report leaves out `coverage`. A condition such as

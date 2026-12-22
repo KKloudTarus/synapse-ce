@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -479,8 +480,8 @@ func runDuplication(args []string) error {
 			i++
 		case args[i] == "--fail-on-duplication" && i+1 < len(args):
 			p, err := strconv.ParseFloat(args[i+1], 64)
-			if err != nil || p < 0 {
-				return usageFailed("--fail-on-duplication wants a non-negative percentage, got %q", args[i+1])
+			if err != nil || math.IsNaN(p) || math.IsInf(p, 0) || p < 0 {
+				return usageFailed("--fail-on-duplication wants a finite non-negative percentage, got %q", args[i+1])
 			}
 			failOnPct = p
 			i++
@@ -1080,8 +1081,8 @@ func runCoverage(args []string) error {
 		switch {
 		case args[i] == "--fail-below" && i+1 < len(args):
 			p, err := strconv.ParseFloat(args[i+1], 64)
-			if err != nil || p < 0 || p > 100 {
-				return usageFailed("--fail-below wants a percentage 0-100, got %q", args[i+1])
+			if err != nil || math.IsNaN(p) || p < 0 || p > 100 {
+				return usageFailed("--fail-below wants a finite percentage 0-100, got %q", args[i+1])
 			}
 			failBelow = p
 			i++
