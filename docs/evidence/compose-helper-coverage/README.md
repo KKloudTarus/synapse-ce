@@ -51,8 +51,10 @@ coverage in 21 of 21 runs.
    matched the corresponding frozen YAML files.
 3. Run `synapse-cli scan --offline --json` separately on the inputs and on each fresh
    output directory. Compare the multiset of input, rule, resource and title after removing
-   the display location suffix. All six normalized lists were identical. The
-   [common outcome list](outcomes.txt) preserves duplicates.
+   the display location suffix. Overlay findings point at the shared base file, so take
+   their input from the overlay named in the description's `Rendered by` clause. Take the
+   chart from its path and each independent input from its file name. All six normalized
+   lists were identical. The [common outcome list](outcomes.txt) preserves duplicates.
 4. Repeat the input scans with process-local `PATH=/usr/bin:/bin` and with a directory
    containing just one renderer prepended. Keep the installed binaries unchanged.
    The [unaffected helper checks](unaffected.csv) compare deduplication keys, titles
