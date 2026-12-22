@@ -1280,7 +1280,7 @@ func main() {
 	{
 		var dastProber dastrunuc.Prober
 		if egressLive {
-			dastJudgmentSvc, jerr := analysisuc.NewService(postgres.NewJudgmentRepository(pool), evidenceService, auditLog, clock, ids)
+			dastJudgmentSvc, jerr := newDASTJudgmentService(postgres.NewJudgmentRepository(pool), evidenceService, auditLog, clock, ids)
 			if jerr != nil {
 				log.Error("DAST judgment service init failed", "err", jerr)
 				os.Exit(1)

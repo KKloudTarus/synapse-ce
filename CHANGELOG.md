@@ -293,6 +293,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   evaluates: a measured value, including 0, is shown, and the changed-line reason is kept only when the
   analysis did not measure it (no added line ranges, or no line coverage or duplication report).
 
+- **Confirming a DAST judgment reviews its sealed proof first (#2022).** A proposed DAST judgment whose
+  sealed passive proof contradicts itself, cannot be read or is missing is refused with an explicit
+  reason instead of being confirmed and emitted as a finding. The worker applies the same review and
+  records the refused verification run as failed. Re-verifying an already-confirmed judgment is also
+  reviewed. Refuting verdicts, consistent passive proofs and active proofs are unchanged, and the
+  stored judgment and sealed proof bytes stay untouched.
+
 - **C/C++ aliases and typedefs resolve only in the scope that declares them.** The C/C++ reference scanner
   applied every namespace alias, using-declaration, alias declaration and typedef file-wide, so two classes
   that declared `using T = A;` and `using T = B;` borrowed each other's type, and a namespace alias declared
@@ -308,6 +315,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   do, an array of smart pointers reaches the pointee only through an element (`a[0]->go()`, while
   `a->reset()` is recorded as unresolved), and an out-of-line definition such as `Foo::Foo() : a_(1) {}`
   is no longer reported as a call to itself.
+
+- **`synapse-cli --push-sbom` sends CycloneDX and image SBOMs name their platform and digests (#1987).**
+  `--push-sbom` posted Synapse's internal SBOM JSON, which the engagement import rejects because it is not
+  CycloneDX, so every push failed. It now sends the same CycloneDX 1.6 document as `--sbom`, and an image
+  scan's `metadata.component` is a `container` with the manifest SHA-256 and `synapse:image:platform`,
+  `synapse:image:digest` and `synapse:image:index_digest` properties. An imported SBOM with a `container` root
+  now marks what that root lists as direct, as it does for an `application`. `--platform all` with `--push-sbom` is
+  refused with exit 2 because an engagement holds one active imported SBOM, and the report under `--platform all`
+  no longer tells the operator to pass `--platform`.
 
 - **SARIF export keeps two redacted secret observations at one path and line distinct (#1995).** A
   secret finding now records its introducing revision in `properties["synapse.historyRevision"]`, and
