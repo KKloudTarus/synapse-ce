@@ -489,8 +489,8 @@ the change. When both are given, the server keeps the result in the project's hi
 - It is not a baseline. The next full push is compared with the last full analysis.
 - The Project overview, the project list, the measures and the issue and hotspot lists do not change. A
   project whose only analyses are partial reads as not analyzed.
-- The console's Activity page does not mark partial analyses yet. Its row and its point in the quality trend
-  show the changed lines only.
+- The console's Activity page keeps the result in the timeline, marks it "changed lines only" and leaves it out
+  of the quality trend.
 
 To record the state of a branch, push it without `--base`. In a pull-request pipeline the CLI finds the
 target branch by itself and needs no `--base`: the local report, `--fail-on` and SARIF cover the changed

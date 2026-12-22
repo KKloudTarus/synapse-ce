@@ -2681,7 +2681,17 @@ paths:
                       results: {type: array, items: {type: object}}
                   gate_info: {type: object}
                   issues: {type: object}
-                  new_code: {type: object}
+                  new_code:
+                    type: object
+                    properties:
+                      added_checks:
+                        type: array
+                        items: {type: string}
+                        description: Checks this analysis completed and its baseline did not, so existing problems they find count as new. Omitted when empty.
+                      dropped_checks:
+                        type: array
+                        items: {type: string}
+                        description: Checks only the baseline completed, so their issues are missing without being fixed. Omitted when empty.
                   delta: {type: object, nullable: true}
                   measures: {type: object, additionalProperties: {type: number}}
                   coverage: {type: object, nullable: true}
@@ -2689,6 +2699,9 @@ paths:
                   duplication_available:
                     type: boolean
                     description: 'True when the analysis measured overall duplication, including a report with no eligible code lines (a measured 0). False when no duplication report was supplied; `duplication` is the zero report in both cases, so read this field to tell them apart.'
+                  changed_lines_only:
+                    type: boolean
+                    description: 'True when the pipeline kept only the findings on changed lines (`--base`). Such an analysis stays in the history but is never a baseline or the Project state. Omitted otherwise.'
                   rating: {type: object}
         "400": {$ref: "#/components/responses/BadRequest"}
         "401": {$ref: "#/components/responses/Unauthorized"}
@@ -13558,6 +13571,31 @@ components:
         source_ref: {type: string}
         source_commit: {type: string}
         new_code: {$ref: "#/components/schemas/ProjectOverviewNewCodePeriod"}
+        gaps:
+          type: array
+          description: >
+            Grades whose checks did not all complete, and which checks are missing. When present, the
+            counts and grades are a lower bound. Omitted when every check completed.
+          items: {$ref: "#/components/schemas/ProjectRatingGap"}
+
+    ProjectRatingGap:
+      type: object
+      required: [dimension, missing]
+      properties:
+        dimension:
+          type: string
+          enum: [security, reliability, maintainability]
+        missing:
+          type: array
+          items:
+            type: object
+            required: [check, status]
+            properties:
+              check: {type: string}
+              status:
+                type: string
+                enum: [unavailable, failed, not_requested]
+              reason: {type: string}
 
     ProjectOverviewNewCodePeriod:
       oneOf:
@@ -13584,6 +13622,14 @@ components:
           baseline_analysis_id:
             type: string
             minLength: 1
+          added_checks:
+            type: array
+            items: {type: string}
+            description: Checks this analysis completed and its baseline did not. Omitted when empty.
+          dropped_checks:
+            type: array
+            items: {type: string}
+            description: Checks only the baseline completed. Omitted when empty.
 
     ProjectOverviewGate:
       type: object

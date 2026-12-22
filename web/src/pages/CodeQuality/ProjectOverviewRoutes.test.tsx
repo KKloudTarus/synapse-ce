@@ -245,6 +245,14 @@ describe('Project Overview drill-down routes', () => {
     expect(api.projectAnalyses).not.toHaveBeenCalled()
   })
 
+  it('names the checks that differ from the baseline on the Analysis page', async () => {
+    const latest = buildLatestProjectAnalysis()
+    latest.analysis.newCode.droppedChecks = ['structural']
+    vi.mocked(api.latestProjectAnalysis).mockResolvedValue(latest)
+    renderProjectRoute('/code-quality/projects/synapse/analysis')
+    expect(await screen.findByText(/did not complete the same checks/)).toHaveTextContent('Only in the baseline: structural check (issues found this way are missing, not fixed).')
+  })
+
   it('changes focus and browser history without refetching the loaded analysis', async () => {
     const router = renderProjectRoute('/code-quality/projects/synapse/analysis?focus=security&lens=overall')
     await waitFor(() => expect(screen.getByRole('combobox', { name: 'Filter findings by kind' })).toHaveTextContent('Security dimension'))

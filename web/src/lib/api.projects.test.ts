@@ -122,6 +122,21 @@ describe('Projects API', () => {
     })
   })
 
+  it('maps what an analysis is missing, and reads an older server as complete', async () => {
+    const gaps = [{ dimension: 'security', missing: [{ check: 'static_analysis', status: 'failed', reason: 'truncated' }] }]
+    const wire = overviewAnalyzedWire()
+    expect(mapProjectOverviewResponse(wire).latestAnalysis).toMatchObject({ gaps: [], newCode: { addedChecks: [], droppedChecks: [] } })
+    const partial = { ...wire, latest_analysis: { ...wire.latest_analysis, gaps, new_code: { ...wire.latest_analysis.new_code, added_checks: ['bugs'], dropped_checks: ['structural'] } } }
+    expect(mapProjectOverviewResponse(partial).latestAnalysis).toMatchObject({ gaps, newCode: { addedChecks: ['bugs'], droppedChecks: ['structural'] } })
+
+    fetchSpy.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ items: [
+      { id: 'partial', changed_lines_only: true, new_code: { added_checks: ['bugs'], dropped_checks: ['structural'] } }, { id: 'full' },
+    ] }) } as Response)
+    const { items } = await api.projectAnalyses('app')
+    expect(items[0]).toMatchObject({ changedLinesOnly: true, newCode: { addedChecks: ['bugs'], droppedChecks: ['structural'] } })
+    expect(items[1]).toMatchObject({ changedLinesOnly: false, newCode: { addedChecks: [], droppedChecks: [] } })
+  })
+
   it('preserves not-analyzed overview nulls', () => {
     const overview = mapProjectOverviewResponse(overviewNotAnalyzedWire())
     expect(overview).toMatchObject({

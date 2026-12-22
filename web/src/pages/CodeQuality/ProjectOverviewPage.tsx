@@ -1,6 +1,7 @@
 import { AlertTriangle, BarChart01, CheckCircle, ShieldTick, XCircle } from '@untitledui/icons'
 import { useEffect } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
+import { CheckChangeNote, LowerBoundNote } from '../../components/codequality/qualityPresentation'
 import { ProjectOverviewSkeleton } from '../../components/codequality/projectOverview/ProjectOverviewSkeleton'
 import { Button, Card, EmptyState, ErrorState, Pill, cn } from '../../components/ui'
 import { useFetch } from '../../hooks'
@@ -93,6 +94,8 @@ export function ProjectOverviewPage() {
 
       {/* Overview lens toggle + inline issue stats */}
       <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-secondary bg-primary px-4 py-3 shadow-xs">
+        <LowerBoundNote gaps={overview.latestAnalysis?.gaps} />
+        <CheckChangeNote added={overview.latestAnalysis?.newCode.addedChecks} dropped={overview.latestAnalysis?.newCode.droppedChecks} />
         <div className="flex items-center gap-1 rounded-lg bg-secondary p-1">
           <button
             type="button"

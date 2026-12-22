@@ -1,3 +1,6 @@
+import { mapCheckNames, mapRatingGaps } from './ratingGaps'
+import type { RatingGap } from './types'
+
 export type ProjectOverviewState = 'not_analyzed' | 'analyzed'
 
 export type MetricAvailability =
@@ -72,7 +75,11 @@ export interface ProjectOverviewAnalysis {
     firstAnalysis: boolean
     hasBaseline: boolean
     baselineAnalysisId: string | null
+    addedChecks?: string[]
+    droppedChecks?: string[]
   }
+  /** Checks that did not complete. When any did not, the counts and grades are a lower bound. */
+  gaps?: RatingGap[]
 }
 
 export interface ProjectOverviewGate {
@@ -271,7 +278,14 @@ function projectAnalysis(value: unknown): ProjectOverviewAnalysis {
     createdAt: parseTimestamp(raw.created_at),
     sourceRef: stringValue(raw.source_ref),
     sourceCommit: stringValue(raw.source_commit),
-    newCode: { firstAnalysis, hasBaseline, baselineAnalysisId },
+    newCode: {
+      firstAnalysis,
+      hasBaseline,
+      baselineAnalysisId,
+      addedChecks: mapCheckNames(newCode.added_checks),
+      droppedChecks: mapCheckNames(newCode.dropped_checks),
+    },
+    gaps: mapRatingGaps(raw.gaps),
   }
 }
 

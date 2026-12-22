@@ -144,7 +144,8 @@ same way as `code_quality` under maintainability and, when it can have missed fi
 failure the findings already prove still counts: one new critical finding fails `new_critical <= 0` however
 many more there are, so that gate reads failed, not incomplete. The Project overview returns the gaps under
 `latest_analysis.gaps` and reports the security grade as unavailable, unless it is already E and cannot get
-worse. The pull request comment says the gate has no verdict and names the check. Server scans, worker scans
+worse. The Overview page names the missing checks and says that the counts are a lower bound, whatever the
+gate decided. The pull request comment says the gate has no verdict and names the check. Server scans, worker scans
 and CLI pushes follow the same rule. Analyses recorded before this release keep the verdict they were
 stored with.
 
@@ -154,8 +155,8 @@ issues once and can fail new-code gate conditions such as `new_high`. No automat
 newly enabled checks; triage those findings through the issue statuses above. When an analysis and its
 baseline completed different checks, for example because a project mixes server scans with pushes from a
 runner without `synapse-ast`, the analysis lists them in `new_code.added_checks` (their existing problems
-count as new) and `new_code.dropped_checks` (their issues are missing, not fixed). The Project overview API,
-the CLI and the pull request comment repeat this; the console does not show it yet.
+count as new) and `new_code.dropped_checks` (their issues are missing, not fixed). The console's
+Overview, Analysis and Activity pages, the CLI and the pull request comment repeat this.
 
 A metric is reported as unavailable rather than guessed when its analyzer could not run. Complexity and
 structural metrics need the `synapse-ast` sidecar; without it they degrade to Go-only counts instead of

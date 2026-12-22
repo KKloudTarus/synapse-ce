@@ -53,6 +53,12 @@ describe('ProjectCodePage', () => {
     expect(screen.getByTestId('location')).not.toHaveTextContent('analysis=')
   })
 
+  it('follows the latest full analysis when a newer one covers only changed lines', async () => {
+    vi.mocked(api.projectAnalyses).mockResolvedValueOnce({ items: [{ id: 'partial', changedLinesOnly: true }, { id: 'full' }] } as never)
+    renderPage('/code')
+    expect(await screen.findByText('Analysis full')).toBeInTheDocument()
+  })
+
   it('keeps an explicit analysis query pinned', async () => {
     renderPage('/code?analysis=pinned')
     expect(await screen.findByText('Analysis pinned')).toBeInTheDocument()

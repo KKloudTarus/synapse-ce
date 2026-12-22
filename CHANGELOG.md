@@ -300,13 +300,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   on them. **Action needed:** the release archives, the CLI image and the GitHub Action do not contain
   `synapse-ast`, so install it on the CI runner (see the CLI guide). The first push with these checks can
   report existing problems as new issues, and `--fail-on` reads them too. An analysis whose baseline completed
-  different checks now says so. On a server too, a count condition such as `new_high` no longer passes when one
+  different checks now says so, also on the Overview, Analysis and Activity pages. On a server too, a count condition such as `new_high` no longer passes when one
   of these checks is missing.
 
 - **A scan limited to changed lines no longer replaces the Project baseline.** `synapse-cli scan --base`
   with `--project` recorded only the findings on changed lines as a full analysis, so the overview showed them
   as the Project total and the next full push reported the whole backlog as new. The server now keeps such a
-  result in the history as partial: it is never a baseline, does not change the overview, measures, issue or
+  result in the history as partial: Activity marks it and leaves it out of the trend, it is never a baseline, does not change the overview, measures, issue or
   hotspot lists, and its gate fails on what it proves or reports incomplete. In a pull-request pipeline without
   `--base`, the CLI now sends the full result and scopes only its local report, so whole-Project gate
   conditions apply to pull requests as well. The server cannot recognize a changed-lines result from an older

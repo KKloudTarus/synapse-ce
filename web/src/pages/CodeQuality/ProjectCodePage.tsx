@@ -45,7 +45,7 @@ export function ProjectCodePage() {
       return
     }
     if (latestAnalysisPage) {
-      setLatestAnalysisId(latestAnalysisPage.items[0]?.id ?? null)
+      setLatestAnalysisId(latestAnalysisPage.items.find((analysis) => !analysis.changedLinesOnly)?.id ?? null)
     }
   }, [selection.analysisId, latestAnalysisPage])
 

@@ -114,6 +114,67 @@ describe('ProjectActivityView', () => {
     expect(screen.getAllByText(/from CI/i)).toHaveLength(1)
   })
 
+  describe('with a result limited to changed lines', () => {
+    const issues = (total: number) => ({ ...analysis.issues, total })
+    const older = { ...analysis, id: 'full-1', createdAt: '2026-07-14T12:00:00Z', issues: issues(60) }
+    const partial = {
+      ...analysis, id: 'partial', createdAt: '2026-07-15T12:00:00Z', issues: issues(4), changedLinesOnly: true,
+      newCode: { ...analysis.newCode, previousId: 'full-1' },
+      delta: { issues: issues(-56), measures: {}, ratings: {} },
+    }
+    const newer = {
+      ...analysis, id: 'full-2', createdAt: '2026-07-16T12:00:00Z', issues: issues(64),
+      newCode: { ...analysis.newCode, previousId: 'full-1' }, delta: { issues: issues(4), measures: {}, ratings: {} },
+    }
+
+    it('marks it in the timeline and leaves it out of the trend and the direction', () => {
+      const { rerender } = render(<ProjectActivityView analyses={[newer, partial, older]} />)
+
+      expect(screen.getByRole('button', { name: /changed lines only/i })).toBeInTheDocument()
+      const trend = screen.getByRole('img', { name: /issues trend/i })
+      expect(within(trend).getByText('64')).toBeInTheDocument()
+      expect(within(trend).getByText('60')).toBeInTheDocument()
+      expect(within(trend).queryByText('4')).not.toBeInTheDocument()
+      expect(screen.getByText('Regressing')).toBeInTheDocument()
+
+      // As the newest result it would otherwise read as 56 issues fixed.
+      rerender(<ProjectActivityView analyses={[partial, older]} />)
+      expect(screen.queryByText(/^(Improving|Regressing|Unchanged)$/)).not.toBeInTheDocument()
+    })
+
+    it('explains the result and shows no change against the previous analysis', () => {
+      render(<ProjectActivityView analyses={[partial, older]} />)
+      expect(screen.getByText('Issues in this result')).toBeInTheDocument()
+      expect(screen.queryByText('Total issues', { selector: 'div' })).not.toBeInTheDocument()
+      expect(screen.queryByText(/vs previous/)).not.toBeInTheDocument()
+      expect(screen.getByText(/leaves out findings outside the changed lines/i)).toBeInTheDocument()
+      expect(screen.getByText('New issues are compared with full analysis full-1.')).toBeInTheDocument()
+    })
+
+    it('keeps the first full analysis labelled when an older result is partial', () => {
+      render(<ProjectActivityView analyses={[older, partial]} />)
+      expect(screen.getByRole('button', { name: /first analysis/i })).not.toHaveTextContent('changed lines only')
+    })
+
+    it('says why there is no trend when no full analysis is loaded', () => {
+      render(<ProjectActivityView analyses={[{ ...partial, newCode: analysis.newCode }]} />)
+      expect(screen.getByText(/No full analysis is loaded/)).toBeInTheDocument()
+      expect(screen.queryByRole('img', { name: /trend/i })).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: /changed lines only/i })).toBeInTheDocument()
+      expect(screen.getByText('No full analysis exists to compare with.')).toBeInTheDocument()
+    })
+  })
+
+  it('names the checks that differ from the baseline, and says nothing when none do', () => {
+    const changed = { ...analysis, newCode: { ...analysis.newCode, addedChecks: ['bugs', 'structural'], droppedChecks: ['static_analysis'] } }
+    const { rerender } = render(<ProjectActivityView analyses={[changed]} />)
+    expect(screen.getByText(/did not complete the same checks/)).toHaveTextContent(
+      'This analysis and its baseline did not complete the same checks. Not in the baseline: bug check, structural check (existing problems found this way count as new). Only in the baseline: static analysis (issues found this way are missing, not fixed).',
+    )
+    rerender(<ProjectActivityView analyses={[{ ...changed, newCode: { ...changed.newCode, addedChecks: [], droppedChecks: [] } }]} />)
+    expect(screen.queryByText(/did not complete the same checks/)).not.toBeInTheDocument()
+  })
+
   it('loads older history on demand', () => {
     const onLoadOlder = vi.fn()
     render(<ProjectActivityView analyses={[analysis]} hasOlder onLoadOlder={onLoadOlder} />)

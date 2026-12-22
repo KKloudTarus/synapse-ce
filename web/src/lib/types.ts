@@ -1919,7 +1919,15 @@ export interface ProjectAnalysis {
   gate: ProjectGateResult
   gateInfo: ProjectGateInfo
   issues: ProjectIssueCounts
-  newCode: { previousId: string; counts: ProjectIssueCounts; rating: { security: Grade; reliability: Grade; maintainability: Grade | null } }
+  newCode: {
+    previousId: string
+    counts: ProjectIssueCounts
+    rating: { security: Grade; reliability: Grade; maintainability: Grade | null }
+    /** Checks only this analysis completed, so existing problems they find count as new. */
+    addedChecks?: string[]
+    /** Checks only the baseline completed, so their issues are missing without being fixed. */
+    droppedChecks?: string[]
+  }
   delta: { issues: ProjectIssueCounts; measures: Record<string, number>; ratings: Record<string, number> } | null
   measures: Record<string, number>
   coverage: { coveredLines: number; totalLines: number } | null
@@ -1927,6 +1935,8 @@ export interface ProjectAnalysis {
   /** False when no duplication report was supplied; true when it was, including a measured 0 from a report with no eligible lines. */
   duplicationAvailable?: boolean
   rating: CodeRating
+  /** The pipeline kept only the findings on changed lines, so this is neither the Project's state nor a baseline. */
+  changedLinesOnly?: boolean
 }
 
 export interface ProjectAnalysisCursor {
