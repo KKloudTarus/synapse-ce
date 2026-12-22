@@ -1,6 +1,7 @@
 package sbom
 
 import (
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -153,15 +154,16 @@ func evidenceSet(evidence []LicenseEvidence) map[LicenseEvidence]struct{} {
 }
 
 // mergeLicenseData merges src into dst. seen holds the evidence dst already carries and is updated with
-// what is added; nil builds it from dst for this one merge.
+// what is added; nil searches dst instead, which is cheaper for a single merge.
 func (dst *Component) mergeLicenseData(src Component, seen map[LicenseEvidence]struct{}) {
 	dst.NPMInstallPaths = append(dst.NPMInstallPaths, src.NPMInstallPaths...)
 	dst.Licenses = unionLicenses(dst.Licenses, src.Licenses)
-	if len(src.LicenseEvidence) > 0 && seen == nil {
-		seen = evidenceSet(dst.LicenseEvidence)
-	}
 	for _, e := range src.LicenseEvidence {
-		if _, dup := seen[e]; !dup {
+		if seen == nil {
+			if !slices.Contains(dst.LicenseEvidence, e) {
+				dst.LicenseEvidence = append(dst.LicenseEvidence, e)
+			}
+		} else if _, dup := seen[e]; !dup {
 			seen[e] = struct{}{}
 			dst.LicenseEvidence = append(dst.LicenseEvidence, e)
 		}

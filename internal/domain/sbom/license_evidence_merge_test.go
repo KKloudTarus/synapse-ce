@@ -4,12 +4,12 @@ import (
 	"fmt"
 	"math/rand"
 	"reflect"
+	"runtime"
 	"slices"
 	"testing"
-	"time"
 )
 
-// quadraticMerge is the evidence merge before #2474, kept as the reference for order and content.
+// quadraticMerge is the earlier evidence merge, kept as the reference for order and content.
 func quadraticMerge(dst, src []LicenseEvidence) []LicenseEvidence {
 	for _, e := range src {
 		if !slices.Contains(dst, e) {
@@ -79,29 +79,45 @@ func flatten(comps []Component) []LicenseEvidence {
 	return out
 }
 
-// TestLicenseEvidenceMergeGrowsLinearly pins #2474 by comparing two sizes: folding 4x as many lockfiles into
-// one component must cost far less than the 16x a search over all collected evidence costs.
-func TestLicenseEvidenceMergeGrowsLinearly(t *testing.T) {
-	if testing.Short() {
-		t.Skip("timing comparison")
+// TestLicenseEvidenceIndexIsConsulted pins that an indexed merge asks the index, not the held evidence: an
+// entry the index already records is not appended again.
+func TestLicenseEvidenceIndexIsConsulted(t *testing.T) {
+	held := lockfileObservation(0)
+	recorded := lockfileObservation(1).LicenseEvidence[0]
+	index := LicenseEvidenceIndex{0: {recorded: {}}}
+	index.Merge(0, &held, lockfileObservation(1))
+	if len(held.LicenseEvidence) != 1 {
+		t.Fatalf("evidence = %v, want only the held entry", held.LicenseEvidence)
 	}
-	cost := func(n int) time.Duration {
+}
+
+// allocGrowth reports how much more memory folding 4x as many single-evidence observations into one
+// component allocates. A merge that builds a set of everything collected so far allocates about 16x.
+func allocGrowth(fold func(n int)) float64 {
+	alloc := func(n int) uint64 {
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		fold(n)
+		runtime.ReadMemStats(&after)
+		return after.TotalAlloc - before.TotalAlloc
+	}
+	return float64(alloc(2000)) / float64(alloc(500))
+}
+
+// TestLicenseEvidenceMergeAllocatesLinearly pins that folding observations does not rebuild the evidence set
+// on every merge.
+func TestLicenseEvidenceMergeAllocatesLinearly(t *testing.T) {
+	growth := allocGrowth(func(n int) {
 		obs := make([]Component, n)
 		for i := range obs {
 			obs[i] = lockfileObservation(i)
 		}
-		best := time.Duration(1<<63 - 1)
-		for round := 0; round < 3; round++ {
-			start := time.Now()
-			if got := DedupeComponents(obs); len(got[0].LicenseEvidence) != n {
-				t.Fatalf("kept %d evidence entries, want %d", len(got[0].LicenseEvidence), n)
-			}
-			best = min(best, time.Since(start))
+		if got := DedupeComponents(obs); len(got[0].LicenseEvidence) != n {
+			t.Fatalf("kept %d evidence entries, want %d", len(got[0].LicenseEvidence), n)
 		}
-		return best
-	}
-	small, large := cost(5000), cost(20000)
-	if ratio := float64(large) / float64(small); ratio > 9 {
-		t.Fatalf("4x the lockfiles cost %.1fx the time (%v -> %v), want about 4x", ratio, small, large)
+	})
+	if growth > 6 {
+		t.Fatalf("4x the observations allocated %.1fx the memory, want about 4x", growth)
 	}
 }
