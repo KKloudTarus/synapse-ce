@@ -28,10 +28,10 @@ func TestPnpmPeerContextGraphSkipsThePreviousCacheEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if id == previousPnpmProducer {
+	if identityProducer(id) == previousPnpmProducer {
 		t.Fatalf("producer identity is still %q, so a graph cached before the parser change would be reused", id)
 	}
-	if id != ownsbomVersion || !cacheable {
+	if identityProducer(id) != ownsbomVersion || !cacheable {
 		t.Fatalf("identity %q cacheable=%v, want %q and cacheable", id, cacheable, ownsbomVersion)
 	}
 
@@ -39,7 +39,7 @@ func TestPnpmPeerContextGraphSkipsThePreviousCacheEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if doc.GeneratorVersion != id {
+	if doc.GeneratorVersion != identityProducer(id) {
 		t.Fatalf("generated under %q, cache key %q", doc.GeneratorVersion, id)
 	}
 	var direct []string
