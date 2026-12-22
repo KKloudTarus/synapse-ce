@@ -96,6 +96,36 @@ func TestCycloneDXImageAttribution(t *testing.T) {
 	}
 }
 
+// The project declares both packages, and one of them also depends on the other. Only the root row says that
+// the shared package is direct, so the import must read that row from a container root too.
+func TestCycloneDXImageRoundTripKeepsDirectDependencies(t *testing.T) {
+	const a, b = "pkg:npm/a@1.0.0", "pkg:npm/b@1.0.1"
+	doc := &sbom.SBOM{
+		Components: []sbom.Component{{Name: "a", Version: "1.0.0", PURL: a}, {Name: "b", Version: "1.0.1", PURL: b}},
+		Dependencies: []sbom.Dependency{
+			{Ref: "project", ProjectRoot: true, DependsOn: []string{a, b}},
+			{Ref: a, DependsOn: []string{b}},
+		},
+	}
+	for name, img := range map[string]*sbom.ImageInfo{"image": imageAttributionFixture(), "no image": nil} {
+		t.Run(name, func(t *testing.T) {
+			out, err := MarshalCycloneDXForImage(doc, "registry.example/app:1", time.Unix(0, 0).UTC(), img)
+			if err != nil {
+				t.Fatal(err)
+			}
+			parsed, err := parseCycloneDX(out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range []string{a, b} {
+				if !sbom.IsDirect(parsed.Dependencies, map[string]bool{a: true, b: true}, id) {
+					t.Errorf("%s is not direct after import: %+v", id, parsed.Dependencies)
+				}
+			}
+		})
+	}
+}
+
 func TestCycloneDXWithoutImageIsUnchanged(t *testing.T) {
 	created := time.Unix(0, 0).UTC()
 	plain, err := MarshalCycloneDX(cdxFixtureSBOM(), "registry.example/app:1", created)

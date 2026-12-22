@@ -313,7 +313,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `--push-sbom` posted Synapse's internal SBOM JSON, which the engagement import rejects because it is not
   CycloneDX, so every push failed. It now sends the same CycloneDX 1.6 document as `--sbom`, and an image
   scan's `metadata.component` is a `container` with the manifest SHA-256 and `synapse:image:platform`,
-  `synapse:image:digest` and `synapse:image:index_digest` properties. `--platform all` with `--push-sbom` is
+  `synapse:image:digest` and `synapse:image:index_digest` properties. An imported SBOM with a `container` root
+  now marks what that root lists as direct, as it does for an `application`. `--platform all` with `--push-sbom` is
   refused with exit 2 because an engagement holds one active imported SBOM, and the report under `--platform all`
   no longer tells the operator to pass `--platform`.
 

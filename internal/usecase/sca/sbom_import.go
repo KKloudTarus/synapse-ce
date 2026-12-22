@@ -336,7 +336,8 @@ func parseCycloneDX(data []byte) (parsedCycloneDX, error) {
 		refs[key] = id
 	}
 	var root string
-	if subject.Type == "application" && strings.TrimSpace(subject.Name) != "" {
+	// An image SBOM has a container root, and what that root lists is direct just as for an application.
+	if (subject.Type == "application" || subject.Type == "container") && strings.TrimSpace(subject.Name) != "" {
 		root = refs[subject.BOMRef]
 	}
 	doc.Dependencies = make([]sbom.Dependency, 0, len(bom.Dependencies))
