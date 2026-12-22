@@ -305,6 +305,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   objects of a partial clone are not downloaded: `--base` asks you to fetch them first, and secret history reports
   itself as incomplete. Clean filters such as Git LFS do not run, so a file that one rewrites can show as changed, and
   with `--base` all lines of such a text file count as new. A link in place of a file such as `.git/index` is an error.
+
+- **A Python command call is reported when its arguments start on the next line (#2482).**
+  `generic-command-injection-sink` read only the line of the call, so `subprocess.run(` with every argument
+  on the lines below, the way Black writes a long call, was not reported. A Python command call is now read
+  up to the line that closes it, at most 24 lines below and without comments, and is reported on the line of
+  the call with the data flow and confidence of the same call on one line. `python-quoted-option-injection`
+  reads it the same way. An `executable=` or `env=` on a later line is now judged too, so a fully quoted
+  command with constant values there is no longer reported. In other languages the rule still reads one line.
+
 - **Grype starts in an empty folder.** It no longer reads `.grype.yaml` from the current folder and never checks for a
   new version, and with `--offline` it does not download a vulnerability database. Name your own file in
   `GRYPE_CONFIG` or keep it in your home folder; a file inside the scanned folder is ignored.

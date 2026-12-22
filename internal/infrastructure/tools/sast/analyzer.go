@@ -829,6 +829,8 @@ func (a *Analyzer) scanLines(ctx context.Context, rel, ext string, lines []strin
 	requestFile := requestContextFile(lines)
 	jsServerFile := isJS && (project.jsServerFiles == nil || project.jsServerFiles[rel])
 	isPHP := phpExts[ext]
+	// A Python command call is judged with the lines its arguments continue on.
+	isPython := pyExts[ext]
 	// A Java query built only from literals and string constants needs the file's constants, which are
 	// collected once, and only when a SQL concatenation rule matches.
 	isJava := javaExts[ext]
@@ -883,6 +885,8 @@ func (a *Analyzer) scanLines(ctx context.Context, rel, ext string, lines []strin
 		if isJS && !a.noJSLineMemo {
 			jsLine = jsMemo.begin(text, matchText)
 		}
+		var commandCall string
+		commandCallReady := false
 		for ri := range a.rules {
 			if ri%64 == 0 {
 				if err := ctx.Err(); err != nil {
@@ -918,6 +922,8 @@ func (a *Analyzer) scanLines(ctx context.Context, rel, ext string, lines []strin
 				continue // no request reaches this file, so nothing in it reflects or traverses on request data
 			}
 			var matched bool
+			// judgedCall is the joined command call the rule was judged on, when it is more than the line.
+			judgedCall := ""
 			if isScala && strings.HasPrefix(r.id, "scala:") {
 				matched = scalaRuleMatches(r, text, matchText)
 			} else if isRuby && strings.HasPrefix(r.id, "rb:") {
@@ -940,6 +946,15 @@ func (a *Analyzer) scanLines(ctx context.Context, rel, ext string, lines []strin
 				matched = phpRuleMatches(r, phpText, matchText)
 			} else if isPHP {
 				matched = r.re.MatchString(phpText) && !r.skip(phpText)
+			} else if isPython && pythonCommandCallRules[r.id] {
+				// Black puts every argument of a long call on its own line, below the opening line.
+				if !commandCallReady {
+					commandCall, commandCallReady = pythonCommandCallText(lines, i), true
+				}
+				matched = r.re.MatchString(commandCall) && !r.skip(commandCall)
+				if commandCall != text {
+					judgedCall = commandCall
+				}
 			} else {
 				matched = r.re.MatchString(text) && !r.skip(text)
 			}
@@ -972,7 +987,13 @@ func (a *Analyzer) scanLines(ctx context.Context, rel, ext string, lines []strin
 					Severity: r.severity, Title: r.title, Description: r.desc,
 					RuleType: string(r.ruleType()), RuleQuality: string(r.ruleQuality()),
 				}
-				enrichAppSecContext(&h, phpTextLines, line, rel, project)
+				contextLines := phpTextLines
+				if judgedCall != "" {
+					// The finding describes the call the rule judged, with the arguments of its later lines.
+					contextLines = append([]string(nil), phpTextLines...)
+					contextLines[i] = judgedCall
+				}
+				enrichAppSecContext(&h, contextLines, line, rel, project)
 				if !add(h) {
 					status.findingsTruncated = true
 					status.stoppedEarly = true
