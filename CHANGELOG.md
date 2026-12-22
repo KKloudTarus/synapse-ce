@@ -305,6 +305,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   and the packages of the first document are listed as development dependencies. A lock with an unknown
   layout or `lockfileVersion` reports partial dependency coverage.
 
+- **A DAST finding whose stored proof fails review is no longer shown as runtime-confirmed.** The
+  console lists, new tickets, PDF, HTML, DOCX, SARIF and the agent tools now title it `Proof not valid:`
+  or `Proof not available:` and say why. The stored finding, judgment and proof are unchanged.
+
 - **`packaging/scripts/build-worker-package.sh` stops before it deletes earlier output when `nfpm` is
   missing.** The message names the tool. The packaging and AWS staging checks no longer pipe into
   `grep -q`, which could fail at random or hide a forbidden setting.
