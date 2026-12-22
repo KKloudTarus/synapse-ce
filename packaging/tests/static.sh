@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Never pipe into grep -q here: it exits at the first match, and with pipefail a producer that is still
+# writing then dies of SIGPIPE and turns the match into a failure. Use grep -q PATTERN <(producer).
+
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
 cd -- "$root"
 
@@ -25,13 +28,13 @@ grep -Fq 'ExecStart=/opt/synapse/synapse-sandbox-check -mode=full -strict' packa
 grep -Fq 'Delegate=yes' packaging/systemd/synapse-worker-sandbox-check.service
 grep -Fq 'CapabilityBoundingSet=' packaging/systemd/synapse-worker-sandbox-check.service
 grep -Fq 'Before=synapse-worker.service' packaging/systemd/synapse-worker-sandbox-check.service
-if grep -Ev '^[[:space:]]*#' packaging/systemd/synapse-worker-sandbox-check.service | grep -Eq '(^|[[:space:]])(sudo|CAP_SYS_ADMIN|CAP_NET_ADMIN|SYS_ADMIN|NET_ADMIN)([[:space:]]|$)'; then
+if grep -Eq '(^|[[:space:]=])(sudo|CAP_SYS_ADMIN|CAP_NET_ADMIN|SYS_ADMIN|NET_ADMIN)([[:space:]]|$)' <(grep -Ev '^[[:space:]]*#' packaging/systemd/synapse-worker-sandbox-check.service); then
     printf '%s\n' 'sandbox-check unit grants a forbidden privilege' >&2
     exit 1
 fi
 grep -Fq 'EnvironmentFile=/etc/synapse-worker/runtime.env' packaging/systemd/synapse-worker.service
 
-if grep -Ev '^[[:space:]]*#' packaging/systemd/synapse-worker.service | grep -Eq '(^|[[:space:]])(sudo|CAP_SYS_ADMIN|CAP_NET_ADMIN|SYS_ADMIN|NET_ADMIN)([[:space:]]|$)'; then
+if grep -Eq '(^|[[:space:]=])(sudo|CAP_SYS_ADMIN|CAP_NET_ADMIN|SYS_ADMIN|NET_ADMIN)([[:space:]]|$)' <(grep -Ev '^[[:space:]]*#' packaging/systemd/synapse-worker.service); then
     printf '%s\n' 'worker unit grants a forbidden privilege' >&2
     exit 1
 fi
@@ -203,13 +206,13 @@ unit_section() { # print the [Unit] section of $1
     awk '/^\[/ { section=$0; next } section == "[Unit]" { print }' "$1"
 }
 for unit in synapse-worker synapse-egress-broker synapse-worker-sandbox-check; do
-    unit_section "packaging/systemd/$unit.service" | grep -Fqx 'OnFailure=synapse-host-unhealthy@%N.service' ||
+    grep -Fqx 'OnFailure=synapse-host-unhealthy@%N.service' <(unit_section "packaging/systemd/$unit.service") ||
         { printf '%s.service must report a persistent failure through the health hook\n' "$unit" >&2; exit 1; }
 done
 for unit in synapse-worker synapse-egress-broker; do
-    unit_section "packaging/systemd/$unit.service" | grep -Eqx 'StartLimitIntervalSec=[0-9]+(s|min)?' ||
+    grep -Eqx 'StartLimitIntervalSec=[0-9]+(s|min)?' <(unit_section "packaging/systemd/$unit.service") ||
         { printf '%s.service must bound its restarts with StartLimitIntervalSec in [Unit]\n' "$unit" >&2; exit 1; }
-    unit_section "packaging/systemd/$unit.service" | grep -Eqx 'StartLimitBurst=[1-9][0-9]*' ||
+    grep -Eqx 'StartLimitBurst=[1-9][0-9]*' <(unit_section "packaging/systemd/$unit.service") ||
         { printf '%s.service must bound its restarts with StartLimitBurst in [Unit]\n' "$unit" >&2; exit 1; }
     grep -Fqx 'Restart=on-failure' "packaging/systemd/$unit.service"
     # The hook tells a refused restart from a failed stop by a gap of at least 1s.
@@ -342,7 +345,7 @@ for line in 'ExecStart=/usr/libexec/synapse/asg-lifecycle' 'User=synapse-lifecyc
     'ProtectProc=invisible' 'PrivateIPC=true' 'RemoveIPC=true'; do
     grep -Fqx "$line" "$lifecycle_unit" || { printf '%s is missing %s\n' "$lifecycle_unit" "$line" >&2; exit 1; }
 done
-unit_section "$lifecycle_unit" | grep -Fqx 'Wants=network-online.target synapse-worker-drain.path' ||
+grep -Fqx 'Wants=network-online.target synapse-worker-drain.path' <(unit_section "$lifecycle_unit") ||
     { printf '%s must pull in the drain path unit\n' "$lifecycle_unit" >&2; exit 1; }
 grep -Fqx 'PathExists=/run/synapse-lifecycle/drain-requested' "$drain_path"
 grep -Fqx 'Unit=synapse-worker-drain.service' "$drain_path"
@@ -355,7 +358,7 @@ grep -Fqx 'CapabilityBoundingSet=' "$drain_unit"
 grep -Fqx 'PrivateNetwork=true' "$drain_unit"
 [[ $(grep -c '^Exec' "$drain_unit") == 1 ]] || { printf '%s must run nothing but /usr/bin/true\n' "$drain_unit" >&2; exit 1; }
 for unit in "$lifecycle_unit" "$drain_path" "$drain_unit"; do
-    if grep -Ev '^[[:space:]]*#' "$unit" | grep -Eq '(^|[[:space:]=])(sudo|pkexec|User=root|CAP_[A-Z_]+|PermissionsStartOnly)'; then
+    if grep -Eq '(^|[[:space:]=])(sudo|pkexec|User=root|CAP_[A-Z_]+|PermissionsStartOnly)' <(grep -Ev '^[[:space:]]*#' "$unit"); then
         printf '%s grants a forbidden privilege\n' "$unit" >&2
         exit 1
     fi
@@ -364,7 +367,7 @@ if grep -Fq 'polkit' packaging/nfpm-worker.yaml; then
     printf '%s\n' 'the lifecycle agent must not rely on a polkit rule' >&2
     exit 1
 fi
-if grep -Ev '^[[:space:]]*#' "$lifecycle_script" | grep -Eq 'record-lifecycle-action-heartbeat|systemctl +(stop|start|kill|restart)'; then
+if grep -Eq 'record-lifecycle-action-heartbeat|systemctl +(stop|start|kill|restart)' <(grep -Ev '^[[:space:]]*#' "$lifecycle_script"); then
     printf '%s\n' 'the lifecycle agent must not heartbeat a hook or drive units itself' >&2
     exit 1
 fi
