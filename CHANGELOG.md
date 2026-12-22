@@ -289,6 +289,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 - **A long engagement name no longer prints over the PDF subtitle.** The name row in the PDF
   title block grows when the name wraps, keeping 1 mm before the "Generated" line. A one-line
   name keeps the original 8 mm row, so short names render where they did.
+- **One agent's empty sensor health report no longer blocks another agent's.** An empty coverage
+  observation names no agent, so two agents of one tenant that recorded one at the same instant derived
+  the same report ID; the control plane refused the second with 409 and that agent's P0 health queue
+  stopped while its heartbeats still succeeded. Sensor-state reports now go out under an ID scoped to
+  the sending agent (`sensorstateship.AgentReportID`), deterministic per agent and WAL record so a retry
+  is still stored once and a reused ID with different content is still refused. A report an older agent
+  saved under the bare WAL ID is re-issued under the scoped ID only when the control plane answers that
+  the bare ID holds other content, so an agent stuck on this conflict drains its queue after upgrading.
 - **A quoted shell command no longer hides a request-chosen `executable=` or `env=`.**
   `subprocess.run("ls -- " + shlex.quote(d), shell=True, executable=a)` and the same call with
   `env={"LD_PRELOAD": a}` are reported again as command injection, since the caller still picks the
