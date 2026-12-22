@@ -19,7 +19,7 @@ func cdxFixtureSBOM() *sbom.SBOM {
 			},
 			{
 				Name: "log4j-core", Version: "2.14.1", PURL: "pkg:maven/org.apache.logging.log4j/log4j-core@2.14.1",
-				Licenses: []sbom.License{{Name: "Apache-2.0"}},
+				Licenses: []sbom.License{{Name: "Acme Source License"}},
 				SHA1:     strings.Repeat("b", 40),
 			},
 		},
@@ -63,7 +63,7 @@ func TestBuildCycloneDXDeterministicAndValid(t *testing.T) {
 		t.Errorf("gin hash should be SHA-256, got %+v", gin.Hashes)
 	}
 	log4j := d.Components[1]
-	if len(log4j.Licenses) != 1 || log4j.Licenses[0].License == nil || log4j.Licenses[0].License.Name != "Apache-2.0" {
+	if len(log4j.Licenses) != 1 || log4j.Licenses[0].License == nil || log4j.Licenses[0].License.Name != "Acme Source License" {
 		t.Errorf("log4j free-text license should be a name, got %+v", log4j.Licenses)
 	}
 	if len(log4j.Hashes) != 1 || log4j.Hashes[0].Alg != "SHA-1" {

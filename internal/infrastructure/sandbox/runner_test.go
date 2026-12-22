@@ -93,6 +93,55 @@ func TestProbeBubblewrapRejectsMissingExecutable(t *testing.T) {
 	}
 }
 
+// TestProbeBubblewrapMountsWhatARunMounts fails when the startup probe stops mounting a
+// filesystem that every run mounts. A host can allow the namespaces and still refuse a fresh
+// proc mount; a probe that skipped it would accept work that then fails on every run.
+func TestProbeBubblewrapMountsWhatARunMounts(t *testing.T) {
+	probe := probeBubblewrapArgs()
+	run := fakeRunner("").bwrapArgs(ports.ToolSpec{Name: "tool"}, false, "", 3, 0, 0)
+	for _, flag := range []string{"--proc", "--dev"} {
+		i := slices.Index(run, flag)
+		if i < 0 || i+1 >= len(run) {
+			t.Fatalf("run argv has no %s mount: %v", flag, run)
+		}
+		j := slices.Index(probe, flag)
+		if j < 0 || j+1 >= len(probe) || probe[j+1] != run[i+1] {
+			t.Errorf("probe argv must mount %s %s like a run does: %v", flag, run[i+1], probe)
+		}
+		if sep := slices.Index(probe, "--"); j > sep {
+			t.Errorf("probe mounts %s after the command separator: %v", flag, probe)
+		}
+	}
+	for _, want := range []string{"--unshare-all", "--seccomp"} {
+		if !slices.Contains(probe, want) {
+			t.Errorf("probe argv lost %s: %v", want, probe)
+		}
+	}
+}
+
+// TestProbeBubblewrapFailsWhenProcCannotBeMounted runs the probe against a bwrap stand-in that
+// refuses --proc the way the kernel does under a locked /proc overmount, and checks the probe
+// fails with the bwrap message rather than passing.
+func TestProbeBubblewrapFailsWhenProcCannotBeMounted(t *testing.T) {
+	if !seccompSupported {
+		t.Skip("seccomp probe is Linux-only")
+	}
+	filter, err := seccompFile()
+	if err != nil {
+		t.Fatalf("build seccomp filter: %v", err)
+	}
+	defer func() { _ = filter.Close() }()
+	stub := filepath.Join(t.TempDir(), "bwrap")
+	script := "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = --proc ]; then\n    echo \"bwrap: Can't mount proc on /newroot/proc: Operation not permitted\" >&2\n    exit 1\n  fi\ndone\nexit 0\n"
+	if err := os.WriteFile(stub, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	err = probeBubblewrap(stub, filter)
+	if err == nil || !strings.Contains(err.Error(), "Can't mount proc") {
+		t.Fatalf("probeBubblewrap() error = %v, want the proc mount refusal", err)
+	}
+}
+
 func TestSandboxArgvConfinesTheRun(t *testing.T) {
 	r := fakeRunner("")
 	argv := r.command(ports.ToolSpec{Name: "subfinder", Args: []string{"-d", "example.com"}, Workdir: "/run/work"}, "", "", 3, 0, 0, false)
