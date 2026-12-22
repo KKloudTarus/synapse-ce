@@ -127,3 +127,13 @@ func TestLicenseAuditUsesIndividualSources(t *testing.T) {
 		t.Fatalf("wrong policy or evidence %+v", rows)
 	}
 }
+
+func TestLicenseBreakdownCountsAnUnrecognizedNoticeAsUnknown(t *testing.T) {
+	covered := sbom.Component{PURL: "pkg:golang/a@v1", Scope: sbom.ScopeProduction, Licenses: []sbom.License{{SPDXID: "MIT"}}}
+	gap := covered
+	gap.UnknownReason = sbom.ReasonLicenseFileUnrecognized
+	got := buildLicenseCoverageBreakdown([]sbom.Component{covered, gap})
+	if eco := got.ByEcosystem["golang"]; got.ProductionUnknown != 1 || eco.Detected != 1 || eco.Unknown != 1 {
+		t.Fatalf("breakdown %+v, want one covered and one unknown", got)
+	}
+}

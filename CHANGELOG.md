@@ -310,6 +310,23 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `case Name n when eq(table, n) -> 1`). A file that writes ASCII characters as unicode escapes, such as
   `\u002a`, is not checked for constants, so its queries built from a constant are reported.
 
+- **The egress broker accepts every held sandbox child.** Approved, in-scope recon and DAST runs failed at
+  random with `unauthorized sandbox process`, more often on a loaded host. The broker also looked at
+  bubblewrap's status descriptor, which the child closes early and whose number it then reuses for sockets
+  and directories. The broker no longer looks at it. It still requires the open block pipe, which shows that
+  the tool has not started, and every other check of the process. A DAST verification run that the broker
+  refuses now fails with `egress_refused` instead of `run_failed`.
+
+- **License notices in Go module subfolders no longer hide gaps.** A shipped notice whose text matches no
+  known license, or that is larger than 1 MiB, used to disappear while the module counted as covered. It
+  is now listed as `LicenseRef-unrecognized` with its path; the module needs review, has reason
+  `license_file_unrecognized` and does not count toward coverage. The same reason replaces
+  `license_only_in_subfolder` when the module's root license file is the unrecognized one. A scan reads at
+  most 16 MiB of subfolder notices and stops when it is cancelled or times out, and notices it did not
+  read are listed the same way, so a denied license in one of them creates no finding. A subfolder notice that repeats the module's own license no longer sends
+  the module to review. As before, a denied license such as GPL-3.0 in a shipped subfolder creates a
+  "Denied license" finding.
+
 - **License exports hold only valid SPDX identifiers and expressions.** A Composer choice such as
   `["proprietary","MIT"]` was exported as the CycloneDX expression `proprietary OR MIT`, which is not
   valid. It is now `LicenseRef-proprietary OR MIT`, in SPDX 2.3 and 3.0.1 too, and SPDX 2.3 documents
