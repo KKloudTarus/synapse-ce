@@ -185,12 +185,39 @@ func cMatchPointer(n *sitter.Node, text string, src []byte, emit func(string, *s
 			fn := cEnclosingFunction(n)
 			if fn != nil {
 				fnText := fn.Content(src)
-				if (strings.Contains(fnText, arg+" = NULL") || strings.Contains(fnText, arg+" = 0") || strings.Contains(fnText, arg+" = (void*)0")) && !cIsPointerGuarded(n, arg, src) {
+				if cAssignsNull(fnText, arg) && !cIsPointerGuarded(n, arg, src) {
 					emit("null-pointer-dereference", n)
 				}
 			}
 		}
 	}
+}
+
+// cAssignsNull reports whether fnText sets the pointer name itself to NULL or 0, as a declaration
+// (int *p = 0) or an assignment (p = NULL). Writing through the pointer (*p = 0), a member
+// (s->p = 0, s.p = 0) and a longer name that ends in the same letters do not count.
+func cAssignsNull(fnText, name string) bool {
+	re := regexp.MustCompile(`\b` + regexp.QuoteMeta(name) + `\s*=\s*(?:NULL\b|0\b|\(\s*void\s*\*\s*\)\s*0\b)`)
+	for _, m := range re.FindAllStringIndex(fnText, -1) {
+		before := strings.TrimRight(fnText[:m[0]], " \t")
+		switch {
+		case strings.HasSuffix(before, ".") || strings.HasSuffix(before, "->"):
+			continue
+		case strings.HasSuffix(before, "*"):
+			// '*' declares a pointer after a type name (int *p = 0) and dereferences after a
+			// statement boundary (*p = 0).
+			decl := strings.TrimRight(before, "* \t")
+			if decl == "" || !isCIdentByte(decl[len(decl)-1]) {
+				continue
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func isCIdentByte(c byte) bool {
+	return c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
 
 func cMatchField(n *sitter.Node, text string, src []byte, emit func(string, *sitter.Node)) {
@@ -202,7 +229,7 @@ func cMatchField(n *sitter.Node, text string, src []byte, emit func(string, *sit
 				fn := cEnclosingFunction(n)
 				if fn != nil {
 					fnText := fn.Content(src)
-					if (strings.Contains(fnText, ptr+" = NULL") || strings.Contains(fnText, ptr+" = 0") || strings.Contains(fnText, ptr+" = (void*)0")) && !cIsPointerGuarded(n, ptr, src) {
+					if cAssignsNull(fnText, ptr) && !cIsPointerGuarded(n, ptr, src) {
 						emit("null-pointer-dereference", n)
 					}
 				}

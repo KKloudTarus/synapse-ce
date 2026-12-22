@@ -293,6 +293,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **C null-dereference findings need the pointer itself set to null (#2448).** Writing zero through a
+  pointer (`*flag = 0`), setting a member to zero (`s->p = 0`, `s.p = NULL`) or assigning a longer name
+  that ends in the same letters no longer reports `c:null-pointer-dereference`. `int *p = 0; return *p;`,
+  the `NULL` and `(void*)0` forms and `p = NULL` before a dereference are still reported.
+
 - **The SBOM scan cache no longer reports one source tree's packages for another.** The cache key was file
   metadata (relative path, size, modification time) plus the producer version, so two trees whose files
   shared that metadata, as reproducible archives make them, got whichever inventory was stored first: a

@@ -322,3 +322,35 @@ func TestCFunctionVarsBounded(t *testing.T) {
 		t.Fatal("cFunctionVars did not complete in time on a large declarator list (possible O(n^2) regression)")
 	}
 }
+
+// TestCNullDereferenceNeedsTheNullAssignment pins #2448: only setting the pointer itself to NULL or 0
+// makes a later dereference a known null dereference.
+func TestCNullDereferenceNeedsTheNullAssignment(t *testing.T) {
+	for _, tc := range []struct {
+		name, src string
+		want      int
+	}{
+		{"write zero through the pointer", "void reset(int *flag) { *flag = 0; }\n", 0},
+		{"write one through the pointer", "void reset(int *flag) { *flag = 1; }\n", 0},
+		{"member set to zero", "struct S { int *p; };\nint f(struct S *s, int *p) { s->p = 0; return *p; }\n", 0},
+		{"dot member set to NULL", "struct S { int *p; };\nint f(struct S s, int *p) { s.p = NULL; return *p; }\n", 0},
+		{"longer name with the same ending", "int f(int *p, int *ap) { ap = 0; return *p; }\n", 0},
+		{"declared zero", "int f(void) { int *p = 0; return *p; }\n", 1},
+		{"declared NULL", "int f(void) { int *p = NULL; return *p; }\n", 1},
+		{"assigned NULL", "int f(int *p) { p = NULL; return *p; }\n", 1},
+		{"declared void cast zero", "int f(void) { int *p = (void*)0; return *p; }\n", 1},
+		{"member access through a NULL pointer", "struct S { int x; };\nint f(void) { struct S *s = NULL; return s->x; }\n", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := 0
+			for _, f := range cFixtureFindings(t, tc.src) {
+				if f.Rule == "c:null-pointer-dereference" {
+					n++
+				}
+			}
+			if n != tc.want {
+				t.Fatalf("null-pointer-dereference findings = %d, want %d", n, tc.want)
+			}
+		})
+	}
+}
