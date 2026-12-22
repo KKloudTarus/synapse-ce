@@ -293,6 +293,17 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   evaluates: a measured value, including 0, is shown, and the changed-line reason is kept only when the
   analysis did not measure it (no added line ranges, or no line coverage or duplication report).
 
+- **SPDX 2.3 exports retain recorded package dependency relationships.** Required, optional,
+  development, test, and provided edges between unambiguously identified packages keep their
+  recorded endpoints and relationship types.
+
+- **Confirming a DAST judgment reviews its sealed proof first (#2022).** A proposed DAST judgment whose
+  sealed passive proof contradicts itself, cannot be read or is missing is refused with an explicit
+  reason instead of being confirmed and emitted as a finding. The worker applies the same review and
+  records the refused verification run as failed. Re-verifying an already-confirmed judgment is also
+  reviewed. Refuting verdicts, consistent passive proofs and active proofs are unchanged, and the
+  stored judgment and sealed proof bytes stay untouched.
+
 - **C/C++ aliases and typedefs resolve only in the scope that declares them.** The C/C++ reference scanner
   applied every namespace alias, using-declaration, alias declaration and typedef file-wide, so two classes
   that declared `using T = A;` and `using T = B;` borrowed each other's type, and a namespace alias declared
@@ -355,6 +366,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `bodyCarried` rule, rejecting the contradiction with `shared.ErrValidation`; the stored record is
   unchanged, and the legacy v2 path-only-empty and v1 proofs still verify.
 
+- **Packages pinned in custom Pipenv categories appear in the inventory.** Packages found only
+  in a custom `Pipfile.lock` category carry unknown deployment scope.
+
 - **A license-only scan no longer warns about vulnerability feeds it did not use (#1969).** A stale or
   unreadable vulnerability-DB marker from a detection source no longer produces a freshness warning in
   `--mode licenses` or after a failed SBOM producer, while full and vulnerability scans keep the warning.
@@ -387,6 +401,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   shell, interpreter or runner is still reported. Any option without an attached value is read as taking
   the next word, so `git clone -q <quoted>` is not reported.
 - Offline Go metadata no longer fails or changes with the caller's Go settings. The `go list` and `go mod graph` calls behind dependency edges now pin `GOEXPERIMENT` and `GO111MODULE` and clear `GOFIPS140` and the architecture levels, so an ambient `GOEXPERIMENT=bogus` or `GOFIPS140=bogus` (exit 2) or `GO111MODULE=off` (exit 1) no longer drops the graph to manifest-only. The full-scope cost runner strips the same settings, plus `GOFLAGS`, `GOWORK`, `GOTOOLCHAIN` and `GOENV`, from the measured child. Each session records `GOROOT`, `GOPATH` and `GOMODCACHE` as set and as the `go` executable resolves them, plus that executable's path and digest.
+
+- **SPDX 3.0.1 exports define the Synapse creator agent.** Readers can resolve the document's
+  `createdBy` reference to a software agent in the same export. An export without packages
+  names that agent as its `rootElement` instead of writing `null`.
 
 - **The imported SBOM upgrade note keeps submitters paused for the whole reconciliation.** Step 1 said
   to stop submitters before the upgrade but nothing said to keep them stopped. A CI job that pushes an
@@ -588,6 +606,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   The guidance now says the host appears after its first inventory and that package results follow
   from that scan, so a new host can show a queued scan first.
 
+- **The offline CVSS database builder reports output failures (#2338).** It prints success only after
+  writing, finalizing optional gzip compression, and closing the output file.
+
 - **`synapse-cli scan --sbom` names a failed required step on stderr.** A truncated lockfile and an empty
   project exported the same metadata-only CycloneDX document with nothing on stderr, so a CI job saving the
   document could not tell a failed inventory from a project with no dependencies. When a required engine did
@@ -656,6 +677,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   wrapped title, so neighbouring items and the next section no longer overlap. A token wider than its column,
   such as a long package reference, breaks at the column edge in the priority list and the findings table
   instead of running past the page edge. Every character stays in the PDF; only line breaks are added.
+
+- **Code-health CLI gates reject nonfinite thresholds (#2349).** Coverage and duplication commands exit `2`
+  for `NaN` or infinite percentages.
 
 - **A Project gate no longer passes an overall duplication limit without a duplication report (#2169).**
   An analysis imported with no duplication report now leaves `duplication_density` out of the gate
@@ -1559,6 +1583,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   did before. A batch that commits while a pass runs waits for the rest of it and for the next one, up to
   two passes where it used to wait for one.
 
+- **Worker package builds check prerequisites before clearing staging output (#2329).** An unsupported
+  native Go target or an unusable required tool file leaves the previous staging directory intact.
+
 - **A versioned Go `replace` carries the replacement's recorded content checksum and effective source (#2175).**
   A Go SBOM now records `GoModule.ContentModule` for a module supplied by a versioned `replace` from another
   path or version, and a CycloneDX SBOM exports `synapse:go:module-content-h1:module` beside the recorded
@@ -1588,6 +1615,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   records that, so the import resolves to 2.1.3. The pnpm and Yarn readers record nothing for an alias, so
   there the import is reported as ambiguous, where it used to resolve to the wrong version without any
   signal.
+
+- **`synapse-cli inventory help` inventories a directory named `help` (#2344).** The top-level `help`
+  command and explicit `-h` and `--help` flags still print usage.
 
 ### Security
 

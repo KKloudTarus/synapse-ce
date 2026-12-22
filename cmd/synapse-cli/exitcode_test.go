@@ -82,6 +82,31 @@ func TestSubcommandGateAndUsagePathsCarryTheirCodes(t *testing.T) {
 	})
 }
 
+func TestCodeHealthThresholdsRejectNonFiniteValues(t *testing.T) {
+	fixture := t.TempDir()
+	coverageFile := filepath.Join(fixture, "coverage.lcov")
+	if err := os.WriteFile(coverageFile, []byte("TN:\nSF:foo.go\nDA:1,0\nend_of_record\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(fixture, "missing") // reading the coverage file before validation would fail with exitRuntime
+	quiet(t, func() {
+		for _, value := range []string{"NaN", "+Inf", "-Inf", "1e999"} {
+			if err := runDuplication([]string{missing, "--fail-on-duplication", value}); err == nil || exitCodeFor(err) != exitUsage {
+				t.Errorf("duplication threshold %s returned %v, want usage error", value, err)
+			}
+			if err := runCoverage([]string{missing, "--fail-below", value}); err == nil || exitCodeFor(err) != exitUsage {
+				t.Errorf("coverage threshold %s returned %v, want usage error", value, err)
+			}
+		}
+		if err := runCoverage([]string{coverageFile, "--fail-below", "90"}); err == nil || exitCodeFor(err) != exitGate {
+			t.Errorf("coverage threshold 90 returned %v, want gate failure", err)
+		}
+		if err := runCoverage([]string{coverageFile, "--fail-below", "0"}); err != nil {
+			t.Errorf("coverage threshold 0 returned %v, want success", err)
+		}
+	})
+}
+
 // quiet runs fn with stdout discarded, so a subcommand's report does not flood the test log.
 func quiet(t *testing.T, fn func()) {
 	t.Helper()
