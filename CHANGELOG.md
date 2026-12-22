@@ -414,6 +414,7 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 - **Engagement exports offer both supported SPDX versions.** The dashboard lists SPDX 3.0.1
   and legacy SPDX 2.3 separately and identifies CycloneDX as a JSON export.
+
 - **SPDX 3.0.1 exports define the Synapse creator agent.** Readers can resolve the document's
   `createdBy` reference to a software agent in the same export. An export without packages
   names that agent as its `rootElement` instead of writing `null`.
