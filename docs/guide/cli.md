@@ -1127,6 +1127,9 @@ Inspect coverage on its own:
 synapse-cli coverage coverage.info --fail-below 80
 ```
 
+`--fail-below` accepts a finite percentage from 0 to 100. Nonfinite thresholds such as `NaN`
+and `Infinity` are usage errors and exit with code `2`.
+
 ### Code-health commands
 
 These commands run locally without a database or server. Structural checks, complexity
@@ -1144,7 +1147,7 @@ synapse-cli rating <path> [--json] [--fail-below GRADE]
 | --- | --- | --- |
 | `inventory` | Languages, files, and lines of code | none |
 | `metrics` | Per-function cyclomatic and cognitive complexity | `--fail-on-complexity N` exits `1` when any function exceeds `N` |
-| `duplication` | Duplicated blocks, lines, and density | `--fail-on-duplication PCT` exits `1` when density exceeds `PCT` |
+| `duplication` | Duplicated blocks, lines, and density | `--fail-on-duplication PCT` requires a finite, non-negative percentage and exits `1` when density exceeds `PCT`. An invalid threshold exits `2`. |
 | `quality` | Maintainability and reliability findings, duplication and complexity bridges, and module coupling maxima | `--fail-on SEV` accepts `critical\|high\|medium\|low\|info` |
 | `rating` | A–E security, reliability, and maintainability grades with technical debt | `--fail-below GRADE` exits `1` when any grade falls below it. When static analysis stopped at a safety cap, the security grade is printed as `<grade> or worse` (JSON: `security_best_case: true`, `incomplete_reason: static_analysis_capped`); a grade that only passes as a best case exits `3` with no verdict, an E grade is exact, and `--fail-below E` always has a verdict because no grade lies below E |
 
