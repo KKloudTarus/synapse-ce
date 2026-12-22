@@ -515,22 +515,22 @@ func reportPush(w io.Writer, analysis pushedAnalysis, console string) {
 	default:
 		verdict = "FAILED"
 	}
-	fmt.Fprintf(w, "synapse-cli: recorded analysis %s on the server (origin %s); managed gate %q %s; issues %d, new %d\n",
+	_, _ = fmt.Fprintf(w, "synapse-cli: recorded analysis %s on the server (origin %s); managed gate %q %s; issues %d, new %d\n",
 		analysis.ID, analysis.Origin, analysis.GateInfo.Name, verdict, analysis.Issues.Total, analysis.NewCode.Counts.Total)
 	if missing := analysis.Rating.MissingChecks(); len(missing) > 0 {
 		names := make([]string, len(missing))
 		for i, outcome := range missing {
 			names[i] = outcome.String()
 		}
-		fmt.Fprintf(w, "synapse-cli: warning: the recorded analysis is incomplete, so its counts and grades are a lower bound: %s\n", strings.Join(names, ", "))
+		_, _ = fmt.Fprintf(w, "synapse-cli: warning: the recorded analysis is incomplete, so its counts and grades are a lower bound: %s\n", strings.Join(names, ", "))
 		if slices.ContainsFunc(missing, func(o rating.CheckOutcome) bool { return o.Check == "structural" || o.Check == "bugs" }) {
-			fmt.Fprintf(w, "synapse-cli: the structural and bug checks run in the synapse-ast helper, which release archives do not contain. Build it with `CGO_ENABLED=1 go install github.com/KKloudTarus/synapse-ce/cmd/synapse-ast@<version of this CLI>` and put it next to synapse-cli or on PATH, or set SYNAPSE_AST_BIN\n")
+			_, _ = fmt.Fprintf(w, "synapse-cli: the structural and bug checks run in the synapse-ast helper, which release archives do not contain. Build it with `CGO_ENABLED=1 go install github.com/KKloudTarus/synapse-ce/cmd/synapse-ast@<version of this CLI>` and put it next to synapse-cli or on PATH, or set SYNAPSE_AST_BIN\n")
 		}
 	}
 	if note := analysis.NewCode.CheckChangeNote(); note != "" {
-		fmt.Fprintf(w, "synapse-cli: note: %s\n", note)
+		_, _ = fmt.Fprintf(w, "synapse-cli: note: %s\n", note)
 	}
-	fmt.Fprintf(w, "synapse-cli: console: %s\n", console)
+	_, _ = fmt.Fprintf(w, "synapse-cli: console: %s\n", console)
 }
 
 func pushHTTPClient() *http.Client {
