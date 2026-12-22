@@ -293,6 +293,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Licenses in Go module subfolders are reported.** A license file below a vendored module's root
+  (for example `internal/bundled/LICENSE` or `third_party/zlib/LICENSE`) was ignored, so coverage could
+  read 100% while part of the shipped code had a different license. Each such notice is now listed with
+  its path and the folder it covers (`notices` in `--json` license rows, `synapse:license:evidence` in
+  CycloneDX). A notice for shipped code is added to the module's licenses as a folder-scoped grant
+  marked for review; it never replaces the root license. A module whose only notice is in a subfolder
+  stays unknown with reason `license_only_in_subfolder`, so it does not count toward coverage. Notices
+  in `testdata`, example, sample and demo folders, and in folders the Go tool ignores (`_x`, `.x`), are
+  kept as evidence only. A nested module listed in `vendor/modules.txt` keeps its own notices.
 - **EC2 instances are recorded as public when any network interface has a public address.** Cloud posture
   runs read only the main public IPv4 address, so an address on a second interface or a secondary private
   address, and global IPv6 addresses, were missed. The value still does not say whether the instance can be

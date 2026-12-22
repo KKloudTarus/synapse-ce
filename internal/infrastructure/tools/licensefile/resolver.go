@@ -8,7 +8,8 @@
 // a license file at the workspace root → the project's own (FIRST-PARTY) components,
 // not every dependency declared in the root manifest (that would mis-license deps);
 // node_modules/<pkg>/LICENSE, vendor/<mod>/LICENSE, packages/<pkg>/LICENSE, etc. →
-// the enclosing dependency. Go notices require the exact vendored module path and version.
+// the enclosing dependency. Go notices require the exact vendored module path and version;
+// a notice in a module subfolder is recorded with that folder as its scope (gosubfolder.go).
 //
 // The offline walk fills missing licenses and compares npm declarations with local evidence.
 package licensefile
@@ -54,7 +55,8 @@ func (r *Resolver) Resolve(ctx context.Context, wsDir string, comps []sbom.Compo
 	}
 	need := false
 	for i := range comps {
-		if len(comps[i].Licenses) == 0 || len(comps[i].NPMInstallPaths) != 0 {
+		// A vendored Go module is walked even when licensed: its subfolders may carry their own notices.
+		if len(comps[i].Licenses) == 0 || len(comps[i].NPMInstallPaths) != 0 || strings.HasPrefix(comps[i].PURL, "pkg:golang/") {
 			need = true
 			break
 		}
@@ -98,6 +100,7 @@ func (r *Resolver) Resolve(ctx context.Context, wsDir string, comps []sbom.Compo
 
 	resolved, count := 0, 0
 	assigned := map[int]bool{}
+	var subfolderNotices []goSubfolderNotice
 	_ = filepath.WalkDir(wsDir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
@@ -166,8 +169,15 @@ func (r *Resolver) Resolve(ctx context.Context, wsDir string, comps []sbom.Compo
 			}
 			targets = []int{i}
 		} else if file, vendor := strings.CutPrefix(rel, "vendor/"); vendor && (goModules != nil || strings.Contains(file, "/") && strings.Contains(strings.SplitN(file, "/", 2)[0], ".")) {
-			if i, ok := goModules[path.Dir(file)]; ok && i >= 0 {
-				targets = []int{i}
+			if i, ok := goModules[path.Dir(file)]; ok {
+				if i >= 0 {
+					targets = []int{i}
+				}
+			} else if i, sub, ok := goNoticeOwner(goModules, path.Dir(file)); ok && sub != "" {
+				if info, err := d.Info(); err == nil && info.Mode().IsRegular() {
+					subfolderNotices = append(subfolderNotices, goSubfolderNotice{index: i, rel: rel, sub: sub, info: info})
+				}
+				return nil
 			}
 		} else {
 			targets = matchComponents(rel, byName, ambiguous, firstParty)
@@ -210,6 +220,9 @@ func (r *Resolver) Resolve(ctx context.Context, wsDir string, comps []sbom.Compo
 		}
 		return nil
 	})
+	if ctx.Err() == nil {
+		recordGoSubfolderNotices(root, comps, subfolderNotices)
+	}
 	return resolved
 }
 
