@@ -500,8 +500,8 @@ stderr. The default exit code is unchanged.
 pnpm 11 and later can write two YAML documents to `pnpm-lock.yaml`: one for pnpm itself and
 `configDependencies`, then one for the project. The project's packages, edges and scopes come from the last
 document. The packages of the first document are installed too, so the inventory lists them as development
-dependencies, without edges. A lock that cannot be read to its end fails the inventory. A lock with another
-document layout, without the project's document, or with a `lockfileVersion` other than 5, 6, 9 or 12 is
+dependencies, without edges. A lock that cannot be read to its end, or that holds more than two documents,
+fails the inventory. A lock with another document layout, without the project's document, or with a `lockfileVersion` other than 5, 6, 9 or 12 is
 reported as `partial` with `dependency_unresolved` and a warning. This includes the experimental version 13
 format of pnpm 12.
 
