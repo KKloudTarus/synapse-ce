@@ -139,15 +139,15 @@ func pnpmResolveDepKey(name, value string) (key string, legacyPeer bool) {
 // mark there. Only that line is matched, so quoted text such as a deprecation message is left alone.
 var pnpmQueryURL = regexp.MustCompile(`(?m)(^ +resolution: \{(?:[^'"{}\n]*, )?(?:tarball|repo): )(https?://[^\s,{}']*\?[^\s,{}']*)([,}])`)
 
-// pnpmCommitSegment matches the commit that ends a v5 or v6 git ID, with an optional v5 peer suffix.
-var pnpmCommitSegment = regexp.MustCompile(`^[0-9a-f]{7,}(?:_|$)`)
+// pnpmCommitSegment matches the commit that ends a v5 or v6 git ID. Only a full commit may carry a v5 peer
+// suffix, because a registry package can be named deadbeef_kit.
+var pnpmCommitSegment = regexp.MustCompile(`^(?:[0-9a-f]{7,}$|[0-9a-f]{40}_)`)
 
 // pnpmSource returns the lock key of a resolved value outside the registry, or "" for a registry, link: or
 // workspace: value, and reports whether the source is remote. A v9 lock writes the URL
 // (https://host/kit.tgz, git+ssh://git@host/kit.git#commit), with name@ in front in a key or an alias.
 // A v5 or v6 lock drops the scheme and writes @host/kit.tgz for a tarball and host/owner/kit/commit for
-// git. A registry value there never opens with @, and only a scoped name (/@s/deadbeef_kit@1.0.0) can look
-// like it ends in a commit.
+// git. A registry value there never opens with @, and ends in a version, never in a bare commit.
 func pnpmSource(name, value string, legacy bool) (key string, remote bool) {
 	id, _, _ := strings.Cut(value, "(")
 	if legacy && strings.HasPrefix(id, "@") {

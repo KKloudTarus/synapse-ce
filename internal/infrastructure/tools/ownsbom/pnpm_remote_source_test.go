@@ -171,6 +171,8 @@ func TestPnpmRemoteSourceControls(t *testing.T) {
 		{"v9 npm alias", pnpmRemoteV9("devDependencies", "kit", "npm:arch-kit@1.2.3", "arch-kit@1.2.3"), []string{"arch-kit@1.2.3", "left-kit@1.0.0"}},
 		{"v9 name like a commit", pnpmRemoteV9("devDependencies", "kit", "@example/deadbeef_kit@1.2.3", "@example/deadbeef_kit@1.2.3"), []string{"@example/deadbeef_kit@1.2.3", "left-kit@1.0.0"}},
 		{"v6 name like a commit", pnpmRemoteV6("/@example/deadbeef_kit@1.2.3"), []string{"@example/deadbeef_kit@1.2.3", "left-kit@1.0.0"}},
+		{"v6 host-prefixed name like a commit", pnpmRemoteV6("registry.example.org/deadbeef_kit@1.2.3"), []string{"left-kit@1.0.0", "registry.example.org/deadbeef_kit@1.2.3"}},
+		{"v6 host-prefixed scoped name like a commit", pnpmRemoteV6("registry.example.org/@example/deadbeef_kit@1.2.3"), []string{"left-kit@1.0.0", "registry.example.org/@example/deadbeef_kit@1.2.3"}},
 		{"v9 workspace", pnpmRemoteV9("devDependencies", "arch-kit", "workspace:../arch-kit", "arch-kit@workspace:../arch-kit"), left},
 		{"v9 runtime", pnpmRemoteV9("devDependencies", "node", "runtime:22.0.0", "node@runtime:22.0.0"), left},
 		{"v9 row nothing requires", pnpmRemoteV9("devDependencies", "left-kit", "1.0.0", "arch-kit@"+pnpmRemoteTarball), left},
