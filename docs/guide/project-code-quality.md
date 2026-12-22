@@ -133,6 +133,18 @@ no maintainability findings. A `code_quality` engine that the scan time budget s
 duplication, structural and bugs as `unavailable` with that reason, and a gate with a condition on the
 maintainability or reliability grade reports the analysis incomplete.
 
+Static analysis that stops at a file, source-byte or finding limit, meets a path it cannot read, or runs out
+of scan time leaves findings out, so every count and grade built on it is a lower bound. The analysis then
+carries a `security` gap for the check `static_analysis` with the reason (for example `truncated`), and the
+managed gate cannot pass, whichever conditions it has. A code-quality walk that stops early is recorded the
+same way as `code_quality` under maintainability and, when it can have missed findings, reliability. A
+failure the findings already prove still counts: one new critical finding fails `new_critical <= 0` however
+many more there are, so that gate reads failed, not incomplete. The Project overview returns the gaps under
+`latest_analysis.gaps` and reports the security grade as unavailable, unless it is already E and cannot get
+worse. The pull request comment says the gate has no verdict and names the check. Server scans, worker scans
+and CLI pushes follow the same rule. Analyses recorded before this release keep the verdict they were
+stored with.
+
 The first analysis after upgrading to a release with these checks can report structural and bug findings
 that earlier analyses never looked for. They have no match in the previous analysis, so they count as new
 issues once and can fail new-code gate conditions such as `new_high`. No automatic baseline exists for

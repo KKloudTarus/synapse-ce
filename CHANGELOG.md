@@ -286,6 +286,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A capped static analysis no longer passes the Project gate.** When static analysis stopped at a file,
+  source-byte or finding limit, the Project analysis recorded the shortened findings as complete, so the
+  managed gate could pass and the overview could show an A for security. The analysis now names static
+  analysis as incomplete, the gate reports incomplete instead of passed, and the overview says the counts are
+  a lower bound. A condition the findings already fail still fails the gate. Server scans, worker scans and
+  CLI pushes behave the same, and the CLI prints `INCOMPLETE` with the check that stopped.
+
 - **Judgments backed by a self-contradictory active DAST proof no longer read as confirmed.** The verifier now
   refuses a proof whose response size and body hash disagree on whether the body was empty, or whose
   excerpt cannot come from the recorded body. `GET /judgments` shows an earlier confirmation of such a

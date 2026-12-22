@@ -6,6 +6,8 @@
 package rating
 
 import (
+	"slices"
+
 	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 )
@@ -63,6 +65,12 @@ func (s CheckStatus) Valid() bool {
 	return false
 }
 
+// Checks outside requiredChecks. They run on every analysis, so a grade names them only when one stopped early.
+const (
+	CheckStaticAnalysis = "static_analysis" // the security rule engine
+	CheckCodeQuality    = "code_quality"    // the code-quality rule engine and its measurement walk
+)
+
 // CheckOutcome records one check's result. Reason is a stable code, never provider text.
 type CheckOutcome struct {
 	Check  string      `json:"check"`
@@ -115,6 +123,23 @@ func Qualify(rep Report, outcomes []CheckOutcome) Report {
 	return rep
 }
 
+// AddGap returns a copy of gaps in which dim also lacks the check outcome describes.
+func AddGap(gaps []Gap, dim Dimension, outcome CheckOutcome) []Gap {
+	out := make([]Gap, 0, len(gaps)+1)
+	added := false
+	for _, g := range gaps {
+		missing := append([]CheckOutcome(nil), g.Missing...)
+		if g.Dimension == dim && !added {
+			missing, added = append(missing, outcome), true
+		}
+		out = append(out, Gap{Dimension: g.Dimension, Missing: missing})
+	}
+	if !added {
+		out = append(out, Gap{Dimension: dim, Missing: []CheckOutcome{outcome}})
+	}
+	return out
+}
+
 // Unsupported reports whether dim's grade lacks a required check that was meant to run and could not:
 // one that was unavailable or failed. A check nobody requested qualifies the grade without making it
 // unsupported, so an intentionally narrower run stays distinguishable from a broken one.
@@ -130,6 +155,33 @@ func (r Report) Unsupported(dim Dimension) bool {
 		}
 	}
 	return false
+}
+
+// Undecided reports whether checks that did not run could still change grade, dim's displayed letter. A
+// security grade already at E cannot get worse, so it stands on the findings alone.
+func (r Report) Undecided(dim Dimension, grade Grade) bool {
+	return r.Unsupported(dim) && (dim != Security || grade != GradeE)
+}
+
+// MissingChecks returns each distinct check that was meant to run and did not complete, in gap order.
+func (r Report) MissingChecks() []CheckOutcome {
+	var out []CheckOutcome
+	for _, g := range r.Gaps {
+		for _, o := range g.Missing {
+			if (o.Status == CheckUnavailable || o.Status == CheckFailed) && !slices.Contains(out, o) {
+				out = append(out, o)
+			}
+		}
+	}
+	return out
+}
+
+// String renders the outcome as "check status (reason)" for a message.
+func (o CheckOutcome) String() string {
+	if o.Reason == "" {
+		return o.Check + " " + string(o.Status)
+	}
+	return o.Check + " " + string(o.Status) + " (" + o.Reason + ")"
 }
 
 // Qualified reports whether dim's grade rests on every check it requires.

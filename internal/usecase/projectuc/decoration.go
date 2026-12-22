@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/measure"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/project"
@@ -61,7 +62,21 @@ func (s *Service) decorateProjectAnalysis(ctx context.Context, analysis projecta
 		coverage = fmt.Sprintf("%.1f%%", analysis.Coverage.Percent())
 	}
 	scope := fmt.Sprintf("pull request #%s → %s", target.PullRequest, target.TargetBranch)
-	summary := qualitygate.RenderMarkdown(scope, analysis.Rating, analysis.Duplication.Density(), coverage, analysis.Gate)
+	decision := qualitygate.DecisionFailed
+	switch {
+	case analysis.Gate.Passed:
+		decision = qualitygate.DecisionPassed
+	case analysis.Gate.Incomplete:
+		decision = qualitygate.DecisionNoVerdict
+	}
+	summary := qualitygate.RenderMarkdownWithDecision(scope, analysis.Rating, analysis.Duplication.Density(), coverage, analysis.Gate, decision)
+	if missing := analysis.Rating.MissingChecks(); len(missing) > 0 {
+		names := make([]string, len(missing))
+		for i, outcome := range missing {
+			names[i] = "`" + outcome.String() + "`"
+		}
+		summary += "\n> Not every check completed: " + strings.Join(names, ", ") + ". The counts and grades above are a lower bound.\n"
+	}
 	annotations := append([]projectanalysis.Annotation(nil), analysis.Annotations...)
 	fileChanges := append([]projectanalysis.FileChange(nil), analysis.FileChanges...)
 	newIssues := analysis.NewCode.Counts.Total

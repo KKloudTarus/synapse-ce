@@ -2409,7 +2409,7 @@ func run(path string, failOn shared.Severity, mode, priority, minConfidence, bas
 				// record silently did not happen, so this is a failure whatever the local gate says.
 				return fmt.Errorf("record analysis on the server: %w", perr)
 			}
-			reportPush(analysis, console)
+			reportPush(os.Stderr, analysis, console)
 			if push.source {
 				// Best-effort on purpose: the analysis is already recorded and its gate already decided, so
 				// failing the pipeline here would turn a Code-view convenience into a build break. The

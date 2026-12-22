@@ -548,7 +548,7 @@ func mapDomainMeasures(n *measure.Node, domains map[string]bool, analysis *proje
 				Reliability:     MeasureGradeMetric{Availability: AvailabilityAvailable, Grade: toPtr(string(analysis.Rating.Reliability)), Reason: nil},
 				Maintainability: MeasureGradeMetric{Availability: AvailabilityAvailable, Grade: toPtr(string(analysis.Rating.Maintainability)), Reason: nil},
 			}
-			if analysis.Rating.Security == "" {
+			if analysis.Rating.Security == "" || analysis.Rating.Undecided(rating.Security, analysis.Rating.Security) {
 				mn.Ratings.Security = MeasureGradeMetric{Availability: AvailabilityUnavailable, Reason: toPtr("rating_not_available")}
 			}
 			if analysis.Rating.Reliability == "" || analysis.Rating.Unsupported(rating.Reliability) {

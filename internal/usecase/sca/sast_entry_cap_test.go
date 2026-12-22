@@ -37,6 +37,16 @@ func TestSASTEntryCapReportsPartialCoverage(t *testing.T) {
 			wantWarning: true,
 		},
 		{
+			name:        "source budget",
+			report:      ports.SASTSourceReport{UnscannedFiles: 7, SourceBudget: 64 << 20},
+			wantCovered: scanrun.CoveragePartial,
+		},
+		{
+			name:        "finding limit",
+			report:      ports.SASTSourceReport{Truncated: true, FindingLimit: 500, OmittedFindings: 1},
+			wantCovered: scanrun.CoveragePartial,
+		},
+		{
 			name:        "under the cap",
 			report:      ports.SASTSourceReport{EntryCap: 1_000_000, SourceBudget: 64 << 20},
 			wantCovered: scanrun.CoverageComplete,

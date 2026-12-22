@@ -1187,8 +1187,7 @@ func (s *Service) recordProjectAnalysis(ctx context.Context, engagementID shared
 	if err != nil {
 		return fmt.Errorf("build measure snapshot: %w", err)
 	}
-	analysisTruncated := result.CodeQuality != nil && result.CodeQuality.Truncated ||
-		compPtr != nil && compPtr.Truncated || dupPtr != nil && dupPtr.Truncated
+	analysisTruncated, _ := codeQualityTruncated(result)
 	analysisCoverage := cloneCoverageReport(result.LineCoverage)
 	if analysisCoverage != nil {
 		allowed := make(map[string]struct{})
@@ -1240,7 +1239,7 @@ func (s *Service) recordProjectAnalysis(ctx context.Context, engagementID shared
 		Coverage: analysisCoverage, Duplication: dupPtr, Coupling: couplingPtr, BehavioralHotspots: behavioralPtr, AnalysisTruncated: analysisTruncated, Previous: baseline,
 		ComplexityBaseline: complexityBaseline, ComplexityBaselineReason: complexityBaselineReason,
 		Hotspots: overallHsSummary, NewHotspots: newHsSummary, Snapshot: snapshot,
-		RatingGaps: codeQualityRatingGaps(result),
+		RatingGaps: analysisRatingGaps(result),
 	})
 	if err != nil {
 		return fmt.Errorf("build project analysis: %w", err)

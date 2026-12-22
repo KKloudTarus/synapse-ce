@@ -298,8 +298,11 @@ func Build(in Input) (Analysis, error) {
 		}
 	}
 	gate := qualitygate.Evaluate(gateDef, measures)
-	gate.Incomplete = in.AnalysisTruncated || gatesUnsupportedRating(gateDef, overallRating)
-	gate.Passed = gate.Passed && !gate.Incomplete
+	// Findings are missing, so the counts and grades are a lower bound. That withholds a pass, but it cannot
+	// undo a failure the findings already prove.
+	lowerBound := in.AnalysisTruncated || overallRating.Unsupported(rating.Security) || gatesUnsupportedRating(gateDef, overallRating)
+	gate.Incomplete = lowerBound && !gate.ProvenFailure(in.AnalysisTruncated)
+	gate.Passed = gate.Passed && !lowerBound
 
 	origin := in.Origin
 	if !origin.Valid() {

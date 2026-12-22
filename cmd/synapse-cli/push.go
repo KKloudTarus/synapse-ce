@@ -16,6 +16,7 @@ import (
 	"unicode"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/projectanalysis"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/rating"
 	scauc "github.com/KKloudTarus/synapse-ce/internal/usecase/sca"
 )
 
@@ -135,8 +136,10 @@ type pushedAnalysis struct {
 	Origin    string `json:"origin"`
 	CreatedAt string `json:"created_at"`
 	Gate      struct {
-		Passed bool `json:"passed"`
+		Passed     bool `json:"passed"`
+		Incomplete bool `json:"incomplete"`
 	} `json:"gate"`
+	Rating   rating.Report `json:"rating"`
 	GateInfo struct {
 		Name string `json:"name"`
 	} `json:"gate_info"`
@@ -479,16 +482,27 @@ func githubPullRequestNumber(ref string) string {
 	return ""
 }
 
-// reportPush prints the server's verdict for the pipeline log. It is written to stderr so the
+// reportPush prints the server's verdict for the pipeline log. The caller passes stderr so the
 // --json/--sarif/--sbom stdout contracts stay intact.
-func reportPush(analysis pushedAnalysis, console string) {
+func reportPush(w io.Writer, analysis pushedAnalysis, console string) {
 	verdict := "PASSED"
-	if !analysis.Gate.Passed {
+	switch {
+	case analysis.Gate.Passed:
+	case analysis.Gate.Incomplete:
+		verdict = "INCOMPLETE"
+	default:
 		verdict = "FAILED"
 	}
-	fmt.Fprintf(os.Stderr, "synapse-cli: recorded analysis %s on the server (origin %s); managed gate %q %s; issues %d, new %d\n",
+	fmt.Fprintf(w, "synapse-cli: recorded analysis %s on the server (origin %s); managed gate %q %s; issues %d, new %d\n",
 		analysis.ID, analysis.Origin, analysis.GateInfo.Name, verdict, analysis.Issues.Total, analysis.NewCode.Counts.Total)
-	fmt.Fprintf(os.Stderr, "synapse-cli: console: %s\n", console)
+	if missing := analysis.Rating.MissingChecks(); len(missing) > 0 {
+		names := make([]string, len(missing))
+		for i, outcome := range missing {
+			names[i] = outcome.String()
+		}
+		fmt.Fprintf(w, "synapse-cli: warning: the recorded analysis is incomplete, so its counts and grades are a lower bound: %s\n", strings.Join(names, ", "))
+	}
+	fmt.Fprintf(w, "synapse-cli: console: %s\n", console)
 }
 
 func pushHTTPClient() *http.Client {

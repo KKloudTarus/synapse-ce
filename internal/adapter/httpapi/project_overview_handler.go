@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/rating"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	projectuc "github.com/KKloudTarus/synapse-ce/internal/usecase/projectuc"
 )
@@ -29,6 +30,7 @@ type projectOverviewAnalysisDTO struct {
 	SourceRef    string                          `json:"source_ref"`
 	SourceCommit string                          `json:"source_commit"`
 	NewCode      projectOverviewNewCodePeriodDTO `json:"new_code"`
+	Gaps         []rating.Gap                    `json:"gaps,omitempty"`
 }
 
 type projectOverviewNewCodePeriodDTO struct {
@@ -114,6 +116,7 @@ func projectOverviewDTO(overview projectuc.Overview) projectOverviewResponse {
 				HasBaseline:        overview.LatestAnalysis.NewCode.HasBaseline,
 				BaselineAnalysisID: overview.LatestAnalysis.NewCode.BaselineAnalysisID,
 			},
+			Gaps: overview.LatestAnalysis.Gaps,
 		}
 	}
 	var gate *projectOverviewGateDTO
