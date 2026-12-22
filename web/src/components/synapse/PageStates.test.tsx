@@ -40,7 +40,10 @@ describe('PageStates Components', () => {
 
     it('handles string error without retry button when onRetry is omitted', () => {
       render(<PageError error="Network error occurred" />)
-      expect(screen.getByText('Network error occurred')).toBeInTheDocument()
+      const alert = screen.getByRole('alert')
+      expect(alert).toHaveTextContent('Network error occurred')
+      // A dark variant on top of tokens that already follow the theme made this text unreadable.
+      expect(alert.className).not.toContain('dark:')
       expect(screen.queryByRole('button')).not.toBeInTheDocument()
     })
 

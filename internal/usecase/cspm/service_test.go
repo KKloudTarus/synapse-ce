@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/memory"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/assetuc"
+	attackpathuc "github.com/KKloudTarus/synapse-ce/internal/usecase/attackpath"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/cspm"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
@@ -72,7 +74,7 @@ func (a *attributorStub) Record(_ context.Context, _ shared.ID, assetID, _, _ sh
 	a.assets[assetID] = append(a.assets[assetID], findingIDs...)
 	return nil
 }
-func (a *attributorStub) RecordTargets(_ context.Context, _ shared.ID, assetID, _, _ shared.ID, _ asset.EdgeConfidence, targets []attackpath.FindingTarget) error {
+func (a *attributorStub) RecordTargets(_ context.Context, _ shared.ID, assetID, _, _ shared.ID, _ asset.EdgeConfidence, targets []attackpath.FindingTarget, _ ...shared.ID) error {
 	for _, target := range targets {
 		a.assets[assetID] = append(a.assets[assetID], target.ID)
 	}
@@ -337,7 +339,7 @@ func (a *gatedAttributor) Record(ctx context.Context, engagementID shared.ID, as
 	return a.RecordTargets(ctx, engagementID, assetID, producer, provenance, confidence, targets)
 }
 
-func (a *gatedAttributor) RecordTargets(ctx context.Context, engagementID shared.ID, assetID, _, _ shared.ID, _ asset.EdgeConfidence, targets []attackpath.FindingTarget) error {
+func (a *gatedAttributor) RecordTargets(ctx context.Context, engagementID shared.ID, assetID, _, _ shared.ID, _ asset.EdgeConfidence, targets []attackpath.FindingTarget, _ ...shared.ID) error {
 	if err := a.ValidateAsset(ctx, engagementID, assetID); err != nil {
 		return err
 	}
@@ -568,5 +570,93 @@ func TestCSPMRunHeldByAnotherDeliveryIsReleased(t *testing.T) {
 	svc.SetRunLock(heldCloudLock{})
 	if err := svc.RunJob(shared.WithTenant(context.Background(), "tenant"), job.Payload); !errors.Is(err, ports.ErrRetryable) {
 		t.Fatalf("RunJob = %v, want ErrRetryable", err)
+	}
+}
+
+// linksAfterRuns runs the same bucket through the given observations and returns the findings that are
+// still linked to it. Finding IDs do not depend on the run, so results can be compared across calls.
+func linksAfterRuns(t *testing.T, expectations []cloudposture.Expectation, runs ...cloudposture.Resource) []shared.ID {
+	t.Helper()
+	ctx, now := context.Background(), time.Unix(1, 0)
+	store, bindings := memory.NewAssetStore(), memory.NewAttackPathStore()
+	assets, err := assetuc.NewService(store, &auditStub{}, clockStub{now}, &idsStub{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	engagements := memory.NewEngagementRepository()
+	eng, _ := engagement.New("eng", "tenant", "cloud", "client", now)
+	eng.Status = engagement.StatusActive
+	eng.Scope = engagement.Scope{InScope: []engagement.Target{{Kind: engagement.TargetCloudAccount, Value: "organization/o-1"}}}
+	if err := engagements.Create(ctx, eng); err != nil {
+		t.Fatal(err)
+	}
+	svc, err := cspm.NewService(map[cloudposture.Provider]ports.CloudConnector{cloudposture.ProviderAWS: connectorStub{}}, assets, memory.NewFindingRepository(), engagements, &auditStub{}, clockStub{now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder, err := attackpathuc.NewRecorder(store, bindings, engagements)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.SetAttributor(recorder)
+	svc.SetEvidenceSealer(evidenceStub{})
+	for _, bucket := range runs {
+		bucket.Provider, bucket.ID, bucket.Name, bucket.Kind = cloudposture.ProviderAWS, "bucket", "logs", asset.KindStorage
+		svc.SetSandboxExecutor(executorStub{connector: connectorStub{inventory: cloudposture.Inventory{Provider: cloudposture.ProviderAWS, Resources: []cloudposture.Resource{bucket}}}})
+		if _, err := svc.Run(ctx, cspm.RunInput{TenantID: "tenant", EngagementID: "eng", Actor: "operator", Expectations: expectations, Scopes: []ports.CloudScope{{EngagementID: "eng", Provider: cloudposture.ProviderAWS, Root: "organization/o-1", CredentialRef: "aws-prod"}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	links, err := bindings.ListBindings(ctx, "tenant")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []shared.ID
+	for _, link := range links {
+		ids = append(ids, link.FindingID)
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+func TestPartialRunKeepsLinksOfUnreadValues(t *testing.T) {
+	const (
+		yes     = cloudposture.StateEnabled
+		no      = cloudposture.StateDisabled
+		unknown = cloudposture.StateUnknown
+	)
+	bucket := func(public, encrypted cloudposture.State) cloudposture.Resource {
+		return cloudposture.Resource{Public: public, Encrypted: encrypted}
+	}
+	publicOnly, unencryptedOnly := linksAfterRuns(t, nil, bucket(yes, yes)), linksAfterRuns(t, nil, bucket(no, no))
+	if len(publicOnly) != 1 || len(unencryptedOnly) != 1 || publicOnly[0] == unencryptedOnly[0] {
+		t.Fatalf("baseline links = %v and %v", publicOnly, unencryptedOnly)
+	}
+	both := []shared.ID{publicOnly[0], unencryptedOnly[0]}
+	slices.Sort(both)
+	for name, tc := range map[string]struct {
+		first, second cloudposture.Resource
+		want          []shared.ID
+	}{
+		"nothing read again":                       {bucket(yes, no), bucket(unknown, unknown), both},
+		"encryption fixed, public access not read": {bucket(yes, no), bucket(unknown, yes), publicOnly},
+		"public access fixed, encryption not read": {bucket(yes, no), bucket(no, unknown), unencryptedOnly},
+		"new link next to an unread value":         {bucket(yes, yes), bucket(unknown, no), both},
+		"both fixed":                               {bucket(yes, no), bucket(no, yes), nil},
+		"both still bad":                           {bucket(yes, no), bucket(yes, no), both},
+		"never seen public":                        {bucket(unknown, yes), bucket(unknown, yes), nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := linksAfterRuns(t, nil, tc.first, tc.second); !slices.Equal(got, tc.want) {
+				t.Errorf("links = %v, want %v", got, tc.want)
+			}
+		})
+	}
+	private := []cloudposture.Expectation{{Provider: cloudposture.ProviderAWS, ResourceID: "bucket", Control: "public", State: no, Source: "main.tf:1"}}
+	if got := linksAfterRuns(t, private, bucket(yes, yes), bucket(unknown, yes)); len(got) != 2 {
+		t.Errorf("links with an unread drift value = %v, want the public and the drift finding", got)
+	}
+	if got := linksAfterRuns(t, private, bucket(yes, yes), bucket(no, yes)); len(got) != 0 {
+		t.Errorf("links after the drift was fixed = %v, want none", got)
 	}
 }

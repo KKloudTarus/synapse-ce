@@ -405,9 +405,10 @@ func (r *FindingRepository) ListPublishableByEngagement(ctx context.Context, eng
 // compliance rollup, maroto.go), with the same COALESCE defaults as findingCols
 // where the scan shares the field. source_location is kept so a corrupt stored
 // value is refused exactly as on the full read, even though no renderer reads it.
+// dedup_key ties a DAST finding to the judgment whose sealed proof is reviewed.
 const findingReportCols = `id, title, description, severity, cvss_vector, cwe, status, evidence_score, ` +
 	`kev, risk_score, sources, class, priority, kind, proposed_by, class_reachability, rule_key, ` +
-	`data_flow, COALESCE(direct_bumps, ''), COALESCE(public_exploit, false), COALESCE(epss_percentile, 0), source_location`
+	`data_flow, COALESCE(direct_bumps, ''), COALESCE(public_exploit, false), COALESCE(epss_percentile, 0), source_location, COALESCE(dedup_key, '')`
 
 var _ ports.ReportFindingReader = (*FindingRepository)(nil)
 
@@ -425,7 +426,7 @@ func scanReportFinding(row rowScanner) (finding.Finding, error) {
 	if err := row.Scan(&id, &f.Title, &f.Description, &sev, &f.CVSSVector, &f.CWE,
 		&status, &f.EvidenceScore, &f.KEV, &f.RiskScore, &sources, &f.Class, &f.Priority, &kind,
 		&f.ProposedBy, &f.ClassReachability, &f.RuleKey, &dataFlowJSON, &directBumps, &f.PublicExploit, &f.EPSSPercentile,
-		&sourceLocationJSON); err != nil {
+		&sourceLocationJSON, &f.DedupKey); err != nil {
 		return finding.Finding{}, err
 	}
 	f.ID = shared.ID(id)

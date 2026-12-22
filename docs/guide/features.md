@@ -75,7 +75,10 @@ runs owned catalogers over it, so a shipped artifact is inventoried even without
   reported as `coverage=approximate`; CentOS Stream and CentOS 8 or later stay `coverage=unsupported`
   (VERSION_ID=8 is ambiguous and Stream runs ahead of RHEL), never aliased to RHEL.
 - **Installed binaries.** Go build information embedded in ELF, PE, and Mach-O binaries, and
-  Python dist-info and egg-info metadata, become `pkg:golang` and `pkg:pypi` components.
+  Python dist-info and egg-info metadata, become `pkg:golang` and `pkg:pypi` components. The Go
+  version a binary was built with becomes a `pkg:golang/stdlib` component at that release, matched
+  against Go standard library advisories; a development, custom or missing Go version is disclosed
+  as not assessed and leaves vulnerability coverage partial.
 - **Image config hardening.** An owned check over the image config and build history flags a
   container that runs as root (no `USER`, or an explicit root/uid-0), a credential baked into an
   environment variable, and a sensitive build command (a remote script piped to a shell, or an
@@ -234,7 +237,20 @@ as OpenVEX; it is not a general-purpose CSAF advisory publisher.
 Import a client-supplied CycloneDX SBOM as the engagement inventory. Export the retained SBOM
 as CycloneDX 1.6 JSON, SPDX 3.0.1 JSON-LD, or SPDX 2.3 JSON from the engagement export menu.
 The API defaults to SPDX 3.0.1. Use `GET /api/v1/engagements/{id}/export/spdx?version=2.3`
-for SPDX 2.3.
+for SPDX 2.3. The SPDX 2.3 document describes one package for the scanned project. The project
+`CONTAINS` every inventoried package and `DEPENDS_ON` the packages its manifests declare (a
+development or test declaration becomes `DEV_DEPENDENCY_OF` or `TEST_DEPENDENCY_OF` the project), so a
+direct dependency differs from a transitive one. When the stored graph records no project-level
+dependency, as with an imported document that has no dependency row for its subject,
+`creationInfo.comment` says so. An empty inventory exports the project alone, with `packages` and
+`relationships` as arrays. `creationInfo.creators` names Synapse plus the tool that produced the
+stored inventory: Syft when the scan used it, or the generator an imported document declares.
+The SPDX 3.0.1 export carries the same package dependency edges as SPDX 2.3, with development
+and test edges as lifecycle-scoped relationships, and one declared license expression per package that
+has a recorded license. A license value that is not a resolved SPDX identifier is written as a
+`LicenseRef-`. The export asserts no concluded license, gives no license relationship to a package
+without a recorded license, and leaves out an edge whose endpoint does not identify one exported
+package; the document `comment` counts those omissions.
 SPDX is export-only; it is not an accepted SBOM import format.
 
 ## Bounded AI analysis (optional)

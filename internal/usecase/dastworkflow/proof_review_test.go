@@ -14,8 +14,13 @@ import (
 )
 
 type reviewLookup struct {
+	list  []evdom.Evidence
 	items map[shared.ID]evdom.Evidence
 	err   error
+}
+
+func (l reviewLookup) List(context.Context, shared.ID) ([]evdom.Evidence, error) {
+	return l.list, l.err
 }
 
 func (l reviewLookup) LookupSealedByID(_ context.Context, _, id shared.ID) (evdom.Evidence, bool, error) {
