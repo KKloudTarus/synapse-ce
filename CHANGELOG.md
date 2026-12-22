@@ -293,6 +293,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A verifier probe now needs someone other than its proposer to approve it.** The DAST decide route
+  refused a proposer's own approval only for an active scan, so one account holding both the operate
+  and review rights could propose, approve and run a runtime verification probe and end up as the
+  judgment's verifier. A probe proposal now records its proposer. The decide route answers `403` to
+  the proposer's approval, on every retry, and records nothing; the proposer may still deny. The run
+  refuses an approval its proposer decided, or one without a recorded proposer, before the probe is
+  admitted, so no packet leaves. The DAST guide and the console walkthrough describe the same rule.
+  Upgrade note: a probe proposed before this release names no proposer and must be proposed again.
 - **A dispatch-only API accepts `naabu` and leaves the sandbox decision to the worker.** The API refused
   every `naabu` run with 403 unless its own process had a sandbox, which a dispatch-only API never
   builds, so a deployment with a confined worker could only run `naabu` through the development override
