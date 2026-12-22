@@ -1900,7 +1900,8 @@ type SBOMWarningReporter interface {
 //
 // The identity must also cover the content of the inputs the producer reads. The cache's own key is file
 // metadata (path, size, modification time), so without input content two trees that share that metadata
-// would share an entry and one tree's packages would be reported for the other.
+// would share an entry and one tree's packages would be reported for the other. A producer that learns only
+// during generation that it read something else sets sbom.SBOM.UnkeyedInput.
 //
 // cacheable is false when external inputs cannot be safely represented by the cache key.
 // An error means identity or eligibility could not be established; either disables caching.

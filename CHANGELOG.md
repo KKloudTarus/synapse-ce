@@ -321,6 +321,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `kubernetes-no-readiness-probe` could not be fixed there. Both rules still read app containers and sidecars,
   which are init containers with `restartPolicy: Always`. Every other rule still reads all init containers.
 
+- **The SPDX exports show which dependencies are direct and say when they cannot.** The SPDX 3.0.1 export
+  dropped every edge from the project, so no dependency was marked as direct; it now describes the project
+  and carries the same edges as SPDX 2.3. In SPDX 2.3, one npm lockfile used to hide the note for the whole
+  document, so a gem declared in a `Gemfile.lock` beside it read as transitive. The comment in both formats
+  now names each package type whose direct dependencies the inventory does not record. An imported generator with a scoped name keeps it (`@cyclonedx/cyclonedx-npm-1.19.3`),
+  and the SPDX exports show only the last element of a scanned folder's path, also for an imported
+  document. When an imported document names its subject or a component by a URL with credentials, the
+  CycloneDX and SPDX exports redact them.
+
 - **Missing duplication is also told apart from zero in older analyses, Activity and pull request comments.**
   An older analysis imported without a duplication report recorded a density of 0, and Overview and the
   analysis detail card showed it as a measured 0%; they now show it as unavailable, as Measures does. The
@@ -516,6 +525,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 - **PDF findings rows are separated when a title wraps.** Each finding row now keeps 1.5 mm
   below it, so a wrapped title's last line no longer sits one line pitch from the next finding.
   Before, every baseline in the table was 8 pt apart, inside a row and between rows alike.
+- **The SBOM scan cache covers workspace members that the scan does not walk.** A `pnpm-lock.yaml` or
+  `bun.lock` can name a member in a skipped folder such as `vendor/lib`, or behind a symlink. The cache key did
+  not cover that `package.json`, so a second tree with another version of the member got the first tree's
+  inventory. Such a scan is no longer cached, and entries that the owned producer stored before this change are
+  not used. An inventory is also not stored when one of its inputs changes during the scan.
+  `docs/guide/configuration.md` describes the key and its cost, also for the optional Syft producer.
 - **The SBOM scan cache no longer reports one source tree's packages for another.** The cache key was file
   metadata (relative path, size, modification time) plus the producer version, so two trees whose files
   shared that metadata, as reproducible archives make them, got whichever inventory was stored first: a

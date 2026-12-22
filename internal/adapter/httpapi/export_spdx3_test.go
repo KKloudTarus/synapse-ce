@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
@@ -40,6 +39,7 @@ func TestExportSPDXDefaultCarriesEdgesAndLicenses(t *testing.T) {
 			{Name: "mystery", Version: "0.1.0", PURL: "pkg:npm/mystery@0.1.0"},
 		},
 		Dependencies: []sbom.Dependency{
+			{Ref: "web-project", ProjectRoot: true, DependsOn: []string{"pkg:npm/web@1.0.0"}},
 			{Ref: "pkg:npm/web@1.0.0", DependsOn: []string{"pkg:npm/react@18.2.0", "pkg:npm/left-pad@1.3.0", "pkg:npm/mystery@0.1.0"}},
 			{Ref: "pkg:npm/web@1.0.0", Scope: sbom.ScopeDevelopment, DependsOn: []string{"pkg:npm/vitest@1.6.0", "pkg:npm/typescript@5.4.0"}},
 			{Ref: "pkg:npm/react@18.2.0", DependsOn: []string{"pkg:npm/loose-envify@1.4.0"}},
@@ -65,10 +65,8 @@ func TestExportSPDXDefaultCarriesEdgesAndLicenses(t *testing.T) {
 		t.Fatal(err)
 	}
 	edges23, licenses23 := 0, 0
-	// SPDX 2.3 also describes the scanned project and links it to every package; the 3.0.1 export has no
-	// project package yet, so only edges between inventoried components are compared.
 	for _, r := range doc23.Relationships {
-		if r.RelationshipType == "DESCRIBES" || strings.HasPrefix(r.From, "SPDXRef-Project-") || strings.HasPrefix(r.To, "SPDXRef-Project-") {
+		if r.RelationshipType == "DESCRIBES" || r.RelationshipType == "CONTAINS" {
 			continue
 		}
 		edges23++
@@ -114,9 +112,9 @@ func TestExportSPDXDefaultCarriesEdgesAndLicenses(t *testing.T) {
 			}
 		}
 	}
-	// 3 runtime edges from web, 2 development, react and loose-envify each 1, and 1 optional.
-	if edges23 != 8 || edges3 != edges23 {
-		t.Fatalf("dependency edges: SPDX 3.0.1 = %d, SPDX 2.3 = %d, want 8 each", edges3, edges23)
+	// 1 edge from the project, 3 runtime edges from web, 2 development, react and loose-envify each 1, and 1 optional.
+	if edges23 != 9 || edges3 != edges23 {
+		t.Fatalf("dependency edges: SPDX 3.0.1 = %d, SPDX 2.3 = %d, want 9 each", edges3, edges23)
 	}
 	if development != 2 || optional != 1 {
 		t.Fatalf("SPDX 3.0.1 has %d development and %d optional edges, want 2 and 1", development, optional)
