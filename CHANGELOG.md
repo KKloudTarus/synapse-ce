@@ -300,6 +300,18 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Each Gemfile.lock platform build keeps its own dependencies.** The edge parser kept one version per
+  gem name, so the last build listed received the dependencies of every build: on the public RubyGems
+  Guides lockfile, 48 of 105 declared edges were missing from the export and 3 were invented, such as
+  `nokogiri` for `x86_64-linux-musl` depending on `mini_portile2`. Builds are now separate nodes, and a
+  dependency on a gem with several builds links to the build for the same platform, then the generic
+  build, then the only build, then every build when the gem has at most 64 builds, and otherwise the
+  first build in version order. The bound keeps the graph linear in the lockfile size: without it, a
+  444 KB lockfile with 6,000 builds of a gem depending on a gem with 6,000 builds made 36 million edges.
+  All 105 edges of the Guides lockfile are exported and none is invented, the result no longer depends on
+  entry order, and lockfiles without platform builds keep their edges. When a dependency links to the
+  first of several builds, the scan warns and reports partial inventory coverage. One scan adds at most
+  100,000 edges by linking to every build. The rule is in the scan coverage guide.
 - **The packaged worker runs tools on Ubuntu 24.04.** `ProtectKernelTunables=true` in
   `synapse-worker.service` and `synapse-worker-sandbox-check.service` made the kernel refuse the
   `/proc` that bubblewrap mounts for every tool run, so the strict sandbox suite failed and the worker
