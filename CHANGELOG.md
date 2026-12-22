@@ -293,6 +293,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **The engagement guide and the console now state the authorization window's two-minute tolerance.** The
+  execution guard accepts a run from 2 minutes before the start until 2 minutes after the end to allow for clock
+  differences, but nothing said so, and the Settings note only read "±2 min skew". The Governed assessments guide,
+  the create form and the Settings window editor now say when traffic really stops, and a docs test keeps the
+  stated number equal to `engagement.AuthorizationClockSkew`.
 - **The C rule `c:null-pointer-dereference` no longer reports writing zero through a pointer.** It
   searched the function text for `p = 0`, which also matched `*p = 0`, `s->p = 0` and `gap = 0` when the
   dereferenced pointer was `p`, so `void reset(int *flag) { *flag = 0; }` was a high-severity finding that
