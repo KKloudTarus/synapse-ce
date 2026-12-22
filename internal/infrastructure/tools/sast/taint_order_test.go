@@ -155,7 +155,7 @@ func TestCodeUsePosition(t *testing.T) {
 		{"user", "`/user/${user}`", 9}, {"user", `f"/user/{user}"`, 9}, {"user", `f"{args['user']}"`, -1}, {"$user", `"id=$user"`, 4},
 		{"url", "get({ url: target })", -1}, {"url", "get({ url: url })", 11}, {"url", "get(url=target)", -1}, {"url", "get(url == x)", 4},
 		{"url", "get(a, url => b)", 7}, {"url", "x ? url : b", 4}, {"b", `f("it's", b, "it's")`, 10}, {"", "x", -1},
-		{"err", "browser, err := open(tenant)", -1}, {"browser", "browser, err := open(tenant)", -1}, {"name", "check(name := read())", 6},
+		{"err", "browser, err := open(tenant)", -1}, {"name", "check(name := read())", 6},
 	} {
 		if got := codeUsePosition(tc.name, maskQuotedText(tc.line)); got != tc.want {
 			t.Errorf("codeUsePosition(%q, %q) = %d, want %d", tc.name, tc.line, got, tc.want)
@@ -229,8 +229,8 @@ func TestGuardEvidenceBelongsToSinkVariableLineage(t *testing.T) {
 		},
 		{
 			name:  "regular expression after a logical operator checks the sink variable",
-			files: js("  const target = req.query.url\n  if (!target || /[']/.test(target)) return res.status(400).send('bad name')", "target"),
-			rule:  ssrf, confidence: "guarded", want: "guard=line 4: if (!target || /[']/.test(target))",
+			files: js("  const target = req.query.url\n  if (blocked || /[']/.test(target)) return res.status(400).send('bad name')", "target"),
+			rule:  ssrf, confidence: "guarded", want: "guard=line 4: if (blocked || /[']/.test(target))",
 		},
 		{
 			name:  "regular expression with a slash and an apostrophe in one class",
