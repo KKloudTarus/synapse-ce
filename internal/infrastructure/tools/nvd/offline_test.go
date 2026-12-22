@@ -3,6 +3,7 @@ package nvd
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -22,6 +23,35 @@ const api2 = `{"vulnerabilities":[
 const legacy11 = `{"CVE_Items":[
  {"cve":{"CVE_data_meta":{"ID":"CVE-2018-1000"}},"impact":{"baseMetricV3":{"cvssV3":{"vectorString":"CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N","baseScore":7.5}}}}
 ]}`
+
+type failingDBWriter struct{ err error }
+
+func (w failingDBWriter) Write([]byte) (int, error) { return 0, w.err }
+
+func TestBuildDBReturnsOutputErrors(t *testing.T) {
+	writeErr := errors.New("test destination write failure")
+	for _, tc := range []struct {
+		name    string
+		repeats int
+	}{
+		{"final flush", 1},
+		{"encode", 64},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			feed := filepath.Join(t.TempDir(), "feed.json")
+			if err := os.WriteFile(feed, []byte(legacy11), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			paths := make([]string, tc.repeats)
+			for i := range paths {
+				paths[i] = feed
+			}
+			if n, err := BuildDB(paths, failingDBWriter{writeErr}); !errors.Is(err, writeErr) {
+				t.Fatalf("BuildDB returned %d entries, error %v, want %v", n, err, writeErr)
+			}
+		})
+	}
+}
 
 func TestBuildDBBothFormats(t *testing.T) {
 	dir := t.TempDir()
