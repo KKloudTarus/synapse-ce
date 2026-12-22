@@ -11,6 +11,9 @@ type k8sContainerScope struct {
 	// object). A pod-level securityContext may still supply runAsNonRoot, runAsUser, runAsGroup or a
 	// seccomp profile, so a setting the container leaves unset is unevaluated, not missing.
 	podUnknown bool
+	// plainInit marks an init container that is not a sidecar. The API rejects probes on one, so the probe
+	// rules are not evaluated for it.
+	plainInit bool
 }
 
 // podKnown reports whether a rule that inherits a pod-level setting can conclude the setting is absent.
@@ -52,7 +55,9 @@ func k8sContainerRefs(doc k8sDoc, spec k8sSpec, node *yaml.Node, docLine int) []
 		containers []k8sContainer
 	}{{"containers", spec.Containers}, {"initContainers", spec.InitContainers}} {
 		for i, loc := range k8sContainerLocs(node, list.key, len(list.containers), docLine) {
-			refs = append(refs, k8sContainerRef{class: "container", container: list.containers[i], node: loc.node, fallback: loc.fallback, pod: spec.SecurityContext})
+			c := list.containers[i]
+			scope := k8sContainerScope{plainInit: list.key == "initContainers" && c.RestartPolicy.Value != "Always"}
+			refs = append(refs, k8sContainerRef{class: "container", container: c, node: loc.node, fallback: loc.fallback, pod: spec.SecurityContext, scope: scope})
 		}
 	}
 	ephemeral, pod, scope := spec.EphemeralContainers, spec.SecurityContext, k8sContainerScope{ephemeral: true}
