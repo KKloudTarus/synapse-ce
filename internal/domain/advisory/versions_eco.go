@@ -71,7 +71,12 @@ var rubygemsScheme = scheme{compare: compareRubyGems, valid: validVersionChars}
 // shorter with numeric 0, then compare pairwise – numeric vs numeric numerically, string vs string
 // lexically, and a STRING segment (a letter run = pre-release marker) is LOWER than a numeric one.
 // So "1.0.0.a" < "1.0.0" and "1.0" == "1.0.0" (trailing zeros).
+//
+// A Bundler platform build ("1.16.5-x86_64-linux", "1.16.5-java") is compared by its gem version, so it
+// orders exactly like "1.16.5" (rubygems_platform.go). A '-' suffix that is not a platform, such as
+// "1.0.0-rc1", keeps its pre-release meaning.
 func compareRubyGems(a, b string) int {
+	a, b = RubyGemsReleaseVersion(a), RubyGemsReleaseVersion(b)
 	as, bs := splitVersionRuns(strings.ToLower(a)), splitVersionRuns(strings.ToLower(b))
 	n := len(as)
 	if len(bs) > n {

@@ -301,6 +301,67 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   gets one. Two different names never share a `LicenseRef-`. `MIT/GPL-3.0-only`, in any ecosystem, is now read as two licenses, so
   license policy no longer allows it because of the first one.
 
+- **A scan discloses advisory records the catalog withheld.** An import that could not merge a record,
+  such as one joining two CVE identities, printed it once on stderr and dropped it. A later offline scan
+  of a package that record covers reported complete coverage with the finding missing. The import now
+  keeps the record by source and record id. A scan of a package version it names lists it in
+  `withheld_advisories` with a source warning. When the record's ranges include the version or cannot
+  be evaluated for it, the `sca` engine is partial with `advisory_withheld` and `--require-complete`
+  exits 1. Scans of other packages are unchanged, and a later import that merges the record clears the
+  notice. Migration `0294` adds the `advisory_withheld_records` and `advisory_withheld_packages` tables.
+
+- **Private Python builds get the fix their lineage publishes.** A PyPI fix such as `1.0+abc.10` is now
+  ordered against the installed build with the same local-version rules that match the range, so
+  `1.0+abc.2` reports `FIX_AVAILABLE` instead of `ADVISORY_DATA_INVALID`. When the order cannot be decided,
+  as for `1.0` or `1.0+abd` against that fix, the finding reports `FIX_ORDER_UNRESOLVED`, lists the fix in
+  `UnresolvedFixedVersions`, and sets `MatchUnresolved` with a sentence in the description. A fix that is
+  really older is still rejected. Both the stored advisory source and the live OSV path apply the rule.
+- **A SAST guard on one member of a request container no longer covers another member.**
+  `if (!validate(q.debug))` used to mark `fetch(q.url)` as `guarded`. A guard now counts for a sink
+  that reads members of a container only when it checks one of those members or the whole container
+  (`validate(q.url)`, `validate(q)`). Three related cases no longer produce `guarded` evidence: a
+  check on `req.query.url` before `url = req.query.other`, a check on `debug` when the sink reads
+  `config.debug`, and Python `validate(target=debug)`, whose keyword argument used to be tracked as an
+  assignment to `target`.
+- **SAST guard evidence counts only the checked expression.** A check on an unrelated variable used to
+  mark a finding `guarded` when its line also named the sink variable in a trailing comment, a block
+  comment or the statement it runs when it rejects the request (`if (!validate(debug)) return
+  log(target)`). Only the condition of the guard now decides which variable it checks, so such a
+  finding stays `propagated` and `needs-runtime-proof`. A guard whose condition names the sink
+  variable, or a value derived from it, still counts.
+- **A long engagement name no longer prints over the PDF subtitle.** The name row in the PDF
+  title block grows when the name wraps, keeping 1 mm before the "Generated" line. A one-line
+  name keeps the original 8 mm row, so short names render where they did.
+- **PDF findings rows are separated when a title wraps.** Each finding row now keeps 1.5 mm
+  below it, so a wrapped title's last line no longer sits one line pitch from the next finding.
+  Before, every baseline in the table was 8 pt apart, inside a row and between rows alike.
+- **The SBOM scan cache no longer reports one source tree's packages for another.** The cache key was file
+  metadata (relative path, size, modification time) plus the producer version, so two trees whose files
+  shared that metadata, as reproducible archives make them, got whichever inventory was stored first: a
+  `go.mod` requiring `golang.org/x/crypto` v0.52.0 was reported at v0.36.0 after scanning a tree that required
+  v0.36.0. The producer identity in the key now carries input content. The owned producer hashes every
+  manifest it reads and each companion file it reads beside one (`go.sum`, `package.json`, `Cargo.toml`,
+  `Gemfile`, `pubspec.yaml`); the optional Syft producer hashes every regular file and does not cache a tree
+  over 1 GiB. The same tree checked out in another directory is still a hit. A manifest replaced in place by
+  one of the same size and time is a miss too. `docs/guide/configuration.md` describes what the key holds.
+- **Every lockfile that pins a package version is listed on its component.** When two services each
+  locked the same version (for example `svc-a/package-lock.json` and `svc-b/package-lock.json` both
+  pinning `minimist` 1.2.5), the owned producer kept only the lockfile it walked first, so the owners
+  of the other service were never told. The component now lists every such lockfile in a sorted
+  `Locations`, the CycloneDX export carries each one as an occurrence, and ownership routing uses all
+  of them; a project root that introduces the package no longer marks the routing incomplete, because
+  its lockfile is one of those locations. The package and its vulnerabilities are still counted once.
+  npm, pnpm, Yarn and Bun are covered. A checksum one lockfile records is kept whichever lockfile is
+  read first, and dropped when two locks record different digests. The producer version is now
+  `ownsbom/0.36.0`, so SBOMs cached under an earlier version are regenerated.
+- **A gem platform build gets the advisories of its gem version.** `Gemfile.lock` records a platform
+  build as `nokogiri (1.16.5-x86_64-linux)`, and the RubyGems comparator read the platform as a
+  pre-release, so the build sorted below 1.16.5: an advisory fixed in 1.16.5 was reported on it, one
+  introduced in 1.16.5 was missed, and a version listed by name (1.16.4) did not match its builds.
+  The comparator now orders a Bundler platform build (Linux, musl, macOS, Windows and Java names) as
+  its release, so ranges, listed versions and suggested fixes match the plain version, and the OSV
+  source is queried with the release version. A `-` suffix that is not a platform, such as
+  `1.0.0-rc1`, stays a pre-release, and each platform build stays its own component in the inventory.
 - **SPDX 3.0.1 exports carry dependency relationships and declared licenses.** The default SPDX export
   (`GET /api/v1/engagements/{id}/export/spdx`) now has the same package edges as the SPDX 2.3 export of
   the same scan: runtime edges as `dependsOn`, optional and provided edges as `hasOptionalDependency` and
