@@ -142,26 +142,25 @@ func helmOriginIndex(ctx context.Context, chartDir, relDir string, rendered []by
 			}
 		}
 		dec := yaml.NewDecoder(bytes.NewReader(chunk))
-		for ctx.Err() == nil && !steps.spent() {
+		for ctx.Err() == nil {
 			var node yaml.Node
 			if err := dec.Decode(&node); err != nil {
 				break
 			}
-			objects, _ := k8sObjects(steps, &node)
-			for _, object := range objects {
+			eachK8sObject(steps, &node, func(object k8sObject) {
 				key := k8sDocKey(object.doc)
 				if key == "" {
-					continue
+					return
 				}
 				if _, taken := index[key]; taken {
-					continue // first declaration wins; a duplicate key is ambiguous, not better
+					return // first declaration wins; a duplicate key is ambiguous, not better
 				}
 				line := 0
 				if !packaged {
 					line = kindLines[within][object.doc.Kind]
 				}
 				index[key] = origin{path: rel, line: line}
-			}
+			})
 		}
 	}
 	if len(index) == 0 {

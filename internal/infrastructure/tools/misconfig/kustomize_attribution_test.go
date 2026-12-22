@@ -446,7 +446,7 @@ func TestKustomizeBlockReRunsAreSharedAndBounded(t *testing.T) {
 		if attr == nil {
 			t.Fatal("attribution index not built")
 		}
-		got := scanKubernetesAttributed(t.Context(), "kustomization.yaml", []byte(render), attr.origin(), attr.resolveField("kustomization.yaml")).findings
+		got := scanKubernetesAttributed(t.Context(), "kustomization.yaml", []byte(render), attr.origin(), attr.resolveField(t.Context(), "kustomization.yaml")).findings
 		return attr, got
 	}
 	const rule = "kubernetes-no-read-only-root-fs"

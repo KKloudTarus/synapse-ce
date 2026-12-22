@@ -161,7 +161,7 @@ reported as `unrendered_charts`; a Kustomize overlay that was not rendered is re
 `analysis_incomplete` with the unassessed input count. Both cases carry a reason naming
 what to enable, and the raw manifests behind them are still scanned, so the findings that
 were available remain. A file whose Kubernetes `List` holds an item that could not be read, or a
-Kubernetes manifest that takes more work to read than its size allows, is also counted as
+Kubernetes object whose aliases take more work to read than the file size allows, is also counted as
 `analysis_incomplete`, with a reason that names the file. Execution completing never implies that
 every input was assessed.
 

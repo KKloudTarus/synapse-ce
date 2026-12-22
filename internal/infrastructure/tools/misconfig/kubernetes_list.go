@@ -1,7 +1,6 @@
 package misconfig
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 
@@ -20,19 +19,29 @@ type k8sObject struct {
 	item string
 }
 
-// k8sObjects returns the objects a document declares: the document itself, or the items when it is a List
-// (kind: List, or a typed list such as DeploymentList). complete is false when a List holds something that
-// could not be read, so the caller can say the file was not fully evaluated.
-func k8sObjects(steps *nodeSteps, node *yaml.Node) (objects []k8sObject, complete bool) {
+// k8sObjectNode is the node of one object. repeated says that an alias led to it.
+type k8sObjectNode struct {
+	node     *yaml.Node
+	repeated bool
+}
+
+// eachK8sObject calls use for every object a document declares: the document itself, or the items when it is a List
+// (kind: List, or a typed list such as DeploymentList). Only one object is decoded at a time, since aliases let many
+// items share one large value. complete is false when a List holds something that could not be read, so the caller
+// can say the file was not fully evaluated.
+func eachK8sObject(steps *nodeSteps, node *yaml.Node, use func(k8sObject)) (complete bool) {
 	nodes, isList, complete := k8sObjectNodes(steps, node)
 	for i, n := range nodes {
-		var doc k8sDoc
-		if err := n.Decode(&doc); err != nil || doc.Kind == "" {
+		if steps.ctx.Err() != nil {
+			return false
+		}
+		object := k8sObject{node: n.node}
+		steps.start(n.node, n.repeated)
+		if err := steps.decode(n.node, &object.doc); err != nil || object.doc.Kind == "" {
 			complete = complete && !isList
 			continue // not a manifest we recognise; try the next object
 		}
-		object := k8sObject{doc: doc, node: n}
-		if isList {
+		if doc := object.doc; isList {
 			object.item = clip(doc.Metadata.Name)
 			if object.item == "" {
 				object.item = fmt.Sprintf("#%d", i+1)
@@ -41,54 +50,42 @@ func k8sObjects(steps *nodeSteps, node *yaml.Node) (objects []k8sObject, complet
 				object.item = clip(doc.Metadata.Namespace) + "/" + object.item
 			}
 		}
-		objects = append(objects, object)
+		use(object)
 	}
-	return objects, complete
+	return complete
 }
 
-// k8sObjectNodes is k8sObjects before decoding: the node of each object in declaration order. It spends the steps
-// that decoding them takes, and returns none when they ran out.
-func k8sObjectNodes(steps *nodeSteps, node *yaml.Node) (nodes []*yaml.Node, isList, complete bool) {
+// k8sObjectNodes is eachK8sObject before decoding: the node of each object in declaration order.
+func k8sObjectNodes(steps *nodeSteps, node *yaml.Node) (nodes []k8sObjectNode, isList, complete bool) {
 	root := node
 	if root.Kind == yaml.DocumentNode && len(root.Content) == 1 {
 		root = root.Content[0]
 	}
-	w := k8sListWalk{steps: steps, seen: map[*yaml.Node]bool{}, walked: map[*yaml.Node]string{}, complete: true}
+	steps.start(root, false)
+	w := k8sListWalk{steps: steps, seen: map[*yaml.Node]string{}, walked: map[*yaml.Node]string{}, complete: true}
 	if !w.isList(root) {
-		if !steps.takeDecode(root) {
-			return nil, false, false
-		}
-		return []*yaml.Node{node}, false, true
+		return []k8sObjectNode{{node: node}}, false, !steps.spent()
 	}
-	w.add(root, 0)
-	// The items are decoded one by one, which would give each its own alias budget. Decoding them together
-	// first applies the decoder's guard against alias expansion to the List as a whole.
-	var all []k8sDoc
-	var mismatch *yaml.TypeError
-	list := yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Content: w.items}
-	if !steps.takeDecode(&list) {
-		return nil, true, false
-	}
-	if err := list.Decode(&all); err != nil && !errors.As(err, &mismatch) {
-		return nil, true, false
-	}
+	w.add(root, 0, false)
 	return w.items, true, w.complete
 }
 
 // k8sListWalk collects the items of a List, each once however often aliases repeat it.
 type k8sListWalk struct {
 	steps    *nodeSteps
-	items    []*yaml.Node
-	seen     map[*yaml.Node]bool
+	items    []k8sObjectNode
+	seen     map[*yaml.Node]string // object already read -> its kind
 	walked   map[*yaml.Node]string // items sequence -> the kind its list gives to items without one
 	complete bool
 }
 
-func (w *k8sListWalk) add(list *yaml.Node, depth int) {
+// add collects the items of one list. repeated says that an alias led to it.
+func (w *k8sListWalk) add(list *yaml.Node, depth int, repeated bool) {
 	items := mappingValue(w.steps, list, "items")
 	if isNullNode(items) {
 		return // an empty List
 	}
+	repeated = repeated || items != nil && items.Kind == yaml.AliasNode
 	items = resolveAlias(items)
 	if items == nil || items.Kind != yaml.SequenceNode || depth >= maxListDepth {
 		w.complete = false
@@ -113,19 +110,21 @@ func (w *k8sListWalk) add(list *yaml.Node, depth int) {
 			w.complete = false
 			continue
 		}
-		kind := w.kind(item)
-		if w.seen[item] {
+		kind, again := w.seen[item]
+		if again {
 			// An alias to an object already read is the same object. Without a kind of its own it could be
 			// another one here, so it is not claimed as read.
 			w.complete = w.complete && kind != ""
 			continue
 		}
-		w.seen[item] = true
+		kind = w.kind(item)
+		w.seen[item] = kind
+		found := k8sObjectNode{node: item, repeated: repeated || entry.Kind == yaml.AliasNode}
 		switch {
 		case w.isList(item):
-			w.add(item, depth+1)
+			w.add(item, depth+1, found.repeated)
 		case kind != "":
-			w.items = append(w.items, item)
+			w.items = append(w.items, found)
 		case itemKind != "":
 			// The API server leaves kind out of the items of a typed list, which declares it for all of them.
 			typed := *item
@@ -133,7 +132,8 @@ func (w *k8sListWalk) add(list *yaml.Node, depth int) {
 				{Kind: yaml.ScalarNode, Tag: "!!str", Value: "kind", Line: item.Line, Column: item.Column},
 				{Kind: yaml.ScalarNode, Tag: "!!str", Value: itemKind, Line: item.Line, Column: item.Column},
 			}, item.Content...)
-			w.items = append(w.items, &typed)
+			found.node = &typed
+			w.items = append(w.items, found)
 		default:
 			w.complete = false
 		}

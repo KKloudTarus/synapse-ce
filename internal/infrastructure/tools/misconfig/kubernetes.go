@@ -2,10 +2,9 @@ package misconfig
 
 import (
 	"bytes"
+	"cmp"
 	"context"
-	"errors"
 	"fmt"
-	"io"
 	"slices"
 	"sort"
 	"strings"
@@ -274,7 +273,7 @@ type k8sScanResult struct {
 	unprocessed []ports.MisconfigUnprocessedInput
 	// partialLists names each file whose List held an item that could not be read.
 	partialLists []string
-	// unfinished names each file that ran out of steps, so the rest of it was not read.
+	// unfinished names each file with an object that ran out of steps, so that object was not checked.
 	unfinished []string
 }
 
@@ -296,7 +295,7 @@ type k8sOrigin func(doc k8sDoc) (string, int)
 // reported field. renderLine is the line the rule computed inside the render stream, and rule and resource are
 // the finding's ID and resource. It returns the file, the line inside that file and a ports.MisconfigLocation*
 // value.
-type k8sFieldOrigin func(steps *nodeSteps, doc k8sDoc, docNode *yaml.Node, renderLine int, rule, resource string) (string, int, string)
+type k8sFieldOrigin func(doc k8sDoc, docNode *yaml.Node, renderLine int, rule, resource string) (string, int, string)
 
 func scanKubernetes(ctx context.Context, rel string, data []byte) k8sScanResult {
 	return scanKubernetesFrom(ctx, rel, data, nil)
@@ -307,8 +306,8 @@ func scanKubernetesFrom(ctx context.Context, rel string, data []byte, origin k8s
 }
 
 // scanKubernetesAttributed is scanKubernetesFrom with a per-finding field resolver for rendered documents. It
-// stops early when ctx is done, so the caller must check ctx before it uses the result. A file that runs out of
-// steps keeps the findings of the objects read before that and is named in unfinished.
+// stops early when ctx is done, so the caller must check ctx before it uses the result. An object that runs out of
+// steps gives no findings and its file is named in unfinished. The other objects of the file keep theirs.
 func scanKubernetesAttributed(ctx context.Context, rel string, data []byte, origin k8sOrigin, fields k8sFieldOrigin) k8sScanResult {
 	out := k8sScanResult{policyNamespaces: make(map[string]struct{}), secretReaders: make(map[string]k8sRoleFact)}
 	// Refuse pathologically deep documents BEFORE decoding: yaml.v3 recurses per nesting level with no
@@ -318,33 +317,23 @@ func scanKubernetesAttributed(ctx context.Context, rel string, data []byte, orig
 		return out
 	}
 	steps := newNodeSteps(ctx, len(data))
+	complete := true
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	for ctx.Err() == nil {
 		var node yaml.Node
-		if err := dec.Decode(&node); err != nil {
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			return out // stream syntax error: stop this file, keep prior findings
+		if dec.Decode(&node) != nil {
+			break // the end of the stream, or a syntax error: stop this file, keep prior findings
 		}
-		objects, complete := k8sObjects(steps, &node)
-		if steps.spent() {
-			out.unfinished = []string{rel}
-			return out
-		}
-		if !complete {
-			out.partialLists = []string{rel}
-		}
-		for _, object := range objects {
-			if ctx.Err() != nil {
-				return out
-			}
+		all := eachK8sObject(steps, &node, func(object k8sObject) {
 			out.addObject(steps, rel, object, origin, fields)
-			if steps.spent() {
-				out.unfinished = []string{rel}
-				return out
-			}
-		}
+		})
+		complete = complete && all
+	}
+	switch {
+	case steps.over:
+		out.unfinished = []string{rel}
+	case !complete:
+		out.partialLists = []string{rel}
 	}
 	return out
 }
@@ -374,7 +363,7 @@ func (out *k8sScanResult) addObject(steps *nodeSteps, rel string, object k8sObje
 	switch {
 	case fields != nil:
 		for i := range found {
-			found[i].File, found[i].Line, found[i].Location = fields(steps, doc, node, found[i].Line, found[i].RuleID, found[i].Resource)
+			found[i].File, found[i].Line, found[i].Location = fields(doc, node, found[i].Line, found[i].RuleID, found[i].Resource)
 			found[i].Rendered = rendered
 		}
 	case docLine > 0:
@@ -396,7 +385,7 @@ func (out *k8sScanResult) addObject(steps *nodeSteps, rel string, object k8sObje
 		}
 		fact := k8sWorkloadFact{namespace: namespace, file: docRel, line: k8sLine(steps, docLine, node, "kind"), rendered: rendered, resource: resource, listItem: object.item}
 		if fields != nil {
-			fact.file, fact.line, fact.location = fields(steps, doc, node, firstKeyLine(steps, node, "kind"), "", "")
+			fact.file, fact.line, fact.location = fields(doc, node, firstKeyLine(steps, node, "kind"), "", "")
 		}
 		out.workloads = append(out.workloads, fact)
 	}
@@ -421,7 +410,7 @@ func (out *k8sScanResult) addObject(steps *nodeSteps, rel string, object k8sObje
 			roleName: clip(doc.RoleRef.Kind) + "/" + clip(doc.RoleRef.Name),
 		}
 		if fields != nil {
-			fact.file, fact.line, fact.location = fields(steps, doc, node, firstKeyLine(steps, node, "roleRef"), "", "")
+			fact.file, fact.line, fact.location = fields(doc, node, firstKeyLine(steps, node, "roleRef"), "", "")
 		}
 		if steps.spent() {
 			return
@@ -554,10 +543,12 @@ func checkK8sDoc(steps *nodeSteps, rel string, doc k8sDoc, node *yaml.Node) []po
 	}
 	docLine := firstKeyLine(steps, node, "kind")
 	var out []ports.MisconfigRawFinding
+	lines := map[string]int{} // one search for each key, however many findings are on it
 	add := func(rule, title, desc string, sev shared.Severity, key string) {
-		line := firstKeyLine(steps, node, key)
-		if line == 0 {
-			line = docLine
+		line, found := lines[key]
+		if !found {
+			line = cmp.Or(firstKeyLine(steps, node, key), docLine)
+			lines[key] = line
 		}
 		out = append(out, ports.MisconfigRawFinding{
 			File: rel, Line: line, RuleID: rule, Title: title, Severity: sev, Resource: res, Description: desc,

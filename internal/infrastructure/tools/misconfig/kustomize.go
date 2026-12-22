@@ -240,14 +240,9 @@ func (s *Scanner) renderKustomization(ctx context.Context, root, dir, relDir str
 	var origin k8sOrigin
 	var fields k8sFieldOrigin
 	if attr := buildKustomizeAttribution(ctx, root, dir); attr != nil {
-		origin, fields = attr.origin(), attr.resolveField(agg)
+		origin, fields = attr.origin(), attr.resolveField(ctx, agg)
 	}
-	res := scanKubernetesAttributed(ctx, agg, rendered, origin, fields)
-	if len(res.unfinished) != 0 {
-		// One resource used up the steps of the whole stream. Read alone, every other file keeps its findings.
-		return k8sScanResult{}, false, "the kustomize output takes too much work to read, so this overlay's patches were not applied"
-	}
-	return res, true, ""
+	return scanKubernetesAttributed(ctx, agg, rendered, origin, fields), true, ""
 }
 
 // kustomizeOriginIndex maps a rendered document back to the manifest that declared it, keyed by

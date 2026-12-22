@@ -290,11 +290,11 @@ unexpected type, is not evaluated. The scan then reports an unassessed input tha
 The same applies to lists nested more than 16 levels deep and to a list whose YAML aliases expand
 past the parser's limit.
 
-The work on one Kubernetes manifest is limited in proportion to its size, because YAML aliases and merge
-keys let a small file repeat a large part of itself many times. The limit is far above what ordinary
-manifests need. Past it the scanner stops reading that file, keeps the findings it already has, and
-reports an unassessed input that names the file. When the output of a Kustomize overlay passes the
-limit, its manifests are scanned as written, without the patches, and the overlay is reported too.
+YAML aliases let a small Kubernetes manifest repeat a large part of itself many times. The work on
+objects that use aliases is therefore limited in proportion to the size of the file. The limit is far
+above what ordinary manifests need. An object that passes it gives no findings, and the scan reports an
+unassessed input that names the file. The other objects of the file are still checked. An object
+without aliases has no such limit. The same applies to the output of a Kustomize overlay or a Helm chart.
 
 App, init and ephemeral containers are all read. The liveness and readiness probe rules skip a
 container that Kubernetes does not let declare one: an ephemeral container, and an init container
@@ -324,7 +324,7 @@ An input left unrendered is reported, never returned as a clean result:
 | Helm rendering disabled, binary absent, or the render failed | an unrendered chart, with the reason |
 | Kustomize rendering disabled, binary absent, the render failed, or the render budget was reached | an unassessed input, with the reason |
 | A Kubernetes `List` holds an item that could not be read | an unassessed input that names the file |
-| A Kubernetes manifest takes more work to read than its size allows | an unassessed input that names the file |
+| The aliases of a Kubernetes object take more work to read than the file size allows | an unassessed input that names the file |
 
 Each makes the `iac` engine's coverage partial, so `--require-complete` rejects the run.
 The manifests behind an unrendered input are still scanned raw, so this is a coverage gap

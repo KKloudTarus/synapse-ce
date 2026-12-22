@@ -221,7 +221,7 @@ func (a *kustomizeAttribution) collect(ctx context.Context, root, dir string, de
 	}
 	var kd attrKustomization
 	var knode yaml.Node
-	if yaml.Unmarshal(data, &knode) != nil || !newNodeSteps(ctx, len(data)).takeDecode(&knode) || knode.Decode(&kd) != nil {
+	if yaml.Unmarshal(data, &knode) != nil || decodeAlone(ctx, &knode, len(data), &kd) != nil {
 		return nil, nil, false
 	}
 	krel, err := filepath.Rel(root, kpath)
@@ -504,7 +504,7 @@ func patchFromNode(steps *nodeSteps, node *yaml.Node, file string) (k8sPatchLaye
 			Kind     string
 			Metadata struct{ Name, Namespace string }
 		}
-		if !steps.takeDecode(root) || root.Decode(&id) != nil {
+		if steps.start(root, false); steps.decode(root, &id) != nil {
 			return k8sPatchLayer{}, nil, false
 		}
 		doc := k8sDoc{Kind: id.Kind}
@@ -585,7 +585,7 @@ func declarationsIn(ctx context.Context, root, abs string) (out []*k8sAttrResour
 	steps := newNodeSteps(ctx, len(body))
 	dec := yaml.NewDecoder(bytes.NewReader(body))
 	for {
-		if ctx.Err() != nil || steps.spent() {
+		if ctx.Err() != nil {
 			return out, false
 		}
 		var node yaml.Node
@@ -596,7 +596,7 @@ func declarationsIn(ctx context.Context, root, abs string) (out []*k8sAttrResour
 		objects, _, readAll := k8sObjectNodes(steps, &node)
 		complete = complete && readAll
 		for _, object := range objects {
-			rootMap := object
+			rootMap := object.node
 			if rootMap.Kind == yaml.DocumentNode && len(rootMap.Content) == 1 {
 				rootMap = rootMap.Content[0]
 			}
@@ -615,14 +615,15 @@ func declarationsIn(ctx context.Context, root, abs string) (out []*k8sAttrResour
 					Annotations map[string]string `yaml:"annotations"`
 				} `yaml:"metadata"`
 			}
-			if object.Decode(&id) != nil || id.Kind == "" || id.Metadata.Name == "" {
+			steps.start(rootMap, object.repeated)
+			if steps.decode(rootMap, &id) != nil || id.Kind == "" || id.Metadata.Name == "" {
 				complete = false
 				continue
 			}
 			namespace := k8sNamespace(id.Metadata.Namespace)
 			out = append(out, &k8sAttrResource{
 				key: id.Kind + "\x00" + namespace + "\x00" + id.Metadata.Name, kind: id.Kind,
-				decl:       k8sDecl{file: relSlash, node: rootMap, kindLine: max(firstKeyLine(steps, object, "kind"), 1)},
+				decl:       k8sDecl{file: relSlash, node: rootMap, kindLine: max(firstKeyLine(steps, rootMap, "kind"), 1)},
 				apiVersion: id.APIVersion, declaredName: id.Metadata.Name, declaredNamespace: namespace,
 				labels: id.Metadata.Labels, annotations: id.Metadata.Annotations,
 			})
@@ -678,14 +679,12 @@ func (a *kustomizeAttribution) origin() k8sOrigin {
 // resolveField returns the file, line and attribution for one finding on a rendered document. renderLine is
 // the line the rule computed inside the render stream; aggRel is the kustomization path a document no file
 // declares is reported against.
-func (a *kustomizeAttribution) resolveField(aggRel string) k8sFieldOrigin {
+func (a *kustomizeAttribution) resolveField(ctx context.Context, aggRel string) k8sFieldOrigin {
+	steps := newLocateSteps(ctx)
 	// Findings of one document arrive together, so the re-run results are kept for the current document only.
 	var runsDoc *yaml.Node
 	var runs map[string]map[string]bool
-	firedWithBase := func(steps *nodeSteps, docNode, rootMap *yaml.Node, block []pathSeg, baseBlock *yaml.Node) (map[string]bool, bool) {
-		if runsDoc != docNode {
-			runsDoc, runs = docNode, map[string]map[string]bool{}
-		}
+	firedWithBase := func(rootMap *yaml.Node, block []pathSeg, baseBlock *yaml.Node) (map[string]bool, bool) {
 		key := fmt.Sprint(block)
 		if fired, ok := runs[key]; ok {
 			return fired, fired != nil
@@ -698,11 +697,7 @@ func (a *kustomizeAttribution) resolveField(aggRel string) k8sFieldOrigin {
 		runs[key] = fired // nil when the copy failed, so it is not retried
 		return fired, fired != nil
 	}
-	return func(steps *nodeSteps, doc k8sDoc, docNode *yaml.Node, renderLine int, rule, resourceName string) (string, int, string) {
-		r := a.byKey[k8sDocKey(doc)]
-		if r == nil {
-			return aggRel, 1, ports.MisconfigLocationRender
-		}
+	locate := func(r *k8sAttrResource, docNode *yaml.Node, renderLine int, rule, resourceName string) (string, int, string) {
 		resource := func() (string, int, string) { return r.decl.file, r.decl.kindLine, ports.MisconfigLocationResource }
 		rootMap := docNode
 		if rootMap != nil && rootMap.Kind == yaml.DocumentNode && len(rootMap.Content) == 1 {
@@ -764,7 +759,7 @@ func (a *kustomizeAttribution) resolveField(aggRel string) k8sFieldOrigin {
 			if len(writers) == 0 && !unpinned {
 				return r.decl.file, baseLine, ports.MisconfigLocationField
 			}
-			fired, ok := firedWithBase(steps, docNode, rootMap, block, baseBlock)
+			fired, ok := firedWithBase(rootMap, block, baseBlock)
 			if !ok {
 				return resource()
 			}
@@ -803,6 +798,21 @@ func (a *kustomizeAttribution) resolveField(aggRel string) k8sFieldOrigin {
 			return resource()
 		}
 		return r.decl.file, baseLine, ports.MisconfigLocationField
+	}
+	return func(doc k8sDoc, docNode *yaml.Node, renderLine int, rule, resourceName string) (string, int, string) {
+		r := a.byKey[k8sDocKey(doc)]
+		if r == nil {
+			return aggRel, 1, ports.MisconfigLocationRender
+		}
+		if runsDoc != docNode {
+			runsDoc, runs = docNode, map[string]map[string]bool{}
+			steps.start(docNode, true)
+		}
+		file, line, location := locate(r, docNode, renderLine, rule, resourceName)
+		if steps.spent() {
+			return r.decl.file, r.decl.kindLine, ports.MisconfigLocationResource
+		}
+		return file, line, location
 	}
 }
 
@@ -882,7 +892,7 @@ func firedWithBlock(steps *nodeSteps, root *yaml.Node, path []pathSeg, value *ya
 	}
 	*at = *value
 	var doc k8sDoc
-	if !steps.takeDecode(&cp) || cp.Decode(&doc) != nil {
+	if steps.decode(&cp, &doc) != nil {
 		return nil, false
 	}
 	fired := map[string]bool{}

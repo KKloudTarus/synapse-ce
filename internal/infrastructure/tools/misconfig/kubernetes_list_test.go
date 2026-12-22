@@ -191,7 +191,7 @@ func TestKubernetesListDisclosesItemsItCouldNotRead(t *testing.T) {
 		{"entry that does not decode", listOf(pod, "apiVersion: v1\nkind: Pod\nmetadata: {name: y}\nspec: {containers: text}\n"), true, 1},
 		{"nested too deep", deep, true, 0},
 		{"alias expansion", laughs, false, 1},
-		{"merge expansion", merges, true, 0},
+		{"merge expansion", merges, true, 1},
 		{"a kind that only ends in List", "apiVersion: example.com/v1\nkind: AllowList\nspec: {entries: [a]}\n", false, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -328,15 +328,15 @@ func TestKubernetesAliasesDoNotMultiplyTheWork(t *testing.T) {
 		keys[i] = fmt.Sprintf("k%d: 1", i)
 	}
 	for name, body := range map[string]string{
-		"merge keys in a document":             "apiVersion: v1\n" + chain + top + "\n# kind: Pod\n",
-		"merge keys in a List item":            list + chain + "items:\n  - {" + top + "}\n",
-		"one sequence for many lists":          list + "x: &a [0" + strings.Repeat(",0", 200_000) + "]\nitems:\n" + strings.Repeat("  - {kind: List, items: *a}\n", 50_000),
-		"one merged sequence under many items": list + "m: &m {a: 1}\nx: &s [*m" + strings.Repeat(", *m", 20_000) + "]\nitems:\n" + strings.Repeat("  - {<<: *s}\n", 10_000),
-		"one Pod spec under many items":        list + "x: &s {containers: [{name: c}" + strings.Repeat(", {name: c}", 1_000) + "]}\nitems:\n" + strings.Repeat("  - {kind: Pod, spec: *s}\n", 20_000),
-		"many short containers in one Pod":     "apiVersion: v1\nkind: Pod\nspec:\n  containers:\n" + strings.Repeat("    - {}\n", 30_000),
-		"many volumes far down one Pod":        "apiVersion: v1\nkind: Pod\nx: [0" + strings.Repeat(",0", 200_000) + "]\nspec:\n  volumes:\n" + strings.Repeat("    - {hostPath: {path: /}}\n", 20_000),
-		"one wide mapping under a few items":   list + "x: &a {" + strings.Join(keys[:10_000], ", ") + "}\nitems:\n" + strings.Repeat("  - {kind: Pod, metadata: {<<: *a, annotations: {"+strings.Join(keys[:300], ", ")+"}}}\n", 12),
-		"one mapping under many items":         list + "x: &a {" + strings.Join(keys, ", ") + "}\nitems:\n" + strings.Repeat("  - {<<: *a}\n", 50_000),
+		"merge keys in a document":              "apiVersion: v1\n" + chain + top + "\n# kind: Pod\n",
+		"merge keys in a List item":             list + chain + "items:\n  - {" + top + "}\n",
+		"one sequence for many lists":           list + "x: &a [0" + strings.Repeat(",0", 200_000) + "]\nitems:\n" + strings.Repeat("  - {kind: List, items: *a}\n", 50_000),
+		"one merged sequence under many items":  list + "m: &m {a: 1}\nx: &s [*m" + strings.Repeat(", *m", 20_000) + "]\nitems:\n" + strings.Repeat("  - {<<: *s}\n", 10_000),
+		"one Pod spec under many items":         list + "x: &s {containers: [{name: c}" + strings.Repeat(", {name: c}", 1_000) + "]}\nitems:\n" + strings.Repeat("  - {kind: Pod, spec: *s}\n", 20_000),
+		"read: many short containers":           "apiVersion: v1\nkind: Pod\nspec:\n  containers:\n" + strings.Repeat("    - {}\n", 30_000),
+		"read: many volumes far down":           "apiVersion: v1\nkind: Pod\nx: [0" + strings.Repeat(",0", 200_000) + "]\nspec:\n  volumes:\n" + strings.Repeat("    - {hostPath: {path: /}}\n", 20_000),
+		"read: one wide mapping in a few items": list + "x: &a {" + strings.Join(keys[:10_000], ", ") + "}\nitems:\n" + strings.Repeat("  - {kind: Pod, metadata: {<<: *a, annotations: {"+strings.Join(keys[:300], ", ")+"}}}\n", 12),
+		"one mapping under many items":          list + "x: &a {" + strings.Join(keys, ", ") + "}\nitems:\n" + strings.Repeat("  - {<<: *a}\n", 50_000),
 	} {
 		t.Run(name, func(t *testing.T) {
 			if len(body) > maxFileBytes {
@@ -357,8 +357,12 @@ func TestKubernetesAliasesDoNotMultiplyTheWork(t *testing.T) {
 				if len(countRule(report.Findings, "kubernetes-privileged")) != 1 {
 					t.Errorf("the other file lost its findings: %v", rulesOf(report.Findings))
 				}
-				if report.UnassessedInputs != 1 {
-					t.Errorf("%d unassessed inputs %v, want 1", report.UnassessedInputs, report.UnassessedReasons)
+				want := 1
+				if strings.HasPrefix(name, "read: ") {
+					want = 0
+				}
+				if report.UnassessedInputs != want {
+					t.Errorf("%d unassessed inputs %v, want %d", report.UnassessedInputs, report.UnassessedReasons, want)
 				}
 				for _, reason := range report.UnassessedReasons {
 					if !strings.HasSuffix(reason, ": bad.yaml") {
