@@ -109,6 +109,43 @@ func RangesEvaluable(ecosystem, version string, ranges []Range) bool {
 	return true
 }
 
+// BoundRelationUnresolved reports whether the version meets a range bound whose relation its scheme cannot
+// decide, such as a PyPI build compared with a bound that names a different local build (pep440_local.go).
+// Unlike RangesEvaluable it ignores ranges with no scheme or an unparseable version: it answers only "did
+// the match rest on an undecidable order", so a finding can say so.
+func BoundRelationUnresolved(ecosystem, version string, ranges []Range) bool {
+	for _, current := range ranges {
+		sc, ok := schemeFor(ecosystem, current.Type)
+		if !ok || sc.relate == nil || !sc.valid(version) {
+			continue
+		}
+		for _, e := range current.Events {
+			bound := eventBound(e)
+			if bound == "" || !sc.valid(bound) {
+				continue
+			}
+			if _, resolved := sc.relate(version, bound); !resolved {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// FixRelation relates an installed version to a candidate fixed version with the same contract the matcher
+// uses for range bounds, so a fix and the range it closes are ordered alike. comparable is false when the
+// ecosystem has no owned ordering or either version is unparseable. resolved is false when both parse but
+// the contract cannot order them, for example a PyPI build "1.0+abd" against the fix "1.0+abc.10"; cmp is
+// then only informational. For every ecosystem without a bound contract the result equals CompareVersions.
+func FixRelation(ecosystem, installed, candidate string) (cmp int, comparable, resolved bool) {
+	sc, ok := schemeFor(ecosystem, "ECOSYSTEM")
+	if !ok || !sc.valid(installed) || !sc.valid(candidate) {
+		return 0, false, false
+	}
+	cmp, resolved = sc.relation(installed, candidate)
+	return cmp, true, resolved
+}
+
 // eventBound returns the version an event names, or "" for none, including the open start.
 func eventBound(e Event) string {
 	switch {
