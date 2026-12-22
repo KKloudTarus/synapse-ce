@@ -293,6 +293,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A long engagement name no longer prints over the PDF subtitle.** The name row in the PDF
+  title block grows when the name wraps, keeping 1 mm before the "Generated" line. A one-line
+  name keeps the original 8 mm row, so short names render where they did.
 - **PDF findings rows are separated when a title wraps.** Each finding row now keeps 1.5 mm
   below it, so a wrapped title's last line no longer sits one line pitch from the next finding.
   Before, every baseline in the table was 8 pt apart, inside a row and between rows alike.
