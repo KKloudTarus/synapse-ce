@@ -106,11 +106,11 @@ production. Ratings are A–E grades for security, reliability, and maintainabil
 deterministically from stored findings.
 
 Issue counts and remediation effort in the measures count each issue once. In releases up to v0.5.0, a full
-scan counted issues from the duplication, structural and bug checks twice there, while the issue list,
-ratings and gate were correct. Stored analyses are immutable and keep the inflated numbers, so run a new
-analysis to get the correct ones. The drop between the two is a correction, not an improvement in the code.
-The measures cover rule-based findings only, so dependency vulnerabilities appear in the issue list but not
-here, and their severity counts include security hotspots.
+scan counted issues from the code-quality report (rule engine and duplication check) twice there, while the
+issue list, ratings and gate were correct. Stored analyses are immutable and keep the inflated numbers, so
+run a new analysis to get the correct ones. The drop between the two is a correction, not an improvement in
+the code. The measures cover rule-based findings only, so dependency vulnerabilities appear in the issue
+list but not here. Severity counts in the measures include security hotspots.
 
 Each grade names the checks it depends on. Maintainability needs the duplication walk and the structural
 check; reliability needs the structural and bug checks; security comes from the rule engine, which runs
