@@ -2179,7 +2179,7 @@ func buildLicenseCoverageBreakdown(comps []sbom.Component) LicenseCoverageBreakd
 		}
 		byScopeComps[scope] = append(byScopeComps[scope], c)
 		byEcoComps[ecosystemFromPURL(c.PURL)] = append(byEcoComps[ecosystemFromPURL(c.PURL)], c)
-		if scope == sbom.ScopeProduction && len(c.Licenses) == 0 {
+		if scope == sbom.ScopeProduction && !c.LicenseResolved() {
 			productionUnknown++
 		}
 	}

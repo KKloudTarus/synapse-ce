@@ -1,6 +1,7 @@
 package licensefile
 
 import (
+	"context"
 	"io/fs"
 	"os"
 	"path"
@@ -54,25 +55,97 @@ func nonShippingFolder(sub string) bool {
 	return false
 }
 
+// unrecognizedLicense stands for a notice whose text matched no known license or was not read.
+const unrecognizedLicense = "LicenseRef-unrecognized"
+
+// unclassifiedNotice decides what to do with a file that yielded no license. listed is false for a
+// lower-case name such as license.go or license.proto, which is source, not a notice. code is false
+// for a documentation or third-party aggregate notice, which does not license the package's code.
+func unclassifiedNotice(rel string) (listed, code bool) {
+	base := path.Base(rel)
+	_, scope, code := licensetext.NoticeName(base)
+	if scope != "" && base[0] >= 'a' {
+		return false, false
+	}
+	return true, code
+}
+
+// markLicenseGap keeps a module out of license coverage: one of its notices is not accounted for.
+func markLicenseGap(c *sbom.Component) {
+	c.UnknownReason = sbom.ReasonLicenseFileUnrecognized
+	if len(c.Licenses) > 0 {
+		c.LicenseConfidence = "review"
+	}
+}
+
+// classifyNotice returns nil as soon as ctx ends. One scan cannot be interrupted, so an abandoned
+// scan of at most maxLicenseBytes finishes in the background.
+func classifyNotice(ctx context.Context, data []byte) []licensetext.Grant {
+	done := make(chan []licensetext.Grant, 1)
+	go func() { done <- licensetext.Grants(data, 0) }()
+	select {
+	case grants := <-done:
+		return grants
+	case <-ctx.Done():
+		return nil
+	}
+}
+
 // recordGoSubfolderNotices attaches subfolder notices without letting them replace the
 // module's main license. A notice for shipped code is recorded as a grant scoped to its
 // folder when the module already has a license; otherwise it stays evidence and the module
-// stays unknown, because the rest of its files carry no license. Notices in test data and
-// example folders are always evidence only.
-func recordGoSubfolderNotices(root *os.Root, comps []sbom.Component, notices []goSubfolderNotice) {
-	slices.SortFunc(notices, func(a, b goSubfolderNotice) int { return strings.Compare(a.rel, b.rel) })
+// stays unknown, because the rest of its files carry no license. A notice that repeats a
+// license the module already has is evidence only. Notices in test data and example folders
+// are always evidence only. At most budget bytes are read, shipped code first; a notice that is
+// not read or not recognized is listed as such and keeps its module out of license coverage.
+func recordGoSubfolderNotices(ctx context.Context, root *os.Root, comps []sbom.Component, notices []goSubfolderNotice, budget int64) {
+	slices.SortFunc(notices, func(a, b goSubfolderNotice) int {
+		if x, y := nonShippingFolder(a.sub), nonShippingFolder(b.sub); x != y {
+			if x {
+				return 1
+			}
+			return -1
+		}
+		return strings.Compare(a.rel, b.rel)
+	})
 	hadLicense := make(map[int]bool, len(notices))
 	for _, n := range notices {
 		if _, seen := hadLicense[n.index]; !seen {
 			hadLicense[n.index] = len(comps[n.index].Licenses) > 0
 		}
 	}
+	gaps := map[int]bool{}
 	for _, n := range notices {
 		c := &comps[n.index]
-		grants := licensetext.Grants(readCapped(root, n.rel, n.info), 0)
+		shipped := !nonShippingFolder(n.sub)
+		var grants []licensetext.Grant
+		if size := n.info.Size(); ctx.Err() == nil && size <= maxLicenseBytes && size <= budget {
+			budget -= size
+			grants = classifyNotice(ctx, readCapped(root, n.rel, n.info))
+		}
+		if len(grants) == 0 {
+			listed, code := unclassifiedNotice(n.rel)
+			if !listed {
+				continue
+			}
+			c.LicenseEvidence = append(c.LicenseEvidence, sbom.LicenseEvidence{
+				Value: unrecognizedLicense, Source: sbom.LicenseSourceLicenseFile, Path: n.rel, Scope: n.sub,
+			})
+			if shipped && code {
+				gaps[n.index] = true
+				if hadLicense[n.index] && !hasLicense(c, unrecognizedLicense) {
+					c.Licenses = append(c.Licenses, sbom.License{SPDXID: unrecognizedLicense, Name: unrecognizedLicense})
+				}
+			}
+			continue
+		}
 		for _, g := range grants {
 			g.Scope = n.sub
-			if nonShippingFolder(n.sub) || !hadLicense[n.index] {
+			id := g.SPDXID
+			if g.Expression != "" {
+				id = g.Expression
+			}
+			if !shipped || !hadLicense[n.index] || hasLicense(c, id) {
 				c.LicenseEvidence = append(c.LicenseEvidence, sbom.LicenseEvidence{
 					Value: g.SPDXID, Source: sbom.LicenseSourceLicenseFile, Path: n.rel, Confidence: g.Confidence,
 					Scope: g.Scope, Expression: g.Expression, StartLine: g.StartLine, EndLine: g.EndLine, Ambiguous: g.Ambiguous,
@@ -81,8 +154,15 @@ func recordGoSubfolderNotices(root *os.Root, comps []sbom.Component, notices []g
 			}
 			g.Record(c, n.rel)
 		}
-		if len(grants) > 0 && !hadLicense[n.index] && !nonShippingFolder(n.sub) && len(c.Licenses) == 0 {
+		if !hadLicense[n.index] && shipped && c.UnknownReason != sbom.ReasonLicenseFileUnrecognized {
 			c.UnknownReason = sbom.ReasonLicenseOnlyInSubfolder
 		}
 	}
+	for i := range gaps {
+		markLicenseGap(&comps[i])
+	}
+}
+
+func hasLicense(c *sbom.Component, id string) bool {
+	return slices.ContainsFunc(c.Licenses, func(l sbom.License) bool { return l.SPDXID == id || l.Name == id })
 }

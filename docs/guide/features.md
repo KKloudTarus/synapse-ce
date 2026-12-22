@@ -204,6 +204,13 @@ WITH. A curated category and risk model classifies each license. Coordinate reco
 identifies shaded or metadata-less JARs by their hash, so their licenses and vulnerabilities
 are attributed correctly rather than lost.
 
+For vendored Go modules, a license file in a subfolder is listed with its path and the folder it
+covers. A different license there, such as GPL-3.0, is judged by the same policy and can create a
+"Denied license" finding; notices in test data and example folders are listed only. A module does not
+count as covered (`license_file_unrecognized`) when one of its license files matches no known license,
+is larger than 1 MiB, or was not read because the scan ended early or passed its 16 MiB limit for
+subfolder notices.
+
 ## Findings and evidence
 
 One finding per issue, de-duplicated and updated in place across re-scans. Every artifact is
