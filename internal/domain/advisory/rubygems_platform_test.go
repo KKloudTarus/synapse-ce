@@ -10,6 +10,10 @@ var gemPlatformSuffixes = []string{
 	"arm64-darwin", "x86_64-darwin", "universal-darwin", "arm64-darwin-23", "x86_64-darwin19",
 	"x64-mingw-ucrt", "x64-mingw32", "x86-mingw32", "x86-mswin32-60", "mswin64", "mingw32",
 	"java", "jruby", "universal-java-17",
+	// CPU names outside the usual set, from published gems and from RubyGems' own platform parser.
+	"armv6l-linux", "armv7l-linux", "armv7l-linux-musl", "armv7hl-linux", "arm64e-darwin", "riscv32-linux", "sh4-linux",
+	"universal.x86_64-darwin-16", "universal.arm64e-darwin20", "i386-solaris-2.8", "x86-openbsd-7.4", "x64-mswin64-140",
+	"wasm32-wasi", "x86_64-linux-android", "linux", "darwin-23", "dalvik9", "dotnet-4.0",
 }
 
 func TestSplitGemPlatform(t *testing.T) {
@@ -19,13 +23,29 @@ func TestSplitGemPlatform(t *testing.T) {
 			t.Errorf("splitGemPlatform(%q) = (%q, %q), want (1.16.5, %q)", "1.16.5-"+platform, version, got, platform)
 		}
 	}
-	// A '-' suffix that is not a Gem::Platform string keeps its pre-release meaning.
+	// A '-' suffix that names no operating system, or puts a pre-release marker before one, is not a platform.
 	for _, v := range []string{
 		"1.16.5", "1.0.0-rc1", "1.0.0-beta", "1.0.0-pre", "1.0-1", "1.0.0-alpha.2", "1.0.0-",
-		"-java", "1.0.0-x86_64", "1.0.0-linux", "1.0.0-x86_64-gnu", "1.16.5.rc1",
+		"-java", "1.0.0-x86_64", "1.0.0-x86_64-gnu", "1.16.5.rc1",
+		"1.0.0-2", "1.0.0-20240101", "1.0.0-2-linux", "1.0.0-rc1-linux", "1.0.0-rc.1-java", "1.0.0-beta-java", "1.0.0-pre2-x86_64-linux",
+		"1.0.0-javascript", "1.0.0-linuxfix", "1.0.0-armv7l", "1.0.0-fix-for-linux",
 	} {
 		if version, platform := splitGemPlatform(v); version != v || platform != "" {
 			t.Errorf("splitGemPlatform(%q) = (%q, %q), want the input unchanged and no platform", v, version, platform)
+		}
+	}
+}
+
+// A word that marks a pre-release is not a CPU name, alone or with a number.
+func TestPrereleaseMarkerIsNotAGemCPU(t *testing.T) {
+	for _, marker := range []string{
+		"a", "alpha", "b", "beta", "c", "canary", "dev", "edge", "hotfix", "next", "nightly", "patch", "post",
+		"pre", "prerelease", "preview", "rc", "snapshot", "test",
+	} {
+		for _, v := range []string{"1.0.0-" + marker + "-linux", "1.0.0-" + marker + "2-java"} {
+			if _, platform := splitGemPlatform(v); platform != "" {
+				t.Errorf("splitGemPlatform(%q) found platform %q, want none", v, platform)
+			}
 		}
 	}
 }
@@ -119,6 +139,57 @@ func TestRubyGemsReleaseVersion(t *testing.T) {
 	} {
 		if got := RubyGemsReleaseVersion(in); got != want {
 			t.Errorf("RubyGemsReleaseVersion(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// An advisory entry that names a platform does not match another platform, and matches its own in any
+// spelling Gem::Platform reads the same way. An entry without a platform matches every build.
+func TestListedGemPlatformDoesNotMatchAnother(t *testing.T) {
+	for _, c := range []struct {
+		listed, version string
+		want            bool
+	}{
+		{"1.16.4-java", "1.16.4-java", true},
+		{"1.16.4-java", "1.16.4-jruby", true},
+		{"v1.16.4-java", "1.16.4-java", true},
+		{"1.16.4-java", "1.16.4", true}, // the platform is unknown, so it may be the Java build
+		{"1.16.4-java", "1.16.5", false},
+		{"1.16.4-java", "1.16.4-rc1", false},
+		{"1.16.4-java", "1.16.4-x86_64-linux", false},
+		{"1.16.4-java", "1.16.5-java", false},
+		{"1.16-java", "1.16.0-java", true},
+		{"1.16.4-x86_64-linux", "1.16.4-x86_64-linux-musl", false},
+		{"1.16.4-i686-linux", "1.16.4-x86-linux", true},
+		{"1.16.4-mswin32", "1.16.4-x86-mswin32", true},
+		{"1.16.4-x86-mswin32-80", "1.16.4-mswin32-80", true},
+		{"1.16.4-mswin32", "1.16.4-x64-mswin32", false},
+		{"1.16.4-mswin64", "1.16.4-x86-mswin64", false},
+		{"1.16.4-x86_64-darwin19", "1.16.4-x86_64-darwin-19", true},
+		{"1.16.4-x86_64-darwin19", "1.16.4-x86_64-darwin-20", false},
+		{"1.16.4", "1.16.4-java", true},
+		{"1.16.4.rc1", "1.16.4-java", false},
+	} {
+		if got := AffectedVersionList("RubyGems", c.version, []string{c.listed}); got != c.want {
+			t.Errorf("listed %q against %q = %v, want %v", c.listed, c.version, got, c.want)
+		}
+	}
+	// Only RubyGems versions carry a platform.
+	if !AffectedVersionList("npm", "1.0.0-java", []string{"1.0.0-java"}) || AffectedVersionList("npm", "1.0.0", []string{"1.0.0-java"}) {
+		t.Error("npm matching changed")
+	}
+}
+
+func TestSameGemBuild(t *testing.T) {
+	for _, c := range [][4]string{
+		{"RubyGems", "1.16.4-java", "1.16.5", "1.16.5-java"},
+		{"RubyGems", "1.16.4-java", "1.16.5-java", "1.16.5-java"},
+		{"RubyGems", "1.16.4", "1.16.5", "1.16.5"},
+		{"RubyGems", "1.16.4-rc1", "1.16.5", "1.16.5"},
+		{"npm", "1.16.4-java", "1.16.5", "1.16.5"},
+	} {
+		if got := SameGemBuild(c[0], c[1], c[2]); got != c[3] {
+			t.Errorf("SameGemBuild(%q, %q, %q) = %q, want %q", c[0], c[1], c[2], got, c[3])
 		}
 	}
 }
