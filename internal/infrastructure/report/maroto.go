@@ -53,7 +53,7 @@ func (Renderer) Render(_ context.Context, eng *engagement.Engagement, findings [
 	if err != nil {
 		return nil, err
 	}
-	m := maroto.New(cfg)
+	m := drawableMaroto{maroto.New(cfg)}
 	// A hair of footer space keeps float drift from starting a page early and leaving a blank page.
 	if err := m.RegisterFooter(row.New(0.001)); err != nil {
 		return nil, fmt.Errorf("register PDF footer: %w", err)
@@ -71,7 +71,7 @@ func (Renderer) Render(_ context.Context, eng *engagement.Engagement, findings [
 		sub = "Client: " + eng.Client + "  ·  " + sub
 	}
 	m.AddRow(6, text.NewCol(12, sub, props.Text{Size: 9, Align: align.Center, Color: gray()}))
-	if err := addRenderingNote(m, reportTextItems(eng, findings, insight)); err != nil {
+	if err := addRenderingNote(m, reportTextItems(eng, findings, insight), true); err != nil {
 		return nil, err
 	}
 
@@ -372,9 +372,9 @@ func newColumnMeasurer(m core.Maroto) (*columnMeasurer, error) {
 
 // fit returns s with every space-separated word that is wider than a cols-of-12 column split
 // into pieces that each fit, joined by single spaces. Each piece except the last fills the
-// column up to the next glyph, so maroto places every inserted space at a line end: the text
-// gains line breaks only, and no character is dropped or replaced. Words that already fit are
-// left unchanged.
+// column up to the next glyph, so maroto places every inserted space at a line end: beyond the
+// rewriting pdfText does, the text gains line breaks only and no character is dropped. Words that
+// already fit are left unchanged.
 func (c *columnMeasurer) fit(s string, cols int, size float64) string {
 	return c.fitInset(s, cols, size, 0)
 }
@@ -383,6 +383,7 @@ func (c *columnMeasurer) fit(s string, cols int, size float64) string {
 // It must match the Right padding passed to maroto for that column, so a split word and
 // maroto's own wrapping agree on the usable width.
 func (c *columnMeasurer) fitInset(s string, cols int, size, inset float64) string {
+	s = pdfText(s)
 	c.pdf.SetFont(reportFontFamily, "", size)
 	width := c.content*float64(cols)/12 - inset
 	words := strings.Split(s, " ")

@@ -26,12 +26,12 @@ func (Renderer) RenderDocumentArtifact(_ context.Context, artifact ports.Documen
 	if err != nil {
 		return nil, err
 	}
-	m := maroto.New(cfg)
+	m := drawableMaroto{maroto.New(cfg)}
 	m.AddRow(16, text.NewCol(12, artifact.Title, props.Text{Size: 18, Style: fontstyle.Bold, Align: align.Center}))
 	m.AddRow(6, text.NewCol(12,
 		"Generated "+at.Format("2006-01-02 15:04 UTC")+" · Stored-source document projection",
 		props.Text{Size: 8, Align: align.Center, Color: gray()}))
-	if err := addRenderingNote(m, documentArtifactTextItems(artifact)); err != nil {
+	if err := addRenderingNote(m, documentArtifactTextItems(artifact), false); err != nil {
 		return nil, err
 	}
 	section(m, "Source provenance")

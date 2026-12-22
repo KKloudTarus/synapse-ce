@@ -21,9 +21,10 @@ import (
 
 // The embedded fonts have no glyphs for Chinese, Japanese or Korean text. gofpdf
 // draws such a character as an empty box while the PDF text layer still carries
-// the original character, so a check on extracted text cannot see the loss. The
+// the original character, so a check on extracted text cannot see the loss. It
+// cannot place a character above U+FFFF at all, so pdfText writes a code. The
 // renderer therefore checks each text against the fonts' own cmap tables and
-// states in the PDF which items it could not draw.
+// states in the PDF which items are affected.
 
 // reportFonts holds the parsed embedded fonts. The parsed fonts are immutable,
 // so parsing once and sharing them is safe for concurrent renders.
@@ -40,8 +41,8 @@ var reportFonts = sync.OnceValues(func() ([]*sfnt.Font, error) {
 })
 
 // undrawableRunes returns the distinct characters of s that either embedded
-// font lacks, in order of first appearance. Spaces and control characters are
-// layout, not glyphs, and are skipped.
+// font lacks, in order of first appearance. White space that pdfText draws as a
+// plain space loses nothing and is skipped.
 func undrawableRunes(s string) ([]rune, error) {
 	fonts, err := reportFonts()
 	if err != nil {
@@ -50,7 +51,7 @@ func undrawableRunes(s string) ([]rune, error) {
 	var buffer sfnt.Buffer
 	var missing []rune
 	for _, r := range s {
-		if unicode.IsSpace(r) || unicode.IsControl(r) || slices.Contains(missing, r) {
+		if drawnAsSpace(r) || slices.Contains(missing, r) {
 			continue
 		}
 		for _, font := range fonts {
@@ -81,9 +82,15 @@ type glyphGaps struct {
 	labels  map[string]int
 	refs    []string
 	scripts map[string]bool
+	boxed   bool // some characters appear as empty boxes
+	coded   bool // some characters appear as codes
+	visible bool // some characters are not control characters, so another format can show them
 }
 
-const maxNotedRefs = 10
+const (
+	maxNotedRefs  = 10
+	maxPlacedRune = 0xFFFF // gofpdf embeds a two-byte character map
+)
 
 func findGlyphGaps(items []pdfTextItem) (glyphGaps, error) {
 	gaps := glyphGaps{labels: map[string]int{}, scripts: map[string]bool{}}
@@ -102,6 +109,9 @@ func findGlyphGaps(items []pdfTextItem) (glyphGaps, error) {
 		}
 		for _, r := range missing {
 			gaps.scripts[scriptName(r)] = true
+			gaps.boxed = gaps.boxed || r <= maxPlacedRune
+			gaps.coded = gaps.coded || r > maxPlacedRune
+			gaps.visible = gaps.visible || !unicode.IsControl(r)
 		}
 	}
 	return gaps, nil
@@ -117,14 +127,17 @@ func scriptName(r rune) string {
 		return "Japanese kana"
 	case unicode.Is(unicode.Hangul, r):
 		return "Korean Hangul"
+	case unicode.IsControl(r):
+		return "control characters"
 	default:
 		return "other characters"
 	}
 }
 
 // note returns the rendering note, or "" when every item can be drawn. The note
-// is plain Latin text, so it is itself always drawable.
-func (g glyphGaps) note() string {
+// is plain Latin text, so it is itself always drawable. hasExports says whether
+// the same document is also available as HTML and DOCX.
+func (g glyphGaps) note(hasExports bool) string {
 	if g.items == 0 {
 		return ""
 	}
@@ -144,8 +157,20 @@ func (g glyphGaps) note() string {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Rendering note: this PDF cannot draw some characters in %d item(s): %s. ", g.items, strings.Join(parts, ", "))
-	fmt.Fprintf(&b, "The embedded font has no glyphs for %s, so they appear as empty boxes. ", strings.Join(scripts, ", "))
-	b.WriteString("The text layer keeps the original characters, and the HTML and DOCX exports show them.")
+	var shownAs []string
+	if g.boxed {
+		shownAs = append(shownAs, "empty boxes")
+	}
+	if g.coded {
+		shownAs = append(shownAs, `codes such as \U0001f600`)
+	}
+	fmt.Fprintf(&b, "The embedded font has no glyphs for %s, so they appear as %s.", strings.Join(scripts, ", "), strings.Join(shownAs, " or "))
+	if g.boxed {
+		b.WriteString(" The text layer keeps the characters behind the boxes.")
+	}
+	if hasExports && g.visible {
+		b.WriteString(" The HTML and DOCX exports keep the original text.")
+	}
 	if len(g.refs) > 0 {
 		shown := g.refs
 		if len(shown) > maxNotedRefs {
@@ -163,12 +188,12 @@ func (g glyphGaps) note() string {
 // addRenderingNote adds the note as an auto-height row when any item cannot be
 // drawn. A report whose text is fully drawable gets no row, so its bytes are
 // unchanged.
-func addRenderingNote(m core.Maroto, items []pdfTextItem) error {
+func addRenderingNote(m core.Maroto, items []pdfTextItem, hasExports bool) error {
 	gaps, err := findGlyphGaps(items)
 	if err != nil {
 		return err
 	}
-	if note := gaps.note(); note != "" {
+	if note := gaps.note(hasExports); note != "" {
 		m.AddAutoRow(text.NewCol(12, note, props.Text{Size: 8, Color: &props.Color{Red: 160, Green: 70, Blue: 0}}))
 	}
 	return nil
@@ -198,7 +223,7 @@ func reportTextItems(eng *engagement.Engagement, findings []finding.Finding, ins
 	}
 	if insight.HasScan {
 		for _, note := range append([]string{insight.CompletenessNote}, insight.CoverageWarnings...) {
-			items = append(items, pdfTextItem{label: "scan coverage note", text: pdfCoverageText(note)})
+			items = append(items, pdfTextItem{label: "scan coverage note", text: note})
 		}
 		provenance := append([]string{insight.ExecutionMode, insight.GrypeDBVersion, insight.VulnDBSnapshot}, narrative.Reproducibility(insight)...)
 		for _, line := range provenance {

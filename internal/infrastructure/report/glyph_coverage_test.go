@@ -27,7 +27,9 @@ func TestUndrawableRunesFollowTheEmbeddedFonts(t *testing.T) {
 		{name: "japanese kana", text: "セキュリティ報告", want: "セキュリティ報告"},
 		{name: "korean", text: "보안 보고서", want: "보안고서"},
 		{name: "mixed keeps first appearance and drops repeats", text: "Lỗi 年度 report 年", want: "年度"},
-		{name: "spaces and controls are layout", text: " \t\n", want: ""},
+		{name: "white space drawn as a space", text: "a \t\r\n\u0085\u1680\u2028\u2029\u205f\u3000\u00a0b", want: ""},
+		{name: "control characters are drawn as boxes", text: "a\x00\x1b[31m\u009b", want: "\x00\x1b\u009b"},
+		{name: "above the two-byte range", text: "𠮷野家 😀", want: "𠮷野家😀"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -79,6 +81,23 @@ func TestGlyphGapsNote(t *testing.T) {
 			want:   []string{"12 item(s): finding title (12)", "Korean Hangul", "F-10 and 2 more."},
 			absent: []string{"F-11"},
 		},
+		{
+			name:   "characters written as codes are not called boxes",
+			items:  []pdfTextItem{{label: "client", text: "😀"}},
+			want:   []string{`so they appear as codes such as \U0001f600.`, "HTML and DOCX exports keep the original text."},
+			absent: []string{"boxes", "text layer"},
+		},
+		{
+			name:  "boxes and codes are both named",
+			items: []pdfTextItem{{label: "client", text: "𠮷野"}},
+			want:  []string{`so they appear as empty boxes or codes such as \U0001f600.`, "text layer keeps the characters behind the boxes."},
+		},
+		{
+			name:   "no other format shows a control character",
+			items:  []pdfTextItem{{label: "client", text: "a\x1bb"}},
+			want:   []string{"no glyphs for control characters, so they appear as empty boxes."},
+			absent: []string{"HTML", "DOCX"},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -86,7 +105,7 @@ func TestGlyphGapsNote(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			note := gaps.note()
+			note := gaps.note(true)
 			if len(tc.want) == 0 {
 				if note != "" {
 					t.Fatalf("note = %q, want none", note)
@@ -135,11 +154,11 @@ func TestReportStatesTextItCannotDraw(t *testing.T) {
 		t.Fatal("repeated exports with a rendering note differ")
 	}
 
-	text := strings.Join(strings.Fields(extractPDFText(t, first)), " ")
+	text := drawnText(t, first)
 	for _, want := range []string{
 		"Rendering note: this PDF cannot draw some characters in 2 item(s): finding title (2).",
 		"Affected findings: F-cjk-1, F-cjk-2.",
-		"HTML and DOCX exports show them.",
+		"HTML and DOCX exports keep the original text.",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("PDF text does not contain %q:\n%s", want, text)
@@ -168,7 +187,7 @@ func TestFullyDrawableReportHasNoRenderingNote(t *testing.T) {
 	if !bytes.Equal(first, second) {
 		t.Fatal("repeated exports differ")
 	}
-	if strings.Contains(extractPDFText(t, first), "Rendering note") {
+	if strings.Contains(drawnText(t, first), "Rendering note") {
 		t.Fatal("a report whose text the font draws must not carry a rendering note")
 	}
 }
@@ -191,8 +210,11 @@ func TestDocumentArtifactStatesTextItCannotDraw(t *testing.T) {
 	if !bytes.Equal(first, second) {
 		t.Fatal("repeated document artifact exports differ")
 	}
-	text := strings.Join(strings.Fields(extractPDFText(t, first)), " ")
+	text := drawnText(t, first)
 	if !strings.Contains(text, "cannot draw some characters in 2 item(s): paragraph (1), title (1).") {
 		t.Fatalf("document artifact PDF does not state the undrawable text:\n%s", text)
+	}
+	if strings.Contains(text, "HTML") || strings.Contains(text, "DOCX") {
+		t.Fatalf("a document artifact has no HTML or DOCX export to point to:\n%s", text)
 	}
 }
