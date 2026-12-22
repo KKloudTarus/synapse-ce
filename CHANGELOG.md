@@ -286,6 +286,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A long engagement name no longer prints over the PDF subtitle.** The name row in the PDF
+  title block grows when the name wraps, keeping 1 mm before the "Generated" line. A one-line
+  name keeps the original 8 mm row, so short names render where they did.
 - **A quoted shell command no longer hides a request-chosen `executable=` or `env=`.**
   `subprocess.run("ls -- " + shlex.quote(d), shell=True, executable=a)` and the same call with
   `env={"LD_PRELOAD": a}` are reported again as command injection, since the caller still picks the
