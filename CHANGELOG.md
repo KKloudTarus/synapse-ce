@@ -286,6 +286,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A pnpm lock that requires a remote tarball or git package reports partial dependency coverage.** The
+  package was missing from the inventory while coverage read complete, or was listed with its URL as the
+  package name, credentials included. A warning now names the dependency without its URL, dependency
+  resolution is partial with `dependency_unresolved`, and `--require-complete` exits 1. Optional
+  packages, `link:`, `workspace:` and `file:` references do not count.
+
 - **Swift raw strings now parse consistently on musl.** Intermittent parse failures
   could cause diagnostics to change between runs on the same file.
 
