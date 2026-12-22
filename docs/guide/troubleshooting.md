@@ -262,10 +262,10 @@ sudo journalctl -k --no-pager | grep -E 'unprivileged_userns|userns_create' | ta
 # apparmor="DENIED" operation="capable" profile="unprivileged_userns" comm="bwrap" capname="net_admin"
 ```
 
-The supported fix is an AppArmor profile that grants user namespaces to the bubblewrap binary and
-nothing else. The attachment path must match the `bwrap` the worker resolves. The packaged unit
-searches `/opt/synapse:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin`, so the Ubuntu package
-resolves to `/usr/bin/bwrap` unless another copy sits earlier on that path.
+The supported fix is an AppArmor profile that grants user namespaces to the bubblewrap binary. The
+attachment path must match the `bwrap` the worker resolves. The packaged unit searches
+`/opt/synapse:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin`, so the Ubuntu package resolves to
+`/usr/bin/bwrap` unless another copy sits earlier on that path.
 
 ```bash
 sudo tee /etc/apparmor.d/synapse-bwrap >/dev/null <<'EOF'
@@ -285,10 +285,23 @@ sudo aa-status | grep synapse-bwrap
 The AppArmor service loads every profile under `/etc/apparmor.d` at boot, so the profile survives
 a reboot without further steps.
 
+The failed units do not start again by themselves. Restart the check unit, which runs the strict
+sandbox suite, and start the worker only when it reports `active`:
+
+```bash
+sudo systemctl reset-failed synapse-worker-sandbox-check.service synapse-worker.service
+sudo systemctl restart synapse-worker-sandbox-check.service
+systemctl is-active synapse-worker-sandbox-check.service      # active
+sudo systemctl restart synapse-worker.service
+```
+
 What the profile changes: any local user who runs `/usr/bin/bwrap` can create a user namespace
-with capabilities inside it, which the restriction otherwise denies. Bubblewrap is built to use
-that safely and drops into the sandbox it was asked for. Every other binary stays restricted, so
-`unshare -Ur true` still fails with `write failed /proc/self/uid_map: Operation not permitted`.
+with capabilities inside it, which the restriction otherwise denies. That includes other programs:
+the user can start any program through `bwrap`, for example with `--cap-add ALL`, and it then holds
+those capabilities inside the namespace. A direct call is still refused, so `unshare -Ur true` fails
+with `write failed /proc/self/uid_map: Operation not permitted`, but that does not stop a user who
+goes through `bwrap`. The capabilities do not apply outside the namespace. They do reach kernel code
+that the restriction is there to protect, so use the profile on a host without untrusted local users.
 `flags=(unconfined)` means the profile adds no AppArmor confinement of its own. The tools inside
 the sandbox run under the `synapse-bwrap` label, and the sandbox's own controls apply to them:
 the read-only root, the network namespace, the seccomp allowlist and the cgroup limits.

@@ -101,6 +101,27 @@ func TestUbuntuSandboxEntryMatchesThePackagedUnits(t *testing.T) {
 	}
 }
 
+// TestUbuntuSandboxEntryStatesWhatTheProfileOpens fails when the entry presents the profile as harmless to
+// the rest of the host: any program started through bwrap gets the namespace capabilities.
+func TestUbuntuSandboxEntryStatesWhatTheProfileOpens(t *testing.T) {
+	section := strings.Join(strings.Fields(ubuntuSandboxSection(t)), " ")
+	if strings.Contains(section, "Every other binary stays restricted") || !strings.Contains(section, "the user can start any program through `bwrap`") {
+		t.Error("the Ubuntu 24.04 entry must say that other programs get namespace capabilities through bwrap")
+	}
+}
+
+// TestUbuntuSandboxEntryRestartsTheFailedUnits fails when the fix ends at the profile: neither unit starts
+// again by itself, and the check unit must pass before the worker is started.
+func TestUbuntuSandboxEntryRestartsTheFailedUnits(t *testing.T) {
+	section := ubuntuSandboxSection(t)
+	profile := strings.Index(section, "sudo apparmor_parser -r")
+	check := strings.Index(section, "sudo systemctl restart synapse-worker-sandbox-check.service")
+	worker := strings.Index(section, "sudo systemctl restart synapse-worker.service")
+	if profile < 0 || check < profile || worker < check {
+		t.Errorf("want the profile (%d), then the strict check (%d), then the worker (%d)", profile, check, worker)
+	}
+}
+
 // TestUbuntuSandboxEntryNeverAdvisesLiftingTheRestriction fails when the entry offers the host-wide
 // sysctl or disabling the sandbox as a fix rather than as something not to do.
 func TestUbuntuSandboxEntryNeverAdvisesLiftingTheRestriction(t *testing.T) {

@@ -312,6 +312,23 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `generic-high-entropy` pattern used up the line break the next line's match needed, so only every
   second adjacent line was reported. A `.ppk` file now gives only its `putty-private-key` finding, not
   extra findings on its public and private lines.
+- **A short shortage on the host no longer keeps the worker down.** The sandbox self-check treated every
+  failure except a timeout as a refusal, so one `Resource temporarily unavailable` stopped
+  `synapse-sandbox-check` after a single attempt, and the check unit does not restart. A lack of processes,
+  memory, file descriptors or disk space, and a killed probe, are now retried within the same readiness
+  window. A refusal is still reported at once.
+
+- **A refused agent recon run names the settings that fix it.** The worker's refusal of a
+  capability-sensitive tool such as `naabu` named them only for recon runs that a person started.
+
+- **The SPDX exports show which dependencies are direct and say when they cannot.** The SPDX 3.0.1 export
+  dropped every edge from the project, so no dependency was marked as direct; it now describes the project
+  and carries the same edges as SPDX 2.3. In SPDX 2.3, one npm lockfile used to hide the note for the whole
+  document, so a gem declared in a `Gemfile.lock` beside it read as transitive. The comment in both formats
+  now names each package type whose direct dependencies the inventory does not record. An imported generator with a scoped name keeps it (`@cyclonedx/cyclonedx-npm-1.19.3`),
+  and the SPDX exports show only the last element of a scanned folder's path, also for an imported
+  document. When an imported document names its subject or a component by a URL with credentials, the
+  CycloneDX and SPDX exports redact them.
 
 - **Missing duplication is also told apart from zero in older analyses, Activity and pull request comments.**
   An older analysis imported without a duplication report recorded a density of 0, and Overview and the
