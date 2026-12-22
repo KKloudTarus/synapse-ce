@@ -714,7 +714,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   The manifest digest stays out of the fingerprint and the message, so a rebuilt image keeps its
   fingerprints and approvals. Sealed scan evidence carries an `image` block with reference, platform and
   digests. Scans without image metadata keep byte-identical output, and an image scan whose platform is
-  unknown keeps the legacy fingerprint; fingerprints of image scans change once, not with each build.
+  unknown keeps the legacy fingerprint. **Action needed:** the first image scan pushed after the upgrade gets
+  new fingerprints, once. Decisions recorded on earlier image findings, such as approvals, do not apply to
+  the new ones, so record them again. An old decision is not marked as orphaned while the old finding is stored.
 
 - **Swift raw strings now parse consistently on musl.** Intermittent parse failures
   could cause diagnostics to change between runs on the same file.

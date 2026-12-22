@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode/utf16"
@@ -371,6 +372,19 @@ func findingFingerprints(findings []finding.Finding, imagePlatform string) map[s
 	return out
 }
 
+// imagePlatformRE is the shape of a platform name: os/arch or os/arch/variant.
+var imagePlatformRE = regexp.MustCompile(`^[A-Za-z0-9._+-]{1,64}(/[A-Za-z0-9._+-]{1,64}){1,2}$`)
+
+// sarifImagePlatform returns the platform of the scanned image, or "" when it is unknown. The image's own
+// config supplies the text and it is copied into every result, so anything that is not a platform name,
+// such as a very long value or one with control characters, counts as unknown.
+func sarifImagePlatform(img *sbom.ImageInfo) string {
+	if platform := img.PlatformString(); imagePlatformRE.MatchString(platform) {
+		return platform
+	}
+	return ""
+}
+
 // fingerprintPreimage returns the bytes a fingerprint hashes. Only a non-empty platform adds the
 // platform scope, so legacy (imageless) fingerprints are unchanged.
 func fingerprintPreimage(key, imagePlatform string) string {
@@ -389,7 +403,7 @@ func buildSARIF(findings []finding.Finding, version string, opts SARIFOptions) *
 	// digest(s) are stamped on the run and every result. All empty for a non-image scan.
 	imagePlatform, imageDigest := "", ""
 	if opts.Image != nil {
-		imagePlatform = opts.Image.PlatformString()
+		imagePlatform = sarifImagePlatform(opts.Image)
 		imageDigest = strings.TrimSpace(opts.Image.Digest)
 	}
 	fingerprints := findingFingerprints(findings, imagePlatform)

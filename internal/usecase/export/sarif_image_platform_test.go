@@ -373,3 +373,34 @@ func TestSARIFImageFingerprintSurvivesRebuild(t *testing.T) {
 		t.Errorf("amd64 and arm64 share fingerprint %q", sarifFingerprint(first))
 	}
 }
+
+// The platform text comes from the image, so text that is no platform name must not reach a result or its
+// fingerprint.
+func TestSARIFImagePlatformRejectsHostileText(t *testing.T) {
+	findings := []finding.Finding{{ID: "v1", Title: "CVE-2026-0001 in openssl@3.0.1", Severity: shared.SeverityHigh, DedupKey: "vuln:CVE-2026-0001:openssl:3.0.1"}}
+	plain, err := json.Marshal(buildSARIF(findings, "1", SARIFOptions{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, img := range map[string]sbom.ImageInfo{
+		"very long variant": {OS: "linux", Architecture: "arm64", Variant: strings.Repeat("v", 1<<20)},
+		"control character": {OS: "linux", Architecture: "arm64", Variant: "v8\x1b[2J"},
+		"NUL":               {OS: "linux", Architecture: "arm64\x00platform:x"},
+		"line break":        {OS: "linux", Architecture: "arm64\n" + "x"},
+		"bracket":           {OS: "linux", Architecture: "arm64] [amd64"},
+		"extra part":        {OS: "linux", Architecture: "arm64/v8", Variant: "x"},
+	} {
+		got, err := json.Marshal(buildSARIF(findings, "1", SARIFOptions{Image: &img}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != string(plain) {
+			t.Errorf("%s: SARIF differs from the one of an image without a known platform", name)
+		}
+	}
+	for _, img := range []sbom.ImageInfo{{OS: "linux", Architecture: "amd64"}, {OS: "linux", Architecture: "arm64", Variant: "v8"}, {OS: "windows", Architecture: "amd64"}} {
+		if got := sarifImagePlatform(&img); got != img.PlatformString() {
+			t.Errorf("platform %q became %q", img.PlatformString(), got)
+		}
+	}
+}

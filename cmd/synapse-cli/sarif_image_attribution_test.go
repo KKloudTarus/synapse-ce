@@ -47,74 +47,44 @@ func TestScanSARIFOptionsCarryImage(t *testing.T) {
 	}
 }
 
-// TestCLISARIFCallSitesPassImage pins the wiring at both call sites: buildSARIF (--sarif /
-// --sarif-out) and the engagement SARIF push must each build their options through
-// scanSARIFOptions, which carries the image. A call site that goes back to a bare SARIFOptions
-// literal loses the platform attribution and fails here. Both call sites live in run(), which
-// runScan dispatches to after argument parsing.
+// TestCLISARIFCallSitesPassImage pins that --sarif, --sarif-out and the engagement push build their options
+// from the scan result itself: every MarshalSARIF call in run must pass scanSARIFOptions(res, ...).
 func TestCLISARIFCallSitesPassImage(t *testing.T) {
 	file, err := parser.ParseFile(token.NewFileSet(), "main.go", nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, function := range []string{"run"} {
-		var target *ast.FuncDecl
-		for _, decl := range file.Decls {
-			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Name.Name == function {
-				target = fn
-				break
-			}
+	called := func(call *ast.CallExpr) string {
+		switch fn := call.Fun.(type) {
+		case *ast.SelectorExpr:
+			return fn.Sel.Name
+		case *ast.Ident:
+			return fn.Name
 		}
-		if target == nil {
-			t.Fatalf("%s not found", function)
-		}
-		callSites, literalSites := 0, 0
-		ast.Inspect(target.Body, func(node ast.Node) bool {
-			// Do not descend into the option-builder helper itself; the two SARIF call sites are
-			// what this test pins.
-			if fn, ok := node.(*ast.FuncLit); ok {
-				// buildSARIF is a func literal assigned inside run; inspect it, but skip any
-				// nested MarshalSARIF calls reached through scanSARIFOptions (there are none).
-				_ = fn
-				return true
-			}
-			call, ok := node.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			selector, ok := call.Fun.(*ast.SelectorExpr)
-			if !ok || selector.Sel.Name != "MarshalSARIF" {
-				return true
-			}
-			callSites++
-			if len(call.Args) < 3 {
-				literalSites++
-				return true
-			}
-			composite, ok := call.Args[2].(*ast.CompositeLit)
-			if !ok {
-				// Options built by a helper call (scanSARIFOptions) — the wired shape.
-				return true
-			}
-			// A composite literal at the call site must at least set the Image field.
-			wired := false
-			for _, elt := range composite.Elts {
-				if kv, ok := elt.(*ast.KeyValueExpr); ok {
-					if ident, ok := kv.Key.(*ast.Ident); ok && ident.Name == "Image" {
-						wired = true
-					}
-				}
-			}
-			if !wired {
-				literalSites++
-			}
+		return ""
+	}
+	sites := 0
+	run, ok := file.Scope.Lookup("run").Decl.(*ast.FuncDecl) // quality also writes SARIF, but never scans an image
+	if !ok {
+		t.Fatal("run is not a function")
+	}
+	ast.Inspect(run, func(node ast.Node) bool {
+		call, ok := node.(*ast.CallExpr)
+		if !ok || called(call) != "MarshalSARIF" {
 			return true
-		})
-		if callSites != 2 {
-			t.Fatalf("run holds %d MarshalSARIF call sites, want 2 (buildSARIF + engagement push)", callSites)
 		}
-		if literalSites != 0 {
-			t.Fatalf("%d of %d MarshalSARIF call sites do not pass Image through scanSARIFOptions", literalSites, callSites)
+		sites++
+		options, ok := call.Args[2].(*ast.CallExpr)
+		if !ok || called(options) != "scanSARIFOptions" {
+			t.Errorf("MarshalSARIF call %d does not build its options with scanSARIFOptions", sites)
+			return true
 		}
+		if result, ok := options.Args[0].(*ast.Ident); !ok || result.Name != "res" {
+			t.Errorf("MarshalSARIF call %d does not pass the scan result", sites)
+		}
+		return true
+	})
+	if sites != 2 {
+		t.Fatalf("found %d MarshalSARIF calls, want 2 (SARIF output and engagement push)", sites)
 	}
 }
