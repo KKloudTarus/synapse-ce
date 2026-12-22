@@ -30,6 +30,11 @@ Every execution path checks the active engagement, the authorization window, the
 the rules of engagement before running anything. The same chokepoint serves human-initiated runs and
 agent-initiated proposals, so an agent cannot route around it.
 
+The authorization window has a tolerance of 2 minutes at each end to allow for clock differences
+between hosts. A run is accepted from 2 minutes before the start until 2 minutes after the end, so
+traffic can continue for up to 2 minutes after the time you set as the end. Set the end at least
+2 minutes before the moment testing must stop. A bound left empty is open-ended.
+
 Synapse validates scope data but cannot verify legal authorization. Keep written permission for every
 target.
 
