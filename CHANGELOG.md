@@ -299,11 +299,34 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `else`, and keeps the branch bodies at the nesting depth of the leading `if`. Python `elif` bodies no
   longer nest one level too deep. Python `match` counts once rather than once per `case`. Ruby `if`,
   `while`, `when`, `rescue`, and similar keywords are no longer counted twice, in cognitive and in
-  cyclomatic complexity. C# `foreach` loops and
-  `switch` expressions, Scala `&&` / `||`, Ruby and PHP `and` / `or`, and Ruby statement modifiers now
+  cyclomatic complexity. C# `foreach` loops and `switch` expressions, Scala `&&` / `||`, Ruby and PHP `and` / `or`, and Ruby statement modifiers now
   count. Remaining language differences are listed in the code quality guide. The first analysis after
   upgrading shows the change as a cognitive delta on unchanged code; that delta is the correction.
-
+- **Private Python builds get the fix their lineage publishes.** A PyPI fix such as `1.0+abc.10` is now
+  ordered against the installed build with the same local-version rules that match the range, so
+  `1.0+abc.2` reports `FIX_AVAILABLE` instead of `ADVISORY_DATA_INVALID`. When the order cannot be decided,
+  as for `1.0` or `1.0+abd` against that fix, the finding reports `FIX_ORDER_UNRESOLVED`, lists the fix in
+  `UnresolvedFixedVersions`, and sets `MatchUnresolved` with a sentence in the description. A fix that is
+  really older is still rejected. Both the stored advisory source and the live OSV path apply the rule.
+- **A SAST guard on one member of a request container no longer covers another member.**
+  `if (!validate(q.debug))` used to mark `fetch(q.url)` as `guarded`. A guard now counts for a sink
+  that reads members of a container only when it checks one of those members or the whole container
+  (`validate(q.url)`, `validate(q)`). Three related cases no longer produce `guarded` evidence: a
+  check on `req.query.url` before `url = req.query.other`, a check on `debug` when the sink reads
+  `config.debug`, and Python `validate(target=debug)`, whose keyword argument used to be tracked as an
+  assignment to `target`.
+- **SAST guard evidence counts only the checked expression.** A check on an unrelated variable used to
+  mark a finding `guarded` when its line also named the sink variable in a trailing comment, a block
+  comment or the statement it runs when it rejects the request (`if (!validate(debug)) return
+  log(target)`). Only the condition of the guard now decides which variable it checks, so such a
+  finding stays `propagated` and `needs-runtime-proof`. A guard whose condition names the sink
+  variable, or a value derived from it, still counts.
+- **A long engagement name no longer prints over the PDF subtitle.** The name row in the PDF
+  title block grows when the name wraps, keeping 1 mm before the "Generated" line. A one-line
+  name keeps the original 8 mm row, so short names render where they did.
+- **PDF findings rows are separated when a title wraps.** Each finding row now keeps 1.5 mm
+  below it, so a wrapped title's last line no longer sits one line pitch from the next finding.
+  Before, every baseline in the table was 8 pt apart, inside a row and between rows alike.
 - **The SBOM scan cache no longer reports one source tree's packages for another.** The cache key was file
   metadata (relative path, size, modification time) plus the producer version, so two trees whose files
   shared that metadata, as reproducible archives make them, got whichever inventory was stored first: a
