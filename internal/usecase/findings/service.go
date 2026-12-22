@@ -369,6 +369,10 @@ func (s *Service) RecordConfirmedDAST(ctx context.Context, verifier string, j ju
 		in.CWE, in.Location, in.Rule = claim.CWE, claim.Location, claim.Rule
 		var err error
 		assetID, err = s.projectionAssetID(ctx, j, claim.AssetID)
+		if errors.Is(err, shared.ErrValidation) {
+			// No asset is known, as with a scan finding. The proven endpoint is reported without one.
+			assetID, err = "", nil
+		}
 		if err != nil {
 			return err
 		}
@@ -387,14 +391,6 @@ func (s *Service) RecordConfirmedDAST(ctx context.Context, verifier string, j ju
 				return fmt.Errorf("claim dast finding projection: %w", err)
 			}
 		}
-		created := s.notifications != nil
-		if created {
-			stored, err := s.findByDedupKey(writeCtx, j.EngagementID, f.DedupKey)
-			if err != nil {
-				return err
-			}
-			created = stored.ID.IsZero()
-		}
 		if err := s.repo.Upsert(writeCtx, []finding.Finding{f}); err != nil {
 			return fmt.Errorf("persist dast finding: %w", err)
 		}
@@ -403,14 +399,19 @@ func (s *Service) RecordConfirmedDAST(ctx context.Context, verifier string, j ju
 		if err != nil {
 			return &ports.PartialWriteError{Operation: "dast finding", IDs: []shared.ID{candidateID}, Err: err}
 		}
+		// The upsert keeps the stored id, so only the call that inserted the finding still sees its own.
+		// It audits the promotion before the attribution, which a retry repairs without a second entry.
+		created := f.ID == candidateID
+		if created {
+			if err := s.record(writeCtx, verifier, "finding.dast_promoted", j.EngagementID, f.ID,
+				map[string]string{"judgment": j.ID.String(), "cwe": in.CWE, "rule": in.Rule, "location": in.Location}); err != nil {
+				return &ports.PartialWriteError{Operation: "dast finding", IDs: []shared.ID{f.ID}, Err: err}
+			}
+		}
 		if err := s.recordAttribution(writeCtx, j.EngagementID, assetID, shared.ID("dast:"+j.ID.String()), f.ID); err != nil {
 			return &ports.PartialWriteError{Operation: "dast finding", IDs: []shared.ID{f.ID}, Err: err}
 		}
-		if err := s.record(writeCtx, verifier, "finding.dast_promoted", j.EngagementID, f.ID,
-			map[string]string{"judgment": j.ID.String(), "cwe": in.CWE, "rule": in.Rule, "location": in.Location}); err != nil {
-			return &ports.PartialWriteError{Operation: "dast finding", IDs: []shared.ID{f.ID}, Err: err}
-		}
-		if created {
+		if created && s.notifications != nil {
 			return s.appendFindingCreated(writeCtx, tenantID, f, "", verifier)
 		}
 		return nil

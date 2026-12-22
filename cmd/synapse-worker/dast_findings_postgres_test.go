@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -171,6 +172,19 @@ func (w *dastWorker) propose(tg dastTarget, location string) judgment.Judgment {
 // worker that confirms through judgments.
 func (w *dastWorker) run(tg dastTarget, j judgment.Judgment, judgments *analysisuc.Service, status string) (deliver func(context.Context) error, runID shared.ID) {
 	w.t.Helper()
+	deliver, runID, _ = w.runProposedBy(tg, j, judgments, status, "alice")
+	return deliver, runID
+}
+
+func (w *dastWorker) exec(sql string, args ...any) {
+	w.t.Helper()
+	if _, err := w.admin.Exec(context.Background(), sql, args...); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func (w *dastWorker) runProposedBy(tg dastTarget, j judgment.Judgment, judgments *analysisuc.Service, status, proposer string) (deliver func(context.Context) error, runID, actionID shared.ID) {
+	w.t.Helper()
 	must := func(err error) {
 		w.t.Helper()
 		if err != nil {
@@ -196,15 +210,18 @@ func (w *dastWorker) run(tg dastTarget, j judgment.Judgment, judgments *analysis
 	runs.SetCustodyReader(w.evidence)
 
 	probe := dastrunneruc.Probe{JudgmentID: j.ID, URL: probeURL, ExpectedStatus: 200, ScoreIfConfirmed: 90, ScoreIfRefuted: 10, ExpectedVersion: j.Version}
-	proposal, err := workflow.Propose(tg.ctx, "alice", tg.id, probe)
+	proposal, err := workflow.Propose(tg.ctx, proposer, tg.id, probe)
 	must(err)
+	if proposer == "bob" { // name someone else in the approval, because this release refuses to run bob's own
+		w.exec(`UPDATE agent_approvals SET session_id = split_part(session_id, '#', 1) || '#proposer=YWxpY2U' WHERE action_id = $1`, proposal.Action.ID.String())
+	}
 	_, err = workflow.Decide(tg.ctx, "bob", tg.id, proposal.Action.ID, true, "in scope")
 	must(err)
 	run, err := runs.Submit(tg.ctx, tg.id, proposal.Action.ID, "alice", probe)
 	must(err)
 	payload, err := json.Marshal(ports.DASTRunJob{TenantID: tg.tenant, RunID: run.ID, Probe: probe})
 	must(err)
-	return func(ctx context.Context) error { return runs.RunJob(ctx, payload) }, run.ID
+	return func(ctx context.Context) error { return runs.RunJob(ctx, payload) }, run.ID, proposal.Action.ID
 }
 
 func (w *dastWorker) findings(tg dastTarget) []finding.Finding {
@@ -242,12 +259,18 @@ func (w *dastWorker) auditCount(action, target, actor string) (n int) {
 // reconcile runs one pass of the promotion reconciliation the control worker's leader runs.
 func (w *dastWorker) reconcile() {
 	w.t.Helper()
-	graph, err := newPromotionGraph(dastWorkerConfig, w.pool, w.repo, w.evidence, w.audit, w.clock, w.ids, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	w.reconcileWith(dastWorkerConfig)
+}
+
+func (w *dastWorker) reconcileWith(cfg config.Config) {
+	w.t.Helper()
+	graph, err := newPromotionGraph(cfg, w.pool, w.repo, w.evidence, w.audit, w.clock, w.ids, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
-		w.t.Fatal(err)
+		w.t.Error(err)
+		return
 	}
 	if err := graph.Runner.RunOnce(context.Background()); err != nil {
-		w.t.Fatal(err)
+		w.t.Error(err)
 	}
 }
 
@@ -300,9 +323,15 @@ func TestSeparateWorkerProbeRecordsOneDASTFinding(t *testing.T) {
 	if err := repeat(tg.ctx); err != nil {
 		t.Fatal(err)
 	}
-	if list := w.findings(tg); len(list) != 1 || list[0].ID != first.ID {
-		t.Fatalf("a second probe left findings %+v", list)
+	if again := w.requireOne(tg, j, runID); again.ID != first.ID {
+		t.Fatalf("a second probe replaced finding %s with %s", first.ID, again.ID)
 	}
+	// A probe that refutes the confirmed judgment changes nothing either.
+	refuting, _ := w.run(tg, w.judgment(tg, j.ID), w.judgments(), "404")
+	if err := refuting(tg.ctx); err != nil {
+		t.Fatal(err)
+	}
+	w.requireOne(tg, j, runID)
 
 	// Row-level security hides the finding from another tenant and refuses a write under it.
 	if list, err := postgres.NewFindingRepository(w.pool).ListByEngagement(other.ctx, tg.id); err != nil || len(list) != 0 {
@@ -395,5 +424,102 @@ func TestReconciliationRecordsEarlierConfirmationsPerTenant(t *testing.T) {
 		if err := w.admin.QueryRow(context.Background(), `SELECT tenant_id FROM findings WHERE id=$1`, f.ID.String()).Scan(&tenant); err != nil || tenant != c.target.tenant.String() {
 			t.Fatalf("finding tenant = %q, err=%v, want %s", tenant, err, c.target.tenant)
 		}
+	}
+}
+
+// A judgment that a reviewer confirmed and a probe then refuted gets no DAST finding from either path.
+func TestRefutingWorkerProbeRecordsNoFinding(t *testing.T) {
+	w := newDASTWorker(t)
+	tg := w.engagement()
+	j := w.propose(tg, "/search")
+	if _, err := w.judgmentsWithoutRecorder().Verify(tg.ctx, "carol", tg.id, j.ID, 90, "read the code", j.Version); err != nil {
+		t.Fatal(err)
+	}
+	deliver, _ := w.run(tg, w.judgment(tg, j.ID), w.judgments(), "404")
+	if err := deliver(tg.ctx); err != nil {
+		t.Fatal(err)
+	}
+	w.reconcile()
+	if got := w.judgment(tg, j.ID); got.State != judgment.StateConfirmed || got.VerifiedBy != "carol" {
+		t.Fatalf("judgment = %+v", got)
+	}
+	if list := w.findings(tg); len(list) != 0 {
+		t.Fatalf("findings = %+v, want none", list)
+	}
+}
+
+// Earlier releases let one person propose and approve a probe, and their approvals do not name the proposer.
+func TestReconciliationRefusesSelfApprovedConfirmations(t *testing.T) {
+	w := newDASTWorker(t)
+	for _, tc := range []struct {
+		name, proposer string
+		lose           string
+		want           int
+	}{
+		{"same person", "bob", "", 0},
+		{"same person, no durable run", "bob", `DELETE FROM dast_runs WHERE action_id = $1`, 0},
+		{"two people", "alice", "", 1},
+		{"approval no longer stored", "bob", `DELETE FROM agent_approvals WHERE action_id = $1`, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tg := w.engagement()
+			j := w.propose(tg, "/search")
+			deliver, runID, actionID := w.runProposedBy(tg, j, w.judgmentsWithoutRecorder(), "200", tc.proposer)
+			if err := deliver(tg.ctx); err != nil {
+				t.Fatal(err)
+			}
+			w.exec(`UPDATE agent_approvals SET session_id = split_part(session_id, '#', 1) WHERE action_id = $1`, actionID.String())
+			if tc.lose != "" {
+				w.exec(tc.lose, actionID.String())
+			}
+			w.reconcile()
+			// A later probe that refutes the judgment does not change who confirmed it.
+			refuting, _ := w.run(tg, w.judgment(tg, j.ID), w.judgments(), "404")
+			if err := refuting(tg.ctx); err != nil {
+				t.Fatal(err)
+			}
+			w.reconcile()
+			var refused int
+			if err := w.admin.QueryRow(context.Background(), `SELECT count(*) FROM audit_log WHERE action='dast_finding.emit_failed' AND target=$1 AND actor='bob' AND metadata->>'reason'='probe_self_approved'`, j.ID.String()).Scan(&refused); err != nil {
+				t.Fatal(err)
+			}
+			if got := len(w.findings(tg)); got != tc.want || refused != 1-tc.want {
+				t.Fatalf("findings = %d, refusals = %d, want %d and %d", got, refused, tc.want, 1-tc.want)
+			}
+			// A new probe that another person approves records the finding.
+			again, _ := w.run(tg, w.judgment(tg, j.ID), w.judgments(), "200")
+			if err := again(tg.ctx); err != nil {
+				t.Fatal(err)
+			}
+			w.requireOne(tg, j, runID)
+		})
+	}
+}
+
+func TestConcurrentReconciliationPromotesOnce(t *testing.T) {
+	w := newDASTWorker(t)
+	for name, cfg := range map[string]config.Config{
+		"notifications on": dastWorkerConfig, "notifications off": {}, "fleet assets on": {NotificationEnabled: true, FleetAssetsEnabled: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tg := w.engagement()
+			j := w.propose(tg, "/search")
+			deliver, _ := w.run(tg, j, w.judgmentsWithoutRecorder(), "200")
+			if err := deliver(tg.ctx); err != nil {
+				t.Fatal(err)
+			}
+			var passes sync.WaitGroup
+			for range 6 {
+				passes.Go(func() { w.reconcileWith(cfg) })
+			}
+			passes.Wait()
+			list := w.findings(tg)
+			if len(list) != 1 || list[0].Kind != finding.KindDAST {
+				t.Fatalf("findings = %+v, want one DAST finding", list)
+			}
+			if n := w.auditCount("finding.dast_promoted", list[0].ID.String(), "bob"); n != 1 {
+				t.Fatalf("promotion audit entries = %d, want 1", n)
+			}
+		})
 	}
 }

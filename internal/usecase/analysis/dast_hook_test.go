@@ -207,3 +207,43 @@ func TestEmitRuntimeFindingNeedsADistinctConfirmation(t *testing.T) {
 		t.Fatalf("calls=%d verifier=%q new seals=%d", len(rec.calls), rec.verifier, len(sealer.kinds)-sealed)
 	}
 }
+
+// A probe that refutes an already confirmed judgment adds no runtime finding, whoever confirmed it.
+func TestRefutingProbeOfAConfirmedJudgmentDoesNotEmit(t *testing.T) {
+	svc, _, _, audit := newSvc()
+	rec := &fakeDASTRecorder{}
+	svc.SetDASTRecorder(rec)
+	svc.SetSASTRecorder(&fakeSASTRecorder{err: errors.New("no asset")})
+	j, err := svc.Propose(context.Background(), "system:taint-scan", "e1", judgment.CapSAST, judgment.SubjectDataFlow, "flow1", sastClaim())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j, err = svc.Verify(context.Background(), "human:bob", "e1", j.ID, 85, "read the code", j.Version); err != nil {
+		t.Fatal(err)
+	}
+	after, err := svc.VerifyRuntime(context.Background(), "human:carol", "e1", j.ID, 10, "proof_class=runtime_refuted; status=404", j.Version)
+	if err != nil || after.State != judgment.StateConfirmed || after.VerifiedBy != "human:bob" {
+		t.Fatalf("after the refuting probe: %+v, %v", after, err)
+	}
+	if len(rec.calls) != 0 {
+		t.Fatalf("a refuting probe recorded %d DAST findings", len(rec.calls))
+	}
+	for _, a := range audit.actions {
+		if a == "dast_finding.emit_failed" {
+			t.Fatal("a refuting probe is not a failed projection")
+		}
+	}
+}
+
+func TestRefuseSelfApprovedFindingIsAuditedOnce(t *testing.T) {
+	svc, _, _, audit := newSvc()
+	rec := &fakeDASTRecorder{}
+	svc.SetDASTRecorder(rec)
+	j := judgment.Judgment{ID: "j1", EngagementID: "e1", VerifiedBy: "human:bob", Version: 2}
+	svc.RefuseSelfApprovedFinding(context.Background(), j)
+	svc.RefuseSelfApprovedFinding(context.Background(), j)
+	if len(rec.calls) != 0 || len(audit.entries) != 1 || audit.entries[0].Action != "dast_finding.emit_failed" ||
+		audit.entries[0].Actor != "human:bob" || audit.entries[0].Metadata["reason"] != "probe_self_approved" {
+		t.Fatalf("calls=%d audit=%+v", len(rec.calls), audit.entries)
+	}
+}

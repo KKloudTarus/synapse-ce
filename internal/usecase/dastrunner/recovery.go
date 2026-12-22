@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	evdom "github.com/KKloudTarus/synapse-ce/internal/domain/evidence"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/judgment"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
@@ -19,6 +20,7 @@ import (
 type confirmedJudgments interface {
 	List(ctx context.Context, engagementID shared.ID) ([]judgment.Judgment, error)
 	EmitRuntimeFinding(ctx context.Context, j judgment.Judgment) error
+	RefuseSelfApprovedFinding(ctx context.Context, j judgment.Judgment)
 }
 
 type findingLister interface {
@@ -31,14 +33,16 @@ type FindingRecovery struct {
 	judgments confirmedJudgments
 	findings  findingLister
 	evidence  ports.EvidenceLookup
+	approvals ports.DASTProbeApprovalReader
 }
 
-// NewFindingRecovery validates its dependencies.
-func NewFindingRecovery(judgments confirmedJudgments, findings findingLister, evidence ports.EvidenceLookup) (*FindingRecovery, error) {
+// NewFindingRecovery validates its dependencies. approvals is nil only for in-memory approvals: they were
+// all recorded by this process, which refuses a self-approved probe.
+func NewFindingRecovery(judgments confirmedJudgments, findings findingLister, evidence ports.EvidenceLookup, approvals ports.DASTProbeApprovalReader) (*FindingRecovery, error) {
 	if judgments == nil || findings == nil || evidence == nil {
 		return nil, fmt.Errorf("%w: DAST finding recovery is missing a dependency", shared.ErrValidation)
 	}
-	return &FindingRecovery{judgments: judgments, findings: findings, evidence: evidence}, nil
+	return &FindingRecovery{judgments: judgments, findings: findings, evidence: evidence, approvals: approvals}, nil
 }
 
 // Recover records each missing DAST finding of one engagement. ctx carries the engagement's tenant. A
@@ -84,7 +88,16 @@ func (r *FindingRecovery) Recover(ctx context.Context, engagementID shared.ID) e
 				continue
 			}
 		}
-		err := r.judgments.EmitRuntimeFinding(ctx, j)
+		self, err := r.selfApproved(ctx, j)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("judgment %s: %w", j.ID, err))
+			continue
+		}
+		if self {
+			r.judgments.RefuseSelfApprovedFinding(ctx, j)
+			continue
+		}
+		err = r.judgments.EmitRuntimeFinding(ctx, j)
 		if errors.Is(err, shared.ErrValidation) {
 			continue // the sealed proof does not support the judgment, which its reader already sees
 		}
@@ -121,11 +134,25 @@ func (r *FindingRecovery) probeConfirmed(ctx context.Context, j judgment.Judgmen
 	if !found || item.Kind != evidenceKindResult || item.EngagementID != j.EngagementID || item.CreatedBy != j.VerifiedBy {
 		return false, nil
 	}
+	if evdom.ComputeHash(item) != item.Hash {
+		return false, fmt.Errorf("sealed probe result %s: %w", item.ID, evdom.ErrChainBroken)
+	}
 	var result sealedResult
 	if err := json.Unmarshal(item.Content, &result); err != nil {
 		return false, fmt.Errorf("read sealed probe result %s: %w", item.ID, err)
 	}
 	return result.JudgmentID == j.ID.String() && result.ProofClass == string(dastverifier.ProofClassRuntimeConfirmed), nil
+}
+
+// selfApproved reports whether the records show that the verifier proposed the probe behind the verdict.
+// Releases before the separation rule allowed that.
+func (r *FindingRecovery) selfApproved(ctx context.Context, j judgment.Judgment) (bool, error) {
+	evidenceID := verdictEvidenceID(j.VerdictRationale)
+	if r.approvals == nil || evidenceID == "" {
+		return false, nil
+	}
+	runID := strings.TrimSuffix(evidenceID.String(), ports.DASTResultEvidenceID("").String())
+	return r.approvals.DASTProbeSelfApproved(ctx, j.EngagementID, j.ID, shared.ID(runID), j.VerifiedBy)
 }
 
 // verdictEvidenceID reads back the evidence id Execute appends to the verdict rationale. The last one

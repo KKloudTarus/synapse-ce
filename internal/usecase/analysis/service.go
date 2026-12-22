@@ -185,7 +185,10 @@ func (s *Service) verify(ctx context.Context, verifier string, engagementID, jud
 			}
 			return cur, nil
 		}
-		s.emitFinding(ctx, verifier, cur, runtimeProof)
+		// The stored confirmation stands, but a probe that did not confirm it proves no runtime finding.
+		if !runtimeProof || verdict.MeetsBar(score) {
+			s.emitFinding(ctx, verifier, cur, runtimeProof)
+		}
 		return cur, nil
 	}
 	// Pure transition first: re-asserts gated + self-confirm + proposed-state, so an ineligible
@@ -253,8 +256,12 @@ func (s *Service) reviewConfirmedProof(ctx context.Context, engagementID shared.
 	return nil
 }
 
-// errNoFindingRecorder is the projection failure of a process that confirms without a recorder.
-var errNoFindingRecorder = errors.New("no finding recorder is configured")
+var (
+	// errNoFindingRecorder is the projection failure of a process that confirms without a recorder.
+	errNoFindingRecorder = errors.New("no finding recorder is configured")
+	// errProbeSelfApproved is why a confirmation whose probe its own proposer approved gets no finding.
+	errProbeSelfApproved = errors.New("the probe was approved by its proposer")
+)
 
 // emitFinding records the finding of a confirmed judgment. A failure never undoes the confirmation, so it
 // leaves an audit entry instead.
@@ -299,12 +306,21 @@ func (s *Service) EmitRuntimeFinding(ctx context.Context, j judgment.Judgment) e
 	return nil
 }
 
+// RefuseSelfApprovedFinding audits that j keeps no DAST finding because one person proposed and approved
+// the probe that confirmed it.
+func (s *Service) RefuseSelfApprovedFinding(ctx context.Context, j judgment.Judgment) {
+	s.recordProjectionFailure(ctx, j.VerifiedBy, "dast", j, errProbeSelfApproved)
+}
+
 // recordProjectionFailure audits a missing finding once per judgment version and reason, so a recovery
 // loop that keeps failing does not fill the audit chain.
 func (s *Service) recordProjectionFailure(ctx context.Context, verifier, kind string, j judgment.Judgment, cause error) {
 	reason := "record_failed"
-	if errors.Is(cause, errNoFindingRecorder) {
+	switch {
+	case errors.Is(cause, errNoFindingRecorder):
 		reason = "recorder_not_configured"
+	case errors.Is(cause, errProbeSelfApproved):
+		reason = "probe_self_approved"
 	}
 	action := kind + "_finding.emit_failed"
 	_ = s.audit.RecordOnce(ctx, ports.AuditEntry{

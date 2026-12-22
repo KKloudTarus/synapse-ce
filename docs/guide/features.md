@@ -363,9 +363,19 @@ because the probe demonstrated the sink is actually reachable and exploitable.
 The process that runs the probe records the finding, in the name of the person who approved the probe.
 If it stops first, the promotion reconciliation records the finding on its next pass (every
 `SYNAPSE_PROMOTION_RECONCILE_INTERVAL`, and when the API starts). It does so only when the sealed probe
-result named by the verdict confirms that judgment. A finding that cannot be recorded leaves one
-`dast_finding.emit_failed` audit entry per judgment version and reason: `recorder_not_configured` or
-`record_failed`.
+result named by the verdict is unaltered and confirms that judgment. A finding that cannot be recorded
+leaves one `dast_finding.emit_failed` audit entry per judgment version and reason:
+`recorder_not_configured`, `record_failed` or `probe_self_approved`.
+
+Earlier releases let one person propose and approve a probe. Where the approvals and the audit log show
+that, the reconciliation records no finding and gives the reason `probe_self_approved`; a new probe that
+someone else approves records it. Where those records are missing, the finding is recorded, because the
+judgment is already shown as confirmed.
+
+The first pass after an upgrade covers every engagement that is not a project, archived ones included,
+and has no limit on the number of findings or finding created events. These findings start with severity
+`unknown`, so a rule or gate with a severity threshold may not count them.
+A finding whose fleet asset is not known is recorded without one and does not appear in attack paths.
 
 The runtime probe never runs unguarded. It executes only through the governed workflow, which
 requires, server-side: the target inside the engagement's authorization scope and window; the

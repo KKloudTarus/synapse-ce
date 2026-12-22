@@ -307,8 +307,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   stopped before it could, and for judgments confirmed before this release. It accepts a code judgment
   only when the sealed probe result named by its verdict confirms that judgment, and writes no second
   finding. A finding that cannot be recorded, also because no recorder is configured, leaves one
-  `dast_finding.emit_failed` audit entry with the reason. Upgrade note: the first pass can add findings
-  to existing engagements and, with notifications on, send a finding created event for each.
+  `dast_finding.emit_failed` audit entry with the reason. A probe that refutes an already confirmed
+  judgment no longer creates a finding, and a proven endpoint without a known fleet asset now gets one.
+  Upgrade note: the first pass can add findings of severity `unknown` to existing engagements, archived
+  ones included, and, with notifications on, sends one finding created event for each, without a limit.
+  An older confirmation whose probe was approved by its own proposer gets no finding when the records
+  show it.
 
 - **The SPDX exports show which dependencies are direct and say when they cannot.** The SPDX 3.0.1 export
   dropped every edge from the project, so no dependency was marked as direct; it now describes the project

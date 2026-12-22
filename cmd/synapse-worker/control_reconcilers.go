@@ -67,7 +67,7 @@ func newPromotionGraph(cfg config.Config, pool *pgxpool.Pool, repo *postgres.Eng
 		return promotioncompose.Graph{}, err
 	}
 	return promotioncompose.New(promotioncompose.Deps{
-		Judgments: postgres.NewJudgmentRepository(pool), Evidence: evidence, DASTProofs: proofs, Findings: findings, Promotions: promotions,
+		Judgments: postgres.NewJudgmentRepository(pool), Evidence: evidence, DASTProofs: proofs, ProbeApprovals: postgres.NewApprovalStore(pool), Findings: findings, Promotions: promotions,
 		FindingRepo: findingRepo, Engagements: repo, Scopes: repo, AttackPaths: attackPaths, Assets: assets,
 		Detections: postgres.NewDetectionRecordRepository(pool), Audit: auditLog, Clock: clock, IDs: ids, Log: log,
 	})

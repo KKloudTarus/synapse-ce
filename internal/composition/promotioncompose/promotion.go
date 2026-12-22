@@ -26,21 +26,23 @@ type FindingRecorders interface {
 
 // Deps are the stores and services the graph reads and writes. Every field is required.
 type Deps struct {
-	Judgments   analysisuc.Store
-	Evidence    *evidenceuc.Service
-	DASTProofs  *dastworkflowuc.ProofReviewer
-	Findings    FindingRecorders
-	Promotions  ports.PendingPromotionAuditStore
-	FindingRepo ports.FindingRepository
-	Engagements ports.EngagementRepository
-	Scopes      ports.PromotionReconciliationScopeReader
-	AttackPaths ports.AttackPathStore
-	Assets      ports.AssetRepository
-	Detections  ports.DetectionRecordStore
-	Audit       ports.IdempotentAuditLogger
-	Clock       ports.Clock
-	IDs         ports.IDGenerator
-	Log         *slog.Logger
+	Judgments  analysisuc.Store
+	Evidence   *evidenceuc.Service
+	DASTProofs *dastworkflowuc.ProofReviewer
+	// ProbeApprovals is nil only with in-memory approvals.
+	ProbeApprovals ports.DASTProbeApprovalReader
+	Findings       FindingRecorders
+	Promotions     ports.PendingPromotionAuditStore
+	FindingRepo    ports.FindingRepository
+	Engagements    ports.EngagementRepository
+	Scopes         ports.PromotionReconciliationScopeReader
+	AttackPaths    ports.AttackPathStore
+	Assets         ports.AssetRepository
+	Detections     ports.DetectionRecordStore
+	Audit          ports.IdempotentAuditLogger
+	Clock          ports.Clock
+	IDs            ports.IDGenerator
+	Log            *slog.Logger
 }
 
 // Graph is the composed judgment lifecycle and its promotion recovery.
@@ -92,7 +94,7 @@ func New(d Deps) (Graph, error) {
 		return Graph{}, fmt.Errorf("judgment governance reconciler: %w", err)
 	}
 	runner.SetGovernanceReconciler(governance)
-	recovery, err := dastrunneruc.NewFindingRecovery(judgments, d.FindingRepo, d.Evidence)
+	recovery, err := dastrunneruc.NewFindingRecovery(judgments, d.FindingRepo, d.Evidence, d.ProbeApprovals)
 	if err != nil {
 		return Graph{}, fmt.Errorf("DAST finding recovery: %w", err)
 	}

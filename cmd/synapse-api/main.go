@@ -2651,9 +2651,14 @@ func main() {
 			log.Error("promotion reconciliation scope reader is not configured")
 			os.Exit(1)
 		}
+		probeApprovals, ok := approvalStore.(ports.DASTProbeApprovalReader)
+		if !ok && cfg.DBDSN != "" {
+			log.Error("DAST finding recovery requires persisted probe approvals")
+			os.Exit(1)
+		}
 		// The control worker composes the same graph when it owns the periodic reconciliation (#1559).
 		promotionGraph, perr := promotioncompose.New(promotioncompose.Deps{
-			Judgments: judgmentStore, Evidence: evidenceService, DASTProofs: dastProofReviewer, Findings: findingsService, Promotions: promotionStore,
+			Judgments: judgmentStore, Evidence: evidenceService, DASTProofs: dastProofReviewer, ProbeApprovals: probeApprovals, Findings: findingsService, Promotions: promotionStore,
 			FindingRepo: findingRepo, Engagements: repo, Scopes: promotionScopes, AttackPaths: attackPathStore,
 			Assets: assetStore, Detections: detectionRecordStore, Audit: auditLog, Clock: clock, IDs: ids, Log: log,
 		})
