@@ -293,6 +293,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **The C rule `c:null-pointer-dereference` no longer reports writing zero through a pointer.** It
+  searched the function text for `p = 0`, which also matched `*p = 0`, `s->p = 0` and `gap = 0` when the
+  dereferenced pointer was `p`, so `void reset(int *flag) { *flag = 0; }` was a high-severity finding that
+  failed the managed gate. The rule now reads the syntax tree and counts only an assignment or
+  declaration that sets that exact variable to `0`, `NULL`, `nullptr` or a cast of one. `int *p = 0;
+  return *p;` and the `NULL` form are still reported.
+
 - **The SBOM scan cache no longer reports one source tree's packages for another.** The cache key was file
   metadata (relative path, size, modification time) plus the producer version, so two trees whose files
   shared that metadata, as reproducible archives make them, got whichever inventory was stored first: a
