@@ -293,6 +293,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **License exports hold only valid SPDX identifiers and expressions.** A Composer choice such as
+  `["proprietary","MIT"]` was exported as the CycloneDX expression `proprietary OR MIT`, which is not
+  valid. It is now `LicenseRef-proprietary OR MIT`, in SPDX 2.3 and 3.0.1 too, and SPDX 2.3 documents
+  define each `LicenseRef-` they use. All three formats now decide what is an SPDX identifier from the SPDX
+  License List: `SSPL-1.0` and other listed licenses keep their identifier, and `BSD` or a custom name never
+  gets one. Two different names never share a `LicenseRef-`. `MIT/GPL-3.0-only`, in any ecosystem, is now read as two licenses, so
+  license policy no longer allows it because of the first one.
+
 - **SPDX 3.0.1 exports carry dependency relationships and declared licenses.** The default SPDX export
   (`GET /api/v1/engagements/{id}/export/spdx`) now has the same package edges as the SPDX 2.3 export of
   the same scan: runtime edges as `dependsOn`, optional and provided edges as `hasOptionalDependency` and

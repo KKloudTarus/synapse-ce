@@ -247,8 +247,10 @@ dependency, as with an imported document that has no dependency row for its subj
 stored inventory: Syft when the scan used it, or the generator an imported document declares.
 The SPDX 3.0.1 export carries the same package dependency edges as SPDX 2.3, with development
 and test edges as lifecycle-scoped relationships, and one declared license expression per package that
-has a recorded license. A license value that is not a resolved SPDX identifier is written as a
-`LicenseRef-`. The export asserts no concluded license, gives no license relationship to a package
+has a recorded license. In both SPDX versions a license value that is not on the SPDX License List is
+written as a `LicenseRef-`, also inside an expression (`LicenseRef-proprietary OR MIT`), and SPDX 2.3
+defines each one in `hasExtractedLicensingInfos`. CycloneDX uses the same expression, or the license
+name for a single value. The SPDX 3.0.1 export asserts no concluded license, gives no license relationship to a package
 without a recorded license, and leaves out an edge whose endpoint does not identify one exported
 package; the document `comment` counts those omissions.
 SPDX is export-only; it is not an accepted SBOM import format.

@@ -519,6 +519,17 @@ func splitLicenseList(s string) []string {
 			return parts
 		}
 	}
+	// "MIT/GPL-3.0-only" is an older list form without a defined meaning, so like the lists above it is no
+	// proof of a choice. A slash also occurs in URLs and names, so every part must be a known license.
+	if parts := strings.Split(s, "/"); len(parts) > 1 {
+		for i, part := range parts {
+			parts[i] = strings.TrimSpace(part)
+			if classify(parts[i]) == sbom.LicenseUnknown {
+				return nil
+			}
+		}
+		return parts
+	}
 	return nil
 }
 
