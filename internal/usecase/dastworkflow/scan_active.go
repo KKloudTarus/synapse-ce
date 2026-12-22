@@ -202,7 +202,7 @@ func (s *Service) promoteActive(ctx context.Context, engagementID shared.ID, tar
 		}
 		claim := judgment.DASTClaim{
 			CWE: check.CWE, Location: fmt.Sprintf("%s %s [%s:%s]", proof.Method, proof.Endpoint, proof.Location, proof.Parameter), Rule: proof.CheckID,
-			Source: "first_party", Fingerprint: dastcheck.ActiveFingerprint(proof.CheckID, proof.Method, proof.Endpoint, proof.Location, proof.Parameter),
+			Source: scanClaimSource, Fingerprint: dastcheck.ActiveFingerprint(proof.CheckID, proof.Method, proof.Endpoint, proof.Location, proof.Parameter),
 			ProofEvidenceID: sealed.ID.String(),
 		}
 		proposed, err := s.judgments.Propose(ctx, scanProposerIdentity, engagementID, judgment.CapDAST, judgment.SubjectEngagement, engagementID, claim)

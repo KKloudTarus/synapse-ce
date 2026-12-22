@@ -295,6 +295,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   stays unknown with reason `license_only_in_subfolder`, so it does not count toward coverage. Notices
   in `testdata`, example, sample and demo folders, and in folders the Go tool ignores (`_x`, `.x`), are
   kept as evidence only. A nested module listed in `vendor/modules.txt` keeps its own notices.
+- **A DAST finding whose stored proof fails review is no longer shown as runtime-confirmed.** The
+  console lists, new tickets, PDF, HTML, DOCX, SARIF and the agent tools now title it `Proof not valid:`
+  or `Proof not available:` and say why. The stored finding, judgment and proof are unchanged.
 
 - **`packaging/scripts/build-worker-package.sh` stops before it deletes earlier output when `nfpm` is
   missing.** The message names the tool. The packaging and AWS staging checks no longer pipe into
