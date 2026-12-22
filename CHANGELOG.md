@@ -293,6 +293,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **`scan` discloses test-scope findings without a severity.** They stay exempt from `--fail-on`, but
+  they left no trace: no notice, and zero in every `gate` count. They are now counted in
+  `gate.background_exempt` and in the test-scope notice, like a rated finding. Exit codes are unchanged.
+
 - **SPDX 3.0.1 exports carry dependency relationships and declared licenses.** The default SPDX export
   (`GET /api/v1/engagements/{id}/export/spdx`) now has the same package edges as the SPDX 2.3 export of
   the same scan: runtime edges as `dependsOn`, optional and provided edges as `hasOptionalDependency` and
