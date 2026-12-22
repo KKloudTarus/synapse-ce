@@ -84,11 +84,14 @@ var functionHeaderPatterns = []*regexp.Regexp{
 
 // assignedResultPattern captures a leading "const r =", "r, err :=" or "Response r =".
 var assignedResultPattern = regexp.MustCompile(`^([\w$\s,.:<>\[\]*&?|]*=)[^=>~]`)
-var quotedTextPattern = regexp.MustCompile("\"(?:[^\"\\\\]|\\\\.)*\"|'(?:[^'\\\\]|\\\\.)*'|`(?:[^`\\\\]|\\\\.)*`")
+
+// quotedTextPattern matches string literals, and a regular expression literal first, because a quote inside one
+// would otherwise pair with the next quote on the line.
+var quotedTextPattern = regexp.MustCompile("[(!=,]\\s*/(?:[^/\\\\]|\\\\.)+/|\"(?:[^\"\\\\]|\\\\.)*\"|'(?:[^'\\\\]|\\\\.)*'|`(?:[^`\\\\]|\\\\.)*`")
 var interpolationPattern = regexp.MustCompile(`\{[^{}]*\}|\$[A-Za-z_]\w*`)
 
-// labelSuffixPattern matches what follows an object key or a named argument: ":" or a single "=".
-var labelSuffixPattern = regexp.MustCompile(`^(?::|=(?:[^=>~]|$))`)
+// labelSuffixPattern matches what follows an object key or a named argument: ":" or a single "=", but not ":=".
+var labelSuffixPattern = regexp.MustCompile(`^(?::(?:[^=]|$)|=(?:[^=>~]|$))`)
 
 // requestFieldPattern matches the text up to a field name in a direct request read, such as
 // "req.query.", `request.args.get("` or "params[:".

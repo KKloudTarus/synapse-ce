@@ -222,6 +222,16 @@ func TestGuardEvidenceBelongsToSinkVariableLineage(t *testing.T) {
 			rule:  ssrf, confidence: "guarded", want: "guard=line 6: if (!allowedHosts.has(parsed.host))",
 		},
 		{
+			name:  "regular expression with an apostrophe checks the sink variable",
+			files: js("  const target = req.query.url\n  if (!/^[a-z' -]+$/i.test(target)) return res.status(400).send('bad name')", "target"),
+			rule:  ssrf, confidence: "guarded", want: "guard=line 4: if (!/^[a-z' -]+$/i.test(target))",
+		},
+		{
+			name:  "assignment expression inside the guard",
+			files: flask("    if not validate(name := request.args.get(\"name\")):\n        abort(400)"),
+			rule:  sqli, confidence: "guarded", want: "guard=line 4: if not validate(name := request.args.get(",
+		},
+		{
 			name:  "alias of the sink variable",
 			files: js("  const target = req.query.url\n  const t2 = target\n  if (!allowedHosts.has(t2)) return res.status(400).end()", "target"),
 			rule:  ssrf, confidence: "guarded", want: "guard=line 5: if (!allowedHosts.has(t2))",
