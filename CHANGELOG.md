@@ -293,6 +293,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Image scans check the Go standard library compiled into each binary.** The installed-package
+  catalog read a binary's main module and dependencies but not the Go version in the same build
+  information, so standard library advisories never matched: etcd v3.5.7 missed 116 affected records
+  while coverage read complete. Each Go binary now adds a `pkg:golang/stdlib` component at its Go
+  release (`go1.20` is 1.20.0, `go1.21rc2` is 1.21.0-rc.2), so binaries built with different Go
+  versions keep their own findings and binaries sharing a version share one component with every path.
+  A development, custom or missing Go version is listed in a source warning as not assessed and marks
+  the vulnerability engine partial with `analysis_incomplete`. Module matching is unchanged.
 - **The SPDX 2.3 export is valid for an empty inventory, marks direct dependencies, and names only the
   tools that produced the inventory.** An empty inventory exported `packages` and `relationships` as
   `null`, which the official schema rejects; they are now arrays. The document now describes a package
