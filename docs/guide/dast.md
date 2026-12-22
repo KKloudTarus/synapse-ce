@@ -249,6 +249,14 @@ Each guard below is enforced in code and covered by a test.
   approval argv binds the SHA-256 of the canonical configuration, and the run refuses an approval
   whose tool, action, risk, or digest differs. A passive-scan approval cannot run an active scan. The
   approval is single-use, and its consumption is sealed as `agent_approval_consumed`.
+- **Verifier probe approval.** A runtime verification probe becomes a `run_dast_verifier` /
+  `dast.safe_http_probe` action with `RiskIntrusive`, and follows the same separation-of-duties rule
+  as an active scan. The proposer is recorded in the persisted approval's session ID. The DAST decide
+  route answers `403` when the proposer approves their own probe, however often it is retried, and
+  records nothing. The proposer may still deny, which withdraws the probe. The run refuses an
+  approval its proposer decided, or one that does not name a proposer, before the probe is admitted,
+  so no packet is sent. The agent approval route does not decide DAST approvals at all. A probe
+  proposed before this rule names no proposer: propose it again.
 - **Scope and authorization window.** The safety gate authorizes the target against engagement
   scope, the authorization window, and the rules of engagement when the run is admitted. Active
   scans have their own rules-of-engagement tool class, `dast_active`, so an engagement whose

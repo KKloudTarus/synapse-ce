@@ -184,8 +184,7 @@ func cMatchPointer(n *sitter.Node, text string, src []byte, emit func(string, *s
 		if arg != "" && !strings.Contains(arg, " ") && !strings.Contains(arg, "(") {
 			fn := cEnclosingFunction(n)
 			if fn != nil {
-				fnText := fn.Content(src)
-				if (strings.Contains(fnText, arg+" = NULL") || strings.Contains(fnText, arg+" = 0") || strings.Contains(fnText, arg+" = (void*)0")) && !cIsPointerGuarded(n, arg, src) {
+				if cAssignsNull(fn, arg, src) && !cIsPointerGuarded(n, arg, src) {
 					emit("null-pointer-dereference", n)
 				}
 			}
@@ -201,8 +200,7 @@ func cMatchField(n *sitter.Node, text string, src []byte, emit func(string, *sit
 			if ptr != "" && !strings.Contains(ptr, " ") {
 				fn := cEnclosingFunction(n)
 				if fn != nil {
-					fnText := fn.Content(src)
-					if (strings.Contains(fnText, ptr+" = NULL") || strings.Contains(fnText, ptr+" = 0") || strings.Contains(fnText, ptr+" = (void*)0")) && !cIsPointerGuarded(n, ptr, src) {
+					if cAssignsNull(fn, ptr, src) && !cIsPointerGuarded(n, ptr, src) {
 						emit("null-pointer-dereference", n)
 					}
 				}
@@ -616,6 +614,82 @@ func cInForInit(n *sitter.Node) bool {
 			}
 		}
 		curr = curr.Parent()
+	}
+	return false
+}
+
+// cAssignsNull reports whether fn sets the variable name itself to a null pointer: a plain
+// assignment `name = NULL` or a declaration `T *name = 0`. The left side must be exactly that
+// identifier, so writing zero through the pointer (`*name = 0`), into a member (`s->name = 0`) or into
+// another variable whose name merely ends the same way (`myname = 0`) does not count.
+func cAssignsNull(fn *sitter.Node, name string, src []byte) bool {
+	if fn == nil || name == "" {
+		return false
+	}
+	stack := []*sitter.Node{fn}
+	for len(stack) > 0 {
+		n := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		switch n.Type() {
+		case "assignment_expression":
+			op := n.ChildByFieldName("operator")
+			left := n.ChildByFieldName("left")
+			if (op == nil || op.Content(src) == "=") && left != nil && left.Type() == "identifier" &&
+				left.Content(src) == name && cIsNullLiteral(n.ChildByFieldName("right"), src) {
+				return true
+			}
+		case "init_declarator":
+			if id := cDeclaredIdentifier(n.ChildByFieldName("declarator")); id != nil &&
+				id.Content(src) == name && cIsNullLiteral(n.ChildByFieldName("value"), src) {
+				return true
+			}
+		}
+		for i := int(n.NamedChildCount()) - 1; i >= 0; i-- {
+			stack = append(stack, n.NamedChild(i))
+		}
+	}
+	return false
+}
+
+// cDeclaredIdentifier unwraps pointer and parenthesized declarators to the declared identifier.
+func cDeclaredIdentifier(d *sitter.Node) *sitter.Node {
+	for d != nil {
+		switch d.Type() {
+		case "identifier":
+			return d
+		case "pointer_declarator", "parenthesized_declarator":
+			next := d.ChildByFieldName("declarator")
+			if next == nil && d.NamedChildCount() > 0 {
+				next = d.NamedChild(int(d.NamedChildCount()) - 1)
+			}
+			d = next
+		default:
+			return nil
+		}
+	}
+	return nil
+}
+
+// cIsNullLiteral reports whether e is a null pointer constant: 0, NULL or nullptr, optionally
+// parenthesized or cast, as in (void*)0.
+func cIsNullLiteral(e *sitter.Node, src []byte) bool {
+	for e != nil {
+		switch e.Type() {
+		case "parenthesized_expression":
+			if e.NamedChildCount() != 1 {
+				return false
+			}
+			e = e.NamedChild(0)
+		case "cast_expression":
+			e = e.ChildByFieldName("value")
+		case "number_literal":
+			return e.Content(src) == "0"
+		case "identifier", "null", "nullptr":
+			v := e.Content(src)
+			return v == "NULL" || v == "nullptr"
+		default:
+			return false
+		}
 	}
 	return false
 }
