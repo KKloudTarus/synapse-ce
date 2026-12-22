@@ -292,6 +292,20 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   log(target)`). Only the condition of the guard now decides which variable it checks, so such a
   finding stays `propagated` and `needs-runtime-proof`. A guard whose condition names the sink
   variable, or a value derived from it, still counts.
+- **A quoted shell command no longer hides a request-chosen `executable=` or `env=`.**
+  `subprocess.run("ls -- " + shlex.quote(d), shell=True, executable=a)` and the same call with
+  `env={"LD_PRELOAD": a}` are reported again as command injection, since the caller still picks the
+  program or a library loaded into it. Constant values (a string literal, `None`, the process's own
+  environment, or a dict of string literals) add no finding, and a call that continues on the next line is
+  reported because its other arguments cannot be seen. The skip also accepts three more fully quoted forms:
+  a `%` tuple of quoted operands (`"cp -- %s %s" % (shlex.quote(a), shlex.quote(b))`), adjacent string
+  literals (`"ls " "-l -- " + shlex.quote(d)`) and a parenthesized command text. A tuple that mixes a raw
+  value with quoted ones is still reported.
+- **The Engagements page no longer reports zero engagements when the list fails to load.** After a
+  failed first load it shows the error and a Retry button, with no zero totals, no "0 engagements
+  found" and no "No engagements yet". When a later refresh fails, the page keeps the list that last
+  loaded and says it may be out of date, with a Retry button. An account with no engagements still
+  sees the empty state.
 - **PDF finding titles keep a 2 mm gap before the status column.** A title line that filled its
   column used to end 0.27 pt from the status, so a row read as `ssti-arithmeticopen`. Titles now wrap
   inside the column minus the gap, and an unbroken identifier is split to the same narrower width,

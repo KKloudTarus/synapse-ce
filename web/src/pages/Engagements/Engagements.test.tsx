@@ -122,6 +122,86 @@ describe('Engagements', () => {
     expect(await screen.findByText('Uploaded engagement detail')).toBeInTheDocument()
   })
 
+  const engagementRow = (id: string, name: string, status: string) => ({
+    id,
+    name,
+    client: 'Acme',
+    status,
+    inScope: [{ kind: 'repo', value: `github.com/acme/${id}` }],
+    outOfScope: [],
+    authorizedFrom: null,
+    authorizedTo: null,
+    roe: { allowedToolClasses: [], blackouts: [] },
+    liveReconEnabled: false,
+    requiresExplicitExecutionAuthorization: false,
+    createdAt: '2026-08-20T10:00:00Z',
+    businessAssetId: 'a1',
+  })
+
+  const renderList = () =>
+    render(
+      <MemoryRouter initialEntries={['/engagements']}>
+        <Engagements />
+      </MemoryRouter>,
+    )
+
+  it('shows the error and a retry after a failed first load, without totals or the empty state', async () => {
+    vi.mocked(api.listEngagements)
+      .mockRejectedValueOnce(new Error('Cannot reach the API'))
+      .mockResolvedValueOnce([engagementRow('eng-1', 'Payment Gateway Audit', 'Active')])
+
+    renderList()
+
+    expect(await screen.findByText('Could not load engagements: Cannot reach the API')).toBeInTheDocument()
+    expect(screen.queryByText('No engagements yet')).not.toBeInTheDocument()
+    expect(screen.queryByText(/engagements? found/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Engagement summary' })).not.toBeInTheDocument()
+    expect(screen.queryByText('Total')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+
+    expect(await screen.findByText('Payment Gateway Audit')).toBeInTheDocument()
+    expect(screen.queryByText(/Could not load engagements/)).not.toBeInTheDocument()
+    expect(api.listEngagements).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the last list and says it may be out of date when a later refresh fails', async () => {
+    vi.mocked(api.listEngagements)
+      .mockResolvedValueOnce([
+        engagementRow('eng-1', 'Payment Gateway Audit', 'Active'),
+        engagementRow('eng-2', 'Legacy Portal Test', 'Draft'),
+      ])
+      .mockRejectedValueOnce(new Error('Cannot reach the API'))
+    vi.mocked(api.transitionEngagement).mockResolvedValue(undefined as never)
+
+    renderList()
+    expect(await screen.findByText('Payment Gateway Audit')).toBeInTheDocument()
+
+    // Archiving refreshes the list; the refresh is the request that fails.
+    fireEvent.click(screen.getAllByRole('button', { name: 'Actions for engagement' })[0])
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Archive/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Archive' }))
+
+    const notice = await screen.findByText(/Could not refresh engagements: Cannot reach the API/)
+    expect(notice).toHaveTextContent('may be out of date')
+    expect(screen.getByText('Payment Gateway Audit')).toBeInTheDocument()
+    expect(screen.getByText('Legacy Portal Test')).toBeInTheDocument()
+    expect(screen.getByText('2 engagements found')).toBeInTheDocument()
+    expect(screen.queryByText('No engagements yet')).not.toBeInTheDocument()
+    expect(api.listEngagements).toHaveBeenCalledTimes(2)
+  })
+
+  it('still shows the empty state for an account with no engagements', async () => {
+    vi.mocked(api.listEngagements).mockResolvedValue([])
+
+    renderList()
+
+    expect(await screen.findByText('No engagements yet')).toBeInTheDocument()
+    expect(screen.getByText('0 engagements found')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Could not (load|refresh) engagements/)).not.toBeInTheDocument()
+  })
+
   it('renders engagement rows and supports searching and filtering', async () => {
     vi.mocked(api.listEngagements).mockResolvedValue([
       {
