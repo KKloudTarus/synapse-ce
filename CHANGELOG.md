@@ -314,6 +314,23 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   An older confirmation whose probe was approved by its own proposer gets no finding when the records
   show it.
 
+- **A subfinder search that finds nothing no longer fails as not observed.** Subfinder ran with `-silent`,
+  which suppresses the source table of `-stats`, so every search without names ended `failed` at stage
+  `no-source-answered`. Subfinder now runs without `-silent`, and Synapse reads the table from standard
+  error. When at least one source answered, the run ends `succeeded` with an observed count of 0. When none
+  did, the error names the failing sources. Sources that print an empty row without an answer do not count.
+  Standard error of a recon tool is now sealed without URLs and without credentials in the usual forms, such
+  as `api_key=` or a bearer token, and subfinder no longer checks for updates.
+
+- **A short shortage on the host no longer keeps the worker down.** The sandbox self-check treated every
+  failure except a timeout as a refusal, so one `Resource temporarily unavailable` stopped
+  `synapse-sandbox-check` after a single attempt, and the check unit does not restart. A lack of processes,
+  memory, file descriptors or disk space, and a killed probe, are now retried within the same readiness
+  window. A refusal is still reported at once.
+
+- **A refused agent recon run names the settings that fix it.** The worker's refusal of a
+  capability-sensitive tool such as `naabu` named them only for recon runs that a person started.
+
 - **The SPDX exports show which dependencies are direct and say when they cannot.** The SPDX 3.0.1 export
   dropped every edge from the project, so no dependency was marked as direct; it now describes the project
   and carries the same edges as SPDX 2.3. In SPDX 2.3, one npm lockfile used to hide the note for the whole
