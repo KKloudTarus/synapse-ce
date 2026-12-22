@@ -1267,10 +1267,14 @@ func guardedVariableEvidenceAt(lines []string, firstLine int, variable string, d
 	}
 	for i := len(lines) - 1; i >= 0; i-- {
 		raw := strings.TrimSpace(lines[i])
-		if commentOnlyLine(raw) || !guardUsesVariable(variable, raw, firstLine+i >= definedAt) {
+		if commentOnlyLine(raw) {
 			continue
 		}
-		lower := strings.ToLower(raw)
+		code, checked := guardLineParts(raw)
+		if !guardUsesVariable(variable, checked, firstLine+i >= definedAt) {
+			continue
+		}
+		lower := strings.ToLower(code)
 		if strings.Contains(lower, "if ") || strings.Contains(lower, "if(") ||
 			strings.Contains(lower, "unless ") || strings.Contains(lower, "return") ||
 			strings.Contains(lower, "throw") || strings.Contains(lower, "abort") ||
@@ -1292,6 +1296,80 @@ func guardUsesVariable(name, line string, defined bool) bool {
 		return false
 	}
 	return defined && codeUsePosition(name, maskQuotedText(line)) >= 0 || requestFieldPattern.MatchString(line[:pos])
+}
+
+// guardConditionKeyword finds the keyword that opens a guard's condition: a leading if, elif or unless,
+// or the postfix form that Python and Ruby put after the rejected statement (abort(400) unless ok?(x)).
+var guardConditionKeyword = regexp.MustCompile(`(?i)(?:^|[^\w$.])(?:if|elif|unless)\b`)
+
+// guardLineParts splits a guard line into its code without comments and the expression the guard
+// checks. A comment on the guard line or the statement it runs when it rejects the request can name a
+// variable without checking it, so only the checked expression says which variable is guarded. A line
+// without a condition keyword (the rest of a condition split over two lines) is checked whole.
+func guardLineParts(line string) (code, checked string) {
+	masked := maskQuotedText(line)
+	end := guardCommentStart(masked)
+	code, masked = line[:end], masked[:end]
+	if block := strings.Index(masked, "/*"); block >= 0 {
+		closeAt := strings.Index(masked[block+2:], "*/")
+		blank := len(masked) - block
+		if closeAt >= 0 {
+			blank = closeAt + 4
+		}
+		code = code[:block] + strings.Repeat(" ", blank) + code[block+blank:]
+		masked = masked[:block] + strings.Repeat(" ", blank) + masked[block+blank:]
+	}
+	loc := guardConditionKeyword.FindStringIndex(masked)
+	if loc == nil {
+		return code, code
+	}
+	start := loc[1]
+	for start < len(masked) && (masked[start] == ' ' || masked[start] == '\t') {
+		start++
+	}
+	if start < len(masked) && masked[start] == '(' {
+		depth := 0
+		for i := start; i < len(masked); i++ {
+			switch masked[i] {
+			case '(':
+				depth++
+			case ')':
+				if depth--; depth == 0 {
+					return code, code[start : i+1]
+				}
+			}
+		}
+		return code, code[start:]
+	}
+	depth := 0
+	for i := start; i < len(masked); i++ {
+		switch masked[i] {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			depth--
+		case ':':
+			if depth == 0 && (i+1 >= len(masked) || masked[i+1] != '=') {
+				return code, code[start:i]
+			}
+		}
+	}
+	return code, code[start:]
+}
+
+// guardCommentStart returns the offset where a trailing comment starts in masked, or len(masked). A
+// "//" or "#" counts only after a space or at the start, so a regular expression that ends in an
+// escaped slash, a URL scheme and a private member (this.#x) are left alone.
+func guardCommentStart(masked string) int {
+	for i := 0; i < len(masked); i++ {
+		if i > 0 && masked[i-1] != ' ' && masked[i-1] != '\t' {
+			continue
+		}
+		if masked[i] == '#' || strings.HasPrefix(masked[i:], "//") {
+			return i
+		}
+	}
+	return len(masked)
 }
 
 func hasGuardCue(line string) bool {

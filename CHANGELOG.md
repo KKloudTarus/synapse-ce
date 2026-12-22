@@ -286,6 +286,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **SAST guard evidence counts only the checked expression.** A check on an unrelated variable used to
+  mark a finding `guarded` when its line also named the sink variable in a trailing comment, a block
+  comment or the statement it runs when it rejects the request (`if (!validate(debug)) return
+  log(target)`). Only the condition of the guard now decides which variable it checks, so such a
+  finding stays `propagated` and `needs-runtime-proof`. A guard whose condition names the sink
+  variable, or a value derived from it, still counts.
 - **PDF finding titles keep a 2 mm gap before the status column.** A title line that filled its
   column used to end 0.27 pt from the status, so a row read as `ssti-arithmeticopen`. Titles now wrap
   inside the column minus the gap, and an unbroken identifier is split to the same narrower width,
