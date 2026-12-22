@@ -503,8 +503,8 @@ as the `synapse-worker` service identity with delegated cgroup v2 and an empty c
 route claims to an image that fails this check. The worker service has no sudo or capabilities; only the separate
 root broker has the narrowly bounded namespace/firewall capabilities required by its typed protocol.
 
-`packaging/scripts/build-worker-package.sh` checks the requested native Linux Go target and the
-required tool files before it clears `dist/worker` or starts building.
+`packaging/scripts/build-worker-package.sh` checks the requested native Linux Go target,
+`nfpm` and the required tool files before it clears `dist/worker` or starts building.
 
 Before a rollout:
 
