@@ -164,38 +164,45 @@ func buildSPDX(doc *sbom.SBOM, target string, created time.Time) spdxDoc {
 	return out
 }
 
-// Translate only recorded edges whose endpoints identify one exported package.
+// spdxDependencyRelationships translates only recorded edges whose endpoints each identify one exported
+// package. An edge that is both optional and scoped carries one relationship per classification.
 func spdxDependencyRelationships(dependencies []sbom.Dependency, refs map[string]string) []spdxRelation {
 	seen := make(map[spdxRelation]bool)
 	var relationships []spdxRelation
+	add := func(from, relationshipType, to string) {
+		relation := spdxRelation{SPDXElementID: from, RelationshipType: relationshipType, RelatedSPDXElement: to}
+		if !seen[relation] {
+			seen[relation] = true
+			relationships = append(relationships, relation)
+		}
+	}
 	for _, row := range dependencies {
-		from := refs[row.Ref]
-		if from == "" {
+		parent := refs[row.Ref]
+		if parent == "" {
 			continue
 		}
-		for _, child := range row.DependsOn {
-			to := refs[child]
-			if to == "" || to == from {
+		var classified []string
+		if row.Optional {
+			classified = append(classified, "OPTIONAL_DEPENDENCY_OF")
+		}
+		switch row.Scope {
+		case sbom.ScopeDevelopment:
+			classified = append(classified, "DEV_DEPENDENCY_OF")
+		case sbom.ScopeTest:
+			classified = append(classified, "TEST_DEPENDENCY_OF")
+		case "provided", "system":
+			classified = append(classified, "PROVIDED_DEPENDENCY_OF")
+		}
+		for _, target := range row.DependsOn {
+			child := refs[target]
+			if child == "" || child == parent {
 				continue
 			}
-			relationshipType := "DEPENDS_ON"
-			switch {
-			case row.Optional:
-				relationshipType = "OPTIONAL_DEPENDENCY_OF"
-			case row.Scope == sbom.ScopeDevelopment:
-				relationshipType = "DEV_DEPENDENCY_OF"
-			case row.Scope == sbom.ScopeTest:
-				relationshipType = "TEST_DEPENDENCY_OF"
-			case row.Scope == "provided" || row.Scope == "system":
-				relationshipType = "PROVIDED_DEPENDENCY_OF"
+			if len(classified) == 0 {
+				add(parent, "DEPENDS_ON", child)
 			}
-			relation := spdxRelation{SPDXElementID: from, RelatedSPDXElement: to, RelationshipType: relationshipType}
-			if relationshipType != "DEPENDS_ON" {
-				relation.SPDXElementID, relation.RelatedSPDXElement = to, from
-			}
-			if !seen[relation] {
-				seen[relation] = true
-				relationships = append(relationships, relation)
+			for _, relationshipType := range classified {
+				add(child, relationshipType, parent) // the *_OF types run from the dependency to its dependent
 			}
 		}
 	}

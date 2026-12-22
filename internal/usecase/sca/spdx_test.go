@@ -31,6 +31,7 @@ func TestBuildSPDXRetainsPackageDependencies(t *testing.T) {
 			{Ref: "pkg:npm/app@1.0.0", DependsOn: []string{"leaf"}, Scope: sbom.ScopeDevelopment},
 			{Ref: "peer-right", DependsOn: []string{"peer-left"}, Scope: sbom.ScopeTest},
 			{Ref: "peer-left", DependsOn: []string{"pkg:npm/app@1.0.0"}, Scope: "provided"},
+			{Ref: "leaf", DependsOn: []string{"pkg:npm/app@1.0.0"}, Scope: sbom.ScopeDevelopment, Optional: true},
 			{Ref: "leaf", DependsOn: []string{"leaf"}},
 			{Ref: "synthetic-root", DependsOn: []string{"leaf"}, ProjectRoot: true},
 			{Ref: "ambiguous", DependsOn: []string{"leaf"}},
@@ -76,6 +77,8 @@ func TestBuildSPDXRetainsPackageDependencies(t *testing.T) {
 	slices.Sort(got)
 	want := []string{
 		"app DEPENDS_ON left",
+		"app DEV_DEPENDENCY_OF leaf",
+		"app OPTIONAL_DEPENDENCY_OF leaf",
 		"app PROVIDED_DEPENDENCY_OF left",
 		"leaf DEV_DEPENDENCY_OF app",
 		"leaf OPTIONAL_DEPENDENCY_OF right",
