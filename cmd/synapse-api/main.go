@@ -1742,13 +1742,14 @@ func main() {
 			log.Error("ticket store init failed", "err", err)
 			os.Exit(1)
 		}
-		workflow, ticketErr := ticketuc.NewWorkflow(store, integrationStore, integrationService, shownFindings, repo, policy, auditLog, ids, clock)
+		workflow, ticketErr := ticketuc.NewWorkflow(store, integrationStore, integrationService, findingRepo, repo, policy, auditLog, ids, clock)
 		if ticketErr != nil {
 			log.Error("ticket workflow init failed", "err", ticketErr)
 			os.Exit(1)
 		}
 		workflow.SetPublicBaseURL(cfg.EffectivePublicBaseURL())
 		workflow.SetProjects(projectRepo)
+		workflow.SetDASTProofs(dastFindings)
 		workflow.SetAutoPushSourceAvailable(databasePool != nil && cfg.NotificationEnabled)
 		workflow.SetSLAStore(slaStore)
 		router.SetTicketing(workflow)

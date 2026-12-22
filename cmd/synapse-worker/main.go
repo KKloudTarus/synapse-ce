@@ -534,13 +534,14 @@ func main() {
 			log.Error("ticket store init failed", "err", ticketErr)
 			os.Exit(1)
 		}
-		workflow, ticketErr := ticketuc.NewWorkflow(store, integrationStore, integrationService, shownFindings, repo, postgres.NewNotificationRepository(pool), auditLog, ids, clock)
+		workflow, ticketErr := ticketuc.NewWorkflow(store, integrationStore, integrationService, postgres.NewFindingRepository(pool), repo, postgres.NewNotificationRepository(pool), auditLog, ids, clock)
 		if ticketErr != nil {
 			log.Error("ticket workflow init failed", "err", ticketErr)
 			os.Exit(1)
 		}
 		workflow.SetPublicBaseURL(cfg.EffectivePublicBaseURL())
 		workflow.SetProjects(postgres.NewProjectRepository(pool))
+		workflow.SetDASTProofs(dastFindings)
 		workflow.SetAutoPushSourceAvailable(cfg.NotificationEnabled)
 		workflow.SetSLAStore(postgres.NewSLAStore(pool))
 		runner, ticketErr := ticketruntime.New(workflow, repo, log)
