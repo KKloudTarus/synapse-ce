@@ -27,6 +27,7 @@ func TestCLIBareHelpAndInventoryPath(t *testing.T) {
 		want string
 	}{
 		{"directory", []string{"inventory", "help"}, "Synapse code inventory"},
+		{"directory for another command", []string{"duplication", "help"}, "Synapse code duplication"},
 		{"top-level alias", []string{"help"}, "synapse-cli inventory <path>"},
 		{"top-level flag", []string{"--help"}, "synapse-cli inventory <path>"},
 		{"subcommand flag", []string{"inventory", "--help"}, "synapse-cli inventory <path>"},
