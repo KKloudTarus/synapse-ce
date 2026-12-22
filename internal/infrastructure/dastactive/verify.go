@@ -29,9 +29,9 @@ var (
 	redactTag = "[REDACTED]"
 
 	emptyBodySHA256 = sha256Hex(nil)
-	// redactionRE matches the text redaction leaves in an excerpt, including a placeholder that the
-	// excerpt window cut in two.
-	redactionRE = regexp.MustCompile(`\[(?:REDACTED|ORIGINAL)\]|\*+|^[A-Z]{0,8}\]|\[[A-Z]{0,8}$`)
+	// redactionRE matches every character a placeholder is made of. Redaction can run inside an earlier
+	// placeholder and the excerpt window can cut one, so whole placeholders are not enough.
+	redactionRE = regexp.MustCompile(`[][A-Z*]+`)
 )
 
 func invalid(format string, args ...any) error {
@@ -130,7 +130,7 @@ func verifyExchange(p ports.DASTActiveProof, ex ports.DASTActiveExchange) error 
 	return nil
 }
 
-// minBodyBytes is the fewest response bytes that can produce a non-empty excerpt. A placeholder or
+// minBodyBytes is a lower bound on the response bytes behind a non-empty excerpt. A placeholder or
 // U+FFFD can be longer than the text it replaced, so an excerpt may be longer than a genuine body.
 func minBodyBytes(excerpt string) int {
 	kept := redactionRE.ReplaceAllString(excerpt, "")

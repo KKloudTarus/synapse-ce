@@ -475,6 +475,11 @@ func TestVerifierRejectsTamperedProofs(t *testing.T) {
 			p.Exchanges[0].Status = 204
 			return rehash(p)
 		},
+		"excerpt from a 304 response": func() ports.DASTActiveProof {
+			p := copyEx(byCheck[dastcheck.ActiveXSSReflected])
+			p.Exchanges[0].Status = 304
+			return rehash(p)
+		},
 		"payload in another parameter": func() ports.DASTActiveProof {
 			p := byCheck[dastcheck.ActiveXSSReflected]
 			p.Parameter = "other"
@@ -633,11 +638,13 @@ func TestRunRequiresRedactorAndValidNonce(t *testing.T) {
 }
 
 // Redaction and UTF-8 repair can make an excerpt longer than the body it came from, and the excerpt
-// window can cut a placeholder in two. None of that is a contradiction.
+// window can cut a placeholder in two. A credential such as TED is even redacted inside an earlier
+// placeholder. None of that is a contradiction.
 func TestVerifierAcceptsExcerptsGrownByRedaction(t *testing.T) {
-	bodies := []string{"", "k=a ", "k=a k=b k=c ", "\xff \xfe ", "https://u@h/ ", "crawled1 ", strings.Repeat("k=a ", 200)}
+	bodies := []string{"", "k=a ", "k=a k=b k=c ", "\xff \xfe ", "https://u@h/ ", "crawled1 ", "Hello TED ", "k=a TED ", strings.Repeat("k=a ", 200)}
 	for n := 460; n < 560; n++ {
-		bodies = append(bodies, "k=a"+strings.Repeat("x", n), "crawled1"+strings.Repeat("x", n), "https://u@"+strings.Repeat("x", n))
+		bodies = append(bodies, "k=a"+strings.Repeat("x", n), "crawled1"+strings.Repeat("x", n), "https://u@"+strings.Repeat("x", n),
+			strings.Repeat("x", n)+"k=a")
 	}
 	secret := regexp.MustCompile(`k=[a-z]`)
 	base := &url.URL{Scheme: "https", Host: "app.test"}
@@ -655,7 +662,7 @@ func TestVerifierAcceptsExcerptsGrownByRedaction(t *testing.T) {
 						return Response{}, err
 					}
 					return Response{Status: 200, Header: http.Header{"Content-Type": {"text/html"}}, Body: []byte(page(u.Query().Get("q")))}, nil
-				}, Options{Base: base, Redact: func(s string) string { return redact.String(secret.ReplaceAllString(s, "k=[REDACTED]"), nil) }})
+				}, Options{Base: base, Redact: func(s string) string { return redact.String(strings.ReplaceAll(secret.ReplaceAllString(s, "k=[REDACTED]"), "TED", "[REDACTED]"), nil) }})
 			if err != nil || len(outcome.Proofs) != 1 {
 				t.Fatalf("body %.20q: proofs=%d err=%v", around, len(outcome.Proofs), err)
 			}
