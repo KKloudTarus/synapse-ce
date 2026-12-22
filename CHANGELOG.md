@@ -293,6 +293,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   evaluates: a measured value, including 0, is shown, and the changed-line reason is kept only when the
   analysis did not measure it (no added line ranges, or no line coverage or duplication report).
 
+- **Confirming a DAST judgment reviews its sealed proof first (#2022).** A proposed DAST judgment whose
+  sealed proof contradicts itself, cannot be read or is missing is refused with an explicit reason
+  instead of being confirmed and emitted as a finding, and re-verifying an already-confirmed judgment
+  applies the same review. Refuting verdicts, consistent passive proofs and active proofs are
+  unchanged, and the stored judgment and sealed proof bytes stay untouched.
+
 - **C/C++ aliases and typedefs resolve only in the scope that declares them.** The C/C++ reference scanner
   applied every namespace alias, using-declaration, alias declaration and typedef file-wide, so two classes
   that declared `using T = A;` and `using T = B;` borrowed each other's type, and a namespace alias declared

@@ -19,8 +19,10 @@ type confirmedProofReviewer interface {
 	ReviewConfirmed(ctx context.Context, engagementID shared.ID, claim judgment.Claim) (string, error)
 }
 
-// SetProofReviewer wires the optional read-time review of confirmed DAST judgments. Without it,
-// ListPresented presents every judgment in its stored state.
+// SetProofReviewer wires the optional review of confirmed DAST judgments. It governs both the
+// read-time presentation in ListPresented and the confirmation/emission gating in Verify and
+// VerifyRuntime. Without it, ListPresented presents every judgment in its stored state and
+// confirmation proceeds without proof review.
 func (s *Service) SetProofReviewer(r confirmedProofReviewer) { s.proofReviewer = r }
 
 // JudgmentView is a stored judgment as the read path presents it. The embedded judgment is the

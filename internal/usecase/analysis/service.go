@@ -61,7 +61,8 @@ type Service struct {
 	// best-effort. Injected from the composition root – never reachable by the agent.
 	dastRecorder      ports.ConfirmedDASTRecorder
 	promotionRecorder ports.ConfirmedPromotionRecorder
-	// proofReviewer (optional) re-reads the sealed proof behind a confirmed DAST judgment on read.
+	// proofReviewer (optional) reviews the sealed proof behind a confirmed DAST judgment, both
+	// when it is presented and before verify confirms or emits it.
 	proofReviewer confirmedProofReviewer
 }
 
@@ -172,6 +173,9 @@ func (s *Service) verify(ctx context.Context, verifier string, engagementID, jud
 		if cur.Version != expectedVersion {
 			return judgment.Judgment{}, shared.ErrConflict
 		}
+		if err := s.reviewConfirmedProof(ctx, engagementID, cur); err != nil {
+			return judgment.Judgment{}, err
+		}
 		if cur.Capability == judgment.CapPromotion {
 			if err := s.deliverPendingForJudgment(ctx, engagementID, judgmentID); err != nil {
 				return judgment.Judgment{}, err
@@ -188,6 +192,9 @@ func (s *Service) verify(ctx context.Context, verifier string, engagementID, jud
 	// judgment is rejected WITHOUT writing a spurious evidence link.
 	updated, err := cur.ApplyVerdict(v, s.clock.Now())
 	if err != nil {
+		return judgment.Judgment{}, err
+	}
+	if err := s.reviewConfirmedProof(ctx, engagementID, updated); err != nil {
 		return judgment.Judgment{}, err
 	}
 	payload, err := json.Marshal(sealedVerdict{JudgmentID: judgmentID.String(), Verifier: v.Verifier, Score: v.Score, Rationale: v.Rationale})
@@ -219,6 +226,23 @@ func (s *Service) verify(ctx context.Context, verifier string, engagementID, jud
 		}
 	}
 	return saved, nil
+}
+
+// reviewConfirmedProof gates confirmation and emission of a confirmed CapDAST judgment on the
+// sealed proof behind it. A closed rejection reason is an explicit validation refusal; a lookup
+// failure is returned as-is so the caller fails closed. Judgments outside this review pass.
+func (s *Service) reviewConfirmedProof(ctx context.Context, engagementID shared.ID, j judgment.Judgment) error {
+	if s.proofReviewer == nil || j.Capability != judgment.CapDAST || j.State != judgment.StateConfirmed {
+		return nil
+	}
+	reason, err := s.proofReviewer.ReviewConfirmed(ctx, engagementID, j.Claim)
+	if err != nil {
+		return fmt.Errorf("review sealed DAST proof: %w", err)
+	}
+	if reason != "" {
+		return fmt.Errorf("%w: sealed DAST proof cannot support confirmation (%s)", shared.ErrValidation, reason)
+	}
+	return nil
 }
 
 func (s *Service) emitFinding(ctx context.Context, verifier string, saved judgment.Judgment, runtimeProof bool) {
