@@ -365,7 +365,7 @@ func generateSBOM(ctx context.Context, syft, reference, output string) error {
 	runCtx, cancel := context.WithTimeout(ctx, maxSBOMGenerationTime)
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, syft, "scan", "docker:"+reference, "-o", "cyclonedx-json="+output, "-q")
-	cmd.Env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "SYFT_CHECK_FOR_APP_UPDATE=false"}
+	cmd.Env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "SYFT_CHECK_FOR_APP_UPDATE=false", "SYFT_GOLANG_USE_PACKAGES_LIB=false"}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("syft execution: %w: %s", err, strings.TrimSpace(string(out)))
 	}

@@ -35,6 +35,11 @@ func sourceScheme(targetRef string) string {
 	return "dir"
 }
 
+// noGoTooling keeps Syft from running `go list` in the scanned folder, which it does by default when go is on
+// PATH. That can rewrite go.mod, contact hosts that an untrusted go.mod names, and add packages from a module cache
+// that the cache identity does not cover. Every start of Syft sets it, and it wins over the operator's own setting.
+const noGoTooling = "SYFT_GOLANG_USE_PACKAGES_LIB=false"
+
 // Generator runs Syft to produce an SBOM. bin is the Syft executable (path or name).
 type Generator struct {
 	bin    string
@@ -86,12 +91,12 @@ func (g *Generator) SBOMProducerIdentity(ctx context.Context, targetRef string) 
 	}
 	binaryHash := h.Sum(nil)
 
-	runner := g.runner
+	runner, env := g.runner, []string{noGoTooling} // a sandbox adds this to its own clean environment
 	if runner == nil {
-		runner = toolrunner.NewExecRunner(10*time.Second, 1<<20)
+		runner, env = toolrunner.NewExecRunner(10*time.Second, 1<<20), append(os.Environ(), noGoTooling)
 	}
 	result, err := runner.Run(ctx, ports.ToolSpec{
-		Name: g.bin, Args: []string{"config", "--load"}, ReadOnlyPaths: []string{targetRef},
+		Name: g.bin, Args: []string{"config", "--load"}, ReadOnlyPaths: []string{targetRef}, Env: env,
 		Timeout: 10 * time.Second, MaxOutputBytes: 1 << 20,
 	})
 	// Runner errors and stderr can contain configuration secrets; never expose them.
@@ -211,7 +216,7 @@ func (g *Generator) run(ctx context.Context, targetRef string) ([]byte, error) {
 		// Isolated sandbox: bind the target dir read-only (the acquired workspace usually
 		// lives under /tmp, which the sandbox masks with a fresh tmpfs); the SBOM goes to
 		// stdout (captured). Offline tool → no egress needed.
-		res, err := g.runner.Run(ctx, ports.ToolSpec{Name: g.bin, Args: args, ReadOnlyPaths: []string{targetRef}})
+		res, err := g.runner.Run(ctx, ports.ToolSpec{Name: g.bin, Args: args, ReadOnlyPaths: []string{targetRef}, Env: []string{noGoTooling}})
 		if err != nil {
 			return nil, fmt.Errorf("syft scan %q (sandboxed): %w: %s", targetRef, err, truncate(string(res.Stderr), 300))
 		}
@@ -222,6 +227,7 @@ func (g *Generator) run(ctx context.Context, targetRef string) ([]byte, error) {
 	}
 	var stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, g.bin, args...)
+	cmd.Env = append(os.Environ(), noGoTooling)
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {

@@ -300,6 +300,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Syft no longer runs `go` in the scanned folder.** With `go` on `PATH`, a scan that uses Syft could contact a host
+  named in an untrusted `go.mod`, even with `--offline`, and could rewrite `go.mod` and `go.sum`. Synapse now turns
+  this off and overrides `SYFT_GOLANG_USE_PACKAGES_LIB=true`. On such machines the Syft inventory no longer lists
+  the scanned Go module itself, or licenses that Syft read from the local module cache. The production image has no
+  `go`, so its inventory does not change.
 - **More gem platform builds get the advisories of their gem version.** Builds for `armv6l`, `armv7l` and
   `universal.x86_64`, such as `libv8 3.16.14.19-armv7l-linux`, were still compared as pre-releases. A
   platform is now read the way RubyGems reads it: any CPU name followed by a known operating system, or a
