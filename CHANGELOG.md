@@ -300,6 +300,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Missing duplication is also told apart from zero in older analyses, Activity and pull request comments.**
+  An older analysis imported without a duplication report recorded a density of 0, and Overview and the
+  analysis detail card showed it as a measured 0%; they now show it as unavailable, as Measures does. The
+  stored gate decision does not change. Activity shows 0% instead of unavailable when a duplication report
+  had no eligible lines, and the pull request comment shows "Duplication n/a" instead of 0.0% when there
+  was no report.
+
 - **More gem platform builds get the advisories of their gem version.** Builds for `armv6l`, `armv7l` and
   `universal.x86_64`, such as `libv8 3.16.14.19-armv7l-linux`, were still compared as pre-releases. A
   platform is now read the way RubyGems reads it: any CPU name followed by a known operating system, or a
