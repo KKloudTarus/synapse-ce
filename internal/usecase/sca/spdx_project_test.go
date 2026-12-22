@@ -125,9 +125,9 @@ func spdxFixtures() map[string]*sbom.SBOM {
 		"owned producer with project rows": {
 			Source: "ownsbom",
 			Components: []sbom.Component{
-				{Name: "direct-prod", Version: "1.0.0", PURL: "pkg:npm/direct-prod@1.0.0", Licenses: []sbom.License{{SPDXID: "MIT"}}},
-				{Name: "direct-dev", Version: "2.0.0", PURL: "pkg:npm/direct-dev@2.0.0", Supplier: "acme"},
-				{Name: "transitive", Version: "3.0.0", PURL: "pkg:npm/transitive@3.0.0", SHA1: "0123456789abcdef0123456789abcdef01234567"},
+				{Name: "direct-prod", Version: "1.0.0", PURL: "pkg:npm/direct-prod@1.0.0", Location: "/w/package-lock.json", Licenses: []sbom.License{{SPDXID: "MIT"}}},
+				{Name: "direct-dev", Version: "2.0.0", PURL: "pkg:npm/direct-dev@2.0.0", Location: "/w/package-lock.json", Supplier: "acme"},
+				{Name: "transitive", Version: "3.0.0", PURL: "pkg:npm/transitive@3.0.0", Location: "/w/package-lock.json", SHA1: "0123456789abcdef0123456789abcdef01234567"},
 			},
 			Dependencies: []sbom.Dependency{
 				{Ref: "app", ProjectRoot: true, DependsOn: []string{"pkg:npm/direct-prod@1.0.0"}},
@@ -308,7 +308,7 @@ func spdxCommentGaps(comment string) string {
 	return types
 }
 
-// Packages that the project reaches only through another package type are known to be transitive.
+// In an imported document, packages the project reaches only through another package type are transitive.
 func TestSPDXCommentCountsPackagesReachedFromTheProject(t *testing.T) {
 	const app, lib, tool, sys, orphan = "pkg:npm/app@1.0.0", "pkg:npm/lib@1.0.0", "pkg:golang/example.com/tool@v1.0.0", "pkg:golang/example.com/sys@v1.0.0", "pkg:golang/example.com/orphan@v1.0.0"
 	doc := func(extra ...sbom.Component) *sbom.SBOM {
@@ -350,6 +350,11 @@ func TestSPDXCommentNamesPackageTypesWithoutProjectEdges(t *testing.T) {
 	yarn := sbom.Component{Name: "vue", Version: "3.0.0", PURL: "pkg:npm/vue@3.0.0", Location: "/w/admin/yarn.lock"}
 	gem := sbom.Component{Name: "sinatra", Version: "4.0.0", PURL: "pkg:gem/sinatra@4.0.0", Location: "/w/Gemfile.lock"}
 	gomod := sbom.Component{Name: "golang.org/x/net", Version: "v0.30.0", PURL: "pkg:golang/golang.org/x/net@v0.30.0", Location: "/w/go.mod"}
+	// Two lockfiles can hold one package, and an admin/ project can declare a package that web/ only reaches.
+	shared, sharedChild := npm, npmChild
+	shared.Locations = []string{"/w/admin/yarn.lock", "/w/web/package-lock.json"}
+	sharedChild.Location = "/w/admin/yarn.lock"
+	member := sbom.Component{Name: "@w/ui", Version: "1.0.0", PURL: "pkg:npm/%40w/ui@1.0.0", Location: "/w/ui/package.json", FirstParty: true}
 	npmEdges := []sbom.Dependency{
 		{Ref: "web", ProjectRoot: true, DependsOn: []string{npm.PURL}},
 		{Ref: npm.PURL, DependsOn: []string{npmChild.PURL}},
@@ -363,6 +368,9 @@ func TestSPDXCommentNamesPackageTypesWithoutProjectEdges(t *testing.T) {
 		{"npm beside a Gemfile.lock", []sbom.Component{gem, npm, npmChild}, "gem"},
 		{"npm beside a go.mod and a Gemfile.lock", []sbom.Component{npm, npmChild, gomod, gem}, "gem, golang"},
 		{"npm beside a yarn.lock", []sbom.Component{npm, npmChild, yarn}, "npm"},
+		{"yarn.lock with a package that only npm reaches", []sbom.Component{npm, sharedChild}, "npm"},
+		{"yarn.lock that shares a direct package", []sbom.Component{shared, npmChild}, "npm"},
+		{"npm workspace member", []sbom.Component{npm, npmChild, member}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := buildSPDX(&sbom.SBOM{Source: "ownsbom", Components: tc.comps, Dependencies: npmEdges}, "app", time.Unix(0, 0).UTC())
@@ -400,8 +408,8 @@ func exportImported(t *testing.T, component string) map[string][]byte {
 	return out
 }
 
-// An imported document can name its subject by any text. A version makes the subject an inventoried package,
-// and without one it is only the project.
+// An imported document can name its subject by any text. A version makes the subject an inventoried package, of
+// any component type, and without one it is only the project.
 func TestSBOMExportsOfAnImportHideCredentialsAndLocalPaths(t *testing.T) {
 	// A subject without a type is not kept as a component, but its name is still the stored target.
 	for name, out := range exportImported(t, `{"name":"https://robot:hunter2@git.example/org/app"}`) {
@@ -409,17 +417,84 @@ func TestSBOMExportsOfAnImportHideCredentialsAndLocalPaths(t *testing.T) {
 			t.Errorf("%s target is not redacted:\n%s", name, out)
 		}
 	}
-	for _, version := range []string{"", `,"version":"1.0.0"`} {
-		for name, out := range exportImported(t, `{"type":"application","name":"https://robot:hunter2@git.example/org/app"`+version+`}`) {
-			if bytes.Contains(out, []byte("hunter2")) || !bytes.Contains(out, []byte("https://***@git.example/org/app")) {
-				t.Errorf("%s subject%s is not redacted:\n%s", name, version, out)
+	for _, kind := range []string{"application", "library", "file", "firmware"} {
+		for _, version := range []string{"", `,"version":"1.0.0"`, `,"purl":"pkg:generic/app@1.0.0"`} {
+			for name, out := range exportImported(t, `{"type":"`+kind+`","name":"https://robot:hunter2@git.example/org/app"`+version+`}`) {
+				if bytes.Contains(out, []byte("hunter2")) || !bytes.Contains(out, []byte("https://***@git.example/org/app")) {
+					t.Errorf("%s %s subject%s is not redacted:\n%s", name, kind, version, out)
+				}
+			}
+			for name, out := range exportImported(t, `{"type":"`+kind+`","name":"/home/bob/client/app"`+version+`}`) {
+				if name != "cyclonedx" && (bytes.Contains(out, []byte("bob")) || !bytes.Contains(out, []byte(`"name": "app"`))) {
+					t.Errorf("%s %s subject%s repeats the local path:\n%s", name, kind, version, out)
+				}
 			}
 		}
-		for name, out := range exportImported(t, `{"type":"application","name":"/home/bob/client/app"`+version+`}`) {
-			if name != "cyclonedx" && (bytes.Contains(out, []byte("bob")) || !bytes.Contains(out, []byte(`"name": "app"`))) {
-				t.Errorf("%s subject%s repeats the local path:\n%s", name, version, out)
+	}
+}
+
+// Redacting a name must not cut the edges of a component whose ID comes from that name, and other names stay as
+// recorded.
+func TestSBOMExportsKeepTheEdgesOfRedactedComponents(t *testing.T) {
+	const secret = "https://robot:hunter2@git.example/org/lib"
+	names := []string{"@scope/app", "example.com/mod/v2", "registry.example:5000/org/app:1.0"}
+	doc := &sbom.SBOM{
+		Source: importedCycloneDXSource,
+		Components: []sbom.Component{
+			{Name: "app", Version: "1.0.0", PURL: "pkg:npm/app@1.0.0", MetadataSubject: true, FirstParty: true},
+			{Name: secret, Version: "2.0.0"},
+		},
+		Dependencies: []sbom.Dependency{
+			{Ref: "pkg:npm/app@1.0.0", ProjectRoot: true, DependsOn: []string{secret + "@2.0.0"}},
+			{Ref: secret + "@2.0.0", DependsOn: []string{names[0] + "@1"}},
+		},
+	}
+	for _, name := range names {
+		doc.Components = append(doc.Components, sbom.Component{Name: name, Version: "1", FirstParty: true})
+	}
+	at := time.Unix(0, 0).UTC()
+	two, three, cdx := buildSPDX(doc, "app", at), buildSPDX3(doc, "app", at), buildCycloneDX(doc, "app", at)
+	for format, export := range map[string]any{"spdx 2.3": two, "spdx 3": three, "cyclonedx": cdx} {
+		out, err := json.Marshal(export)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(out, []byte("hunter2")) {
+			t.Errorf("%s repeats the credentials:\n%s", format, out)
+		}
+		for _, name := range append(names, "https://***@git.example/org/lib") {
+			if !bytes.Contains(out, []byte(`"name":"`+name+`"`)) {
+				t.Errorf("%s does not name %s:\n%s", format, name, out)
 			}
 		}
+	}
+	edges := 0
+	for _, rel := range two.Relationships {
+		if rel.RelationshipType == "DEPENDS_ON" {
+			edges++
+		}
+	}
+	if edges != 2 {
+		t.Errorf("spdx 2.3 has %d dependency edges, want 2", edges)
+	}
+	edges = 0
+	for _, n := range three.Graph {
+		if rel, ok := n.(spdx3Relationship); ok && rel.RelationshipType == "dependsOn" {
+			edges++
+		}
+	}
+	if edges != 2 {
+		t.Errorf("spdx 3 has %d dependency edges, want 2", edges)
+	}
+	edges = 0
+	for _, row := range cdx.Dependencies {
+		edges += len(row.DependsOn)
+	}
+	if edges != 2 {
+		t.Errorf("cyclonedx has %d dependency edges, want 2", edges)
+	}
+	if doc.Components[1].Name != secret {
+		t.Error("the export changed the stored inventory")
 	}
 }
 
@@ -433,6 +508,11 @@ func TestSPDXProjectName(t *testing.T) {
 		"file:///home/bob/my%20app":         "my app",
 		"FILE:///C:/Users/bob/app":          "app",
 		`file://C:\Users\bob\app`:           "app",
+		"../bob/app":                        "app",
+		"oci-archive:/home/bob/app.tar":     "app.tar",
+		`dir:C:\Users\bob\app`:              "app",
+		"oci://registry.example/org/app":    "oci://registry.example/org/app",
+		"example.com/mod/v2":                "example.com/mod/v2",
 		"https://u:p@git.example/org/app":   "https://***@git.example/org/app",
 		"https://git.example/org/app":       "https://git.example/org/app",
 		"registry.example:5000/org/app:1.0": "registry.example:5000/org/app:1.0",

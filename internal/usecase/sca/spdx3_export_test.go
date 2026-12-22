@@ -78,6 +78,7 @@ func TestSPDX3SchemaIsTheOfficialCopy(t *testing.T) {
 // two packages that share one dependency ID (so their edges cannot be exported).
 func spdx3Fixture() *sbom.SBOM {
 	return &sbom.SBOM{
+		Source: importedCycloneDXSource,
 		Components: []sbom.Component{
 			{Name: "app", Version: "1.0.0", PURL: "pkg:npm/app@1.0.0", Licenses: []sbom.License{{SPDXID: "MIT", Name: "MIT", Category: sbom.LicensePermissive}}},
 			{Name: "lib", Version: "2.0.0", PURL: "pkg:npm/lib@2.0.0", Supplier: "Lib Org", SHA1: "da39a3ee5e6b4b0d3255bfef95601890afd80709",

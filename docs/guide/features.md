@@ -255,7 +255,7 @@ them for its subject. When packages come from any other source, such as a `Gemfi
 `go.mod` or a `yarn.lock`, `creationInfo.comment` names their package types, because the document
 cannot tell which of them are direct. The SPDX exports show a scanned folder, or the local path an
 imported document names as its subject, by its last element only. Every SBOM export redacts the
-credentials of a URL that names the project. An empty inventory exports the
+credentials of a URL that names the project or a component. An empty inventory exports the
 project alone, with `packages` and `relationships` as arrays. `creationInfo.creators` names
 Synapse plus the tool that produced the stored inventory: Syft when the scan used it, or the
 generator an imported document declares.

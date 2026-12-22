@@ -163,14 +163,11 @@ func buildSPDX3(doc *sbom.SBOM, target string, created time.Time) spdx3Doc {
 
 	var pkgIDs []string
 	var pkgs []any
-	var comps []sbom.Component
-	var subject *sbom.Component
+	comps, subject := exportInventory(doc)
 	var pkgLicense []string
 	agentIDs := []string{creatorID}
 	var agents []any
 	if doc != nil {
-		subject = doc.DeclaredSubject
-		comps = append(comps, doc.Components...)
 		sort.SliceStable(comps, func(i, j int) bool {
 			if comps[i].Name != comps[j].Name {
 				return comps[i].Name < comps[j].Name
@@ -205,13 +202,10 @@ func buildSPDX3(doc *sbom.SBOM, target string, created time.Time) spdx3Doc {
 				Type:           "software_Package",
 				SpdxID:         id,
 				CreationInfo:   ciID,
-				Name:           c.Name,
+				Name:           spdxComponentName(c),
 				PackageVersion: c.Version,
 				PackageURL:     c.PURL,
 				CopyrightText:  "NOASSERTION",
-			}
-			if c.MetadataSubject {
-				pkg.Name = spdxProjectName(c.Name)
 			}
 			if sup := sbom.SupplierOr(c.Supplier, c.PURL); sup != "" {
 				pkg.SuppliedBy = agentByName[sup]
@@ -245,7 +239,7 @@ func buildSPDX3(doc *sbom.SBOM, target string, created time.Time) spdx3Doc {
 	if doc != nil {
 		var depth map[string]int
 		relationships, depth, stats.droppedEdges = spdx3DependencyRelationships(doc.Dependencies, refs, rootID, ciID)
-		stats.directGaps = spdxDirectDependencyGaps(comps, pkgIDs, depth, rootID)
+		stats.directGaps = spdxDirectDependencyGaps(comps, pkgIDs, depth, rootID, doc.Source == importedCycloneDXSource)
 		licenseByExpr := map[string]string{}
 		var exprs []string
 		for i, expr := range pkgLicense {

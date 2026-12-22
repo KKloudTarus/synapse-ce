@@ -306,8 +306,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   document, so a gem declared in a `Gemfile.lock` beside it read as transitive. The comment in both formats
   now names each package type whose direct dependencies the inventory does not record. An imported generator with a scoped name keeps it (`@cyclonedx/cyclonedx-npm-1.19.3`),
   and the SPDX exports show only the last element of a scanned folder's path, also for an imported
-  document. When the subject of an imported document is a URL with credentials, the CycloneDX and SPDX
-  exports redact them.
+  document. When an imported document names its subject or a component by a URL with credentials, the
+  CycloneDX and SPDX exports redact them.
 - **More gem platform builds get the advisories of their gem version.** Builds for `armv6l`, `armv7l` and
   `universal.x86_64`, such as `libv8 3.16.14.19-armv7l-linux`, were still compared as pre-releases. A
   platform is now read the way RubyGems reads it: any CPU name followed by a known operating system, or a

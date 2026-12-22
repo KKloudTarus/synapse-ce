@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/KKloudTarus/synapse-ce/internal/domain/privacy"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 )
@@ -153,10 +152,9 @@ func buildCycloneDXWithImage(doc *sbom.SBOM, target string, created time.Time, i
 			Type: tool.Type, BOMRef: ref, Group: tool.Group, Name: tool.Name, Version: tool.Version, PURL: tool.PURL,
 		})
 	}
-	comps := make([]sbom.Component, len(doc.Components), len(doc.Components)+1)
-	copy(comps, doc.Components)
-	if doc.DeclaredSubject != nil {
-		comps = append(comps, *doc.DeclaredSubject)
+	comps, subject := exportInventory(doc)
+	if subject != nil {
+		comps = append(comps, *subject)
 	}
 	sort.SliceStable(comps, func(i, j int) bool {
 		if comps[i].Name != comps[j].Name {
@@ -194,7 +192,6 @@ func buildCycloneDXWithImage(doc *sbom.SBOM, target string, created time.Time, i
 		if c.MetadataSubject {
 			defaultRoot = false
 			cc.BOMRef = out.Metadata.Component.BOMRef
-			cc.Name = privacy.ScrubURLCredentials(cc.Name)
 			out.Metadata.Component = new(cc)
 		} else {
 			out.Components = append(out.Components, cc)

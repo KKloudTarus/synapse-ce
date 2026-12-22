@@ -118,6 +118,38 @@ func (r ScanResult) scanTime() time.Time {
 // hashes the target. A git scan refuses such a URL, but an imported document can name any text as its subject.
 func (r ScanResult) exportTarget() string { return privacy.ScrubURLCredentials(r.Target) }
 
+// exportInventory copies the components of doc and its declared subject for an export, without URL credentials
+// in their names. An imported document can name a component by any text.
+func exportInventory(doc *sbom.SBOM) (comps []sbom.Component, subject *sbom.Component) {
+	if doc == nil {
+		return nil, nil
+	}
+	redacted := func(c sbom.Component) sbom.Component {
+		if name := privacy.ScrubURLCredentials(c.Name); name != c.Name {
+			c.DependencyRef = c.DependencyID() // the ID can come from the name, and the stored edges use it
+			c.Name = name
+		}
+		return c
+	}
+	comps = make([]sbom.Component, 0, len(doc.Components)+1)
+	for _, c := range doc.Components {
+		comps = append(comps, redacted(c))
+	}
+	if doc.DeclaredSubject != nil {
+		subject = new(redacted(*doc.DeclaredSubject))
+	}
+	return comps, subject
+}
+
+// spdxComponentName shortens the name of the project's own packages like that of the project. An imported
+// subject of any type is one of them.
+func spdxComponentName(c sbom.Component) string {
+	if c.MetadataSubject || c.FirstParty {
+		return spdxProjectName(c.Name)
+	}
+	return c.Name
+}
+
 // spdxDocumentName returns the name both SPDX exports give the document and its project, and the suffix that
 // makes the document identifier unique. The suffix covers the whole target, so two directories with one base
 // name keep separate identifiers.
@@ -147,8 +179,9 @@ func spdxProjectName(name string) string {
 	return path.Base(strings.ReplaceAll(local, `\`, "/"))
 }
 
-// localPath matches an absolute Unix path, a Windows drive path and a Windows network path.
-var localPath = regexp.MustCompile(`^(/|\\\\|[A-Za-z]:[\\/])`)
+// localPath matches a Unix path, a Windows drive path, a Windows network path and a path relative to the scan's
+// working directory, also behind the scheme of a local image or folder.
+var localPath = regexp.MustCompile(`^((oci-archive|docker-archive|oci-dir|dir):)?(/|\\\\|[A-Za-z]:[\\/]|\.\.?[\\/])`)
 
 func buildSPDX(doc *sbom.SBOM, target string, created time.Time) spdxDoc {
 	name, suffix := spdxDocumentName(target, created)
@@ -166,13 +199,12 @@ func buildSPDX(doc *sbom.SBOM, target string, created time.Time) spdxDoc {
 		Packages:      []spdxPackage{},
 		Relationships: []spdxRelation{},
 	}
-	var comps []sbom.Component
+	comps, subject := exportInventory(doc)
 	var dependencies []sbom.Dependency
-	var subject *sbom.Component
+	imported := false
 	if doc != nil {
-		comps = append(comps, doc.Components...)
 		dependencies = doc.Dependencies
-		subject = doc.DeclaredSubject
+		imported = doc.Source == importedCycloneDXSource
 	}
 	sort.SliceStable(comps, func(i, j int) bool {
 		if comps[i].Name != comps[j].Name {
@@ -211,7 +243,7 @@ func buildSPDX(doc *sbom.SBOM, target string, created time.Time) spdxDoc {
 	}
 	edges, depth, _ := spdxDependencyRelationships(dependencies, refs, rootID)
 	out.Relationships = append(out.Relationships, edges...)
-	out.CreationInfo.Comment = spdxDirectDependencyGaps(comps, ids, depth, rootID)
+	out.CreationInfo.Comment = spdxDirectDependencyGaps(comps, ids, depth, rootID, imported)
 	return out
 }
 
@@ -245,25 +277,39 @@ func spdxGraphRefs(comps []sbom.Component, ids []string, subject *sbom.Component
 	return refs, projectID
 }
 
+// recordsDirectDependencies holds the manifests whose owned parsers record what the project itself declares.
+var recordsDirectDependencies = map[string]bool{"package-lock.json": true, "pnpm-lock.yaml": true, "pubspec.lock": true}
+
 // spdxDirectDependencyGaps names the package types whose direct dependencies the graph does not record, or
-// returns "" when there is none. Only some lockfile parsers record project-level edges, so packages are grouped
-// by type and manifest file name: a package-lock.json does not answer for a Gemfile.lock or a yarn.lock beside
-// it. A group is recorded when the project declares one of its packages, or when every package in it is a
-// dependency of a declared one. depth is that of spdxDependencyRelationships.
-func spdxDirectDependencyGaps(comps []sbom.Component, ids []string, depth map[string]int, root string) string {
+// returns "" when there is none. Packages are grouped by type and by the name of each manifest that holds them:
+// a package-lock.json does not answer for a yarn.lock beside it, even when it reaches the same packages. An
+// imported document has one graph of its own, so there a group is also recorded when a declared dependency
+// reaches every package in it. depth is that of spdxDependencyRelationships.
+func spdxDirectDependencyGaps(comps []sbom.Component, ids []string, depth map[string]int, root string, imported bool) string {
 	type source struct{ ecosystem, manifest string }
 	type links struct{ direct, unlinked bool }
-	recorded := map[source]links{}
+	groups := map[source]links{}
 	for i, c := range comps {
-		if ids[i] != root {
-			key := source{ecosystemFromPURL(c.PURL), filepath.Base(c.Location)}
-			l := recorded[key]
-			recorded[key] = links{direct: l.direct || depth[ids[i]] == 1, unlinked: l.unlinked || depth[ids[i]] == 0}
+		if ids[i] == root || c.FirstParty {
+			continue // a package of the project is not its dependency
+		}
+		locations := c.Locations
+		if len(locations) == 0 {
+			locations = []string{c.Location}
+		}
+		for _, location := range locations {
+			key := source{ecosystemFromPURL(c.PURL), filepath.Base(location)}
+			l := groups[key]
+			groups[key] = links{direct: l.direct || depth[ids[i]] == 1, unlinked: l.unlinked || depth[ids[i]] == 0}
 		}
 	}
 	gaps := map[string]bool{}
-	for key, l := range recorded {
-		if l.unlinked && !l.direct {
+	for key, l := range groups {
+		recorded := l.direct && recordsDirectDependencies[key.manifest]
+		if imported {
+			recorded = l.direct || !l.unlinked
+		}
+		if !recorded {
 			gaps[key.ecosystem] = true
 		}
 	}
@@ -280,14 +326,11 @@ func spdxPackageOf(c sbom.Component, id string, licenseRefs map[string]string) s
 	lic := spdxLicense(c, licenseRefs)
 	pkg := spdxPackage{
 		SPDXID:           id,
-		Name:             c.Name,
+		Name:             spdxComponentName(c),
 		VersionInfo:      c.Version,
 		DownloadLocation: "NOASSERTION",
 		LicenseDeclared:  lic,
 		LicenseConcluded: lic,
-	}
-	if c.MetadataSubject {
-		pkg.Name = spdxProjectName(c.Name)
 	}
 	// Resolve via SupplierOr (not the raw field) so the export derives the supplier from the PURL namespace
 	// for producers/merge paths that leave Supplier empty (e.g. the JVM resolver tree) – matching the scorer.
@@ -338,7 +381,7 @@ func spdxCreators(doc *sbom.SBOM) []string {
 	switch doc.Source {
 	case "syft":
 		creators = append(creators, spdxTool("syft", doc.GeneratorVersion))
-	case "imported-cyclonedx":
+	case importedCycloneDXSource:
 		name, version := doc.GeneratorVersion, ""
 		// "name/version", where the name can hold slashes of its own; "@scope/name" has no version.
 		if i := strings.LastIndexByte(name, '/'); i >= 0 && !(name[0] == '@' && strings.Count(name, "/") == 1) {
