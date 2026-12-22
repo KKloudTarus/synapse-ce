@@ -300,6 +300,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **License files in the test and fixture folders of a vendored Go module are listed only (#2483).** A
+  license file in a `test`, `tests`, `fixture` or `fixtures` folder of a module was added to the
+  module's licenses, so a GPL-3.0 text in the tests of an MIT module created a "Denied license"
+  finding. These folders are now treated like `testdata`, also deeper in the module: the notice is
+  listed with its path and folder, does not change the module's licenses or coverage, and is read after
+  the notices of shipped code. A notice in a folder of shipped code, such as `internal/bundled`,
+  `testing` or `spec`, is still added to the module's licenses as a folder-scoped grant.
 - **Findings on a Kustomize patch point at the patch when its target names no resource.** A patch whose target
   gives only a kind, a pattern or a selector left its findings on the resource declaration, even when it could
   reach one resource only. They now point at the patch line, also when the patch belongs to a component. A target
@@ -327,15 +334,6 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   objects of a partial clone are not downloaded: `--base` asks you to fetch them first, and secret history reports
   itself as incomplete. Clean filters such as Git LFS do not run, so a file that one rewrites can show as changed, and
   with `--base` all lines of such a text file count as new. A link in place of a file such as `.git/index` is an error.
-
-- **License files in the test and fixture folders of a vendored Go module are listed only (#2483).** A
-  license file in a `test`, `tests`, `fixture` or `fixtures` folder of a module was added to the
-  module's licenses, so a GPL-3.0 text in the tests of an MIT module created a "Denied license"
-  finding. These folders are now treated like `testdata`, also deeper in the module: the notice is
-  listed with its path and folder, does not change the module's licenses or coverage, and is read after
-  the notices of shipped code. A notice in a folder of shipped code, such as `internal/bundled`,
-  `testing` or `spec`, is still added to the module's licenses as a folder-scoped grant.
-
 - **Grype starts in an empty folder.** It no longer reads `.grype.yaml` from the current folder and never checks for a
   new version, and with `--offline` it does not download a vulnerability database. Name your own file in
   `GRYPE_CONFIG` or keep it in your home folder; a file inside the scanned folder is ignored.
