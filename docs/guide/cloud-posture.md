@@ -58,6 +58,10 @@ The result covers the bucket policy and the bucket ACL. ACLs on single objects a
 
 The account setting is read at most once per account, and only if a bucket's own settings do not already block public access. Each bucket takes two to five requests, including the encryption check. At the default of 5 requests per second, an account with 1,000 buckets that all need five requests takes about 17 minutes. That is longer than the 15-minute limit of a run, so raise `SYNAPSE_CSPM_RATE` for accounts of that size.
 
+#### How EC2 public addresses are decided
+
+An instance is recorded as public when any of its network interfaces has a public IPv4 address, including an Elastic IP address on a secondary private address, or a global IPv6 address or prefix. Unique local (`fc00::/7`) and link-local IPv6 addresses do not count. EC2 does not say when a global IPv6 range is only used privately, so those addresses count as public. The value does not mean that the instance can be reached, which also depends on routes and security groups.
+
 #### Upgrading an existing AWS deployment
 
 Earlier versions read only the bucket policy status. Before the first run after the upgrade:

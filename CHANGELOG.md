@@ -286,6 +286,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **EC2 instances are recorded as public when any network interface has a public address.** Cloud posture
+  runs read only the main public IPv4 address, so an address on a second interface or a secondary private
+  address, and global IPv6 addresses, were missed. The value still does not say whether the instance can be
+  reached.
+
 - **S3 buckets with a public ACL are no longer recorded as private.** Cloud posture runs now combine the
   bucket policy, ACL, object ownership and the bucket and account public access block settings. A bucket
   whose public policy is restricted by those settings is no longer reported as public. If a setting that

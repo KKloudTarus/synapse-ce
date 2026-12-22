@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -269,11 +270,7 @@ func (c *Connector) instances(ctx context.Context, client *ec2.Client, account a
 				if id == "" {
 					continue
 				}
-				public := cloudposture.StateDisabled
-				if instance.PublicIpAddress != nil {
-					public = cloudposture.StateEnabled
-				}
-				inventory.Resources = append(inventory.Resources, cloudposture.Resource{Provider: cloudposture.ProviderAWS, AccountID: account.id, ID: "arn:aws:ec2:" + c.opts.Region + ":" + account.id + ":instance/" + id, Name: id, Kind: asset.KindHost, ResourceType: "aws:ec2:instance", Region: c.opts.Region, Public: public, PublicNetwork: cloudposture.StateUnknown})
+				inventory.Resources = append(inventory.Resources, cloudposture.Resource{Provider: cloudposture.ProviderAWS, AccountID: account.id, ID: "arn:aws:ec2:" + c.opts.Region + ":" + account.id + ":instance/" + id, Name: id, Kind: asset.KindHost, ResourceType: "aws:ec2:instance", Region: c.opts.Region, Public: stateOf(hasPublicAddress(instance)), PublicNetwork: cloudposture.StateUnknown})
 				count++
 				if count == c.opts.MaxResourcesPerCategory {
 					*gaps = append(*gaps, cloudposture.CoverageIssue{Provider: cloudposture.ProviderAWS, Scope: account.id, Category: "inventory", Code: "limit_reached", Detail: "resource enumeration reached the configured limit"})
@@ -406,6 +403,48 @@ func (c *Connector) users(ctx context.Context, client *iam.Client, account accou
 			}
 		}
 	}
+}
+
+// hasPublicAddress reports whether any network interface has a public IPv4 or global IPv6 address. It
+// says nothing about reachability, which also depends on routes and security groups.
+func hasPublicAddress(instance ec2types.Instance) bool {
+	if awssdk.ToString(instance.PublicIpAddress) != "" || globalIPv6(awssdk.ToString(instance.Ipv6Address)) {
+		return true
+	}
+	for _, networkInterface := range instance.NetworkInterfaces {
+		if publicAssociation(networkInterface.Association) {
+			return true
+		}
+		for _, address := range networkInterface.PrivateIpAddresses {
+			if publicAssociation(address.Association) {
+				return true
+			}
+		}
+		for _, address := range networkInterface.Ipv6Addresses {
+			if globalIPv6(awssdk.ToString(address.Ipv6Address)) {
+				return true
+			}
+		}
+		for _, delegated := range networkInterface.Ipv6Prefixes {
+			network, _, _ := strings.Cut(awssdk.ToString(delegated.Ipv6Prefix), "/")
+			if globalIPv6(network) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// publicAssociation counts a carrier address like the main address of the instance, which can be one.
+func publicAssociation(association *ec2types.InstanceNetworkInterfaceAssociation) bool {
+	return association != nil && (awssdk.ToString(association.PublicIp) != "" || awssdk.ToString(association.CarrierIp) != "")
+}
+
+// globalIPv6 excludes unique local and link-local addresses. EC2 does not say when a global range is only
+// used privately, so such an address counts as public.
+func globalIPv6(value string) bool {
+	address, err := netip.ParseAddr(value)
+	return err == nil && address.IsGlobalUnicast() && !address.IsPrivate()
 }
 
 func publicIngress(permission ec2types.IpPermission) bool {
