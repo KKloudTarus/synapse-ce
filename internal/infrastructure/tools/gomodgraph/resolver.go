@@ -69,25 +69,55 @@ func (r *Resolver) ResolveEdges(ctx context.Context, dir string, doc *sbom.SBOM)
 	return mergeEdges(doc, edges), nil
 }
 
+type selectedModule struct {
+	version        string
+	replaced       bool
+	replacePath    string
+	replaceVersion string
+}
+
 // Each parent must match the selected release exactly. Each child version is
 // a minimum, so only its path identifies the module in the selected build list.
-func (r *Resolver) selection(ctx context.Context, dir string) (map[string]string, map[string]map[string]string, error) {
-	list, err := r.run(ctx, dir, "list", "-m", "-mod=readonly", "-f", "{{.Path}} {{.Version}}", "all")
+// Tab delimiters keep a replace path with spaces in one field while an
+// unreplaced line has no tabs at all.
+func (r *Resolver) selection(ctx context.Context, dir string) (map[string]selectedModule, map[string]map[string]string, error) {
+	list, err := r.run(ctx, dir, "list", "-m", "-mod=readonly", "-f", "{{.Path}} {{.Version}}{{if .Replace}}\t{{.Replace.Path}}\t{{.Replace.Version}}{{end}}", "all")
 	if err != nil {
 		return nil, nil, fmt.Errorf("go list -m: %w", err)
 	}
-	selected := make(map[string]string)
+	selected := make(map[string]selectedModule)
 	var root string
 	for line := range strings.Lines(string(list)) {
-		fields := strings.Fields(line)
-		if root == "" && len(fields) == 1 {
-			root = fields[0]
-			continue
-		}
-		if root == "" || len(fields) != 2 || selected[fields[0]] != "" || fields[0] == root || !strings.HasPrefix(fields[1], "v") {
+		parts := strings.Split(strings.TrimRight(line, "\r\n"), "\t")
+		if len(parts) != 1 && len(parts) != 3 {
 			return nil, nil, errors.New("invalid Go build list")
 		}
-		selected[fields[0]] = fields[1]
+		fields := strings.Fields(parts[0])
+		if len(parts) == 1 {
+			if root == "" && len(fields) == 1 {
+				root = fields[0]
+				continue
+			}
+			if root == "" || len(fields) != 2 || fields[0] == root || !strings.HasPrefix(fields[1], "v") {
+				return nil, nil, errors.New("invalid Go build list")
+			}
+			if _, duplicate := selected[fields[0]]; duplicate {
+				return nil, nil, errors.New("invalid Go build list")
+			}
+			selected[fields[0]] = selectedModule{version: fields[1]}
+			continue
+		}
+		replacePath, replaceVersion := parts[1], parts[2]
+		if replacePath == "" || replaceVersion != "" && !strings.HasPrefix(replaceVersion, "v") {
+			return nil, nil, errors.New("invalid Go build list")
+		}
+		if root == "" || len(fields) != 2 || fields[0] == root || !strings.HasPrefix(fields[1], "v") {
+			return nil, nil, errors.New("invalid Go build list")
+		}
+		if _, duplicate := selected[fields[0]]; duplicate {
+			return nil, nil, errors.New("invalid Go build list")
+		}
+		selected[fields[0]] = selectedModule{version: fields[1], replaced: true, replacePath: replacePath, replaceVersion: replaceVersion}
 	}
 	if root == "" {
 		return nil, nil, errors.New("missing Go build list")
@@ -104,13 +134,15 @@ func (r *Resolver) selection(ctx context.Context, dir string) (map[string]string
 		}
 		parent, pv, _ := strings.Cut(f[0], "@")
 		child, minimum, _ := strings.Cut(f[1], "@")
+		parentSelected, parentOK := selected[parent]
+		childSelected, childOK := selected[child]
 		if (pv == "" && f[0] != root) || minimum == "" || parent == "" || child == "" {
 			return nil, nil, errors.New("invalid Go requirement")
 		}
-		if pv == "" || selected[parent] != pv || selected[child] == "" || parent == child {
+		if pv == "" || !parentOK || parentSelected.version != pv || !childOK || parent == child {
 			continue
 		}
-		from, to := goPURL+f[0], goPURL+child+"@"+selected[child]
+		from, to := goPURL+f[0], goPURL+child+"@"+childSelected.version
 		if edges[from] == nil {
 			edges[from] = make(map[string]string)
 		}
@@ -119,26 +151,45 @@ func (r *Resolver) selection(ctx context.Context, dir string) (map[string]string
 	return selected, edges, nil
 }
 
-func addSelected(doc *sbom.SBOM, dir string, selected map[string]string) {
+func selectedContentSum(sums map[string]string, name string, sel selectedModule) (h1, contentModule string) {
+	// Same rule as gosum.Lookup, applied to go list's authoritative replace instead of the parsed go.mod.
+	if !sel.replaced {
+		return sums[name+"@"+sel.version], ""
+	}
+	if sel.replaceVersion == "" {
+		return "", ""
+	}
+	h1 = sums[sel.replacePath+"@"+sel.replaceVersion]
+	if h1 == "" {
+		return "", ""
+	}
+	if sel.replacePath == name && sel.replaceVersion == sel.version {
+		return h1, ""
+	}
+	return h1, sel.replacePath + "@" + sel.replaceVersion
+}
+
+func addSelected(doc *sbom.SBOM, dir string, selected map[string]selectedModule) {
 	manifest := filepath.Join(dir, "go.mod")
-	sums, replaced := recordedSums(dir)
+	sums := recordedSums(dir)
 	have := make(map[string]int, len(selected))
 	components := doc.Components[:0]
 	for i := range doc.Components {
 		c := &doc.Components[i]
 		token, goModule := strings.CutPrefix(c.PURL, goPURL)
 		name, version, _ := strings.Cut(token, "@")
-		resolved := selected[name]
+		sel, ok := selected[name]
+		resolved := sel.version
 		declared := c.GoModule != nil && c.GoModule.Requirement != "" && filepath.Clean(c.Location) == manifest
-		if goModule && resolved != "" && (version == resolved || declared) {
+		if goModule && ok && resolved != "" && (version == resolved || declared) {
 			var facts sbom.GoModule
 			if declared {
 				facts = *c.GoModule
 			}
 			facts.Selected = true
-			// The checksum follows the selected version. A declared minimum's checksum describes an older
-			// release, so a raised requirement never keeps it.
-			facts.ContentH1 = gosum.Lookup(sums, replaced, name, resolved)
+			// The checksum and effective module follow the selected version. A declared minimum's checksum
+			// describes an older release, so a raised requirement never keeps it or a stale replacement.
+			facts.ContentH1, facts.ContentModule = selectedContentSum(sums, name, sel)
 			c.GoModule = &facts
 			if version != resolved {
 				c.Version, c.PURL = resolved, goPURL+name+"@"+resolved
@@ -159,28 +210,26 @@ func addSelected(doc *sbom.SBOM, dir string, selected map[string]string) {
 		if _, ok := have[name]; ok {
 			continue
 		}
-		version := selected[name]
-		c := sbom.Component{Name: name, Version: version, PURL: goPURL + name + "@" + version, Scope: sbom.ScopeUnknown, GoModule: &sbom.GoModule{Selected: true, ContentH1: gosum.Lookup(sums, replaced, name, version)}}
+		sel := selected[name]
+		version := sel.version
+		h1, contentModule := selectedContentSum(sums, name, sel)
+		c := sbom.Component{Name: name, Version: version, PURL: goPURL + name + "@" + version, Scope: sbom.ScopeUnknown, GoModule: &sbom.GoModule{Selected: true, ContentH1: h1, ContentModule: contentModule}}
 		c.Supplier, c.SupplierSource = sbom.SupplierWithSource("", c.PURL)
 		doc.Components = append(doc.Components, c)
 	}
 }
 
-// maxSumBytes bounds the root go.sum and go.mod reads. Real files are well under a megabyte.
+// maxSumBytes bounds the root go.sum read. Real files are well under a megabyte.
 const maxSumBytes = 64 << 20
 
-// recordedSums reads the root module's go.sum and its replace directives. Both reads are best effort: a
-// missing, irregular or oversized file leaves every checksum unknown and never affects the graph.
-func recordedSums(dir string) (map[string]string, gosum.Replacements) {
-	var sums map[string]string
+// recordedSums reads the root module's go.sum. The read is best effort: a missing, irregular or oversized
+// file leaves every checksum unknown and never affects the graph. go list -m is authoritative for root and
+// transitive replacements.
+func recordedSums(dir string) map[string]string {
 	if data, ok := readRegular(filepath.Join(dir, "go.sum")); ok {
-		sums = gosum.ContentSums(data)
+		return gosum.ContentSums(data)
 	}
-	var replaced gosum.Replacements
-	if data, ok := readRegular(filepath.Join(dir, "go.mod")); ok {
-		replaced = gosum.ParseReplacements(data)
-	}
-	return sums, replaced
+	return nil
 }
 
 // readRegular reads a regular file under the size cap and never follows a symlink.
