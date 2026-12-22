@@ -303,6 +303,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 - **Kubernetes objects inside a `List` are checked (#2376).** `kubectl get -o yaml` writes several objects
   as one `kind: List` with the objects under `items`, and none of them were checked. Each item is now checked
   as if it were its own document, with findings on the item's own lines.
+- **A subfinder search that finds nothing no longer fails as not observed.** Subfinder ran with `-silent`,
+  which suppresses the source table of `-stats`, so every search without names ended `failed` at stage
+  `no-source-answered`. Subfinder now runs without `-silent`, and Synapse reads the table from standard
+  error. When at least one source answered, the run ends `succeeded` with an observed count of 0. When none
+  did, the error names the failing sources. Sources that print an empty row without an answer do not count.
+  Standard error of a recon tool is now sealed without URLs and without credentials in the usual forms, such
+  as `api_key=` or a bearer token, and subfinder no longer checks for updates.
 
 - **A short shortage on the host no longer keeps the worker down.** The sandbox self-check treated every
   failure except a timeout as a refusal, so one `Resource temporarily unavailable` stopped
