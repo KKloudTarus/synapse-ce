@@ -307,6 +307,23 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   still has no limits, the worker logs the reason and does not claim the jobs that need it; an enforcing
   worker stops with status 3. See `docs/guide/deployment.md`.
 
+- **Plain init containers are not asked for health probes (#2386).** Kubernetes rejects a liveness or
+  readiness probe on an init container that is not a sidecar, so `kubernetes-no-liveness-probe` and
+  `kubernetes-no-readiness-probe` no longer report one. Sidecar init containers (`restartPolicy: Always`)
+  and app containers are still checked, and every other container rule still applies to init containers.
+
+- **A scanned folder can no longer steer Syft.** This concerns scans that use Syft. With `go` on `PATH`, Syft ran
+  `go` in the scanned folder, which could contact a host named in an untrusted `go.mod`, even with `--offline`, and
+  could rewrite `go.mod` and `go.sum`. Syft also loaded `.syft.yaml` from the current folder, so
+  `cd repo && synapse-cli scan .` used the repository's own file, which could contact a host, write a file elsewhere
+  or hide packages. Synapse now turns the Go tooling off, also when `SYFT_GOLANG_USE_PACKAGES_LIB=true` is set, and
+  starts Syft in an empty folder. If you keep a `.syft.yaml` in the current folder, name it in `SYFT_CONFIG` or move
+  it to your home folder; a file inside the scanned folder is ignored. On machines with `go`, the Syft inventory no
+  longer lists the scanned Go module itself or licenses read from the local module cache, and a few packages change
+  scope from `production` to `unknown`. The production image has no `go`, so its inventory does not change.
+- **An offline Syft scan no longer checks for a new Syft version.** Each scan asked `toolbox-data.anchore.io`, also
+  with `--offline`.
+
 - **A subfinder search that finds nothing no longer fails as not observed.** Subfinder ran with `-silent`,
   which suppresses the source table of `-stats`, so every search without names ended `failed` at stage
   `no-source-answered`. Subfinder now runs without `-silent`, and Synapse reads the table from standard
@@ -713,6 +730,17 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   code-quality report were counted twice in the issue counts and remediation effort, while the issue list
   and the gate were correct. Stored analyses keep the inflated numbers, so the first analysis after the
   upgrade can show a drop that is a correction, not an improvement.
+
+- **SARIF findings and sealed scan evidence name the image platform they were found on (#1987).**
+  Image-scan SARIF sets `synapse.imagePlatform`, `synapse.imageDigest` and `synapse.imageIndexDigest` on the
+  run and each result, suffixes result messages with `" [<platform>]"`, and scopes the
+  `synapseFindingKey/v1` fingerprint with the platform so platforms of one image stay distinct on ingest.
+  The manifest digest stays out of the fingerprint and the message, so a rebuilt image keeps its
+  fingerprints and approvals. Sealed scan evidence carries an `image` block with reference, platform and
+  digests. Scans without image metadata keep byte-identical output, and an image scan whose platform is
+  unknown keeps the legacy fingerprint. **Action needed:** the first image scan pushed after the upgrade gets
+  new fingerprints, once. Decisions recorded on earlier image findings, such as approvals, do not apply to
+  the new ones, so record them again. An old decision is not marked as orphaned while the old finding is stored.
 
 - **Swift raw strings now parse consistently on musl.** Intermittent parse failures
   could cause diagnostics to change between runs on the same file.
