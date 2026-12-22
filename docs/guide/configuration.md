@@ -457,7 +457,7 @@ restore as intact.
 | Variable | Default | Description |
 | --- | --- | --- |
 | `SYNAPSE_SBOM_PRODUCER` | `ownsbom` | `ownsbom` (default; detection-independent owned parsers across 23 ecosystems with dep-graph edges, so no third-party scanner binary is required) or `syft` (the pinned Syft binary, an opt-in cross-check). Set `syft` to roll back. |
-| `SYNAPSE_SYFT_BIN` | `syft` | Syft executable, resolved on PATH. |
+| `SYNAPSE_SYFT_BIN` | `syft` | Syft executable, resolved on PATH. Synapse starts it in an empty temporary folder, so a `.syft.yaml` in the current folder is not read. Outside the sandbox, `SYFT_CONFIG` and the files in your home and XDG folders still work, unless the file lies inside the scanned folder. Relative paths inside such a file refer to the temporary folder. Synapse always sets `SYFT_GOLANG_USE_PACKAGES_LIB=false`, so Syft does not run `go` in the scanned folder, and `SYFT_CHECK_FOR_APP_UPDATE=false`. |
 | `SYNAPSE_GRYPE_BIN` | `grype` | Grype executable. Missing means detection degrades to the live source only. |
 | `SYNAPSE_GRYPE_DB_DIR` | (online) | Pin Grype's vulnerability database to a pre-synced directory for offline, reproducible scans. |
 | `SYNAPSE_DETECTION_SOURCES` | (owned default) | Comma list selecting and ordering the vulnerability detection sources from `grype`, `osv`, `advisory-store` (Synapse's own advisory corpus). Empty selects the owned-only default: `osv` unless offline, then `advisory-store` when `SYNAPSE_OWNED_ADVISORY` (the default), with Grype dropped to an opt-in cross-check. Dropping Grype does not silently lower OS-package recall: the OS-distro coverage guard marks a scan not-confident when an OS-package's distro is not covered by the owned store and Grype is absent. When set it is authoritative, so an operator restores Grype with `osv,grype,advisory-store`. Unknown names fail closed at startup. |
@@ -979,7 +979,7 @@ rejects private addresses.
 | `SYNAPSE_PROJECT_UPLOAD_DIR` | `data/project-uploads` | Server-owned directory for uploaded project source bundles. With `SYNAPSE_BLOB_ENDPOINT` set, the API also copies each upload to the object store and a worker that lacks the file fetches it here for the analysis; without one, share this directory between the API and every worker. See [deployment](deployment.md#uploaded-project-archives-and-workers-on-other-hosts). |
 | `SYNAPSE_PROJECT_ANALYSIS_COMPLETION_TIMEOUT` | `SYNAPSE_SCAN_TIMEOUT` | Maximum wait for project-analysis completion. The default follows `SYNAPSE_SCAN_TIMEOUT`, which is `10m` unless changed. The wait is one minute when the value that applies is zero or negative. |
 | `SYNAPSE_APPROVAL_SWEEP_INTERVAL` | `1m` | Sweep interval for expired pending approvals. |
-| `SYNAPSE_PROMOTION_RECONCILE_INTERVAL` | `1m` | Interval for deterministic promotion-rule reevaluation. |
+| `SYNAPSE_PROMOTION_RECONCILE_INTERVAL` | `1m` | Interval for deterministic promotion-rule reevaluation and for recording DAST findings that confirmed judgments are missing. |
 
 ### Advisory, NVD, and resolver access
 

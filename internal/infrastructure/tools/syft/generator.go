@@ -20,7 +20,6 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
-	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/toolrunner"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
@@ -34,6 +33,12 @@ func sourceScheme(targetRef string) string {
 	}
 	return "dir"
 }
+
+// fixedEnv applies to every start of Syft and wins over the operator's own settings. By default Syft runs `go list`
+// in the scanned folder when go is on PATH. That can rewrite go.mod, contact hosts that an untrusted go.mod names, and
+// add packages from a module cache that the cache identity does not cover. Syft also asks its vendor for a new
+// version on every scan, which an offline scan must not do.
+var fixedEnv = []string{"SYFT_GOLANG_USE_PACKAGES_LIB=false", "SYFT_CHECK_FOR_APP_UPDATE=false"}
 
 // Generator runs Syft to produce an SBOM. bin is the Syft executable (path or name).
 type Generator struct {
@@ -86,14 +91,12 @@ func (g *Generator) SBOMProducerIdentity(ctx context.Context, targetRef string) 
 	}
 	binaryHash := h.Sum(nil)
 
-	runner := g.runner
-	if runner == nil {
-		runner = toolrunner.NewExecRunner(10*time.Second, 1<<20)
+	dir, err := os.MkdirTemp("", "synapse-syft-")
+	if err != nil {
+		return "", false, fmt.Errorf("create syft working folder: %w", err)
 	}
-	result, err := runner.Run(ctx, ports.ToolSpec{
-		Name: g.bin, Args: []string{"config", "--load"}, ReadOnlyPaths: []string{targetRef},
-		Timeout: 10 * time.Second, MaxOutputBytes: 1 << 20,
-	})
+	defer func() { _ = os.RemoveAll(dir) }()
+	result, err := g.start(ctx, dir, targetRef, 10*time.Second, 1<<20, "config", "--load")
 	// Runner errors and stderr can contain configuration secrets; never expose them.
 	if err != nil || result.ExitCode != 0 || result.TimedOut || result.Truncated || len(result.Stdout) == 0 || len(result.Stdout) > 1<<20 || len(result.Stderr) > 1<<20 {
 		return "", false, nil
@@ -129,7 +132,8 @@ func (g *Generator) SBOMProducerIdentity(ctx context.Context, targetRef string) 
 		config.JavaScript.SearchRemoteLicenses || config.Python.SearchRemoteLicenses {
 		return "", false, nil
 	}
-	configHash := sha256.Sum256(result.Stdout)
+	// The output names the working folder when Syft was given the empty configuration in it.
+	configHash := sha256.Sum256(bytes.ReplaceAll(result.Stdout, []byte(dir), nil))
 	return fmt.Sprintf("syft:v3:%x:%x:%s", binaryHash, configHash, inputs), true, nil
 }
 
@@ -203,31 +207,147 @@ func (g *Generator) Generate(ctx context.Context, targetRef string) (*sbom.SBOM,
 	return &sbom.SBOM{TargetRef: targetRef, Source: "syft", GeneratorVersion: ver, Components: comps, Dependencies: deps, Raw: out}, nil
 }
 
-// run executes Syft (sandboxed when a runner is set, else direct os/exec) and returns the
-// raw CycloneDX bytes. The sandbox does not change argv or output – only how Syft runs.
+// run executes Syft and returns the raw CycloneDX bytes.
 func (g *Generator) run(ctx context.Context, targetRef string) ([]byte, error) {
-	args := []string{"scan", sourceScheme(targetRef) + ":" + targetRef, "-o", "cyclonedx-json", "-q"}
-	if g.runner != nil {
-		// Isolated sandbox: bind the target dir read-only (the acquired workspace usually
-		// lives under /tmp, which the sandbox masks with a fresh tmpfs); the SBOM goes to
-		// stdout (captured). Offline tool → no egress needed.
-		res, err := g.runner.Run(ctx, ports.ToolSpec{Name: g.bin, Args: args, ReadOnlyPaths: []string{targetRef}})
-		if err != nil {
-			return nil, fmt.Errorf("syft scan %q (sandboxed): %w: %s", targetRef, err, truncate(string(res.Stderr), 300))
-		}
-		if res.ExitCode != 0 {
-			return nil, fmt.Errorf("syft scan %q: exit %d: %s", targetRef, res.ExitCode, truncate(string(res.Stderr), 300))
-		}
-		return res.Stdout, nil
-	}
-	var stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, g.bin, args...)
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+	target, err := filepath.Abs(targetRef) // Syft does not start in this process's working folder
 	if err != nil {
-		return nil, fmt.Errorf("syft scan %q: %w: %s", targetRef, err, truncate(stderr.String(), 300))
+		return nil, fmt.Errorf("resolve syft target: %w", err)
 	}
-	return out, nil
+	dir, err := os.MkdirTemp("", "synapse-syft-")
+	if err != nil {
+		return nil, fmt.Errorf("create syft working folder: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	res, err := g.start(ctx, dir, target, 0, 0, "scan", sourceScheme(target)+":"+target, "-o", "cyclonedx-json", "-q")
+	if err != nil {
+		return nil, fmt.Errorf("syft scan %q: %w: %s", targetRef, err, truncate(string(res.Stderr), 300))
+	}
+	if res.ExitCode != 0 {
+		return nil, fmt.Errorf("syft scan %q: exit %d: %s", targetRef, res.ExitCode, truncate(string(res.Stderr), 300))
+	}
+	return res.Stdout, nil
+}
+
+// start runs Syft in dir, an empty folder of the caller. Syft loads .syft.yaml and similar files from its working
+// folder, so it must never start in the scanned one. The limits apply to the sandbox; zero means its defaults.
+func (g *Generator) start(ctx context.Context, dir, target string, timeout time.Duration, maxOut int, args ...string) (ports.ToolResult, error) {
+	if g.runner != nil {
+		// Isolated sandbox: bind the target dir read-only (the acquired workspace usually lives under /tmp, which
+		// the sandbox masks with a fresh tmpfs). Offline tool, so no egress. It has its own clean environment.
+		return g.runner.Run(ctx, ports.ToolSpec{
+			Name: g.bin, Args: args, ReadOnlyPaths: []string{target}, Workdir: dir, Env: fixedEnv,
+			Timeout: timeout, MaxOutputBytes: maxOut,
+		})
+	}
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	bin, err := exec.LookPath(g.bin)
+	if err != nil {
+		return ports.ToolResult{}, err
+	}
+	if bin, err = filepath.Abs(bin); err != nil {
+		return ports.ToolResult{}, err
+	}
+	config, err := operatorConfig(ctx, bin, dir, target)
+	if err != nil {
+		return ports.ToolResult{}, err
+	}
+	return execSyft(ctx, bin, dir, config, args...)
+}
+
+func execSyft(ctx context.Context, bin, dir string, env []string, args ...string) (ports.ToolResult, error) {
+	var stdout, stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Dir = dir
+	cmd.Env = append(append(append(os.Environ(), "PWD="+dir), fixedEnv...), env...)
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	cmd.WaitDelay = 3 * time.Second
+	err := cmd.Run()
+	return ports.ToolResult{Stdout: stdout.Bytes(), Stderr: stderr.Bytes()}, err
+}
+
+// operatorConfig keeps the operator's own Syft configuration and drops every file that lies inside the scanned
+// folder, which can happen when the home folder is inside it. It returns no entry when Syft can find the files itself.
+func operatorConfig(ctx context.Context, bin, dir, target string) ([]string, error) {
+	var keep []string
+	named := strings.TrimSpace(os.Getenv("SYFT_CONFIG")) != ""
+	override := named
+	if named {
+		for _, file := range strings.Split(os.Getenv("SYFT_CONFIG"), ",") {
+			if file = strings.TrimSpace(file); file == "" {
+				continue
+			}
+			if rest, ok := strings.CutPrefix(file, "~"); ok {
+				home, err := os.UserHomeDir()
+				if err != nil {
+					return nil, fmt.Errorf("resolve syft configuration: %w", err)
+				}
+				file = home + rest
+			}
+			file, err := filepath.Abs(file)
+			if err != nil {
+				return nil, fmt.Errorf("resolve syft configuration: %w", err)
+			}
+			if !insideFolder(file, target) {
+				keep = append(keep, file)
+			}
+		}
+	} else {
+		// Only Syft knows the locations for each platform. One that cannot list them gets the empty configuration.
+		locations, err := execSyft(ctx, bin, dir, nil, "config", "locations", "--all")
+		override = err != nil
+		for file := range strings.Lines(string(locations.Stdout)) {
+			file = strings.TrimSpace(file)
+			if info, err := os.Stat(file); !filepath.IsAbs(file) || err != nil || info.IsDir() {
+				continue
+			}
+			if insideFolder(file, target) {
+				override = true
+			} else {
+				keep = append(keep, file)
+			}
+		}
+	}
+	if !override {
+		return nil, nil
+	}
+	if len(keep) == 0 {
+		empty := filepath.Join(dir, "empty.yaml")
+		if err := os.WriteFile(empty, nil, 0o600); err != nil {
+			return nil, fmt.Errorf("write empty syft configuration: %w", err)
+		}
+		keep = []string{empty}
+	}
+	return []string{"SYFT_CONFIG=" + strings.Join(keep, ",")}, nil
+}
+
+// insideFolder reports whether path, or the file it links to, lies in folder. It compares files, not names, so
+// links and letter case do not matter.
+func insideFolder(path, folder string) bool {
+	root, err := os.Stat(folder)
+	if err != nil {
+		return false
+	}
+	paths := []string{path}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		paths = append(paths, resolved)
+	}
+	for _, p := range paths {
+		for {
+			if info, err := os.Stat(p); err == nil && os.SameFile(info, root) {
+				return true
+			}
+			parent := filepath.Dir(p)
+			if parent == p {
+				break
+			}
+			p = parent
+		}
+	}
+	return false
 }
 
 // --- CycloneDX JSON (minimal subset we consume) ---

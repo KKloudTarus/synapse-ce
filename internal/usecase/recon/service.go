@@ -19,6 +19,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/jobcompletion"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/privacy"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/recon"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/platform/redact"
@@ -655,10 +656,12 @@ func (s *Service) execute(ctx context.Context, actor string, runID shared.ID, to
 	res, runErr := s.runner.Run(ctx, spec)
 
 	// Seal whatever output we captured into the evidence chain – even on failure,
-	// the attempt is recorded.
-	output := make([]byte, 0, len(res.Stdout)+len(res.Stderr))
+	// the attempt is recorded. A source error on stderr quotes the request URL, which can carry an API key,
+	// so stderr is sealed without URLs and without the credential forms that privacy knows.
+	stderr := privacy.ScrubSecretPatterns(redact.AuditText(string(res.Stderr), nil))
+	output := make([]byte, 0, len(res.Stdout)+len(stderr))
 	output = append(output, res.Stdout...)
-	output = append(output, res.Stderr...)
+	output = append(output, stderr...)
 	if ev, sErr := s.evidence.Seal(ctx, run.EngagementID, evidenceKindTerminalLog, output, actor); sErr == nil {
 		run.EvidenceID = ev.ID
 	} else {
@@ -709,7 +712,7 @@ func (s *Service) execute(ctx context.Context, actor string, runID shared.ID, to
 	// output must not read as "no assets", so the run ends failed with the reason and no observed count.
 	if len(results) == 0 {
 		if sq, ok := tool.(ports.SourceQueryTool); ok {
-			if answered, reason := sq.SourcesAnswered(res.Stdout); !answered {
+			if answered, reason := sq.SourcesAnswered(res.Stderr); !answered {
 				_ = s.finishFailed(ctx, &run, StageNoSourceAnswered, "search not observed: "+reason)
 				return
 			}

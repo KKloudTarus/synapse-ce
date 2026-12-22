@@ -131,6 +131,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// workerCapabilityRemediation ends a capability refusal of any recon service in this process.
+const workerCapabilityRemediation = "give synapse-worker scoped egress: set SYNAPSE_EGRESS_BROKER_SOCKET to the root-owned egress broker and SYNAPSE_EGRESS_GRANT_AUTHORITY_URL with SYNAPSE_EGRESS_GRANT_AUTHORITY_TOKEN"
+
 func main() {
 	cfg := config.Load()
 	log := logging.New(cfg.LogLevel)
@@ -1231,7 +1234,7 @@ func main() {
 	if egressLive {
 		reconService.SetSandboxEnforcement(egresspolicy.Compile)
 	}
-	reconService.SetCapabilityRemediation("give synapse-worker scoped egress: set SYNAPSE_EGRESS_BROKER_SOCKET to the root-owned egress broker and SYNAPSE_EGRESS_GRANT_AUTHORITY_URL with SYNAPSE_EGRESS_GRANT_AUTHORITY_TOKEN")
+	reconService.SetCapabilityRemediation(workerCapabilityRemediation)
 	reconService.SetRunLock(postgres.NewLeaseRunLock(pool, ids.NewID().String(), cfg.ReconTimeout+time.Minute))
 	// A delivery that lost its claim cannot write the run (#1559 section 2).
 	reconService.SetClaimFencing(postgres.NewTenantTransactionRunner(pool), queue)
@@ -1298,7 +1301,12 @@ func main() {
 	{
 		var dastProber dastrunuc.Prober
 		if egressLive {
-			dastJudgmentSvc, jerr := newDASTJudgmentService(postgres.NewJudgmentRepository(pool), evidenceService, auditLog, clock, ids)
+			dastRecorder, ferr := newRecorderFindings(cfg, pool, postgres.NewFindingRepository(pool), repo, postgres.NewAssetRepository(pool), postgres.NewAttackPathStore(pool), auditLog, clock, ids)
+			if ferr != nil {
+				log.Error("DAST finding recorder init failed", "err", ferr)
+				os.Exit(1)
+			}
+			dastJudgmentSvc, jerr := newDASTJudgmentService(postgres.NewJudgmentRepository(pool), evidenceService, dastRecorder, auditLog, clock, ids)
 			if jerr != nil {
 				log.Error("DAST judgment service init failed", "err", jerr)
 				os.Exit(1)
@@ -1464,6 +1472,7 @@ func main() {
 			log.Error("agent recon service init failed", "err", aerr)
 			os.Exit(1)
 		}
+		agentReconSvc.SetCapabilityRemediation(workerCapabilityRemediation)
 		if egressLive {
 			agentReconSvc.SetSandboxEnforcement(egresspolicy.Compile) // NO SetQueue / SetRunLock – in-process only
 		}
