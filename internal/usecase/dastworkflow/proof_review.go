@@ -25,9 +25,10 @@ const (
 	ProofReviewInconsistent = "proof_inconsistent"
 )
 
-// sealedProofLookup reads one sealed evidence link by id. *evidence.Service satisfies it.
+// sealedProofLookup reads sealed evidence links. *evidence.Service satisfies it.
 type sealedProofLookup interface {
 	LookupSealedByID(ctx context.Context, engagementID, evidenceID shared.ID) (evdom.Evidence, bool, error)
+	List(ctx context.Context, engagementID shared.ID) ([]evdom.Evidence, error)
 }
 
 // ProofReviewer re-reads the sealed passive or active proof behind a confirmed DAST judgment each time the
@@ -65,27 +66,56 @@ func (r *ProofReviewer) ReviewConfirmed(ctx context.Context, engagementID shared
 	if !found {
 		return ProofReviewUnavailable, nil
 	}
-	var fingerprint string
+	fingerprint, reason := r.review(item)
+	if reason == "" && c.Fingerprint != fingerprint {
+		return ProofReviewInconsistent, nil
+	}
+	return reason, nil
+}
+
+// reviewUnclaimed reviews the sealed proofs whose id is not in claimed and returns the reason for
+// each proof fingerprint, "" when one proof with that fingerprint passes.
+func (r *ProofReviewer) reviewUnclaimed(ctx context.Context, engagementID shared.ID, claimed map[string]bool) (map[string]string, error) {
+	items, err := r.evidence.List(ctx, engagementID)
+	if err != nil {
+		return nil, fmt.Errorf("list sealed DAST proofs: %w", err)
+	}
+	reasons := map[string]string{}
+	for _, item := range items {
+		if claimed[item.ID.String()] || item.Kind != evidenceKindActiveProof && item.Kind != evidenceKindScanProof {
+			continue
+		}
+		fingerprint, reason := r.review(item)
+		if previous, seen := reasons[fingerprint]; !seen || previous != "" {
+			reasons[fingerprint] = reason
+		}
+	}
+	return reasons, nil
+}
+
+// review verifies one sealed record and returns the fingerprint a claim about it carries.
+func (r *ProofReviewer) review(item evdom.Evidence) (fingerprint, reason string) {
+	var err error
 	switch item.Kind {
 	case evidenceKindActiveProof:
 		var proof ports.DASTActiveProof
-		if err := json.Unmarshal(item.Content, &proof); err != nil {
-			return ProofReviewUnreadable, nil
+		if json.Unmarshal(item.Content, &proof) != nil {
+			return "", ProofReviewUnreadable
 		}
 		err = r.active.VerifyActiveProof(proof)
 		fingerprint = dastcheck.ActiveFingerprint(proof.CheckID, proof.Method, proof.Endpoint, proof.Location, proof.Parameter)
 	case evidenceKindScanProof:
 		var proof ports.DASTProof
-		if err := json.Unmarshal(item.Content, &proof); err != nil {
-			return ProofReviewUnreadable, nil
+		if json.Unmarshal(item.Content, &proof) != nil {
+			return "", ProofReviewUnreadable
 		}
 		err = r.passive.VerifyProof(proof)
 		fingerprint = "sha256_" + proof.Hash
 	default:
-		return ProofReviewUnreadable, nil
+		return "", ProofReviewUnreadable
 	}
-	if err != nil || c.Fingerprint != fingerprint {
-		return ProofReviewInconsistent, nil
+	if err != nil {
+		return fingerprint, ProofReviewInconsistent
 	}
-	return "", nil
+	return fingerprint, ""
 }

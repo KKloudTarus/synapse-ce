@@ -34,6 +34,19 @@ var literalConcatRe = regexp.MustCompile(`("[^"\n]*"|'[^'\n]*')\s*\+\s*("[^"\n]*
 // literalPercentRe is `"..." % <quoted operand>`: a format string whose only argument is quoted.
 var literalPercentRe = regexp.MustCompile(`("[^"\n]*"|'[^'\n]*')\s*%\s*"\x00"`)
 
+// literalPercentTupleRe is `"..." % (<quoted operand>, ...)`: a format string whose arguments are a
+// tuple of quoted operands only. A tuple holding any other value does not match.
+var literalPercentTupleRe = regexp.MustCompile(`("[^"\n]*"|'[^'\n]*')\s*%\s*\(\s*"\x00"(?:\s*,\s*"\x00")*\s*,?\s*\)`)
+
+// parenthesizedLiteralRe is a string literal wrapped in grouping parentheses, `("...")`. The character
+// before the opening parenthesis must not end a name, a call or a subscript, so the parentheses of a
+// call such as `os.system("ls")` are never taken for grouping.
+var parenthesizedLiteralRe = regexp.MustCompile(`(^|[^\w)\]}\s"'])(\s*)\(\s*("[^"\n]*"|'[^'\n]*')\s*\)`)
+
+// constantEnvRefs are the env= values that hand the child the process's own environment, which the
+// caller of the request does not choose.
+var constantEnvRefs = map[string]bool{"os.environ": true, "os.environ.copy()": true, "dict(os.environ)": true}
+
 // firstArgLiteralRe is an argument list whose first argument is exactly one string literal.
 var firstArgLiteralRe = regexp.MustCompile(`^\s*("[^"\n]*"|'[^'\n]*')\s*[,)]`)
 
@@ -128,7 +141,9 @@ var shellReservedWords = map[string]bool{
 // in a command that runs code (a shell or interpreter, also one reached through a pipe, a code-taking
 // option such as find -exec, rsync -e or --to-command, or a runner such as eval, ssh or sudo). The rule is then
 // re-checked with the literal text removed, so an unquoted operand on the same line is still
-// reported, and shell=True is ignored only for such a command.
+// reported, and shell=True is ignored only for such a command. The call must close on the line and
+// its executable= and env= arguments, if any, must be constant, because they choose the program
+// that runs the command or code loaded into it.
 func skipShellQuotedCommand(line string) bool {
 	if commentOnlyLine(line) {
 		return true
@@ -150,6 +165,13 @@ func skipShellQuotedCommand(line string) bool {
 	for _, loc := range sinks {
 		m := firstArgLiteralRe.FindStringSubmatch(s[loc[1]:])
 		if m == nil || !quotedOperandsAreData(m[1][1:len(m[1])-1]) {
+			return false
+		}
+		// executable= picks the program that runs the quoted command and env= can load a library
+		// into it (LD_PRELOAD) or point it at another program (PATH), so quoting the command text
+		// does not cover them. The call must close on this line so every keyword is seen.
+		end, ok := closingParen(s, loc[1]-1)
+		if !ok || !constantProcessKeywords(s[loc[1]:end]) {
 			return false
 		}
 	}
@@ -174,7 +196,9 @@ func literalHasNestedQuoting(s string) bool {
 // operands reads as a single literal command text.
 func collapseCommandLiterals(s string) string {
 	for {
-		next := literalConcatRe.ReplaceAllStringFunc(s, func(m string) string {
+		next := joinAdjacentLiterals(s)
+		next = parenthesizedLiteralRe.ReplaceAllString(next, "$1$2$3")
+		next = literalConcatRe.ReplaceAllStringFunc(next, func(m string) string {
 			sub := literalConcatRe.FindStringSubmatch(m)
 			return `"` + sub[1][1:len(sub[1])-1] + sub[2][1:len(sub[2])-1] + `"`
 		})
@@ -186,11 +210,156 @@ func collapseCommandLiterals(s string) string {
 			}
 			return `"` + strings.Replace(body, "%s", quotedOperand, 1) + `"`
 		})
+		next = literalPercentTupleRe.ReplaceAllStringFunc(next, func(m string) string {
+			format := literalPercentTupleRe.FindStringSubmatch(m)[1]
+			body := format[1 : len(format)-1]
+			operands := strings.Count(m[len(format):], quotedOperand)
+			if strings.Count(body, "%") != operands || strings.Count(body, "%s") != operands {
+				return m
+			}
+			return `"` + strings.ReplaceAll(body, "%s", quotedOperand) + `"`
+		})
 		if next == s {
 			return s
 		}
 		s = next
 	}
+}
+
+// joinAdjacentLiterals joins string literals written next to each other with no operator, which
+// Python concatenates at compile time: `"ls " "-l -- "` reads as `"ls -l -- "`. It scans left to
+// right, so a quote character inside a literal is never taken for the start of another one.
+func joinAdjacentLiterals(s string) string {
+	var b strings.Builder
+	i := 0
+	for i < len(s) {
+		c := s[i]
+		if c != '"' && c != '\'' {
+			b.WriteByte(c)
+			i++
+			continue
+		}
+		end := strings.IndexByte(s[i+1:], c)
+		if end < 0 || strings.ContainsRune(s[i+1:i+1+end], '\n') {
+			b.WriteString(s[i:])
+			return b.String()
+		}
+		start := i
+		body := s[i+1 : i+1+end]
+		i += end + 2
+		joined := false
+		for {
+			j := i
+			for j < len(s) && (s[j] == ' ' || s[j] == '\t') {
+				j++
+			}
+			if j >= len(s) || (s[j] != '"' && s[j] != '\'') {
+				break
+			}
+			next := strings.IndexByte(s[j+1:], s[j])
+			if next < 0 || strings.ContainsRune(s[j+1:j+1+next], '\n') {
+				break
+			}
+			body += s[j+1 : j+1+next]
+			i = j + next + 2
+			joined = true
+		}
+		if !joined {
+			b.WriteString(s[start:i])
+			continue
+		}
+		b.WriteString(`"` + body + `"`)
+	}
+	return b.String()
+}
+
+// constantProcessKeywords reports whether the executable= and env= arguments in a call's argument
+// list are absent or constant. Constant means None, one string literal, the process's own
+// environment, or a dict literal whose keys and values are string literals (with `**os.environ` also
+// allowed). A quoted operand is not constant: quoting does not make a library path or a program safe.
+func constantProcessKeywords(args string) bool {
+	for _, arg := range splitTopLevelArgs(args) {
+		name, value, ok := strings.Cut(arg, "=")
+		if !ok {
+			continue
+		}
+		name = strings.TrimSpace(name)
+		if name != "executable" && name != "env" {
+			continue
+		}
+		value = strings.TrimSpace(value)
+		if strings.HasPrefix(value, "=") || !constantProcessValue(value, name == "env") {
+			return false
+		}
+	}
+	return true
+}
+
+// constantProcessValue reports whether value is a constant executable= or env= value.
+func constantProcessValue(value string, env bool) bool {
+	if value == "None" || constantLiteral(value) {
+		return true
+	}
+	if !env {
+		return false
+	}
+	if constantEnvRefs[value] {
+		return true
+	}
+	if !strings.HasPrefix(value, "{") || !strings.HasSuffix(value, "}") {
+		return false
+	}
+	for _, entry := range splitTopLevelArgs(value[1 : len(value)-1]) {
+		entry = strings.TrimSpace(entry)
+		if entry == "" || entry == "**os.environ" {
+			continue
+		}
+		key, val, ok := strings.Cut(entry, ":")
+		if !ok || !constantLiteral(strings.TrimSpace(key)) || !constantLiteral(strings.TrimSpace(val)) {
+			return false
+		}
+	}
+	return true
+}
+
+// constantLiteral reports whether s is exactly one string literal that holds no quoted operand.
+func constantLiteral(s string) bool {
+	return stringLiteralRe.FindString(s) == s && s != "" && !strings.Contains(s, quotedOperand)
+}
+
+// splitTopLevelArgs splits an argument list at the commas that are not inside a string literal or
+// inside parentheses, brackets or braces.
+func splitTopLevelArgs(s string) []string {
+	var out []string
+	depth, start := 0, 0
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if quote != 0 {
+			if c == '\\' {
+				i++
+				continue
+			}
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '"', '\'':
+			quote = c
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			depth--
+		case ',':
+			if depth == 0 {
+				out = append(out, s[start:i])
+				start = i + 1
+			}
+		}
+	}
+	return append(out, s[start:])
 }
 
 // quotedOperandsAreData reports whether every quoted operand in the command text cmd is an argument
