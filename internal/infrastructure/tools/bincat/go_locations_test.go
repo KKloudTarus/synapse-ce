@@ -13,9 +13,15 @@ import (
 // A data-only ELF exercises the real buildinfo reader without a compiler, network or runnable code.
 func moduleELF(t *testing.T, modules string) []byte {
 	t.Helper()
+	return goELF(t, "go1.27", modules)
+}
+
+// goELF is moduleELF with the Go version the build information records.
+func goELF(t *testing.T, goVersion, modules string) []byte {
+	t.Helper()
 	data := make([]byte, 32)
 	copy(data, "\xff Go buildinf:\x08\x02")
-	for _, s := range []string{"go1.27", string(make([]byte, 16)) + modules + string(make([]byte, 16))} {
+	for _, s := range []string{goVersion, string(make([]byte, 16)) + modules + string(make([]byte, 16))} {
 		data = binary.AppendUvarint(data, uint64(len(s)))
 		data = append(data, s...)
 	}

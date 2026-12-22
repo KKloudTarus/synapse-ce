@@ -116,6 +116,10 @@ type Service struct {
 	// sandbox: when sandboxed is true, capability-sensitive tools are permitted *because*
 	// they run sandboxed + egress-restricted, so this stays false in prod.
 	allowCapabilitySensitive bool
+	// capabilityRemediation names the settings an operator changes so the process that runs
+	// recon can confine a capability-sensitive tool. The composition root sets it, because only
+	// it knows whether this process is an API or a worker. Empty uses a generic sentence.
+	capabilityRemediation string
 	// sandboxed reports that the tool runner is the egress-capable SandboxRunner.
 	// When true, capability-sensitive tools are allowed and each run carries a
 	// scope-derived egress policy (compileEgress).
@@ -457,7 +461,7 @@ func (s *Service) Start(ctx context.Context, actor string, engagementID shared.I
 		s.guard.AuditDenial(ctx, execution.Request{Actor: actor, EngagementID: engagementID, Action: "recon", Target: target, Metadata: map[string]string{"tool": toolName, "stage": "submit"}}, "unknown_tool")
 		return recon.Run{}, fmt.Errorf("%w: unknown recon tool %q", shared.ErrValidation, toolName)
 	}
-	if err := s.checkCapability(tool); err != nil {
+	if err := s.checkSubmitCapability(tool); err != nil {
 		return recon.Run{}, s.denySubmit(ctx, actor, engagementID, tool, target, "capability_sensitive", err)
 	}
 	// Internal execution read (see ports.GetByID): recon.Start is reached only via the
@@ -582,6 +586,15 @@ func (s *Service) execute(ctx context.Context, actor string, runID shared.ID, to
 	// Defense-in-depth: re-check capability-sensitivity + the lab-only flag against
 	// the live engagement before any process starts.
 	if err := s.checkCapability(tool); err != nil {
+		// A dispatch-only API queues capability-sensitive runs, so this is where most of
+		// them are refused: audit it like a submit-time denial.
+		s.guard.AuditDenial(ctx, execution.Request{
+			Actor:        actor,
+			EngagementID: run.EngagementID,
+			Action:       tool.Action(),
+			Target:       target,
+			Metadata:     map[string]string{"tool": tool.Name(), "kind": string(target.Kind), "stage": "execute"},
+		}, "capability_sensitive")
 		_ = s.finishFailed(ctx, &run, "authorize", err.Error())
 		return
 	}
@@ -808,14 +821,38 @@ func (s *Service) denySubmit(ctx context.Context, actor string, engagementID sha
 	return err
 }
 
-// checkCapability enforces the containment rule: a capability-sensitive tool (raw sockets)
-// stays behind the sandbox; until it exists, it runs only if explicitly allowed.
+// SetCapabilityRemediation sets the sentence a capability refusal ends with: the settings that
+// give the process running recon a sandbox with scoped egress. The API and the worker need
+// different settings, so each composition root names its own.
+func (s *Service) SetCapabilityRemediation(remediation string) {
+	s.capabilityRemediation = strings.TrimSpace(remediation)
+}
+
+// executesElsewhere reports that submitted runs go to the durable queue, so a worker claims
+// and executes them. The process that executes a run is the one whose sandbox counts.
+func (s *Service) executesElsewhere() bool { return s.jobQueue != nil }
+
+// checkSubmitCapability is the submit-time containment check. When a worker executes the
+// run, this process's sandbox is irrelevant: the worker re-checks its own before any tool
+// starts (checkCapability in execute), so the run is queued and refused there if needed.
+func (s *Service) checkSubmitCapability(tool ports.ReconTool) error {
+	if s.executesElsewhere() {
+		return nil
+	}
+	return s.checkCapability(tool)
+}
+
+// checkCapability enforces the containment rule in the process that runs the tool: a
+// capability-sensitive tool (raw sockets) runs only on the sandbox with kernel egress
+// enforcement, or via the explicit development override. Otherwise it is refused.
 func (s *Service) checkCapability(tool ports.ReconTool) error {
-	// a capability-sensitive tool is permitted when it runs on the
-	// sandbox (contained + egress-restricted), or via the explicit dev override.
-	// Otherwise it stays refused (the interim posture).
 	if tool.CapabilitySensitive() && !s.sandboxed && !s.allowCapabilitySensitive {
-		return fmt.Errorf("%w: %s is capability-sensitive and requires the sandbox; enable SYNAPSE_SANDBOX_ENABLED", shared.ErrForbidden, tool.Name())
+		remediation := s.capabilityRemediation
+		if remediation == "" {
+			remediation = "run it where the sandbox can enforce scoped egress"
+		}
+		return fmt.Errorf("%w: %s is capability-sensitive and needs a sandbox with kernel egress enforcement in the process that runs it, which this process does not have; %s",
+			shared.ErrForbidden, tool.Name(), remediation)
 	}
 	return nil
 }

@@ -13318,7 +13318,7 @@ components:
         engine: {type: string, minLength: 1, maxLength: 64, pattern: "^[a-z][a-z0-9_-]*$"}
         execution: {type: string, enum: [completed, failed, timed_out, cancelled, not_run]}
         coverage: {type: string, enum: [complete, partial, unknown, not_applicable]}
-        reason: {type: string, enum: ["", not_selected, disabled, not_applicable, unavailable, legacy_reporter, deadline_exceeded, budget_exhausted, cancelled, engine_error, upstream_failure, truncated, source_budget, unrendered_charts, dependency_unresolved, analysis_incomplete]}
+        reason: {type: string, enum: ["", not_selected, disabled, not_applicable, unavailable, legacy_reporter, deadline_exceeded, budget_exhausted, cancelled, engine_error, upstream_failure, truncated, source_budget, unrendered_charts, dependency_unresolved, analysis_incomplete, advisory_withheld]}
         required: {type: boolean}
         counts:
           type: object

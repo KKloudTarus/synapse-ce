@@ -191,7 +191,8 @@ var dimensions = map[string]string{
 
 	"engine_coverage": DimensionCoverage, "analysis_coverage": DimensionCoverage,
 	"sast_language_coverage": DimensionCoverage, "unreadable_coverage": DimensionCoverage,
-	"languages": DimensionCoverage, "coverage": DimensionCoverage, "license_coverage": DimensionCoverage,
+	"withheld_advisories": DimensionCoverage,
+	"languages":           DimensionCoverage, "coverage": DimensionCoverage, "license_coverage": DimensionCoverage,
 	"license_coverage_breakdown": DimensionCoverage, "completeness": DimensionCoverage,
 
 	"iac_unprocessed_inputs": DimensionExclusions, "suppressed_findings": DimensionExclusions,
