@@ -85,15 +85,16 @@ edge goes to one of them, in this order:
 2. otherwise the generic `ruby` build, the one without a platform suffix;
 3. otherwise the only build, when the gem has one;
 4. otherwise every build, because the lockfile does not say which one applies, when the
-   gem has at most 16 builds and the scan has added at most 100,000 edges this way;
+   gem has at most 64 builds and the scan has added at most 100,000 edges this way;
 5. otherwise the first build in version order.
 
 Rule 5 keeps the work linear in the lockfile size. A scanned lockfile is untrusted, and
 linking every dependent build to every build of its dependency is quadratic: 6,000 builds
-of a gem depending on a gem with 6,000 builds would make 36 million edges. Real gems ship
-far fewer platform builds of one version, so rule 5 only changes degenerate lockfiles. When
-it applies, the scan warns with the number of such dependencies and reports partial
-inventory coverage.
+of a gem depending on a gem with 6,000 builds would make 36 million edges. The
+limit of 64 leaves room for gems with many platform builds: `sass-embedded` 1.77.8 has 27.
+When rule 5 applies, the scan warns with the number of such dependencies and the names of
+the gems, and reports partial inventory coverage. A build that several lockfiles hold counts
+once.
 
 The order of entries in the lockfile does not change the result. The same edges reach
 dependency paths, the CycloneDX export and the SPDX 2.3 export.

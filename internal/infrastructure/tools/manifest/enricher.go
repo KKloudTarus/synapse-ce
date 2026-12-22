@@ -8,7 +8,6 @@ package manifest
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -37,7 +36,7 @@ func (Enricher) Enrich(ctx context.Context, dir string, doc *sbom.SBOM) ports.SB
 		return res
 	}
 	var gemEdges []sbom.Dependency
-	gemEdgeBudget, gemGuessed := maxAmbiguousGemEdges, 0
+	gems := newGemGraph()
 	var mavenComps, gradleComps []sbom.Component
 	pnpmScopes := map[string]string{}
 	checksumsByID := map[string][]sbom.Checksum{} // ComponentID (PURL-aware) -> lockfile integrity digests
@@ -56,9 +55,7 @@ func (Enricher) Enrich(ctx context.Context, dir string, doc *sbom.SBOM) ports.SB
 		switch name {
 		case "gemfile.lock":
 			if data := read(path); data != nil {
-				edges, guessed := parseGemfileLockEdges(data, &gemEdgeBudget)
-				gemEdges = append(gemEdges, edges...)
-				gemGuessed += guessed
+				gemEdges = append(gemEdges, parseGemfileLockEdges(data, gems)...)
 			}
 		case "pom.xml":
 			if data := read(path); data != nil {
@@ -108,8 +105,8 @@ func (Enricher) Enrich(ctx context.Context, dir string, doc *sbom.SBOM) ports.SB
 	res.EdgesAdded = mergeEdges(doc, gemEdges)
 	res.ScopesRefined = refineScopes(doc, pnpmScopes)
 	res.ChecksumsAttached = attachChecksums(doc, checksumsByID)
-	if gemGuessed > 0 {
-		res.Warnings = append(res.Warnings, fmt.Sprintf("Gemfile.lock: %d dependencies name a gem with several builds, none for a matching platform, and are linked to one of them only, because all of them would exceed the limit of %d builds per gem or %d such edges per scan; the Ruby dependency graph is incomplete", gemGuessed, maxAmbiguousGemBuilds, maxAmbiguousGemEdges))
+	if w := gems.warning(); w != "" {
+		res.Warnings = append(res.Warnings, w)
 	}
 	res.Sources = sourcesUsed(gemEdges, mavenComps, gradleComps, pnpmScopes, res.ChecksumsAttached)
 	return res

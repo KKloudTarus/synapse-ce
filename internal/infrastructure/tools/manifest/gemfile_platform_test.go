@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -78,9 +79,7 @@ DEPENDENCIES
 func gem(nameAtVersion string) string { return "pkg:gem/" + nameAtVersion }
 
 func gemLockEdges(data []byte) []sbom.Dependency {
-	budget := maxAmbiguousGemEdges
-	edges, _ := parseGemfileLockEdges(data, &budget)
-	return edges
+	return parseGemfileLockEdges(data, newGemGraph())
 }
 
 func edgeMap(deps []sbom.Dependency) map[string][]string {
@@ -466,15 +465,16 @@ func TestGemfileLockAmbiguousEdgesShareABudget(t *testing.T) {
 		gem("n@1"): {gem("a@1-p"), gem("one@1-java")},
 	}
 	for range 20 {
-		budget := 3
-		edges, guessed := parseGemfileLockEdges([]byte(lock), &budget)
-		if got := edgeMap(edges); guessed != 2 || budget != 1 || !reflect.DeepEqual(got, want) {
-			t.Fatalf("edges = %v, guessed = %d, budget left = %d, want %v, 2 and 1", got, guessed, budget, want)
+		graph := newGemGraph()
+		graph.edgeBudget = 3
+		got := edgeMap(parseGemfileLockEdges([]byte(lock), graph))
+		if guessed := map[string]int{"a": 1, "b": 1}; !reflect.DeepEqual(got, want) || !reflect.DeepEqual(graph.guessed, guessed) || graph.edgeBudget != 1 {
+			t.Fatalf("edges = %v, guessed = %v, budget left = %d, want %v, %v and 1", got, graph.guessed, graph.edgeBudget, want, guessed)
 		}
 	}
 }
 
-// ambiguousGemLock has 16 builds of base and n builds of dependent, each linking to all of them.
+// ambiguousGemLock has the most builds of base that a dependency links to and n builds of dependent, each linking to all of them.
 func ambiguousGemLock(dependent string, n int) []byte {
 	var b strings.Builder
 	b.WriteString("GEM\n  specs:\n")
@@ -514,28 +514,70 @@ func TestEnrichSharesTheGemEdgeBudgetAcrossLockfiles(t *testing.T) {
 	}
 }
 
+// enrichGemLocks enriches an empty inventory from the lockfiles, each in its own directory.
+func enrichGemLocks(t *testing.T, locks ...[]byte) (doc *sbom.SBOM, warnings []string) {
+	t.Helper()
+	dir := t.TempDir()
+	for i, lock := range locks {
+		sub := filepath.Join(dir, fmt.Sprint(i))
+		if err := os.Mkdir(sub, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(sub, "Gemfile.lock"), lock, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	doc = &sbom.SBOM{}
+	return doc, New().Enrich(t.Context(), dir, doc).Warnings
+}
+
 // A dependency linked to one of many builds is a guess, so the enricher counts it across the scan's lockfiles.
 func TestEnrichReportsGuessedGemBuilds(t *testing.T) {
-	enrich := func(locks ...[]byte) []string {
-		t.Helper()
-		dir := t.TempDir()
-		for i, lock := range locks {
-			sub := filepath.Join(dir, fmt.Sprint(i))
-			if err := os.Mkdir(sub, 0o750); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(sub, "Gemfile.lock"), lock, 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}
-		return New().Enrich(t.Context(), dir, &sbom.SBOM{}).Warnings
-	}
-	if warnings := enrich([]byte(platformBuildsLock), adversarialGemLock(maxAmbiguousGemBuilds)); len(warnings) != 0 {
+	if _, warnings := enrichGemLocks(t, []byte(platformBuildsLock), adversarialGemLock(maxAmbiguousGemBuilds)); len(warnings) != 0 {
 		t.Errorf("a graph without a guess warned: %q", warnings)
 	}
 	const n = maxAmbiguousGemBuilds + 1
-	warnings := enrich(adversarialGemLock(n), []byte(platformBuildsLock), adversarialGemLock(n))
-	if len(warnings) != 1 || !strings.HasPrefix(warnings[0], fmt.Sprintf("Gemfile.lock: %d dependencies ", 2*n)) {
-		t.Errorf("warnings = %q, want one that counts %d dependencies", warnings, 2*n)
+	other := bytes.ReplaceAll(adversarialGemLock(n), []byte(" top "), []byte(" other "))
+	_, warnings := enrichGemLocks(t, adversarialGemLock(n), []byte(platformBuildsLock), other)
+	if want := fmt.Sprintf(`Gemfile.lock: %d dependencies name a gem with several builds ("base"), `, 2*n); len(warnings) != 1 || !strings.HasPrefix(warnings[0], want) {
+		t.Errorf("warnings = %q, want one that starts with %q", warnings, want)
+	}
+}
+
+// The warning names three gems and counts the rest. The names come from an untrusted file.
+func TestGemGraphWarningNamesTheGems(t *testing.T) {
+	graph := newGemGraph()
+	graph.guessed = map[string]int{"d": 1, "b": 2, "a\x1b[31m": 3, "c" + strings.Repeat("c", 200): 4, "e": 5}
+	want := `Gemfile.lock: 15 dependencies name a gem with several builds ("a\x1b[31m", "b", "` + strings.Repeat("c", 64) + `", and 2 more), `
+	if got := graph.warning(); !strings.HasPrefix(got, want) {
+		t.Errorf("warning = %q, want prefix %q", got, want)
+	}
+}
+
+// A lockfile can hold every published platform build of a gem and no generic one. sass-embedded 1.77.8 has 27.
+func TestEnrichLinksEveryPublishedBuildWithoutAGuess(t *testing.T) {
+	const published = 27
+	var b strings.Builder
+	b.WriteString("GEM\n  specs:\n    jekyll-sass-converter (3.0.0)\n      sass-embedded (~> 1.54)\n")
+	for i := range published {
+		fmt.Fprintf(&b, "    sass-embedded (1.77.8-p%d)\n", i)
+	}
+	doc, warnings := enrichGemLocks(t, []byte(b.String()))
+	if len(warnings) != 0 || len(doc.Dependencies) != 1 || len(doc.Dependencies[0].DependsOn) != published {
+		t.Errorf("dependencies = %v, warnings = %q, want one row with %d builds and no warning", doc.Dependencies, warnings, published)
+	}
+}
+
+// The graph keeps one row per build, so copies of a lockfile neither spend the edge budget nor count as guesses.
+func TestEnrichCountsABuildLockedTwiceOnce(t *testing.T) {
+	const most = maxAmbiguousGemEdges / maxAmbiguousGemBuilds
+	doc, warnings := enrichGemLocks(t, ambiguousGemLock("x", most), ambiguousGemLock("x", most), ambiguousGemLock("x", most))
+	if len(warnings) != 0 || len(doc.Dependencies) != most {
+		t.Errorf("%d rows, warnings = %q, want %d rows and no warning", len(doc.Dependencies), warnings, most)
+	}
+	const n = maxAmbiguousGemBuilds + 1
+	_, warnings = enrichGemLocks(t, adversarialGemLock(n), adversarialGemLock(n))
+	if want := fmt.Sprintf("Gemfile.lock: %d dependencies ", n); len(warnings) != 1 || !strings.HasPrefix(warnings[0], want) {
+		t.Errorf("warnings = %q, want one that starts with %q", warnings, want)
 	}
 }
