@@ -15153,6 +15153,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     "created_at": "2026-10-03T09:00:00Z",
     "delta": {},
     "duplication": {},
+    "duplication_available": true,
     "gate": {
       "passed": true,
       "results": [

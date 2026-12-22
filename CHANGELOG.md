@@ -9,6 +9,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **`scan` discloses findings without a severity that `--fail-on` leaves out.** A finding whose
+  advisory carries no severity ranks below every threshold, `info` included, so a scan with such
+  findings used to exit 0 with no word that they were not judged. Stderr now prints how many were
+  reported but not judged, the `--json` document carries a `gate` object with the same count
+  (`unrated_not_judged`) next to the rest of the `--fail-on` decision, and a SARIF run carries it as
+  `synapse.gate`. The new `--fail-on-unknown` flag makes those findings fail the run.
+
 - **Paired delivery trials run against live ingress.** `test/livedelivery` starts real `synapse-api`
   processes in front of one PostgreSQL database, one per peer for the dedicated arm and one for the
   shared arm, and independently enrolled peer processes that each run `DriveClient` and ship signed
@@ -289,6 +296,111 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 - **A long engagement name no longer prints over the PDF subtitle.** The name row in the PDF
   title block grows when the name wraps, keeping 1 mm before the "Generated" line. A one-line
   name keeps the original 8 mm row, so short names render where they did.
+- **PDF findings rows are separated when a title wraps.** Each finding row now keeps 1.5 mm
+  below it, so a wrapped title's last line no longer sits one line pitch from the next finding.
+  Before, every baseline in the table was 8 pt apart, inside a row and between rows alike.
+- **The SBOM scan cache no longer reports one source tree's packages for another.** The cache key was file
+  metadata (relative path, size, modification time) plus the producer version, so two trees whose files
+  shared that metadata, as reproducible archives make them, got whichever inventory was stored first: a
+  `go.mod` requiring `golang.org/x/crypto` v0.52.0 was reported at v0.36.0 after scanning a tree that required
+  v0.36.0. The producer identity in the key now carries input content. The owned producer hashes every
+  manifest it reads and each companion file it reads beside one (`go.sum`, `package.json`, `Cargo.toml`,
+  `Gemfile`, `pubspec.yaml`); the optional Syft producer hashes every regular file and does not cache a tree
+  over 1 GiB. The same tree checked out in another directory is still a hit. A manifest replaced in place by
+  one of the same size and time is a miss too. `docs/guide/configuration.md` describes what the key holds.
+- **Every lockfile that pins a package version is listed on its component.** When two services each
+  locked the same version (for example `svc-a/package-lock.json` and `svc-b/package-lock.json` both
+  pinning `minimist` 1.2.5), the owned producer kept only the lockfile it walked first, so the owners
+  of the other service were never told. The component now lists every such lockfile in a sorted
+  `Locations`, the CycloneDX export carries each one as an occurrence, and ownership routing uses all
+  of them; a project root that introduces the package no longer marks the routing incomplete, because
+  its lockfile is one of those locations. The package and its vulnerabilities are still counted once.
+  npm, pnpm, Yarn and Bun are covered. A checksum one lockfile records is kept whichever lockfile is
+  read first, and dropped when two locks record different digests. The producer version is now
+  `ownsbom/0.36.0`, so SBOMs cached under an earlier version are regenerated.
+- **A gem platform build gets the advisories of its gem version.** `Gemfile.lock` records a platform
+  build as `nokogiri (1.16.5-x86_64-linux)`, and the RubyGems comparator read the platform as a
+  pre-release, so the build sorted below 1.16.5: an advisory fixed in 1.16.5 was reported on it, one
+  introduced in 1.16.5 was missed, and a version listed by name (1.16.4) did not match its builds.
+  The comparator now orders a Bundler platform build (Linux, musl, macOS, Windows and Java names) as
+  its release, so ranges, listed versions and suggested fixes match the plain version, and the OSV
+  source is queried with the release version. A `-` suffix that is not a platform, such as
+  `1.0.0-rc1`, stays a pre-release, and each platform build stays its own component in the inventory.
+- **SPDX 3.0.1 exports carry dependency relationships and declared licenses.** The default SPDX export
+  (`GET /api/v1/engagements/{id}/export/spdx`) now has the same package edges as the SPDX 2.3 export of
+  the same scan: runtime edges as `dependsOn`, optional and provided edges as `hasOptionalDependency` and
+  `hasProvidedDependency`, and development and test edges as `LifecycleScopedRelationship`. Each package
+  with a recorded license gets a `hasDeclaredLicense` relationship to a `simplelicensing_LicenseExpression`;
+  a proprietary or unresolved value is written as a `LicenseRef-`, and a package with no recorded license
+  gets no license relationship. The document comment states what is left out. Every export shape now
+  validates against the official SPDX 3.0.1 JSON schema.
+- **Licenses in Go module subfolders are reported.** A license file below a vendored module's root
+  (for example `internal/bundled/LICENSE` or `third_party/zlib/LICENSE`) was ignored, so coverage could
+  read 100% while part of the shipped code had a different license. Each such notice is now listed with
+  its path and the folder it covers (`notices` in `--json` license rows, `synapse:license:evidence` in
+  CycloneDX). A notice for shipped code is added to the module's licenses as a folder-scoped grant
+  marked for review; it never replaces the root license. A module whose only notice is in a subfolder
+  stays unknown with reason `license_only_in_subfolder`, so it does not count toward coverage. Notices
+  in `testdata`, example, sample and demo folders, and in folders the Go tool ignores (`_x`, `.x`), are
+  kept as evidence only. A nested module listed in `vendor/modules.txt` keeps its own notices.
+- **EC2 instances are recorded as public when any network interface has a public address.** Cloud posture
+  runs read only the main public IPv4 address, so an address on a second interface or a secondary private
+  address, and global IPv6 addresses, were missed. The value still does not say whether the instance can be
+  reached.
+
+- **S3 buckets with a public ACL are no longer recorded as private.** Cloud posture runs now combine the
+  bucket policy, ACL, object ownership and the bucket and account public access block settings. A bucket
+  whose public policy is restricted by those settings is no longer reported as public. If a setting that
+  could change the answer cannot be read, public access is unknown and a coverage gap names the bucket. The
+  AWS inventory role needs four more read permissions, and the egress allowlist needs one more host per
+  account. Runs send more requests per bucket, and a run that reaches its time limit now keeps what it
+  read and reports a gap instead of failing. A finding whose cause could not be read again keeps its
+  attack-path link. See `docs/guide/cloud-posture.md`.
+
+- **Every Project page now shows missing and zero duplication the same way.** Without a duplication report,
+  the analysis detail card showed "Duplication 0%" while its gate card read "no data", and a report with no
+  eligible code lines showed as unavailable on Overview although the gate recorded a measured 0. Overview
+  and the detail card now read the same measured-or-unavailable answer as the gate and Measures: no report
+  is unavailable, a report with no eligible lines is 0%, and nonzero values are unchanged. Analysis
+  responses add `duplication_available` so clients can tell the two cases apart.
+- **Running an undecided DAST proposal answers 409, not a retryable 500.** The scan run route and the
+  runtime verification run route now reply "action awaiting human approval: decide the approval before
+  running it" with code `conflict` and `retryable: false`, through the shared error mapping, so any
+  route that hands it a pending approval answers the same way. The approval gate is unchanged: the
+  target receives no request, nothing is stored, and the refusal is no longer logged at ERROR. A durable
+  verification run submitted for an undecided action now fails with `approval_pending` instead of
+  `run_failed`.
+- **A global audit append links to the global chain, not to a newer tenant row.** On a connection
+  that bypasses row-level security, `Record` and `RecordOnce` read the chain head as the newest hashed
+  `audit_log` row of any chain. When that row belonged to a tenant chain (`hash_version = 2`), the new
+  global row linked to it, and `synapse-verify-restore` then reported the global chain broken. Both
+  paths now read the newest `hash_version = 1` row, and a database with only tenant rows starts the
+  global chain with an empty previous hash. Existing rows are not rewritten.
+- **A PHP license scan uses the licenses `composer.lock` records.** Each package now carries the license
+  its lock entry lists, with the lock as the source, in the JSON report and the CycloneDX export. Before,
+  every Composer package read as having no license, so an offline scan warned `No license metadata
+  resolved` even with the data in the scanned file. Several licenses on one package stay a choice
+  (`Apache-2.0 OR MIT`), as Composer defines them. A missing value, or one that is not a string or an
+  array of non-empty strings, still leaves the package without a license. A `proprietary` value keeps
+  that text, policy files it as proprietary, and the CycloneDX export writes it as a license name, not as
+  an SPDX id. The same applies to any value policy cannot resolve. SBOMs cached by an earlier version are
+  regenerated.
+- **Image scans check the Go standard library compiled into each binary.** The installed-package
+  catalog read a binary's main module and dependencies but not the Go version in the same build
+  information, so standard library advisories never matched: etcd v3.5.7 missed 116 affected records
+  while coverage read complete. Each Go binary now adds a `pkg:golang/stdlib` component at its Go
+  release (`go1.20` is 1.20.0, `go1.21rc2` is 1.21.0-rc.2), so binaries built with different Go
+  versions keep their own findings and binaries sharing a version share one component with every path.
+  A development, custom or missing Go version is listed in a source warning as not assessed and marks
+  the vulnerability engine partial with `analysis_incomplete`. Module matching is unchanged.
+- **The SPDX 2.3 export is valid for an empty inventory, marks direct dependencies, and names only the
+  tools that produced the inventory.** An empty inventory exported `packages` and `relationships` as
+  `null`, which the official schema rejects; they are now arrays. The document now describes a package
+  for the scanned project, which `CONTAINS` every inventoried package and `DEPENDS_ON` the packages its
+  manifests declare, so a direct dependency differs from a transitive one; on the Immich Dart lockfile the
+  export marks the same 72 direct dependencies as CycloneDX. A graph without project-level rows says so in
+  `creationInfo.comment`. `creationInfo.creators` no longer names Syft for scans the owned producer ran:
+  it names Synapse, plus Syft when the scan used it or the generator an imported document declares.
 - **A DAST scan with an IP address target is refused when it is proposed.** Before, an in-scope
   target such as `http://203.0.113.50:8000/` was stored as a pending approval, approved, and then
   failed at run time with `invalid egress domain ... must not be an IP literal`, because the helper's
@@ -346,7 +458,6 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 - **A DAST finding whose stored proof fails review is no longer shown as runtime-confirmed.** The
   console lists, new tickets, PDF, HTML, DOCX, SARIF and the agent tools now title it `Proof not valid:`
   or `Proof not available:` and say why. The stored finding, judgment and proof are unchanged.
-
 - **`packaging/scripts/build-worker-package.sh` stops before it deletes earlier output when `nfpm` is
   missing.** The message names the tool. The packaging and AWS staging checks no longer pipe into
   `grep -q`, which could fail at random or hide a forbidden setting.

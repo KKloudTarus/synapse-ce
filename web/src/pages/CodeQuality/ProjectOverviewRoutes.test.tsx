@@ -306,6 +306,22 @@ describe('Project Overview drill-down routes', () => {
     await expectSummary('Analysis summary', [['Line Coverage', '72.3%'], ['Duplication', '2%']])
   })
 
+  it.each<{ name: string; duplicationAvailable: boolean; totalLines: number; duplicatedLines: number; measures: ProjectAnalysis['measures']; shown: string }>([
+    { name: 'no duplication report', duplicationAvailable: false, totalLines: 0, duplicatedLines: 0, measures: {}, shown: 'Unavailable' },
+    { name: 'a report with no eligible lines', duplicationAvailable: true, totalLines: 0, duplicatedLines: 0, measures: { duplication_density: 0 }, shown: '0%' },
+    { name: 'a measured density', duplicationAvailable: true, totalLines: 1000, duplicatedLines: 20, measures: { duplication_density: 2 }, shown: '2%' },
+  ])('shows overall duplication for $name the way the gate and Overview do', async ({ duplicationAvailable, totalLines, duplicatedLines, measures, shown }) => {
+    const latest = buildLatestProjectAnalysis()
+    latest.analysis.duplicationAvailable = duplicationAvailable
+    latest.analysis.duplication = { blocks: [], duplicatedLines, totalLines, files: totalLines > 0 ? 1 : 0 }
+    latest.analysis.measures = { ...latest.analysis.measures, ...measures }
+    vi.mocked(api.latestProjectAnalysis).mockResolvedValue(latest)
+    renderProjectRoute('/code-quality/projects/synapse/analysis?lens=overall')
+    const title = await screen.findByRole('heading', { name: 'Analysis summary' })
+    const cell = within(title.closest('section')!).getByText('Duplication').parentElement!.parentElement!
+    expect(within(cell).getByText(shown)).toBeInTheDocument()
+  })
+
   it('normalizes invalid Analysis query values with replace and no extra fetch', async () => {
     const router = renderProjectRoute('/code-quality/projects/synapse/analysis?focus=issues&lens=bad&trace=keep')
     expect(await screen.findByRole('heading', { name: 'Analysis findings' })).toBeInTheDocument()

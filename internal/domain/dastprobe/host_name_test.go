@@ -23,6 +23,8 @@ func TestRequireHostName(t *testing.T) {
 		"http://0x7f.0.0.1/",
 		"http://0177.0.0.1/",
 		"http://0x7f000001/",
+		"https://２０３.0.113.50/",
+		"https://203。0。113。50/",
 	}
 	for _, raw := range refused {
 		err := RequireHostName(raw)
@@ -40,6 +42,8 @@ func TestRequireHostName(t *testing.T) {
 		"https://xn--bcher-kva.example/",
 		"http://localhost:8080/",
 		"https://deadbeef/",
+		"https://bücher.example/",
+		"https://my_app.example.test/",
 	}
 	for _, raw := range accepted {
 		if err := RequireHostName(raw); err != nil {

@@ -34,7 +34,7 @@ func (a *captureAttributor) Record(_ context.Context, _ shared.ID, assetID, _, p
 	return a.err
 }
 
-func (a *captureAttributor) RecordTargets(_ context.Context, _ shared.ID, assetID, _, provenance shared.ID, confidence asset.EdgeConfidence, targets []attackpath.FindingTarget) error {
+func (a *captureAttributor) RecordTargets(_ context.Context, _ shared.ID, assetID, _, provenance shared.ID, confidence asset.EdgeConfidence, targets []attackpath.FindingTarget, _ ...shared.ID) error {
 	a.assetID, a.provenance, a.confidence = assetID, provenance, confidence
 	a.findingIDs = a.findingIDs[:0]
 	for _, target := range targets {
