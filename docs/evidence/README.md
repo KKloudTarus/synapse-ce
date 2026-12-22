@@ -16,6 +16,7 @@ for dates, revisions and results. For current operator tasks, use the
 | Did the report arrive? | [Confluence and email](jira-sync-report-publishing/README.md#current-confluence-and-schedule-evidence), [Drive](remaining-providers/live/README.md#drive-native-sharing-settings), [S3](s3-document-destination/README.md) and [Notion](../guide/assets/ui/notion-publication/README.md) | Each run checks a particular destination and sharing contract. Notion supports manual snapshots only. |
 | Did a report notification arrive? | [Event payloads](report-generated/README.md) and [delivery receipts](report-generated/live-acceptance.md) | Publishing a document and delivering the notification are independent outcomes. |
 | Do both SBOM exports match the pnpm lockfile? | [pnpm direct requests](pnpm-direct-requests/README.md) and its [offline checker](pnpm-direct-requests/checker.go) | Two pinned `web/` files only. CycloneDX carries endpoints and pairs, not requests. |
+| Does the full Compose image render Helm charts and Kustomize overlays? | [Helper coverage](compose-helper-coverage/README.md) and its [per-run results](compose-helper-coverage/comparisons.csv) | One locally built amd64 image and the in-repo helper panel. Covers installed and missing helpers, not broken ones. |
 
 ## Reproduce a preview
 
