@@ -306,9 +306,10 @@ func Build(in Input) (Analysis, error) {
 	newFindings := make([]finding.Finding, 0, len(issues))
 	gateFindings := make([]finding.Finding, 0, len(normalized))
 	gateNewFindings := make([]finding.Finding, 0, len(normalized))
+	introduced := Introduced(in.Previous, in.CI, in.FileChanges)
 	for _, issue := range issues {
 		current := currentByKey[issue.Key]
-		isNew := materiallyNew(issue, previous[issue.Key], previous[issue.Key].Key == "")
+		isNew := materiallyNew(issue, previous[issue.Key], previous[issue.Key].Key == "") && introduced(current.SourceLocation, current.DedupKey)
 		if isNew {
 			newIssues = append(newIssues, issue)
 			newFindings = append(newFindings, current)
@@ -510,6 +511,28 @@ func ChangedLineSet(changes []FileChange) map[string]map[int]bool {
 		}
 	}
 	return out
+}
+
+// Introduced returns a function that reports whether the change under analysis can have added a finding that
+// previous lacks. Only a pull request whose target branch has no analysis yet answers no: with nothing to
+// compare with, a finding on a line the pull request did not touch belongs to the backlog. A finding without a
+// line, such as a vulnerable dependency, still counts, and so does every finding when the changed lines are
+// not known.
+func Introduced(previous *Analysis, ci *CIContext, changes []FileChange) func(location *finding.SourceLocation, key string) bool {
+	var changed map[string]map[int]bool
+	if previous == nil && ci.PullRequestTarget() != "" {
+		changed = ChangedLineSet(changes)
+	}
+	if len(changed) == 0 {
+		return func(*finding.SourceLocation, string) bool { return true }
+	}
+	return func(location *finding.SourceLocation, key string) bool {
+		if location != nil && location.Validate() == nil {
+			return changed[location.File][location.StartLine]
+		}
+		file, line, ok := qualitygate.FileLineOf(key)
+		return !ok || changed[file][line]
+	}
 }
 
 // derefDuplication keeps the persisted Analysis shape: a missing walk is stored as the zero report, as it

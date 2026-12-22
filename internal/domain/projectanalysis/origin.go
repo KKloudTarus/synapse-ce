@@ -57,6 +57,14 @@ type CIContext struct {
 	HeadSHA string `json:"head_sha,omitempty"`
 }
 
+// PullRequestTarget returns the branch a pull request merges into, or "" when c does not describe one.
+func (c *CIContext) PullRequestTarget() string {
+	if c == nil || strings.TrimSpace(c.PullRequest) == "" {
+		return ""
+	}
+	return strings.TrimSpace(c.TargetBranch)
+}
+
 const maxCIFieldRunes = 512
 
 // Normalize trims every field and rejects a context that could not have come from a pipeline: an

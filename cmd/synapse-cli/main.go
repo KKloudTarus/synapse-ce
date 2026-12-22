@@ -34,6 +34,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/measure"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/projectanalysis"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/qualitygate"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/rating"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
@@ -2211,6 +2212,7 @@ func run(path string, failOn shared.Severity, mode, priority, minConfidence, bas
 	// scopes only the local report and gates, and the full findings are recorded. An explicit --base limits
 	// what is recorded too, and the result says so.
 	var recordedFindings []finding.Finding
+	var recordedChanges []projectanalysis.FileChange
 	changedLinesOnly := false
 	if baseRef != "" {
 		changed, derr := gitdiff.Changed(ctx, target, baseRef)
@@ -2228,7 +2230,7 @@ func run(path string, failOn shared.Severity, mode, priority, minConfidence, bas
 			if baseExplicit {
 				changedLinesOnly = true
 			} else {
-				recordedFindings = slices.Clone(res.Findings)
+				recordedFindings, recordedChanges = slices.Clone(res.Findings), changed.FileChanges()
 			}
 			res.Findings = scopeToNewCode(res.Findings, changed)
 			fmt.Fprintf(os.Stderr, "synapse-cli: scoped to new code vs %s (%d of %d findings on changed lines; dependency/license findings kept)\n", baseRef, len(res.Findings), before)
@@ -2429,7 +2431,7 @@ func run(path string, failOn shared.Severity, mode, priority, minConfidence, bas
 			}
 		}
 		if push.pushesAnalysis() {
-			analysis, console, perr := pushAnalysis(pushCtx, pushHTTPClient(), push, projectResult(res, recordedFindings, changedLinesOnly))
+			analysis, console, perr := pushAnalysis(pushCtx, pushHTTPClient(), push, projectResult(res, recordedFindings, recordedChanges, changedLinesOnly))
 			if perr != nil {
 				// A pipeline that asked for its result to be recorded must not go green because the
 				// record silently did not happen, so this is a failure whatever the local gate says.

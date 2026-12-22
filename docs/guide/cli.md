@@ -497,7 +497,11 @@ the change. When both are given, the server keeps the result in the project's hi
 To record the state of a branch, push it without `--base`. In a pull-request pipeline the CLI finds the
 target branch by itself and needs no `--base`: the local report, `--fail-on` and SARIF cover the changed
 lines, while the server receives the full result and compares it with the latest analysis of the target
-branch. Releases up to v0.5.0 sent only the changed lines there. The managed gate of a pull request now also
+branch. While the target branch has no analysis, only findings on the changed lines, and findings without a
+line such as vulnerable dependencies, count as new. If the CLI cannot read the target branch, for example in a
+shallow checkout, or if the change only deletes lines, every finding counts as new until the target branch is
+analyzed. The changed lines also let the server measure coverage and duplication on new code. Releases up to
+v0.5.0 sent only the changed lines there. The managed gate of a pull request now also
 reads whole-Project conditions, such as `security_rating`, over the whole Project, as it does for a pull
 request the server scans itself.
 

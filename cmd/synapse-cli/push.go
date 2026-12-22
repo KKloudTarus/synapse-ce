@@ -154,9 +154,10 @@ type pushedAnalysis struct {
 }
 
 // projectResult returns what a Project analysis records for a scan whose local report may be limited to
-// changed lines: the full findings when the caller kept them, or a result marked as limited. The mark is a
+// changed lines: the full findings and the changed lines when the caller kept them, or a result marked as
+// limited. The mark is a
 // rating gap, a field servers already accept and store, so an older server still takes the push.
-func projectResult(res *scauc.ScanResult, full []finding.Finding, changedLinesOnly bool) *scauc.ScanResult {
+func projectResult(res *scauc.ScanResult, full []finding.Finding, changes []projectanalysis.FileChange, changedLinesOnly bool) *scauc.ScanResult {
 	out := *res
 	switch {
 	case changedLinesOnly:
@@ -170,7 +171,7 @@ func projectResult(res *scauc.ScanResult, full []finding.Finding, changedLinesOn
 		report.Rating.Gaps = rating.AddGap(report.Rating.Gaps, rating.Security, rating.ChangedLines())
 		out.CodeQuality = &report
 	case full != nil:
-		out.Findings = full
+		out.Findings, out.FileChanges = full, changes
 	}
 	return &out
 }

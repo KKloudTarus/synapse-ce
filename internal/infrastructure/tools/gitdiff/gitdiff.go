@@ -7,10 +7,14 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"maps"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/KKloudTarus/synapse-ce/internal/domain/projectanalysis"
 )
 
 // ChangedLines maps a repo-relative file path to the set of its added/changed 1-based line numbers.
@@ -20,6 +24,24 @@ type ChangedLines map[string]map[int]bool
 func (c ChangedLines) Has(file string, line int) bool {
 	m, ok := c[file]
 	return ok && m[line]
+}
+
+// FileChanges returns the changed lines as sorted ranges per file, for an analysis that records which lines a
+// change touched. A diff without its hunks does not say how a file changed, so each one reads as modified.
+func (c ChangedLines) FileChanges() []projectanalysis.FileChange {
+	var out []projectanalysis.FileChange
+	for _, file := range slices.Sorted(maps.Keys(c)) {
+		var ranges []projectanalysis.LineRange
+		for _, line := range slices.Sorted(maps.Keys(c[file])) {
+			if n := len(ranges); n > 0 && ranges[n-1].End == line-1 {
+				ranges[n-1].End = line
+				continue
+			}
+			ranges = append(ranges, projectanalysis.LineRange{Start: line, End: line})
+		}
+		out = append(out, projectanalysis.FileChange{Status: projectanalysis.FileStatusModified, OldPath: file, NewPath: file, Added: ranges})
+	}
+	return out
 }
 
 var hunkRe = regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@`)

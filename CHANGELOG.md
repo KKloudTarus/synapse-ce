@@ -319,8 +319,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   result in the history as partial. Activity marks it and leaves it out of the trend. It is never a baseline,
   does not change the overview, measures, issue or hotspot lists, and its gate fails on what it proves or
   reports incomplete. In a pull-request pipeline without
-  `--base`, the CLI now sends the full result and scopes only its local report, so whole-Project gate
-  conditions apply to pull requests as well. The server cannot recognize a changed-lines result from an older
+  `--base`, the CLI now sends the full result with the changed lines and scopes only its local report, so
+  whole-Project gate conditions apply to pull requests as well. While the target branch has no analysis, only
+  findings on the changed lines and findings without a line count as new. The server cannot recognize a
+  changed-lines result from an older
   CLI, so upgrade the CLI in pipelines that use `--base`.
 
 - **A capped static analysis no longer passes the Project gate.** When static analysis stopped at a file,

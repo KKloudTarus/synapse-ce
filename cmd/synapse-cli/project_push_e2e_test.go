@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/projectanalysis"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 	scauc "github.com/KKloudTarus/synapse-ce/internal/usecase/sca"
@@ -119,6 +120,9 @@ func TestProjectPushRecordsTheWholeProjectUnlessBaseIsExplicit(t *testing.T) {
 	found, stderr := projectPush(t, root, "main~1", false, `{}`)
 	if backlog(found) != backlog(plain) || found.CodeQuality.Rating.ChangedLinesOnly() {
 		t.Fatalf("a base the CLI found limited the recorded result: backlog=%d, want %d", backlog(found), backlog(plain))
+	}
+	if len(plain.FileChanges) != 0 || len(found.FileChanges) == 0 || !projectanalysis.Introduced(nil, &projectanalysis.CIContext{PullRequest: "1", TargetBranch: "main"}, found.FileChanges)(nil, "vuln:x") {
+		t.Fatalf("the full result must say which lines changed: %+v", found.FileChanges)
 	}
 	if !strings.Contains(stderr, "scoped to new code vs main~1") || !strings.Contains(stderr, "the full result was recorded") {
 		t.Fatalf("stderr:\n%s", stderr)

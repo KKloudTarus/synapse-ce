@@ -897,8 +897,8 @@ func (s *Service) ImportAnalysis(ctx context.Context, tenantID shared.ID, key st
 // what it adds relative to the branch it will merge into, so its baseline is the merge target branch,
 // not the PR head's own history. Any other analysis diffs against its own recording branch.
 func baselineBranchForRecording(recordingBranch string, ci *projectanalysis.CIContext) string {
-	if ci != nil && strings.TrimSpace(ci.PullRequest) != "" && strings.TrimSpace(ci.TargetBranch) != "" {
-		return strings.TrimSpace(ci.TargetBranch)
+	if target := ci.PullRequestTarget(); target != "" {
+		return target
 	}
 	return recordingBranch
 }
@@ -1036,9 +1036,10 @@ func (s *Service) recordProjectAnalysis(ctx context.Context, engagementID shared
 	newHsTotal := 0
 	newHsReviewed := 0
 
+	introduced := projectanalysis.Introduced(baseline, ci, result.FileChanges)
 	for _, c := range candidates {
 		ex, found := existingMap[c.Key]
-		isNew := !found || baseline == nil || ex.FirstSeenAt.After(baseline.CreatedAt)
+		isNew := (!found || baseline == nil || ex.FirstSeenAt.After(baseline.CreatedAt)) && introduced(c.SourceLocation, c.FindingIdentity)
 
 		if isNew {
 			newHsTotal++
@@ -1228,7 +1229,7 @@ func (s *Service) recordProjectAnalysis(ctx context.Context, engagementID shared
 		capabilities.UnifiedDiff = projectanalysis.Capability{Reason: reason}
 		capabilities.SplitDiff = projectanalysis.Capability{Reason: reason}
 	}
-	annotations := buildAnnotationsWithCatalog(ctx, detection, baseline, s.ruleCatalog)
+	annotations := buildAnnotationsWithCatalog(ctx, detection, baseline, introduced, s.ruleCatalog)
 	analysis, err := projectanalysis.Build(projectanalysis.Input{
 		ID: jobID, TenantID: p.TenantID, ProjectID: p.ID, ProjectKey: p.Key, CreatedAt: completedAt,
 		Origin: origin, CI: ci,
@@ -1500,10 +1501,10 @@ func (s *Service) resolveManagedGate(ctx context.Context, tenantID shared.ID, ke
 }
 
 func buildAnnotations(findings []finding.Finding, baseline *projectanalysis.Analysis) []projectanalysis.Annotation {
-	return buildAnnotationsWithCatalog(context.Background(), findings, baseline, nil)
+	return buildAnnotationsWithCatalog(context.Background(), findings, baseline, projectanalysis.Introduced(baseline, nil, nil), nil)
 }
 
-func buildAnnotationsWithCatalog(ctx context.Context, findings []finding.Finding, baseline *projectanalysis.Analysis, catalog ports.RuleCatalog) []projectanalysis.Annotation {
+func buildAnnotationsWithCatalog(ctx context.Context, findings []finding.Finding, baseline *projectanalysis.Analysis, introduced func(*finding.SourceLocation, string) bool, catalog ports.RuleCatalog) []projectanalysis.Annotation {
 	metadata := make(map[string]rule.Rule)
 	for _, item := range findings {
 		key := strings.TrimSpace(item.RuleKey)
@@ -1546,7 +1547,7 @@ func buildAnnotationsWithCatalog(ctx context.Context, findings []finding.Finding
 		resolved := metadata[item.RuleKey]
 		out = append(out, projectanalysis.Annotation{
 			FindingKey: key, RuleKey: item.RuleKey, RuleName: resolved.Name, RuleType: resolved.Type, Message: item.Description,
-			Kind: item.Kind, Severity: item.Severity, Status: item.Status, Location: *location, New: baseline == nil,
+			Kind: item.Kind, Severity: item.Severity, Status: item.Status, Location: *location, New: baseline == nil && introduced(location, key),
 		})
 		if _, existed := previous[key]; !existed && baseline != nil {
 			out[len(out)-1].New = true
