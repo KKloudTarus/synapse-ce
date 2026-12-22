@@ -293,6 +293,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **The packaged worker runs tools on Ubuntu 24.04.** `ProtectKernelTunables=true` in
+  `synapse-worker.service` and `synapse-worker-sandbox-check.service` made the kernel refuse the
+  `/proc` that bubblewrap mounts for every tool run, so the strict sandbox suite failed and the worker
+  never started. Both units drop that setting and keep the rest of their hardening; the worker user
+  still gets `Permission denied` writing `/proc/sys` and `/sys`. The sandbox startup probe now mounts
+  `/proc` and `/dev` the way a run does, so a host that refuses the mount fails when the runner is built
+  instead of on each run.
 - **The sandbox reports a refused isolation probe at once.** A refused bubblewrap probe, a missing
   bwrap or an unbuildable seccomp filter cannot clear by waiting, yet the worker and
   `synapse-sandbox-check` retried them until the readiness window closed and then failed with
