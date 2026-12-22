@@ -66,3 +66,27 @@ func TestGemPlatformBuildsGetThePlainVersionAdvisories(t *testing.T) {
 		}
 	}
 }
+
+// An advisory that lists only the Java build leaves the plain and Linux builds alone, and a release whose
+// Java build is listed is not suggested as the fix for a Java build.
+func TestGemAdvisoryForOnePlatform(t *testing.T) {
+	store := memStore{byKey: map[string][]advisory.Advisory{"RubyGems|nokogiri": {{
+		ID: "GHSA-gem-java", Summary: "Java builds only", CVSSScore: 7.5,
+		Affected: []advisory.AffectedPackage{{Ecosystem: "RubyGems", Package: "nokogiri", Versions: []string{"1.16.4-java", "1.16.5-java"}, FixedVersion: "1.16.5"}},
+	}}}}
+	for version, want := range map[string]int{"1.16.4-java": 1, "1.16.4": 0, "1.16.4-x86_64-linux": 0} {
+		doc := &sbom.SBOM{Components: []sbom.Component{{Name: "nokogiri", Version: version, PURL: "pkg:gem/nokogiri@" + version}}}
+		raws, err := New(store).Scan(context.Background(), doc)
+		if err != nil {
+			t.Fatalf("scan %s: %v", version, err)
+		}
+		if len(raws) != want {
+			t.Errorf("nokogiri %s: %d findings, want %d: %+v", version, len(raws), want, raws)
+		}
+		for _, r := range raws {
+			if r.FixedVersion != "" {
+				t.Errorf("nokogiri %s: suggests %q, whose Java build is listed as affected", version, r.FixedVersion)
+			}
+		}
+	}
+}

@@ -293,6 +293,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **More gem platform builds get the advisories of their gem version.** Builds for `armv6l`, `armv7l` and
+  `universal.x86_64`, such as `libv8 3.16.14.19-armv7l-linux`, were still compared as pre-releases. A
+  platform is now read the way RubyGems reads it: any CPU name followed by a known operating system, or a
+  known operating system alone. A `-` suffix that starts with a pre-release marker (`1.0.0-rc1`) or names
+  no operating system is still not a platform. An advisory that lists a version for one platform, such as
+  `1.16.4-java`, no longer matches the plain version or other platforms, and a listed platform build is no
+  longer suggested as the fix for that platform.
+
 - **PDF reports state when they cannot draw Chinese, Japanese or Korean text.** The embedded
   Liberation Sans fonts have no glyphs for these scripts, so such characters appear as empty boxes
   while the text layer still extracts correctly. The security report and the document artifact PDF

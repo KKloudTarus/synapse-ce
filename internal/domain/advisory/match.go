@@ -167,6 +167,7 @@ func eventBound(e Event) string {
 // ecosystem has an owned comparator, ecosystem-CANONICAL equality, so a PyPI advisory listing "1.0"
 // matches a "1.0.0" component (PEP 440 trailing zeros), Maven folds qualifiers, and so on. An empty or
 // comparator-less ecosystem falls back to the exact token match only (fail-closed, no guessed order).
+// A RubyGems entry that names a platform matches only that platform's build (rubygems_platform.go).
 func AffectedVersionList(ecosystem, version string, versions []string) bool {
 	if version == "" {
 		return false
@@ -178,6 +179,9 @@ func AffectedVersionList(ecosystem, version string, versions []string) bool {
 		// trailing zeros), Maven folds qualifiers, etc. — instead of only the raw string form.
 		if normalizeVersionToken(x) == v {
 			return true
+		}
+		if ecosystem == "RubyGems" && !gemEntryCovers(normalizeVersionToken(x), v) {
+			continue
 		}
 		if cmp, ok := CompareVersions(ecosystem, version, x); ok && cmp == 0 {
 			return true
