@@ -1298,6 +1298,9 @@ type ScanResult struct {
 	// binary/DB is missing), so a silently-degraded source can't masquerade as "0 vulns / clean".
 	SourceWarnings     []string             `json:"source_warnings,omitempty"`
 	UnreadableCoverage []UnreadableCoverage `json:"unreadable_coverage,omitempty"`
+	// WithheldAdvisories lists every scanned package version named by a record the advisory catalog
+	// withheld, with the record's source identity and how its ranges relate to the version.
+	WithheldAdvisories []ports.WithheldAdvisoryNotice `json:"withheld_advisories,omitempty"`
 	// IaCUnprocessedInputs names each Helm chart and Kustomize overlay the scan's renderer did not process,
 	// with the reason recorded at scan time. It is stored with the result, so reopening the result after a
 	// helper is installed or removed still shows the original coverage. Capped at
@@ -3525,6 +3528,7 @@ func (s *Service) runImportedSBOMPipeline(ctx context.Context, actor string, eng
 	var detectionProvenanceIncomplete bool
 	var detectionReadinessWarn string     // snapshotted readiness verdict (captured once, applied at result build)
 	var detectionReadinessIncomplete bool // true ⇒ no detection source had a usable DB for this scan
+	var withheld []ports.WithheldAdvisoryNotice
 	if opts.scansVulnerabilities() {
 		stage, pct = stageVulns, 55
 		report(stage, pct, trace.snapshot())
@@ -3551,6 +3555,15 @@ func (s *Service) runImportedSBOMPipeline(ctx context.Context, actor string, eng
 			attempt.refreshEngineCoverage()
 			return attempt, readyErr
 		}
+		var withheldWarnings []string
+		var withheldErr error
+		withheld, withheldWarnings, withheldErr = s.withheldAdvisories(ctx, doc)
+		if withheldErr != nil {
+			attempt.recordEngineError("sca", withheldErr)
+			attempt.refreshEngineCoverage()
+			return attempt, withheldErr
+		}
+		srcWarnings = append(srcWarnings, withheldWarnings...)
 		raws = append(raws, srcRaws...)
 		detectionSourceWarnings = srcWarnings
 		step = trace.start(stageVulns, "correlate", "", "Correlate and deduplicate vulnerability findings", map[string]int{"raw_findings": len(raws)})
@@ -3574,11 +3587,8 @@ func (s *Service) runImportedSBOMPipeline(ctx context.Context, actor string, eng
 		vulnerability.SortByRisk(vulns)
 		attachDependencyPaths(doc, vulns)
 		classifyVulns(doc, vulns)
-		if len(srcWarnings) > 0 || detectionReadinessIncomplete || detectionProvenanceIncomplete {
-			attempt.partialEngine("sca", scanrun.ReasonUnavailable, nil)
-		} else {
-			attempt.completeEngine("sca")
-		}
+		attempt.settleVulnerabilityEngine(len(srcWarnings) > 0 || detectionReadinessIncomplete || detectionProvenanceIncomplete, withheld)
+		attempt.WithheldAdvisories = withheld
 		attempt.Vulnerabilities = vulns
 	}
 
@@ -3640,6 +3650,7 @@ func (s *Service) runImportedSBOMPipeline(ctx context.Context, actor string, eng
 	}
 	sourceWarnings = append(sourceWarnings, riskUnavailableWarnings(riskUnavailable)...) // a risk feed that could not be read
 	sourceWarnings = append(sourceWarnings, detectionSourceWarnings...)                  // sources skipped by the non-strict degrade policy
+	sourceWarnings = append(sourceWarnings, withheldAdvisoryWarnings(withheld)...)       // catalog records withheld for a scanned package
 	manifest := buildManifest(toolVersions, snap.VulnDBSnapshot, grypeDB, doc)
 	manifest.SBOMSHA256 = record.SHA256
 	result := &ScanResult{
@@ -3672,11 +3683,8 @@ func (s *Service) runImportedSBOMPipeline(ctx context.Context, actor string, eng
 		result.partialEngine("dependency_resolution", scanrun.ReasonDependencyUnresolved, nil)
 	}
 	if opts.scansVulnerabilities() {
-		if len(detectionSourceWarnings) > 0 || detectionReadinessIncomplete || detectionProvenanceIncomplete {
-			result.partialEngine("sca", scanrun.ReasonUnavailable, nil)
-		} else {
-			result.completeEngine("sca")
-		}
+		result.settleVulnerabilityEngine(len(detectionSourceWarnings) > 0 || detectionReadinessIncomplete || detectionProvenanceIncomplete, withheld)
+		result.WithheldAdvisories = withheld
 	}
 	if opts.scansLicenses() {
 		result.completeEngine("licenses")
@@ -4691,6 +4699,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	var detectionProvenanceIncomplete bool
 	var detectionReadinessWarn string     // snapshotted readiness verdict (captured once, applied at result build)
 	var detectionReadinessIncomplete bool // true ⇒ no detection source had a usable DB for this scan
+	var withheld []ports.WithheldAdvisoryNotice
 	if opts.scansVulnerabilities() && sbomGenErr == nil {
 		stage, pct = stageVulns, 55
 		activeEngine = "sca"
@@ -4718,11 +4727,15 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 		if readyErr != nil {
 			return nil, readyErr
 		}
-		if len(srcWarnings) > 0 || detectionReadinessIncomplete || detectionProvenanceIncomplete {
-			attempt.partialEngine("sca", scanrun.ReasonUnavailable, nil)
-		} else {
-			attempt.completeEngine("sca")
+		var withheldWarnings []string
+		var withheldErr error
+		withheld, withheldWarnings, withheldErr = s.withheldAdvisories(ctx, doc)
+		if withheldErr != nil {
+			return nil, withheldErr
 		}
+		srcWarnings = append(srcWarnings, withheldWarnings...)
+		attempt.settleVulnerabilityEngine(len(srcWarnings) > 0 || detectionReadinessIncomplete || detectionProvenanceIncomplete, withheld)
+		attempt.WithheldAdvisories = withheld
 		activeEngine = ""
 		raws = append(raws, srcRaws...)
 		detectionSourceWarnings = srcWarnings
@@ -4899,6 +4912,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	}
 	sourceWarnings = append(sourceWarnings, riskUnavailableWarnings(riskUnavailable)...) // a risk feed that could not be read
 	sourceWarnings = append(sourceWarnings, detectionSourceWarnings...)                  // sources skipped by the non-strict degrade policy
+	sourceWarnings = append(sourceWarnings, withheldAdvisoryWarnings(withheld)...)       // catalog records withheld for a scanned package
 	manifest := buildManifest(toolVersions, snap.VulnDBSnapshot, grypeDB, doc)
 	manifest.SourcePackage = publicSourcePackage(req.SourcePackage)
 
@@ -4950,11 +4964,8 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 			result.completeEngine("dependency_resolution")
 		}
 		if opts.scansVulnerabilities() {
-			if len(detectionSourceWarnings) > 0 || detectionReadinessIncomplete || detectionProvenanceIncomplete {
-				result.partialEngine("sca", scanrun.ReasonUnavailable, nil)
-			} else {
-				result.completeEngine("sca")
-			}
+			result.settleVulnerabilityEngine(len(detectionSourceWarnings) > 0 || detectionReadinessIncomplete || detectionProvenanceIncomplete, withheld)
+			result.WithheldAdvisories = withheld
 		}
 		if opts.scansLicenses() {
 			result.completeEngine("licenses")

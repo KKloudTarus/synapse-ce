@@ -111,6 +111,13 @@ func (w *MaterializingAdvisoryWriter) Upsert(ctx context.Context, a advisory.Adv
 		// A per-record data conflict must not abort the whole bulk ingest (one bad advisory would leave every
 		// later advisory unwritten); skip it and continue. An infrastructure error still aborts.
 		if isSkippableRecord(err) {
+			if errors.Is(err, advisory.ErrAliasConflict) {
+				// The record is well formed but names identities the catalog cannot merge it under. Keep it,
+				// so a scan of a package it names can disclose it instead of reading as complete coverage.
+				if werr := w.materializer.RecordWithheldAdvisory(ctx, withheldAdvisory(w.sourceID, a, err)); werr != nil {
+					return fmt.Errorf("record withheld advisory %s: %w", a.ID, werr)
+				}
+			}
 			if w.onSkip != nil {
 				w.onSkip(a, err)
 			}
@@ -119,4 +126,18 @@ func (w *MaterializingAdvisoryWriter) Upsert(ctx context.Context, a advisory.Adv
 		return fmt.Errorf("materialize advisory %s: %w", a.ID, err)
 	}
 	return nil
+}
+
+// withheldAdvisory describes a record the materializer refused with an alias conflict: its reason class and
+// the identities the conflict named, or the record's own identities when the conflict carried none.
+func withheldAdvisory(sourceID string, a advisory.Advisory, cause error) ports.WithheldAdvisory {
+	reason := string(advisory.ConflictReasonOf(cause))
+	if reason == "" {
+		reason = "alias_conflict"
+	}
+	identities := advisory.ConflictIdentities(cause)
+	if len(identities) == 0 {
+		identities = append([]string{a.ID}, a.Aliases...)
+	}
+	return ports.WithheldAdvisory{SourceID: sourceID, RecordID: a.ID, Reason: reason, Identities: identities, Advisory: a}
 }
