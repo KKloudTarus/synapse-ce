@@ -253,3 +253,87 @@ func TestSARIFSecretHistoryMemoryRoundtrip(t *testing.T) {
 	}
 	assertNoSyntheticSecretMetadata(t, firstJSON)
 }
+
+// TestSARIFSecretHistoryKeyValidation pins which legacy dedup keys may yield a location and a
+// synapse.historyRevision: only a secret key anchored on the finding's own rule, whose revision is a git
+// object id. Any other text in the revision position is rejected rather than copied into the export.
+func TestSARIFSecretHistoryKeyValidation(t *testing.T) {
+	const fullSHA256 = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+	tests := []struct {
+		name         string
+		kind         finding.Kind
+		ruleKey      string
+		key          string
+		wantRevision string
+		wantFile     string // "" means the result must carry no location
+		wantLine     int
+	}{
+		{name: "abbreviated uppercase id", ruleKey: "synthetic-token-rule",
+			key: "secret:synthetic-token-rule:config.py:1:history:ABCDEF1", wantRevision: "ABCDEF1", wantFile: "config.py", wantLine: 1},
+		{name: "full sha-256 id", ruleKey: "synthetic-token-rule",
+			key: "secret:synthetic-token-rule:config.py:1:history:" + fullSHA256, wantRevision: fullSHA256, wantFile: "config.py", wantLine: 1},
+		{name: "rule key containing a colon", ruleKey: "vendor:token",
+			key: "secret:vendor:token:config.py:1:history:" + syntheticHistoryRevA, wantRevision: syntheticHistoryRevA, wantFile: "config.py", wantLine: 1},
+		{name: "key anchored on another rule", ruleKey: "synthetic-token-rule",
+			key: "secret:other-rule:config.py:1:history:" + syntheticHistoryRevA},
+		{name: "empty revision", ruleKey: "synthetic-token-rule",
+			key: "secret:synthetic-token-rule:config.py:1:history:"},
+		{name: "revision shorter than an abbreviated id", ruleKey: "synthetic-token-rule",
+			key: "secret:synthetic-token-rule:config.py:1:history:abc123"},
+		{name: "revision longer than a sha-256 id", ruleKey: "synthetic-token-rule",
+			key: "secret:synthetic-token-rule:config.py:1:history:" + fullSHA256 + "0"},
+		{name: "revision with a tab", ruleKey: "synthetic-token-rule",
+			key: "secret:synthetic-token-rule:config.py:1:history:1111111\t1111111"},
+		{name: "revision with a NUL", ruleKey: "synthetic-token-rule",
+			key: "secret:synthetic-token-rule:config.py:1:history:1111111\x001111111"},
+		{name: "revision with markup", ruleKey: "synthetic-token-rule",
+			key: "secret:synthetic-token-rule:config.py:1:history:<script>"},
+		{name: "revision with a bidi override", ruleKey: "synthetic-token-rule",
+			key: "secret:synthetic-token-rule:config.py:1:history:\u202e" + syntheticHistoryRevA},
+		{name: "revision with a zero-width space", ruleKey: "synthetic-token-rule",
+			key: "secret:synthetic-token-rule:config.py:1:history:1111111\u200b1111111"},
+		{name: "revision with invalid utf-8", ruleKey: "synthetic-token-rule",
+			key: "secret:synthetic-token-rule:config.py:1:history:1111111\xff1111111"},
+		// A working-tree file literally named "foo:9:history" at line 4 keeps its own location and gains
+		// no revision from its line number.
+		{name: "working-tree file named like a history key", ruleKey: "synthetic-token-rule",
+			key: "secret:synthetic-token-rule:foo:9:history:4", wantFile: "foo:9:history", wantLine: 4},
+		{name: "history suffix outside a secret key", kind: finding.KindMisconfig, ruleKey: "synthetic-misconfig-rule",
+			key: "misconfig:synthetic-misconfig-rule:Dockerfile:5:history"},
+		{name: "revision outside a secret key", kind: finding.KindMisconfig,
+			key: "misconfig:synthetic-misconfig-rule:Dockerfile:5:history:abcdef1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			kind := tt.kind
+			if kind == "" {
+				kind = finding.KindSecret
+			}
+			item := finding.Finding{
+				ID: "history-key", Title: "Synthetic finding", Severity: shared.SeverityHigh, Status: finding.StatusOpen,
+				Kind: kind, RuleKey: tt.ruleKey, DedupKey: tt.key,
+			}
+			result := buildSARIF([]finding.Finding{item}, "v9", SARIFOptions{}).Runs[0].Results[0]
+			revision, hasRevision := result.Properties["synapse.historyRevision"]
+			if tt.wantRevision == "" && hasRevision {
+				t.Errorf("synapse.historyRevision = %q, want none", revision)
+			}
+			if tt.wantRevision != "" && revision != tt.wantRevision {
+				t.Errorf("synapse.historyRevision = %v, want %q", revision, tt.wantRevision)
+			}
+			if tt.wantFile == "" {
+				if len(result.Locations) != 0 {
+					t.Errorf("locations = %+v, want none", result.Locations)
+				}
+				return
+			}
+			if len(result.Locations) != 1 || result.Locations[0].PhysicalLocation == nil {
+				t.Fatalf("locations = %+v, want %s:%d", result.Locations, tt.wantFile, tt.wantLine)
+			}
+			phys := result.Locations[0].PhysicalLocation
+			if phys.ArtifactLocation.URI != tt.wantFile || phys.Region == nil || phys.Region.StartLine != tt.wantLine {
+				t.Errorf("location = %+v, want %s:%d", phys, tt.wantFile, tt.wantLine)
+			}
+		})
+	}
+}
