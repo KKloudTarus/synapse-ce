@@ -9,6 +9,7 @@ import { api, ApiError } from '../../lib/api'
 import type { EngagementExternalNotifications, NotificationEngagementSetting } from '../../lib/api'
 import { kindLabel } from '../../lib/format'
 import { EDIT_SCOPE_KINDS, PROCESS_SCOPE_HINT } from '../../lib/scopeTargets'
+import { AUTHORIZATION_WINDOW_TOLERANCE_NOTE } from '../../lib/authorizationWindow'
 import { canManageIntegrations, isAdminRole } from '../../lib/roles'
 import type { BusinessAsset, Engagement, ScopeTarget } from '../../lib/types'
 import { StatusPill } from '../Engagements'
@@ -688,7 +689,7 @@ export function WindowEditorCard({ eng, onUpdated }: { eng: Engagement; onUpdate
         </Field>
       </div>
       <p className="mt-3 text-[11px] text-quaternary">
-        Tools are refused outside this window (±2 min skew). Leave a bound empty for open-ended.
+        Tools are refused outside this window. {AUTHORIZATION_WINDOW_TOLERANCE_NOTE} Leave a bound empty for open-ended.
       </p>
       {clearsWindow && (
         <div className="mt-3 flex items-start gap-2 rounded-lg border border-medium/40 bg-medium/10 p-3 text-xs text-medium">

@@ -10,6 +10,7 @@ import {
   InfoCircle,
 } from '@untitledui/icons'
 import { useState } from 'react'
+import { overallDuplicationDensity } from '../../lib/projectDuplication'
 import type { ProjectAnalysis } from '../../lib/types'
 import { Button, Card, EmptyState, Pill, Select, cn } from '../ui'
 import { CheckChangeNote, GateEvidence, GateStatus, gradeNumber, metricLabel } from './qualityPresentation'
@@ -89,7 +90,7 @@ export function ProjectActivityView({
     : 'Line coverage is unavailable because no coverage artifact was supplied.'
   const percentageUnavailable = metric === 'coverage'
     ? coverageUnavailable
-    : 'Duplication density is unavailable. No analyzed lines were recorded for duplication.'
+    : 'Duplication density is unavailable because no duplication report was supplied.'
 
   function changeMode(next: Mode) {
     setMode(next)
@@ -383,11 +384,13 @@ function pointOf(analysis: ProjectAnalysis | undefined, mode: Mode, metric: Metr
       display = maintainability
       break
     }
-    case 'duplication':
-      if (!analysis.duplication || analysis.duplication.totalLines <= 0) return null
-      value = (100 * analysis.duplication.duplicatedLines) / analysis.duplication.totalLines
+    case 'duplication': {
+      const density = overallDuplicationDensity(analysis)
+      if (density === null) return null
+      value = density
       display = `${value.toFixed(1)}%`
       break
+    }
     case 'coverage':
       if (!analysis.coverage || analysis.coverage.totalLines <= 0) return null
       value = (100 * analysis.coverage.coveredLines) / analysis.coverage.totalLines

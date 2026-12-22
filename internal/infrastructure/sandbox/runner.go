@@ -269,24 +269,30 @@ func NewRunnerWithDelegatedCgroupRoot(timeout time.Duration, maxOut int, memMax 
 func newRunner(timeout time.Duration, maxOut int, memMax int64, pidsMax int, delegatedRoot string) (*Runner, error) {
 	bwrap, err := exec.LookPath("bwrap")
 	if err != nil {
-		return nil, fmt.Errorf("%w: bubblewrap (bwrap) not found", ErrUnavailable)
+		return nil, permanentConstruction(fmt.Errorf("%w: bubblewrap (bwrap) not found", ErrUnavailable))
 	}
 	// F1 fail-closed: a sandbox without a syscall filter is NOT a sandbox. If seccomp
 	// cannot be built on this platform, refuse to construct the runner – the caller then
 	// degrades rather than silently running tools with the full syscall table.
 	if !seccompSupported {
-		return nil, fmt.Errorf("%w: seccomp filtering is required but unsupported on this platform", ErrUnavailable)
+		return nil, permanentConstruction(fmt.Errorf("%w: seccomp filtering is required but unsupported on this platform", ErrUnavailable))
 	}
 	filter, err := seccompFile()
 	if err != nil {
-		return nil, fmt.Errorf("%w: seccomp self-check failed: %v", ErrUnavailable, err)
+		return nil, permanentConstruction(fmt.Errorf("%w: seccomp self-check failed: %v", ErrUnavailable, err))
 	}
 	defer func() { _ = filter.Close() }()
 	// Finding bwrap on PATH is insufficient in a container: the runtime seccomp profile or
 	// kernel policy can still deny namespace/mount setup. Exercise the same namespace and
 	// seccomp primitives used for real runs so production startup fails before accepting work.
 	if err := probeBubblewrap(bwrap, filter); err != nil {
-		return nil, fmt.Errorf("%w: bubblewrap isolation self-check failed: %v", ErrUnavailable, err)
+		probeErr := fmt.Errorf("%w: bubblewrap isolation self-check failed: %v", ErrUnavailable, err)
+		// A probe that ran out of time may succeed on the next attempt once the host is
+		// less loaded; a probe that bubblewrap or the kernel refused will be refused again.
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, probeErr
+		}
+		return nil, permanentConstruction(probeErr)
 	}
 	slots := make(chan int, netnsSlotCount)
 	for i := 0; i < netnsSlotCount; i++ {
@@ -354,6 +360,17 @@ func newDirectCgroupRunnerReady(ctx context.Context, timeout time.Duration, maxO
 	return newRunnerReady(ctx, timeout, maxOut, memMax, pidsMax, interval, true, construct)
 }
 
+// permanentConstructionError marks a runner construction failure that retrying cannot fix:
+// bubblewrap is missing, seccomp cannot be built, or the isolation probe was refused.
+// newRunnerReady returns it on the first attempt instead of waiting for cgroup limits.
+type permanentConstructionError struct{ err error }
+
+func (e permanentConstructionError) Error() string { return e.err.Error() }
+
+func (e permanentConstructionError) Unwrap() error { return e.err }
+
+func permanentConstruction(err error) error { return permanentConstructionError{err: err} }
+
 // newRunnerReady retries construction until its required cgroup limiter is available. The
 // injected constructor keeps readiness policy deterministic in tests without mutable
 // process-wide construction hooks.
@@ -364,7 +381,13 @@ func newRunnerReady(ctx context.Context, timeout time.Duration, maxOut int, memM
 	var lastErr error
 	for {
 		runner, err := construct(timeout, maxOut, memMax, pidsMax)
+		var permanent permanentConstructionError
 		switch {
+		case errors.As(err, &permanent):
+			// Waiting cannot fix a missing bwrap, an unbuildable seccomp filter or a refused
+			// isolation probe. Report it now under its own name instead of retrying until the
+			// readiness window closes and blaming cgroup limits.
+			return nil, permanent.err
 		case err != nil:
 			lastErr = err
 		case runner != nil && requireDirect && runner.directCgroupRoot != "":
@@ -392,20 +415,31 @@ func newRunnerReady(ctx context.Context, timeout time.Duration, maxOut int, memM
 	}
 }
 
+// probeBubblewrapArgs is the startup probe argv. It mounts a fresh /proc and a minimal /dev the
+// way every real run does. Some kernels refuse a new proc mount inside a user namespace while
+// part of the host /proc is overmounted (a read-only /proc/sys from a service manager or a
+// container runtime, for example); a probe that skipped --proc would pass on such a host and
+// leave every run to fail.
+func probeBubblewrapArgs() []string {
+	return []string{
+		"--unshare-all",
+		"--die-with-parent",
+		"--new-session",
+		"--ro-bind", "/", "/",
+		"--proc", "/proc",
+		"--dev", "/dev",
+		"--seccomp", "3",
+		"--", "/bin/true",
+	}
+}
+
 // probeBubblewrap verifies that this process can create the namespace, mount, and seccomp
 // boundary required by the runner. It executes only /bin/true in a read-only view of the host;
 // no user-controlled argv, environment, or filesystem content enters this startup check.
 func probeBubblewrap(bwrap string, filter *os.File) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, bwrap,
-		"--unshare-all",
-		"--die-with-parent",
-		"--new-session",
-		"--ro-bind", "/", "/",
-		"--seccomp", "3",
-		"--", "/bin/true",
-	)
+	cmd := exec.CommandContext(ctx, bwrap, probeBubblewrapArgs()...)
 	cmd.ExtraFiles = []*os.File{filter}
 	output, err := cmd.CombinedOutput()
 	if err == nil {

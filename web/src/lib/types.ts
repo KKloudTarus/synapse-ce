@@ -1560,7 +1560,7 @@ export interface ReconRunResults {
   runId: string
   evidenceId?: string
   available: boolean
-  reason?: 'no_sealed_output' | 'evidence_missing' | 'unexpected_kind' | 'tool_unavailable'
+  reason?: 'no_sealed_output' | 'evidence_missing' | 'unexpected_kind' | 'tool_unavailable' | 'not_observed'
   results: ReconResult[]
 }
 

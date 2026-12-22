@@ -27,7 +27,7 @@ func rubyFindings(ctx context.Context, root *sitter.Node, src []byte, rel string
 
 	out := make([]QualityFinding, 0)
 	for _, fn := range collectFunctions(root, sp) {
-		_, cognitive := complexity(fn, sp)
+		_, cognitive := complexity(fn, sp, src)
 		if cognitive <= rubyCognitiveComplexityThreshold {
 			continue
 		}

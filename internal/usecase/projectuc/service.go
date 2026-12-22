@@ -170,14 +170,14 @@ func (s *Service) CreateFromArchive(ctx context.Context, in CreateInput, filenam
 		return nil, fmt.Errorf("%w: project archive uploads are not configured", shared.ErrValidation)
 	}
 	id := s.ids.NewID()
-	path, err := s.archives.Save(ctx, id, filename, src)
+	path, err := s.archives.Save(ctx, in.TenantID, id, filename, src)
 	if err != nil {
 		return nil, err
 	}
 	in.SourceBinding = project.SourceBinding{Kind: project.SourceArchive, Value: path}
 	p, err := s.create(ctx, in, id)
 	if err != nil {
-		_ = s.archives.Delete(ctx, id)
+		_ = s.archives.Delete(ctx, in.TenantID, id)
 	}
 	return p, err
 }
@@ -1604,6 +1604,11 @@ func (s *Service) Delete(ctx context.Context, actor string, tenantID shared.ID, 
 	for _, store := range s.sourceReaders {
 		if err := store.DeleteProject(ctx, p.TenantID, p.ID); err != nil {
 			sourceErrs = append(sourceErrs, fmt.Errorf("%s: %w", store.Backend(), err))
+		}
+	}
+	if p.SourceBinding.Kind == project.SourceArchive && s.archives != nil {
+		if err := s.archives.Delete(ctx, p.TenantID, p.ID); err != nil {
+			sourceErrs = append(sourceErrs, fmt.Errorf("uploaded archive: %w", err))
 		}
 	}
 	if err := errors.Join(sourceErrs...); err != nil {

@@ -106,6 +106,33 @@ func TestDecorateProjectAnalysisPublishesCompletePayloadWhenOptedIn(t *testing.T
 	}
 }
 
+// The comment follows the console: a missing duplication report is not a measured 0%.
+func TestDecorationTellsMissingDuplicationFromZero(t *testing.T) {
+	density := func(value float64) qualitygate.Snapshot {
+		return qualitygate.Snapshot{qualitygate.MetricDuplicationPct: value}
+	}
+	for _, tc := range []struct {
+		name     string
+		measures qualitygate.Snapshot
+		report   measure.DuplicationReport
+		want     string
+	}{
+		{"no report", nil, measure.DuplicationReport{}, "Duplication n/a ·"},
+		{"no eligible lines", density(0), measure.DuplicationReport{}, "Duplication 0.0% ·"},
+		{"measured", density(20), measure.DuplicationReport{DuplicatedLines: 20, TotalLines: 100}, "Duplication 20.0% ·"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, fake := decorationService(t, true)
+			analysis := prAnalysis()
+			analysis.Measures, analysis.Duplication = tc.measures, tc.report
+			svc.decorateProjectAnalysis(context.Background(), analysis)
+			if !strings.Contains(fake.got.Summary, tc.want) {
+				t.Fatalf("summary = %q, want %q", fake.got.Summary, tc.want)
+			}
+		})
+	}
+}
+
 func TestDecorationForgeHostComesFromTheProjectGitSource(t *testing.T) {
 	for _, tc := range []struct {
 		source project.SourceBinding

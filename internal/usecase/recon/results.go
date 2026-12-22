@@ -15,6 +15,7 @@ const (
 	ResultsReasonEvidenceMissing = "evidence_missing" // the run names an evidence link the chain does not hold
 	ResultsReasonUnexpectedKind  = "unexpected_kind"  // the linked evidence is not recon tool output
 	ResultsReasonToolUnavailable = "tool_unavailable" // this build no longer registers the run's tool
+	ResultsReasonNotObserved     = "not_observed"     // no source the tool asks answered, so the run observed nothing
 )
 
 // RunResults is a run's in-scope results, re-read from the tool output sealed into the evidence
@@ -41,6 +42,10 @@ func (s *Service) Results(ctx context.Context, engagementID, runID shared.ID) (R
 		return RunResults{}, fmt.Errorf("recon run %s: %w", runID, shared.ErrNotFound)
 	}
 	out := RunResults{RunID: run.ID, EvidenceID: run.EvidenceID, Results: []recon.Result{}}
+	if run.Status == recon.StatusFailed && run.Stage == StageNoSourceAnswered {
+		out.Reason = ResultsReasonNotObserved
+		return out, nil
+	}
 	if run.EvidenceID == "" {
 		out.Reason = ResultsReasonNoSealedOutput
 		return out, nil

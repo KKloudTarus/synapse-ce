@@ -11778,8 +11778,8 @@ components:
         available: {type: boolean, description: True when the sealed tool output was read and parsed}
         reason:
           type: string
-          enum: [no_sealed_output, evidence_missing, unexpected_kind, tool_unavailable]
-          description: Why no sealed output could be read; absent when available is true
+          enum: [no_sealed_output, evidence_missing, unexpected_kind, tool_unavailable, not_observed]
+          description: Why no sealed output could be read; absent when available is true. not_observed marks a run whose tool asks third-party sources (subfinder) and none of them answered, so the run failed at stage no-source-answered instead of reporting an empty result.
         results:
           type: array
           items: {$ref: '#/components/schemas/ReconResult'}

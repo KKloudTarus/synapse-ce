@@ -61,6 +61,10 @@ func (s *Service) decorateProjectAnalysis(ctx context.Context, analysis projecta
 	if analysis.Coverage != nil {
 		coverage = fmt.Sprintf("%.1f%%", analysis.Coverage.Percent())
 	}
+	duplication := "n/a"
+	if density, measured := analysis.OverallDuplication(); measured {
+		duplication = fmt.Sprintf("%.1f%%", density)
+	}
 	scope := fmt.Sprintf("pull request #%s → %s", target.PullRequest, target.TargetBranch)
 	decision := qualitygate.DecisionFailed
 	switch {
@@ -69,7 +73,7 @@ func (s *Service) decorateProjectAnalysis(ctx context.Context, analysis projecta
 	case analysis.Gate.Incomplete:
 		decision = qualitygate.DecisionNoVerdict
 	}
-	summary := qualitygate.RenderMarkdownWithDecision(scope, analysis.Rating, analysis.Duplication.Density(), coverage, analysis.Gate, decision)
+	summary := qualitygate.RenderMarkdownWithDecision(scope, analysis.Rating, duplication, coverage, analysis.Gate, decision)
 	if missing := analysis.Rating.MissingChecks(); len(missing) > 0 {
 		names := make([]string, len(missing))
 		for i, outcome := range missing {

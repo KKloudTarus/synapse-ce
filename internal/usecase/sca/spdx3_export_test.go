@@ -305,10 +305,10 @@ func TestSPDX3License(t *testing.T) {
 		{"compound expression alone", []sbom.License{{SPDXID: "MIT OR Apache-2.0", Category: sbom.LicensePermissive}}, "(MIT OR Apache-2.0)"},
 		{"two licenses", []sbom.License{{SPDXID: "Apache-2.0", Category: sbom.LicensePermissive}, {SPDXID: "MIT OR ISC", Category: sbom.LicensePermissive}}, "Apache-2.0 AND (MIT OR ISC)"},
 		{"proprietary", []sbom.License{{SPDXID: "proprietary", Category: sbom.LicenseProprietary}}, "LicenseRef-proprietary"},
-		{"unresolved value", []sbom.License{{SPDXID: "SEE LICENSE IN LICENSE.md", Category: sbom.LicenseUnknown}}, "LicenseRef-SEE-LICENSE-IN-LICENSE.md"},
-		{"name only", []sbom.License{{Name: "Custom Corp License"}}, "LicenseRef-Custom-Corp-License"},
+		{"unresolved value", []sbom.License{{SPDXID: "SEE LICENSE IN LICENSE.md", Category: sbom.LicenseUnknown}}, "LicenseRef-SEE-LICENSE-IN-LICENSE.md-" + hash12("SEE LICENSE IN LICENSE.md")},
+		{"name only", []sbom.License{{Name: "Custom Corp License"}}, "LicenseRef-Custom-Corp-License-" + hash12("Custom Corp License")},
 		{"existing LicenseRef kept", []sbom.License{{SPDXID: "LicenseRef-acme", Category: sbom.LicenseProprietary}}, "LicenseRef-acme"},
-		{"raw value only", []sbom.License{{RawValue: "Some License"}}, "LicenseRef-Some-License"},
+		{"raw value only", []sbom.License{{RawValue: "Some License"}}, "LicenseRef-Some-License-" + hash12("Some License")},
 		{"no-assertion placeholders", []sbom.License{{Name: "NOASSERTION"}, {Name: "none"}, {SPDXID: "UNKNOWN", Category: sbom.LicenseUnknown}}, ""},
 		{"duplicates collapse", []sbom.License{{SPDXID: "MIT"}, {SPDXID: "MIT"}}, "MIT"},
 		{"known beside a placeholder", []sbom.License{{SPDXID: "MIT"}, {Name: "NOASSERTION"}}, "MIT"},
@@ -355,8 +355,8 @@ func TestSPDX3DeclaresRecordedLicenses(t *testing.T) {
 		"app":      "MIT",
 		"lib":      "Apache-2.0 AND (MIT OR ISC)",
 		"devtool":  "LicenseRef-proprietary",
-		"testkit":  "LicenseRef-SEE-LICENSE-IN-LICENSE.md",
-		"provided": "LicenseRef-Custom-Corp-License",
+		"testkit":  "LicenseRef-SEE-LICENSE-IN-LICENSE.md-" + hash12("SEE LICENSE IN LICENSE.md"),
+		"provided": "LicenseRef-Custom-Corp-License-" + hash12("Custom Corp License"),
 	}
 	if len(declared) != len(want) {
 		t.Fatalf("declared licenses = %v, want %v", declared, want)
