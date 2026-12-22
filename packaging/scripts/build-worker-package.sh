@@ -14,6 +14,11 @@ if [[ "$(go env GOOS)" != linux || "$(go env GOARCH)" != "$SYNAPSE_ARCH" ]]; the
     exit 1
 fi
 
+if ! command -v nfpm >/dev/null; then
+    printf '%s\n' 'nfpm is required to build the worker package' >&2
+    exit 1
+fi
+
 : "${SYNAPSE_SYFT_BIN:?set SYNAPSE_SYFT_BIN to the verified pinned Syft executable}"
 : "${SYNAPSE_GRYPE_BIN:?set SYNAPSE_GRYPE_BIN to the verified pinned Grype executable}"
 : "${SYNAPSE_SUBFINDER_BIN:?set SYNAPSE_SUBFINDER_BIN to the verified pinned Subfinder executable}"

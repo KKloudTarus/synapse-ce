@@ -1295,7 +1295,7 @@ func usageTo(w io.Writer) {
 	out := func(line string) { _, _ = fmt.Fprintln(w, line) }
 	out("usage:")
 	out("  synapse-cli doctor [path] [--json]       # offline pre-scan readiness: toolchain, markers, and dimension coverage")
-	out("  synapse-cli scan <path|image-ref> [--image [--platform OS/ARCH[/VARIANT]|all]] [--offline] [--json] [--sarif] [--sarif-out FILE] [--mode full|vulnerabilities|licenses] [--fail-on critical|high|medium|low|info] [--require-complete] [--min-confidence low|medium|high|very_high] [--base REF] [--include-test] [--verify-secrets] [--ignore-unfixed] [--detection-priority comprehensive|precise] [--server URL (--project KEY | --engagement ID) [--coverage FILE] [--push-source] [--push-sbom] [--asset ID] [--branch REF] [--run-url URL] [--ci-provider NAME] [--insecure-http]]")
+	out("  synapse-cli scan <path|image-ref> [--image [--platform OS/ARCH[/VARIANT]|all]] [--offline] [--json] [--sarif] [--sarif-out FILE] [--mode full|vulnerabilities|licenses] [--fail-on critical|high|medium|low|info] [--fail-on-unknown] [--require-complete] [--min-confidence low|medium|high|very_high] [--base REF] [--include-test] [--verify-secrets] [--ignore-unfixed] [--detection-priority comprehensive|precise] [--server URL (--project KEY | --engagement ID) [--coverage FILE] [--push-source] [--push-sbom] [--asset ID] [--branch REF] [--run-url URL] [--ci-provider NAME] [--insecure-http]]")
 	out("      --server   record the result on a Synapse server (token from SYNAPSE_API_TOKEN); needs --project, --engagement, or both")
 	out("      --project KEY     record a project analysis: history, trend and the managed gate in the console pick it up (source scans only)")
 	out("      --engagement ID   record the security findings on an engagement, where they appear under its Imported tab; works for an --image scan too")
@@ -1353,6 +1353,7 @@ func runScan() {
 	includeTest := false
 	verifySecrets := false
 	requireComplete := false
+	failOnUnknown := false
 	minConfidence := ""
 	baseRef := ""
 	baseExplicit := false
@@ -1415,6 +1416,8 @@ func runScan() {
 			verifySecrets = true
 		case os.Args[i] == "--require-complete":
 			requireComplete = true
+		case os.Args[i] == "--fail-on-unknown":
+			failOnUnknown = true
 		case os.Args[i] == "--mode" && i+1 < len(os.Args):
 			mode = os.Args[i+1]
 			i++
@@ -1505,7 +1508,7 @@ func runScan() {
 		os.Exit(2)
 	}
 	scanOne := func(p string, pin ports.ImagePin) error {
-		return run(os.Args[2], failOn, mode, priority, minConfidence, baseRef, baseExplicit, ignoreUnfixed, image, p, pin, offline, jsonOut, sarifOut, sarifPath, sbomOut, includeTest, verifySecrets, requireComplete, push)
+		return run(os.Args[2], failOn, mode, priority, minConfidence, baseRef, baseExplicit, ignoreUnfixed, image, p, pin, offline, jsonOut, sarifOut, sarifPath, sbomOut, includeTest, verifySecrets, requireComplete, failOnUnknown, push)
 	}
 	var err error
 	if platform == acquire.ImagePlatformAll {
@@ -1818,7 +1821,7 @@ func selectSBOMGenerator(cfg config.Config) (ports.SBOMGenerator, error) {
 	return reg, nil
 }
 
-func run(path string, failOn shared.Severity, mode, priority, minConfidence, baseRef string, baseExplicit, ignoreUnfixed, image bool, platform string, pin ports.ImagePin, offline, jsonOut, sarifOut bool, sarifPath string, sbomOut, includeTest, verifySecrets, requireComplete bool, push pushTarget) error {
+func run(path string, failOn shared.Severity, mode, priority, minConfidence, baseRef string, baseExplicit, ignoreUnfixed, image bool, platform string, pin ports.ImagePin, offline, jsonOut, sarifOut bool, sarifPath string, sbomOut, includeTest, verifySecrets, requireComplete, failOnUnknown bool, push pushTarget) error {
 	// An image target is an OCI reference (acquired in-process into an OCI layout); a local
 	// target is a filesystem path that must be absolute for the scope check.
 	target := strings.TrimSpace(path)
@@ -2256,6 +2259,9 @@ func run(path string, failOn shared.Severity, mode, priority, minConfidence, bas
 	// Report advisory opinions separately from the smaller policy-authorized gate-exempt set.
 	fpSuspect := res.SuspectedFPKeys()
 	fpGateExempt := res.AIGateExemptKeys()
+	// The --fail-on decision is computed before any output, so the notices, the --json and SARIF results
+	// and the exit code report the same counts.
+	findingGateResult := evaluateFindingGate(res, failOn, failOnUnknown, includeTest, fpGateExempt)
 	fpGateExemptions := res.AIGateExemptions()
 	fpWouldExempt := res.AIWouldGateExemptKeys()
 	fpReview := res.AIReviewRequiredKeys()
@@ -2321,6 +2327,7 @@ func run(path string, failOn shared.Severity, mode, priority, minConfidence, bas
 		}
 		out, err := exportuc.MarshalSARIF(res.Findings, res.ToolVersions["synapse"], exportuc.SARIFOptions{
 			Manifest: manifestFor, Fix: fixFor, AIGateExemption: exemptionFor, RuleMeta: ruleMeta,
+			RunProperties: findingGateResult.sarifProperties(),
 		})
 		if err != nil {
 			return nil, fmt.Errorf("encode sarif: %w", err)
@@ -2371,7 +2378,7 @@ func run(path string, failOn shared.Severity, mode, priority, minConfidence, bas
 		// human report never mixes in. The --fail-on gate below still sets the exit code.
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
-		if err := enc.Encode(res); err != nil {
+		if err := enc.Encode(scanJSONDocument{ScanResult: res, Gate: findingGateResult}); err != nil {
 			return fmt.Errorf("encode json result: %w", err)
 		}
 		// Deferred so it is the last thing the scan prints on every path, a failed push included,
@@ -2458,42 +2465,9 @@ func run(path string, failOn shared.Severity, mode, priority, minConfidence, bas
 		}
 	}
 
-	gate := shared.SeverityRank(failOn)
-	accepted := res.SuppressedKeys() // .synapseignore/VEX accepted-risk: reported + sealed, but exempt from the gate
-	verify := res.NeedsVerifyKeys()  // precise-mode needs-verify: lower-confidence, exempt from the gate too
-	over := 0
-	bgExempt := 0 // background-scope (test/fixture/example/...) findings held back from the gate
-	fpExempt := 0 // verified low-risk AI consensus findings held back from the gate
-	for _, f := range res.Findings {
-		if accepted[f.DedupKey] || verify[f.DedupKey] {
-			continue
-		}
-		if shared.SeverityRank(f.Severity) < gate {
-			continue
-		}
-		// A finding in a test/fixture/example/benchmark/docs path is background, not production risk. It
-		// stays reported (retain-and-mark) but does NOT fail the gate unless --include-test is set —
-		// this is what stops a deliberately-insecure test fixture from breaking CI.
-		if !includeTest && sbom.IsBackgroundScope(f.Scope) {
-			bgExempt++
-			continue
-		}
-		// Only a distinct-model consensus that cleared the deterministic human-review floor may affect
-		// the gate. A single-model or high-risk suspected-FP remains visible AND gating.
-		if fpGateExempt[f.DedupKey] {
-			fpExempt++
-			continue
-		}
-		over++
-	}
-	if bgExempt > 0 {
-		fmt.Fprintf(os.Stderr, "synapse-cli: %d background/test-scope finding(s) at or above %s reported but exempt from the gate (use --include-test to gate them)\n", bgExempt, failOn)
-	}
-	if fpExempt > 0 {
-		fmt.Fprintf(os.Stderr, "synapse-cli: %d verified low-risk false-positive candidate(s) at or above %s held back from the gate by policy (reported; not deleted)\n", fpExempt, failOn)
-	}
-	if over > 0 {
-		return gateFailed("%d finding(s) at or above %s", over, failOn)
+	findingGateResult.writeNotices(os.Stderr)
+	if err := findingGateResult.verdict(); err != nil {
+		return err
 	}
 	if err := completeCoverageGate(res, requireComplete); err != nil {
 		return err

@@ -61,8 +61,16 @@ wrong_platform() { SYNAPSE_ARCH=arm64 build; }
 unset_input() { (unset SYNAPSE_SYFT_BIN && build); }
 empty_input() { SYNAPSE_SYFT_BIN='' build; }
 bad_input() { (export "$1=$2" && build); }
+missing_nfpm() { (PATH="$tmp/no-nfpm" && build); }
 
 expect_early_failure 'synapse-ast requires a native Linux arm64 package build' wrong_platform
+# A closed PATH, so an nfpm installed on this machine is not found.
+mkdir "$tmp/no-nfpm"
+cp "$tmp/bin/go" "$tmp/no-nfpm/"
+for tool in bash dirname rm install; do
+    ln -s "$(command -v "$tool")" "$tmp/no-nfpm/$tool"
+done
+expect_early_failure 'nfpm is required' missing_nfpm
 expect_early_failure 'set SYNAPSE_SYFT_BIN' unset_input
 expect_early_failure 'set SYNAPSE_SYFT_BIN' empty_input
 for input in SYNAPSE_SYFT_BIN SYNAPSE_GRYPE_BIN SYNAPSE_SUBFINDER_BIN SYNAPSE_HTTPX_BIN SYNAPSE_NAABU_BIN; do

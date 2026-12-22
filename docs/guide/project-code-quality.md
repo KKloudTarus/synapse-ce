@@ -224,11 +224,13 @@ specific reason when it is unavailable: `no_coverage_report`, `no_changed_lines`
 were stored with, `changed_line_coverage_not_available`.
 
 `duplication_density` is the duplicated share of the code lines the duplication report considered. A
-supplied report that considered no code line is a measured 0, which is also what the measures snapshot
-shows. An analysis imported without a duplication report has no `duplication_density`, so a condition on
-it is unmeasured and the gate fails; Overview and Measures show the percentage as unavailable with
-`duplication_not_available`. Analyses evaluated before this rule keep the decision they were stored with.
-To clear an unmeasured condition, import the analysis again with its duplication report.
+supplied report that considered no code line is a measured 0, and the gate, Measures, Overview and the
+analysis detail card all show 0%. An analysis imported without a duplication report has no
+`duplication_density`, so a condition on it is unmeasured and the gate fails; Measures, Overview and the
+analysis detail card show the percentage as unavailable, with `duplication_not_available` where a reason
+is shown. The stored `duplication` object is the zero report in both cases, so the analysis responses carry
+`duplication_available` to tell them apart. Analyses evaluated before this rule keep the decision they were
+stored with. To clear an unmeasured condition, import the analysis again with its duplication report.
 
 ## Quality profiles
 

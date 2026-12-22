@@ -390,7 +390,7 @@ func overallLens(analysis projectanalysis.Analysis) (OverviewLens, error) {
 	if err != nil {
 		return OverviewLens{}, err
 	}
-	duplication, err := duplicationMetric(analysis.Duplication)
+	duplication, err := duplicationMetric(analysis)
 	if err != nil {
 		return OverviewLens{}, err
 	}
@@ -561,14 +561,17 @@ func coverageMetric(report *measure.CoverageReport) (PercentageMetric, error) {
 	return availablePercentage(value, nil)
 }
 
-func duplicationMetric(report measure.DuplicationReport) (PercentageMetric, error) {
+// duplicationMetric shows overall duplication the way the gate and Measures do: an analysis without a
+// duplication report is unavailable, and a report with no eligible code lines is a measured 0.
+func duplicationMetric(analysis projectanalysis.Analysis) (PercentageMetric, error) {
+	report := analysis.Duplication
 	if report.TotalLines < 0 || report.DuplicatedLines < 0 || report.DuplicatedLines > report.TotalLines {
 		return PercentageMetric{}, fmt.Errorf("invalid duplication counts")
 	}
-	if report.TotalLines == 0 {
-		return notApplicablePercentage(ReasonDuplicationNotAvailable), nil
+	value, measured := analysis.OverallDuplication()
+	if !measured {
+		return unavailablePercentage(ReasonDuplicationNotAvailable), nil
 	}
-	value := report.Density()
 	if !finitePercent(value) {
 		return PercentageMetric{}, fmt.Errorf("invalid duplication density %v", value)
 	}

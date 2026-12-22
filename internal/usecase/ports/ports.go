@@ -1806,6 +1806,11 @@ type InstalledCatalogReport struct {
 	// Unreadable counts the rootfs entries the walk could not read. Each one is a package that may exist and
 	// was never examined.
 	Unreadable int
+	// UnassessedGoStdlib counts Go binaries whose build information names a development, custom or missing
+	// Go version, so the standard library compiled into them could not be matched against advisories.
+	UnassessedGoStdlib int
+	// UnassessedGoStdlibPaths holds a bounded, sorted prefix of those binaries' paths inside the image.
+	UnassessedGoStdlibPaths []string
 }
 
 // InstalledPackageCatalogReporter is the reporting form of InstalledPackageCataloger: the same components
@@ -1898,6 +1903,10 @@ type SBOMWarningReporter interface {
 // cannot do this: that map is stamped with the generator's version only after a successful
 // generation, so a cache lookup made before it would read the same key for every producer and hand
 // one producer's inventory to another (#1638).
+//
+// The identity must also cover the content of the inputs the producer reads. The cache's own key is file
+// metadata (path, size, modification time), so without input content two trees that share that metadata
+// would share an entry and one tree's packages would be reported for the other.
 //
 // cacheable is false when external inputs cannot be safely represented by the cache key.
 // An error means identity or eligibility could not be established; either disables caching.

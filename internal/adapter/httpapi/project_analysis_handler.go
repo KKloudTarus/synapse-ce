@@ -55,7 +55,10 @@ type projectAnalysisResponse struct {
 	Measures       qualitygate.Snapshot               `json:"measures"`
 	Coverage       *measure.CoverageReport            `json:"coverage"`
 	Duplication    measure.DuplicationReport          `json:"duplication"`
-	Rating         rating.Report                      `json:"rating"`
+	// DuplicationAvailable separates an analysis without a duplication report (false) from one whose report
+	// had no eligible code lines (true, a measured 0): the duplication object is the zero report in both.
+	DuplicationAvailable bool          `json:"duplication_available"`
+	Rating               rating.Report `json:"rating"`
 	// ChangedLinesOnly says the pipeline limited the findings to changed lines, so this analysis is neither
 	// the Project's current state nor a baseline.
 	ChangedLinesOnly bool `json:"changed_lines_only,omitempty"`
@@ -74,9 +77,15 @@ func projectAnalysisDTO(analysis projectanalysis.Analysis) projectAnalysisRespon
 		ID: analysis.ID, ProjectKey: analysis.ProjectKey, CreatedAt: analysis.CreatedAt, Origin: origin, CI: analysis.CI, SourceRef: analysis.SourceRef, SourceCommit: analysis.SourceCommit,
 		SourceRevision: analysis.SourceRevision, Capabilities: analysis.Capabilities,
 		Gate: gate, GateInfo: analysis.GateInfo, Issues: analysis.Issues, NewCode: analysis.NewCode, Delta: analysis.Delta,
-		Measures: analysis.Measures, Coverage: analysis.Coverage, Duplication: analysis.Duplication, Rating: analysis.Rating,
+		Measures: analysis.Measures, Coverage: analysis.Coverage, Duplication: analysis.Duplication,
+		DuplicationAvailable: duplicationMeasured(analysis), Rating: analysis.Rating,
 		ChangedLinesOnly: analysis.ChangedLinesOnly(),
 	}
+}
+
+func duplicationMeasured(analysis projectanalysis.Analysis) bool {
+	_, measured := analysis.OverallDuplication()
+	return measured
 }
 
 type projectAnalysisCursorResponse struct {

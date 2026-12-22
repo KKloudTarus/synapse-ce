@@ -20,9 +20,9 @@ type producerNotes struct {
 	dropped  int
 	bunPeers sbom.BunPeerCoverage
 	// missingRequiredSelection is a sticky per-generation fact: one required external selection
-	// whose snapshot the lock does not hold was seen. Unlike the notes it is independent of
-	// deduplication and of the maxProducerNotes bound, so the resolution decision can read it
-	// even when the note text itself was clipped away.
+	// whose snapshot the lock does not hold, or that names a remote tarball or git source, was seen.
+	// Unlike the notes it is independent of deduplication and of the maxProducerNotes bound, so the
+	// resolution decision can read it even when the note text itself was clipped away.
 	missingRequiredSelection bool
 	// bunArchiveOmissions counts the required bun.lock dependency requests that name a direct
 	// HTTP(S) archive, summed across every bun.lock of one generation. The archive counter stays
@@ -110,7 +110,7 @@ func (n *producerNotes) lines() []string {
 }
 
 // markMissingRequiredSelection records the sticky per-generation fact that one required external
-// selection has no snapshot in the lock. A nil collector discards it, like add.
+// selection has no snapshot in the lock or no registry identity. A nil collector discards it, like add.
 func (n *producerNotes) markMissingRequiredSelection() {
 	if n == nil {
 		return
@@ -118,6 +118,12 @@ func (n *producerNotes) markMissingRequiredSelection() {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.missingRequiredSelection = true
+}
+
+// missingPackage records a package that a lock requires from a source outside the package registry.
+func (n *producerNotes) missingPackage(lock, name, source string) {
+	n.markMissingRequiredSelection()
+	n.add(lock + " requires " + name + " from " + source + ", which the inventory does not list")
 }
 
 // hasMissingRequiredSelection reports whether this generation saw a required selection its lock
