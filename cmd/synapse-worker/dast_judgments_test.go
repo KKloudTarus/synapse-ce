@@ -25,6 +25,7 @@ func (nopOnceAudit) RecordOnce(context.Context, ports.AuditEntry) error { return
 func TestWorkerShowsReviewedDASTFindings(t *testing.T) {
 	gobinbenchmark.AssertMainCalls(t, "documentReportService.SetDASTProofs", "dastFindings")
 	gobinbenchmark.AssertMainCalls(t, "workflow.SetDASTProofs", "dastFindings")
+	gobinbenchmark.AssertMainCalls(t, "ticketuc.NewWorkflow", "postgres.NewFindingRepository(pool)")
 	gobinbenchmark.AssertMainCalls(t, "agenttools.New", "shownFindings")
 }
 

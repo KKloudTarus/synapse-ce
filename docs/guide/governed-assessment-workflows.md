@@ -228,8 +228,8 @@ longer starts with `Runtime-confirmed:`:
 
 The finding keeps its severity and status and still counts in the report. Nothing stored changes. Scan
 the target again, or close the finding. An imported engagement has no judgments, so its findings are
-checked against the proofs that came with it. Notifications, and tickets created earlier, keep the
-original title.
+checked against the proofs that came with it. Notifications keep the original title, and so does an
+existing ticket until its next status update.
 
 Runtime verification can confirm a SAST hypothesis with a safe probe, but only inside scope and window,
 only with kernel-enforced egress confinement, and only after explicit human approval.

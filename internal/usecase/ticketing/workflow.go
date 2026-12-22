@@ -63,8 +63,8 @@ type dastProofPresenter interface {
 	PresentFindings(ctx context.Context, engagementID shared.ID, findings []finding.Finding) ([]finding.Finding, error)
 }
 
-// SetDASTProofs wires the review of stored DAST proofs into the text of new tickets. Only rendering
-// uses it, so a failed review never holds up status sync or delivery. nil renders titles as stored.
+// SetDASTProofs wires the review of stored DAST proofs into ticket text. Only rendering uses it, so a
+// failed review holds up the ticket of that DAST finding and no other. nil renders titles as stored.
 func (w *Workflow) SetDASTProofs(p dastProofPresenter) { w.proofs = p }
 
 func (w *Workflow) SetPublicBaseURL(base string) {
