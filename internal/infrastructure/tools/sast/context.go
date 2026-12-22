@@ -1097,7 +1097,7 @@ func propagatedDataFlowEvidence(lines []string, firstLine, sinkIdx int, projectS
 				return fmt.Sprintf("sanitized: %s reaches sink line %d after sanitizer/validator cue; path=%s", v, lineNo, strings.Join(st.Steps, " -> ")), "sanitized"
 			}
 			if v, st, ok := firstVariableUse(tainted, raw); ok {
-				if ev := guardedTaintEvidence(lines[:i+1], firstLine, tainted); ev != "" {
+				if ev := guardedTaintEvidence(lines[:i+1], firstLine, tainted, st); ev != "" {
 					return fmt.Sprintf("guarded: %s assigned from request/source at line %d reaches sink line %d after guard cue; guard=%s; path=%s", v, st.SourceLine, lineNo, ev, strings.Join(st.Steps, " -> ")), "guarded"
 				}
 			}
@@ -1126,6 +1126,11 @@ func propagatedDataFlowEvidence(lines []string, firstLine, sinkIdx int, projectS
 				SourceLine: lineNo,
 				LastLine:   lineNo,
 				Steps:      []string{fmt.Sprintf("%s<-source@%d", lhs, lineNo)},
+			}
+			// A source cue such as "url" also matches lines that derive from a tainted variable
+			// (new URL(target)); keep that variable's lineage so its guards stay attributable.
+			if v, prev, ok := firstVariableUse(tainted, rhs); ok {
+				st = appendStep(prev, fmt.Sprintf("%s<-%s@%d", lhs, v, lineNo))
 			}
 			if sanitizes(lower) {
 				sanitized[lhs] = appendStep(st, fmt.Sprintf("%s sanitized@%d", lhs, lineNo))
@@ -1167,11 +1172,17 @@ func propagatedDataFlowEvidence(lines []string, firstLine, sinkIdx int, projectS
 }
 
 // guardedTaintEvidence returns the guard line for the tainted variable whose guard sits closest to
-// the sink (the latest line in the window), ties broken by variable name. Ranging over the map and
-// returning the first hit let Go's randomized iteration order pick the reported guard.
-func guardedTaintEvidence(lines []string, firstLine int, tainted map[string]taintState) string {
+// the sink (the latest line in the window), ties broken by variable name. Only variables that share
+// the sink variable's origin step (the variable itself or one derived from the same source
+// assignment) count, so a guard on an unrelated request value is never reported for the sink.
+// Ranging over the map and returning the first hit let Go's randomized iteration order pick the
+// reported guard.
+func guardedTaintEvidence(lines []string, firstLine int, tainted map[string]taintState, sink taintState) string {
 	best, bestIdx, bestName := "", -1, ""
-	for v := range tainted {
+	for v, st := range tainted {
+		if len(st.Steps) == 0 || len(sink.Steps) == 0 || st.Steps[0] != sink.Steps[0] {
+			continue
+		}
 		ev, idx := guardedVariableEvidenceAt(lines, firstLine, v)
 		if ev == "" {
 			continue

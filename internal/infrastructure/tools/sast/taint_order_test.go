@@ -87,10 +87,11 @@ func TestGuardedTaintEvidenceIsDeterministic(t *testing.T) {
 		"if (!validate(path)) return res.status(400).end()",
 		"fetch(`https://${host}/${path}`)",
 	}
-	tainted := map[string]taintState{"host": {SourceLine: 1}, "path": {SourceLine: 2}}
+	origin := []string{"url<-source@10"}
+	tainted := map[string]taintState{"host": {SourceLine: 1, Steps: origin}, "path": {SourceLine: 2, Steps: origin}}
 	want := "line 14: if (!validate(path)) return res.status(400).end()"
 	for i := 0; i < taintOrderRepeats; i++ {
-		if got := guardedTaintEvidence(lines, 11, tainted); got != want {
+		if got := guardedTaintEvidence(lines, 11, tainted, taintState{Steps: origin}); got != want {
 			t.Fatalf("run %d: guardedTaintEvidence = %q, want %q", i, got, want)
 		}
 	}
@@ -98,13 +99,70 @@ func TestGuardedTaintEvidenceIsDeterministic(t *testing.T) {
 	// Two variables guarded on the same line: the name tie-break decides, and the text is the same.
 	same := []string{"if (!validate(a) || !validate(b)) return", "exec(a + b)"}
 	for i := 0; i < taintOrderRepeats; i++ {
-		if got := guardedTaintEvidence(same, 1, map[string]taintState{"b": {}, "a": {}}); got != "line 1: if (!validate(a) || !validate(b)) return" {
+		if got := guardedTaintEvidence(same, 1, map[string]taintState{"b": {Steps: origin}, "a": {Steps: origin}}, taintState{Steps: origin}); got != "line 1: if (!validate(a) || !validate(b)) return" {
 			t.Fatalf("run %d: same-line guard = %q", i, got)
 		}
 	}
 
-	if got := guardedTaintEvidence(lines, 11, map[string]taintState{"other": {}}); got != "" {
+	if got := guardedTaintEvidence(lines, 11, map[string]taintState{"other": {Steps: origin}}, taintState{Steps: origin}); got != "" {
 		t.Fatalf("unguarded variable reported a guard: %q", got)
+	}
+	if got := guardedTaintEvidence(lines, 11, tainted, taintState{Steps: []string{"other<-source@9"}}); got != "" {
+		t.Fatalf("guard of a variable with another origin reported: %q", got)
+	}
+}
+
+// A guard counts for the sink variable only when it constrains that variable or one derived from the
+// same source assignment. A guard on an unrelated request value must not mark the sink as guarded.
+func TestGuardEvidenceBelongsToSinkVariableLineage(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, confidence, disposition, want, absent string
+	}{
+		{
+			name: "unrelated source variable",
+			body: `  const target = req.query.url
+  const debug = req.query.debug
+  if (!validate(debug)) return res.status(400).end()`,
+			confidence: "propagated", disposition: "needs-runtime-proof", want: "target<-source", absent: "debug",
+		},
+		{
+			name: "sibling destructured variable",
+			body: `  const { target, debug } = req.query
+  if (!validate(debug)) return res.status(400).end()`,
+			confidence: "propagated", disposition: "needs-runtime-proof", want: "target<-destructured-source", absent: "debug",
+		},
+		{
+			name: "variable derived from the sink variable",
+			body: `  const target = req.query.url
+  const host = new URL(target).hostname
+  if (!allowedHosts.has(host)) throw new Error("forbidden")`,
+			confidence: "guarded", disposition: "needs-review-counterevidence", want: "guard=line 5: if (!allowedHosts.has(host))",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFile(t, root, "routes/proxy.js", "\nrouter.get(\"/proxy\", async (req, res) => {\n"+tc.body+"\n  const r = await fetch(target)\n  res.send(await r.text())\n})\n")
+			got, err := New().AnalyzeSource(context.Background(), root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var found bool
+			for _, f := range got {
+				if f.RuleID != "ssrf-fetch-user-url" {
+					continue
+				}
+				found = true
+				if f.DataFlowConfidence != tc.confidence || f.ValidationDisposition != tc.disposition {
+					t.Errorf("confidence, disposition = %q, %q; want %q, %q; evidence: %s", f.DataFlowConfidence, f.ValidationDisposition, tc.confidence, tc.disposition, f.DataFlowEvidence)
+				}
+				if !strings.Contains(f.DataFlowEvidence, tc.want) || (tc.absent != "" && strings.Contains(f.DataFlowEvidence, tc.absent)) {
+					t.Errorf("evidence %q: want %q, must not mention %q", f.DataFlowEvidence, tc.want, tc.absent)
+				}
+			}
+			if !found {
+				t.Fatal("no ssrf-fetch-user-url finding")
+			}
+		})
 	}
 }
 
