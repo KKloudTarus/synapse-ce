@@ -833,6 +833,19 @@ set it carried, so the ranges that did not reach the store stay recoverable. The
 not change. A record that joins an existing GHSA-only advisory to a CVE is merged into the CVE advisory and
 retires the GHSA one, so the result is the same in any input order.
 
+A record skipped for an identity conflict (every reason except `invalid_record` and `duplicate_record`)
+is kept as a withheld record under its source and record id. A later scan of a package version the
+record names discloses it: `--json` lists it in `withheld_advisories` with the source id, record id,
+reason, identities, package version and the relationship of the record's own ranges to that version
+(`includes_version`, `undetermined` or `excludes_version`), and a source warning says the same. When the
+ranges include the version or cannot be evaluated for it, the `sca` engine reports partial coverage with
+the reason `advisory_withheld` and `--require-complete` exits 1. A version the ranges exclude keeps
+complete coverage with the warning. A scan whose packages no withheld record names is unchanged. The
+next import that merges the record deletes the withheld entry, and the notice clears. A record withheld
+for `multiple_cve_identities` is withheld in any input order. An `alias_owned_by_other_canonical`
+conflict withholds whichever of the two records arrives second, and the scan discloses that one. The
+scheduled vulnerability-source sync keeps the records it quarantines the same way.
+
 Enable the store at scan time with `SYNAPSE_OWNED_ADVISORY=true`, then it runs alongside the
 live and offline sources.
 
