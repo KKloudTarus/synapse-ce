@@ -317,6 +317,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `certificate_untrusted`, and reports keep those codes after reload instead of printing
   `unrecognized`. No certificate field, host name or verifier text is stored, and verification
   policy is unchanged.
+- **A version-3 DAST source-map proof recording a `HEAD` response no longer verifies as a published
+  artifact.** `VerifyProof` checked only for a 2xx status and a non-empty body digest, so a hash-valid
+  `sensitive-public-artifact` proof claiming a body that its recorded `HEAD` response cannot carry
+  passed verification while `Evaluate` withheld it. The version-3 check now uses the same
+  `bodyCarried` rule, rejecting the contradiction with `shared.ErrValidation`; the stored record is
+  unchanged, and the legacy v2 path-only-empty and v1 proofs still verify.
 
 - **The Swift `regex-from-input` compliant example uses a plain string literal.** The rule catalog
   showed `#"^[A-Z]+$"#`, a raw string. The bundled Swift grammar parses raw strings unreliably in some
