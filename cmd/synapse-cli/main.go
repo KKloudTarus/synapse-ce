@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -104,9 +105,9 @@ func main() {
 	}
 	// --help anywhere prints the usage and exits 0. Without this, `synapse-cli scan --help` took --help as
 	// the path to scan and failed with a confusing lstat error, and there was no way to ask the binary what
-	// flags it supports.
-	for _, arg := range os.Args[1:] {
-		if arg == "--help" || arg == "-h" || arg == "help" {
+	// flags it supports. The bare help command is only special in command position.
+	for i, arg := range os.Args[1:] {
+		if arg == "--help" || arg == "-h" || (i == 0 && arg == "help") {
 			usageTo(os.Stdout)
 			os.Exit(0)
 		}
@@ -338,19 +339,33 @@ func runBuildCVSSDB(out string, inputs []string) error {
 	if err != nil {
 		return fmt.Errorf("create %s: %w", out, err)
 	}
-	defer func() { _ = f.Close() }()
-	var w io.Writer = f
-	if strings.HasSuffix(strings.ToLower(out), ".gz") {
-		gz := gzip.NewWriter(f)
-		defer func() { _ = gz.Close() }()
-		w = gz
-	}
-	n, err := nvd.BuildDB(paths, w)
+	n, err := writeCVSSDB(paths, f, strings.HasSuffix(strings.ToLower(out), ".gz"))
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "synapse-cli: built CVSS DB %s – %d CVE entries from %d file(s)\n", out, n, len(paths))
 	return nil
+}
+
+// writeCVSSDB writes the database and closes destination, returning the first error.
+func writeCVSSDB(paths []string, destination io.WriteCloser, compressed bool) (n int, err error) {
+	defer func() {
+		if closeErr := destination.Close(); err == nil && closeErr != nil {
+			err = fmt.Errorf("close CVSS database: %w", closeErr)
+		}
+	}()
+	if !compressed {
+		return nvd.BuildDB(paths, destination)
+	}
+	gz := gzip.NewWriter(destination)
+	n, err = nvd.BuildDB(paths, gz)
+	if err != nil {
+		return n, err
+	}
+	if err := gz.Close(); err != nil {
+		return n, fmt.Errorf("finish gzip CVSS database: %w", err)
+	}
+	return n, nil
 }
 
 func runInventory(dir string) error {
@@ -465,8 +480,8 @@ func runDuplication(args []string) error {
 			i++
 		case args[i] == "--fail-on-duplication" && i+1 < len(args):
 			p, err := strconv.ParseFloat(args[i+1], 64)
-			if err != nil || p < 0 {
-				return usageFailed("--fail-on-duplication wants a non-negative percentage, got %q", args[i+1])
+			if err != nil || math.IsNaN(p) || math.IsInf(p, 0) || p < 0 {
+				return usageFailed("--fail-on-duplication wants a finite non-negative percentage, got %q", args[i+1])
 			}
 			failOnPct = p
 			i++
@@ -1066,8 +1081,8 @@ func runCoverage(args []string) error {
 		switch {
 		case args[i] == "--fail-below" && i+1 < len(args):
 			p, err := strconv.ParseFloat(args[i+1], 64)
-			if err != nil || p < 0 || p > 100 {
-				return usageFailed("--fail-below wants a percentage 0-100, got %q", args[i+1])
+			if err != nil || math.IsNaN(p) || p < 0 || p > 100 {
+				return usageFailed("--fail-below wants a finite percentage 0-100, got %q", args[i+1])
 			}
 			failBelow = p
 			i++
