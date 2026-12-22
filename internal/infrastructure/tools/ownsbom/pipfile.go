@@ -107,7 +107,7 @@ func (Pipfile) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sb
 	}
 	for _, category := range slices.Sorted(maps.Keys(lock)) {
 		if !bytes.HasPrefix(lock[category], []byte("{")) {
-			continue // not a category; an unrelated key must not fail the whole inventory
+			continue // only an object can be a category
 		}
 		if err := add(category, sbom.ScopeUnknown); err != nil {
 			return nil, nil, err
