@@ -46,11 +46,11 @@ func TestEvaluateFindingGateCountsFindingsWithoutASeverity(t *testing.T) {
 		want          findingGate
 	}{
 		{name: "default high", failOn: shared.SeverityHigh,
-			want: findingGate{FailOn: shared.SeverityHigh, AtOrAbove: 1, UnratedNotJudged: 3, BackgroundExempt: 1, AIExempt: 1}},
+			want: findingGate{FailOn: shared.SeverityHigh, AtOrAbove: 1, UnratedNotJudged: 3, BackgroundExempt: 2, AIExempt: 1}},
 		{name: "info is still above unrated", failOn: shared.SeverityInfo,
-			want: findingGate{FailOn: shared.SeverityInfo, AtOrAbove: 2, UnratedNotJudged: 3, BackgroundExempt: 1, AIExempt: 1}},
+			want: findingGate{FailOn: shared.SeverityInfo, AtOrAbove: 2, UnratedNotJudged: 3, BackgroundExempt: 2, AIExempt: 1}},
 		{name: "fail on unknown", failOn: shared.SeverityHigh, failOnUnknown: true,
-			want: findingGate{FailOn: shared.SeverityHigh, FailOnUnknown: true, AtOrAbove: 1, UnratedJudged: 3, BackgroundExempt: 1, AIExempt: 1}},
+			want: findingGate{FailOn: shared.SeverityHigh, FailOnUnknown: true, AtOrAbove: 1, UnratedJudged: 3, BackgroundExempt: 2, AIExempt: 1}},
 		{name: "include test gates test scope", failOn: shared.SeverityHigh, includeTest: true,
 			want: findingGate{FailOn: shared.SeverityHigh, AtOrAbove: 2, UnratedNotJudged: 4, AIExempt: 1}},
 		{name: "include test with fail on unknown", failOn: shared.SeverityHigh, failOnUnknown: true, includeTest: true,
@@ -92,6 +92,8 @@ func TestFindingGateNoticesAndVerdict(t *testing.T) {
 		{name: "clean", gate: findingGate{FailOn: shared.SeverityInfo}},
 		{name: "unrated left out", gate: findingGate{FailOn: shared.SeverityInfo, UnratedNotJudged: 2},
 			wantNotice: "2 finding(s) without a severity reported but not judged by --fail-on info (use --fail-on-unknown to fail on them)"},
+		{name: "test scope", gate: findingGate{FailOn: shared.SeverityHigh, BackgroundExempt: 2},
+			wantNotice: "2 background/test-scope finding(s) at or above high or without a severity reported but exempt from the gate (use --include-test to gate them; one without a severity also needs --fail-on-unknown)"},
 		{name: "unrated judged only", gate: findingGate{FailOn: shared.SeverityHigh, FailOnUnknown: true, UnratedJudged: 2},
 			wantErr: "2 finding(s) without a severity (--fail-on-unknown)"},
 		{name: "both", gate: findingGate{FailOn: shared.SeverityHigh, FailOnUnknown: true, AtOrAbove: 1, UnratedJudged: 2},
@@ -156,5 +158,18 @@ func TestScanJSONDocumentKeepsTheResultAtTheTopLevel(t *testing.T) {
 	}
 	if len(doc) != len(plainDoc)+1 {
 		t.Fatalf("--json document has %d keys, want the %d ScanResult keys plus gate", len(doc), len(plainDoc))
+	}
+}
+
+// A test-scope finding without a severity stays exempt, and the run says so the way it does for a rated one.
+func TestUnratedTestScopeFindingIsDisclosed(t *testing.T) {
+	res := &scauc.ScanResult{Findings: []finding.Finding{gateFinding("u", shared.SeverityUnknown, sbom.ScopeTest)}}
+	for _, failOnUnknown := range []bool{false, true} {
+		gate := evaluateFindingGate(res, shared.SeverityHigh, failOnUnknown, false, nil)
+		var buf bytes.Buffer
+		gate.writeNotices(&buf)
+		if gate.BackgroundExempt != 1 || gate.verdict() != nil || !strings.Contains(buf.String(), "1 background/test-scope finding(s)") {
+			t.Errorf("fail-on-unknown %v: gate = %+v, verdict = %v, notices = %q", failOnUnknown, gate, gate.verdict(), buf.String())
+		}
 	}
 }
