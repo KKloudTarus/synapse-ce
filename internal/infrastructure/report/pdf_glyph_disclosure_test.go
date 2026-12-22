@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode"
@@ -18,11 +19,12 @@ import (
 )
 
 const (
-	glyphChinese  = "年度報告書"
-	glyphJapanese = "日本語テスト"
-	glyphKana     = "脆弱性レポート"
-	glyphKorean   = "보안 점검"
-	glyphNotice   = "Glyph notice: %d distinct characters could not be drawn with the embedded PDF font and may appear as empty boxes; original text is preserved and remains available in HTML or JSON export."
+	glyphChinese        = "年度報告書"
+	glyphJapanese       = "日本語テスト"
+	glyphKana           = "脆弱性レポート"
+	glyphKorean         = "보안 점검"
+	glyphNotice         = "Glyph notice: %d distinct characters could not be drawn with the embedded PDF font and may appear as empty boxes; original text is preserved and remains available in HTML or JSON export."
+	glyphSingularNotice = "Glyph notice: 1 distinct character could not be drawn with the embedded PDF font and may appear as empty boxes; original text is preserved and remains available in HTML or JSON export."
 )
 
 type glyphFace struct {
@@ -48,14 +50,25 @@ func glyphRunes(text string) []rune {
 }
 
 func TestPDFGlyphCoverageBothEmbeddedFaces(t *testing.T) {
+	// Verify the production font parser loads both regular and bold faces.
+	prodRegular, prodBold, err := reportFontFaces()
+	if err != nil {
+		t.Fatalf("reportFontFaces: %v", err)
+	}
+	if prodRegular == nil || prodBold == nil || prodRegular == prodBold {
+		t.Fatalf("reportFontFaces must return distinct non-nil regular and bold fonts")
+	}
 	// Both faces are parsed and independently checked: text style decides
 	// which face draws it, so unsupported coverage must hold in both.
-	for _, face := range glyphFaces() {
+	for _, face := range []struct {
+		name string
+		font *sfnt.Font
+	}{
+		{name: "regular", font: prodRegular},
+		{name: "bold", font: prodBold},
+	} {
 		t.Run(face.name, func(t *testing.T) {
-			font, err := sfnt.Parse(face.data)
-			if err != nil {
-				t.Fatalf("parse %s font: %v", face.name, err)
-			}
+			font := face.font
 			var buf sfnt.Buffer
 			for _, text := range []string{glyphChinese, glyphJapanese, glyphKana, glyphKorean, "보안보고서"} {
 				for _, r := range glyphRunes(text) {
@@ -141,6 +154,15 @@ func TestPDFRenderCJKFindingTitlesDiscloseUnsupportedGlyphs(t *testing.T) {
 		t.Errorf("disclosure notice = %q, want %q", notice, want)
 	}
 	glyphAssertNoticeDrawable(t, notice)
+	extracted := strings.Join(strings.Fields(extractPDFText(t, pdf)), " ")
+	for _, title := range titles {
+		if !strings.Contains(extracted, title) {
+			t.Errorf("pdftotext extraction lost original title %q", title)
+		}
+	}
+	if !strings.Contains(extracted, notice) {
+		t.Errorf("pdftotext extraction missing disclosure notice %q", notice)
+	}
 }
 
 func TestPDFRenderCJKNonTitleFieldDisclosesUnsupportedGlyphs(t *testing.T) {
@@ -239,6 +261,109 @@ func TestPDFRenderDocumentArtifactCJKGlyphDisclosure(t *testing.T) {
 		t.Errorf("disclosure notice = %q, want %q", notice, want)
 	}
 	glyphAssertNoticeDrawable(t, notice)
+	extracted := strings.Join(strings.Fields(extractPDFText(t, pdf)), " ")
+	for _, wantText := range []string{artifact.Title, artifact.Paragraphs[0], artifact.Paragraphs[1], notice} {
+		if !strings.Contains(extracted, wantText) {
+			t.Errorf("pdftotext extraction missing %q", wantText)
+		}
+	}
+}
+
+func TestPDFRenderSingleUnsupportedGlyphUsesSingularNotice(t *testing.T) {
+	at := time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)
+	findings := []finding.Finding{{
+		ID:       shared.ID("FND-001"),
+		Title:    "Release 年 check 年",
+		Severity: shared.SeverityHigh,
+		Status:   finding.StatusOpen,
+	}}
+	pdf, err := NewRenderer().Render(context.Background(), sampleEngagement(), findings, ports.ReportInsight{}, at, "v1")
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	runs := pdfPlacedRuns(t, pdf)
+	notice := glyphExtractNotice(t, runs)
+	if notice != glyphSingularNotice {
+		t.Errorf("singular disclosure notice = %q, want %q", notice, glyphSingularNotice)
+	}
+	glyphAssertNoticeDrawable(t, notice)
+}
+
+func TestPDFRenderConcurrentGlyphChecksDeterministic(t *testing.T) {
+	at := time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)
+	cjkFindings := []finding.Finding{{
+		ID:       shared.ID("FND-001"),
+		Title:    glyphChinese,
+		Severity: shared.SeverityHigh,
+		Status:   finding.StatusOpen,
+	}}
+	asciiFindings := []finding.Finding{{
+		ID:       shared.ID("FND-001"),
+		Title:    "Security Assessment Report",
+		Severity: shared.SeverityHigh,
+		Status:   finding.StatusOpen,
+	}}
+	artifact := ports.DocumentArtifact{
+		Title:          glyphChinese,
+		Paragraphs:     []string{glyphJapanese},
+		SourceRevision: "test-revision",
+		GeneratedAt:    at,
+	}
+	wantCJK, err := NewRenderer().Render(context.Background(), sampleEngagement(), cjkFindings, ports.ReportInsight{}, at, "v1")
+	if err != nil {
+		t.Fatalf("baseline CJK render: %v", err)
+	}
+	wantASCII, err := NewRenderer().Render(context.Background(), sampleEngagement(), asciiFindings, ports.ReportInsight{}, at, "v1")
+	if err != nil {
+		t.Fatalf("baseline ASCII render: %v", err)
+	}
+	wantDoc, err := NewRenderer().RenderDocumentArtifact(context.Background(), artifact)
+	if err != nil {
+		t.Fatalf("baseline artifact render: %v", err)
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, 12)
+	for i := 0; i < 4; i++ {
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			got, err := NewRenderer().Render(context.Background(), sampleEngagement(), cjkFindings, ports.ReportInsight{}, at, "v1")
+			if err != nil {
+				errs <- err
+				return
+			}
+			if !bytes.Equal(got, wantCJK) {
+				errs <- fmt.Errorf("concurrent CJK render diverged")
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			got, err := NewRenderer().Render(context.Background(), sampleEngagement(), asciiFindings, ports.ReportInsight{}, at, "v1")
+			if err != nil {
+				errs <- err
+				return
+			}
+			if !bytes.Equal(got, wantASCII) {
+				errs <- fmt.Errorf("concurrent ASCII render diverged")
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			got, err := NewRenderer().RenderDocumentArtifact(context.Background(), artifact)
+			if err != nil {
+				errs <- err
+				return
+			}
+			if !bytes.Equal(got, wantDoc) {
+				errs <- fmt.Errorf("concurrent artifact render diverged")
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
 }
 
 func TestPDFRenderSupportedScriptsControlNoGlyphDisclosure(t *testing.T) {

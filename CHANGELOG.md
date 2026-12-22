@@ -298,6 +298,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   proof as `unsupported`, and a new one is refused. Stored judgments and sealed proofs are unchanged.
   Findings already created from them stay open and still read as runtime-confirmed in reports.
 
+- **PDF reports say when embedded fonts cannot draw some characters (#2360).** A finding title,
+  engagement name, scope target, document paragraph or table cell with a character the embedded
+  Liberation Sans font lacks (for example Chinese, Japanese or Korean) now adds a notice with the
+  count of distinct characters that could not be drawn. Original text is preserved. Reports with
+  only supported scripts are unchanged.
+
 - **Project measures count each code-quality issue once.** After a full scan, issues from the
   code-quality report were counted twice in the issue counts and remediation effort, while the issue list
   and the gate were correct. Stored analyses keep the inflated numbers, so the first analysis after the
@@ -305,12 +311,6 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 - **Swift raw strings now parse consistently on musl.** Intermittent parse failures
   could cause diagnostics to change between runs on the same file.
-
-- **PDF reports say when embedded fonts cannot draw some characters (#2360).** A finding title,
-  engagement name, scope target, document paragraph or table cell with a character the embedded
-  Liberation Sans font lacks (for example Chinese, Japanese or Korean) now adds a notice with the
-  count of distinct characters that could not be drawn. Original text is preserved. Reports with
-  only supported scripts are unchanged.
 
 - **Bundler inventories retain recorded artifact checksums.** SBOM exports carry the SHA-256
   checksum recorded for the exact gem version and platform in `Gemfile.lock`.

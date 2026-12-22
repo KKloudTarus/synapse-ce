@@ -78,7 +78,11 @@ func unsupportedGlyphNotice(missing int) string {
 	if missing == 0 {
 		return ""
 	}
-	return fmt.Sprintf("Glyph notice: %d distinct characters could not be drawn with the embedded PDF font and may appear as empty boxes; original text is preserved and remains available in HTML or JSON export.", missing)
+	noun := "characters"
+	if missing == 1 {
+		noun = "character"
+	}
+	return fmt.Sprintf("Glyph notice: %d distinct %s could not be drawn with the embedded PDF font and may appear as empty boxes; original text is preserved and remains available in HTML or JSON export.", missing, noun)
 }
 
 // glyphDisclosureMaroto records unsupported glyphs for every text drawn
