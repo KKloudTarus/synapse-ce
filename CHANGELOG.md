@@ -286,6 +286,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **The Engagements page no longer reports zero engagements when the list fails to load.** After a
+  failed first load it shows the error and a Retry button, with no zero totals, no "0 engagements
+  found" and no "No engagements yet". When a later refresh fails, the page keeps the list that last
+  loaded and says it may be out of date, with a Retry button. An account with no engagements still
+  sees the empty state.
 - **PDF finding titles keep a 2 mm gap before the status column.** A title line that filled its
   column used to end 0.27 pt from the status, so a row read as `ssti-arithmeticopen`. Titles now wrap
   inside the column minus the gap, and an unbroken identifier is split to the same narrower width,
