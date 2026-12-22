@@ -293,6 +293,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **The SBOM scan cache no longer reports one source tree's packages for another.** The cache key was file
+  metadata (relative path, size, modification time) plus the producer version, so two trees whose files
+  shared that metadata, as reproducible archives make them, got whichever inventory was stored first: a
+  `go.mod` requiring `golang.org/x/crypto` v0.52.0 was reported at v0.36.0 after scanning a tree that required
+  v0.36.0. The producer identity in the key now carries input content. The owned producer hashes every
+  manifest it reads and each companion file it reads beside one (`go.sum`, `package.json`, `Cargo.toml`,
+  `Gemfile`, `pubspec.yaml`); the optional Syft producer hashes every regular file and does not cache a tree
+  over 1 GiB. The same tree checked out in another directory is still a hit. A manifest replaced in place by
+  one of the same size and time is a miss too. `docs/guide/configuration.md` describes what the key holds.
 - **Every lockfile that pins a package version is listed on its component.** When two services each
   locked the same version (for example `svc-a/package-lock.json` and `svc-b/package-lock.json` both
   pinning `minimist` 1.2.5), the owned producer kept only the lockfile it walked first, so the owners

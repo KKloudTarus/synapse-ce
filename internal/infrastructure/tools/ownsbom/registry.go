@@ -146,23 +146,40 @@ var (
 	_ ports.SBOMProducerIdentity    = (*Registry)(nil)
 )
 
-// SBOMProducerIdentity identifies the registry, but Maven resolution can depend on external state. A tree with
-// a directory the walk cannot list, or a manifest it cannot stat, is not cacheable either: its inventory is a
-// lower bound, and a cached copy would be served as complete once the tree is readable again. A manifest that
-// stats but cannot be read shows up only in generation, so the caller does not store such a document.
+// SBOMProducerIdentity identifies the registry and the content of every input it would read, but Maven
+// resolution can depend on external state. A tree with a directory the walk cannot list, or a manifest it cannot
+// stat or read, is not cacheable either: its inventory is a lower bound, and a cached copy would be served as
+// complete once the tree is readable again. A manifest that stats but cannot be read during generation shows up
+// only there, so the caller does not store such a document.
+//
+// The identity folds the relative path and SHA-256 of each manifest and each companion file a parser reads beside
+// it (go.sum, package.json, Cargo.toml, Gemfile, pubspec.yaml). The SBOM cache's own key is file metadata only, so
+// without this two trees whose manifests share path, size and modification time, as reproducible archives make
+// them, would share an entry and one tree's packages would be reported for the other.
 func (r *Registry) SBOMProducerIdentity(ctx context.Context, dir string) (string, bool, error) {
 	cacheable := true
 	var unreadable ports.UnreadablePaths
-	err := r.walkManifests(ctx, dir, &unreadable, true, func(path string, parser EcosystemParser) error {
+	inputs := newInputDigest(dir)
+	add := func(kind byte, path string) error {
+		if !inputs.add(kind, path) {
+			cacheable = false
+			return fs.SkipAll
+		}
+		return nil
+	}
+	err := r.walkManifestInputs(ctx, dir, &unreadable, true, func(path string, parser EcosystemParser) error {
 		// Package warnings describe skipped inputs and are not persisted in the cache.
 		_, archive := parser.(packaged)
 		if archive || strings.EqualFold(filepath.Base(path), "pom.xml") {
 			cacheable = false
 			return fs.SkipAll
 		}
-		return nil
-	})
-	return ownsbomVersion, cacheable && err == nil && unreadable.Total == 0, err
+		return add('m', path)
+	}, func(path string) error { return add('c', path) })
+	if err != nil || !cacheable || unreadable.Total != 0 {
+		return ownsbomVersion, false, err
+	}
+	return ownsbomVersion + "\x00inputs:" + inputs.sum256(), true, nil
 }
 
 // New builds a registry from the given parsers. Two parsers claiming the same marker is a configuration
@@ -393,6 +410,13 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 // inventory. stopAtUnreadable ends the walk at the first one, for a caller that only needs to know there is
 // one. An unreadable target still fails.
 func (r *Registry) walkManifests(ctx context.Context, targetRef string, unreadable *ports.UnreadablePaths, stopAtUnreadable bool, visit func(string, EcosystemParser) error) error {
+	return r.walkManifestInputs(ctx, targetRef, unreadable, stopAtUnreadable, visit, nil)
+}
+
+// walkManifestInputs is walkManifests that also reports each regular companion file (see companionInput) to
+// companion, when it is non-nil. Companions are not manifests: no parser is dispatched for them and they count
+// against no manifest cap.
+func (r *Registry) walkManifestInputs(ctx context.Context, targetRef string, unreadable *ports.UnreadablePaths, stopAtUnreadable bool, visit func(string, EcosystemParser) error, companion func(string) error) error {
 	skipped := func(path string) error {
 		unreadable.Add(relToTarget(targetRef, path))
 		if stopAtUnreadable {
@@ -434,6 +458,9 @@ func (r *Registry) walkManifests(ctx context.Context, targetRef string, unreadab
 		}
 		parser, ok := r.parserFor(relToTarget(targetRef, path))
 		if !ok {
+			if companion != nil && companionInput(d.Name()) {
+				return companion(path)
+			}
 			return nil
 		}
 		// Re-stat via Lstat right before the read (parity with the SAST adapter): narrows the TOCTOU
