@@ -288,6 +288,7 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 - **Swift raw strings now parse consistently on musl.** Intermittent parse failures
   could cause diagnostics to change between runs on the same file.
+
 - **The Project Overview New Code tiles show measured coverage and duplication.** The New Code lens
   always reported Coverage and Duplications as "Changed-line metrics are not available", even when the
   analysis measured `new_coverage` and `new_duplication`, so the same screen showed a measured 50% in the
@@ -310,6 +311,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   do, an array of smart pointers reaches the pointee only through an element (`a[0]->go()`, while
   `a->reset()` is recorded as unresolved), and an out-of-line definition such as `Foo::Foo() : a_(1) {}`
   is no longer reported as a call to itself.
+
+- **SARIF export keeps two redacted secret observations at one path and line distinct (#1995).** A
+  secret finding now records its introducing revision in `properties["synapse.historyRevision"]`, and
+  findings stored before structured source locations recover `file:line` from their `:history` dedup key
+  instead of losing their location. A secret finding's own description no longer fills the shared rule's
+  full description, so redacted match text and author metadata stay out of the rule definition.
 
 - **SAST result accounting honors the configured finding budget and scope (#1994).** A custom finding
   cap was still reported as 500, so an exact-limit scan read as within the limit and a larger budget read
