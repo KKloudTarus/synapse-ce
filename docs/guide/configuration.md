@@ -977,7 +977,7 @@ rejects private addresses.
 | --- | --- | --- |
 | `SYNAPSE_DB_MIGRATION_DSN` | `SYNAPSE_DB_DSN` | Optional owner-level PostgreSQL DSN used only for embedded migrations. Use it to keep the runtime DSN least-privileged. |
 | `SYNAPSE_PROJECT_UPLOAD_DIR` | `data/project-uploads` | Server-owned directory for uploaded project source bundles. |
-| `SYNAPSE_PROJECT_ANALYSIS_COMPLETION_TIMEOUT` | `1m` | Maximum wait for project-analysis completion; non-positive values reset to one minute. |
+| `SYNAPSE_PROJECT_ANALYSIS_COMPLETION_TIMEOUT` | `SYNAPSE_SCAN_TIMEOUT` | Maximum wait for project-analysis completion. The default follows `SYNAPSE_SCAN_TIMEOUT`, which is `10m` unless changed. The wait is one minute when the value that applies is zero or negative. |
 | `SYNAPSE_APPROVAL_SWEEP_INTERVAL` | `1m` | Sweep interval for expired pending approvals. |
 | `SYNAPSE_PROMOTION_RECONCILE_INTERVAL` | `1m` | Interval for deterministic promotion-rule reevaluation. |
 
