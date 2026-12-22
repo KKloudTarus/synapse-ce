@@ -309,6 +309,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `a->reset()` is recorded as unresolved), and an out-of-line definition such as `Foo::Foo() : a_(1) {}`
   is no longer reported as a call to itself.
 
+- **SAST result accounting honors the configured finding budget and scope (#1994).** A custom finding
+  cap was still reported as 500, so an exact-limit scan read as within the limit and a larger budget read
+  as reached; the report now carries the configured limit. Out-of-scope context files are no longer
+  counted as retained-but-unevaluated inputs, so a complete scoped scan stays complete. A license-only
+  rescan that merges a stored full scan now keeps its `result_accounting` rows and any matching
+  incomplete-scan warning.
+
 - **An active DAST phase stopped by a rejected certificate records the certificate category.** A
   connection whose TLS certificate the client rejected was counted like a transport failure, so a
   phase with fewer than five rejected probes completed with no reason and a stopped phase stored
