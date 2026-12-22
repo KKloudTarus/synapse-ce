@@ -15,8 +15,10 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/projectanalysis"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/rating"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/codequality"
 	scauc "github.com/KKloudTarus/synapse-ce/internal/usecase/sca"
 )
 
@@ -139,8 +141,9 @@ type pushedAnalysis struct {
 		Passed     bool `json:"passed"`
 		Incomplete bool `json:"incomplete"`
 	} `json:"gate"`
-	Rating   rating.Report `json:"rating"`
-	GateInfo struct {
+	Rating           rating.Report `json:"rating"`
+	ChangedLinesOnly bool          `json:"changed_lines_only"`
+	GateInfo         struct {
 		Name string `json:"name"`
 	} `json:"gate_info"`
 	Issues struct {
@@ -151,6 +154,28 @@ type pushedAnalysis struct {
 			Total int `json:"total"`
 		} `json:"counts"`
 	} `json:"new_code"`
+}
+
+// projectResult returns what a Project analysis records for a scan whose local report may be limited to
+// changed lines: the full findings when the caller kept them, or a result marked as limited. The mark is a
+// rating gap, a field servers already accept and store, so an older server still takes the push.
+func projectResult(res *scauc.ScanResult, full []finding.Finding, changedLinesOnly bool) *scauc.ScanResult {
+	out := *res
+	switch {
+	case changedLinesOnly:
+		report := codequality.Report{}
+		if res.CodeQuality != nil {
+			report = *res.CodeQuality
+			// This second list of the code-quality findings covers the whole tree. The ones on changed lines are in
+			// res.Findings.
+			report.Findings = nil
+		}
+		report.Rating.Gaps = rating.AddGap(report.Rating.Gaps, rating.Security, rating.ChangedLines())
+		out.CodeQuality = &report
+	case full != nil:
+		out.Findings = full
+	}
+	return &out
 }
 
 // pushAnalysis records the scan result as the project's next analysis on the server and returns what

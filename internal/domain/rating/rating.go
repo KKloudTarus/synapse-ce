@@ -71,6 +71,10 @@ const (
 	CheckCodeQuality    = "code_quality"    // the code-quality rule engine and its measurement walk
 )
 
+// ReasonChangedLines is the reason of a CheckStaticAnalysis outcome whose findings were kept only on the
+// lines a change touched. The analysis then describes the change, not the codebase.
+const ReasonChangedLines = "changed_lines"
+
 // CheckOutcome records one check's result. Reason is a stable code, never provider text.
 type CheckOutcome struct {
 	Check  string      `json:"check"`
@@ -161,6 +165,18 @@ func (r Report) Unsupported(dim Dimension) bool {
 // security grade already at E cannot get worse, so it stands on the findings alone.
 func (r Report) Undecided(dim Dimension, grade Grade) bool {
 	return r.Unsupported(dim) && (dim != Security || grade != GradeE)
+}
+
+// ChangedLinesOnly reports whether the findings were kept only on the lines a change touched.
+func (r Report) ChangedLinesOnly() bool {
+	return slices.ContainsFunc(r.MissingChecks(), func(o CheckOutcome) bool {
+		return o.Check == CheckStaticAnalysis && o.Reason == ReasonChangedLines
+	})
+}
+
+// ChangedLines returns the outcome that marks a result as limited to changed lines.
+func ChangedLines() CheckOutcome {
+	return CheckOutcome{Check: CheckStaticAnalysis, Status: CheckUnavailable, Reason: ReasonChangedLines}
 }
 
 // MissingChecks returns each distinct check that was meant to run and did not complete, in gap order.

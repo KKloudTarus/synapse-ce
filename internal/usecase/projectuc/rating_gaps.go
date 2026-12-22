@@ -14,6 +14,9 @@ func analysisRatingGaps(result *scauc.ScanResult) []rating.Gap {
 	if result == nil {
 		return gaps
 	}
+	if result.CodeQuality != nil && result.CodeQuality.Rating.ChangedLinesOnly() && !(rating.Report{Gaps: gaps}).ChangedLinesOnly() {
+		gaps = rating.AddGap(gaps, rating.Security, rating.ChangedLines())
+	}
 	if walk, findings := codeQualityTruncated(result); walk {
 		stopped := rating.CheckOutcome{Check: rating.CheckCodeQuality, Status: rating.CheckFailed, Reason: string(scanrun.ReasonTruncated)}
 		gaps = rating.AddGap(gaps, rating.Maintainability, stopped)

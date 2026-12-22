@@ -18,6 +18,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -2199,6 +2200,11 @@ func run(path string, failOn shared.Severity, mode, priority, minConfidence, bas
 	if minConfidence != "" {
 		res.Findings = filterByConfidence(res.Findings, minConfidence)
 	}
+	// A Project analysis describes the whole Project. A pull-request base the CLI found by itself therefore
+	// scopes only the local report and gates, and the full findings are recorded. An explicit --base limits
+	// what is recorded too, and the result says so.
+	var recordedFindings []finding.Finding
+	changedLinesOnly := false
 	if baseRef != "" {
 		changed, derr := gitdiff.Changed(ctx, target, baseRef)
 		if derr != nil {
@@ -2212,6 +2218,11 @@ func run(path string, failOn shared.Severity, mode, priority, minConfidence, bas
 			fmt.Fprintf(os.Stderr, "synapse-cli: new-code base %s is not available (%v); scanning without new-code scoping\n", baseRef, derr)
 		} else {
 			before := len(res.Findings)
+			if baseExplicit {
+				changedLinesOnly = true
+			} else {
+				recordedFindings = slices.Clone(res.Findings)
+			}
 			res.Findings = scopeToNewCode(res.Findings, changed)
 			fmt.Fprintf(os.Stderr, "synapse-cli: scoped to new code vs %s (%d of %d findings on changed lines; dependency/license findings kept)\n", baseRef, len(res.Findings), before)
 		}
@@ -2223,7 +2234,11 @@ func run(path string, failOn shared.Severity, mode, priority, minConfidence, bas
 		}
 		now := time.Now()
 		var suppressed int
-		res.Findings, suppressed = applySuppressions(res.Findings, ignoreRules, vulnerability.MatchIDsByDedupKey(res.Vulnerabilities), now)
+		matchIDs := vulnerability.MatchIDsByDedupKey(res.Vulnerabilities)
+		res.Findings, suppressed = applySuppressions(res.Findings, ignoreRules, matchIDs, now)
+		if recordedFindings != nil {
+			recordedFindings, _ = applySuppressions(recordedFindings, ignoreRules, matchIDs, now)
+		}
 		if suppressed > 0 {
 			fmt.Fprintf(os.Stderr, "synapse-cli: .synapseignore suppressed %d finding(s)\n", suppressed)
 		}
@@ -2403,13 +2418,21 @@ func run(path string, failOn shared.Severity, mode, priority, minConfidence, bas
 			}
 		}
 		if push.pushesAnalysis() {
-			analysis, console, perr := pushAnalysis(pushCtx, pushHTTPClient(), push, res)
+			analysis, console, perr := pushAnalysis(pushCtx, pushHTTPClient(), push, projectResult(res, recordedFindings, changedLinesOnly))
 			if perr != nil {
 				// A pipeline that asked for its result to be recorded must not go green because the
 				// record silently did not happen, so this is a failure whatever the local gate says.
 				return fmt.Errorf("record analysis on the server: %w", perr)
 			}
 			reportPush(os.Stderr, analysis, console)
+			switch {
+			case changedLinesOnly && !analysis.ChangedLinesOnly:
+				fmt.Fprintln(os.Stderr, "synapse-cli: WARNING: --base limited this result to changed lines, but the server is too old to tell. It may show the result as the Project total and compare the next analysis with it. Upgrade the server, or push without --base.")
+			case changedLinesOnly:
+				fmt.Fprintln(os.Stderr, "synapse-cli: --base limited this result to changed lines, so the server keeps it in the history as partial: it does not change the Project overview and is not a baseline. Push without --base to record the Project.")
+			case recordedFindings != nil:
+				fmt.Fprintln(os.Stderr, "synapse-cli: the local report covers changed lines; the full result was recorded, and the server compares it with the target branch")
+			}
 			if push.source {
 				// Best-effort on purpose: the analysis is already recorded and its gate already decided, so
 				// failing the pipeline here would turn a Code-view convenience into a build break. The

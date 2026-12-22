@@ -179,6 +179,12 @@ func (a Analysis) Branch() string {
 	return ""
 }
 
+// ChangedLinesOnly reports whether a pipeline kept only the findings on the lines a change touched. Such an
+// analysis stays in the history, but it is never a baseline and never stands for the Project's state.
+func (a Analysis) ChangedLinesOnly() bool {
+	return a.Rating.ChangedLinesOnly()
+}
+
 // Input supplies one completed scan's project-facing facts. Findings must be the
 // merged root and code-quality findings, not two independently counted lists.
 type Input struct {
@@ -308,7 +314,7 @@ func Build(in Input) (Analysis, error) {
 	if !origin.Valid() {
 		origin = OriginServer
 	}
-	return Analysis{
+	analysis := Analysis{
 		ID: in.ID, TenantID: in.TenantID.String(), ProjectID: in.ProjectID.String(),
 		ProjectKey: in.ProjectKey, CreatedAt: in.CreatedAt, Origin: origin, CI: in.CI, SourceRef: in.SourceRef,
 		SourceCommit: in.SourceCommit, SourceRevision: in.SourceRevision,
@@ -320,7 +326,12 @@ func Build(in Input) (Analysis, error) {
 		Duplication: derefDuplication(in.Duplication), Coupling: in.Coupling, BehavioralHotspots: in.BehavioralHotspots, Rating: overallRating,
 		Hotspots: in.Hotspots, NewHotspots: in.NewHotspots,
 		Snapshot: in.Snapshot,
-	}, nil
+	}
+	if analysis.ChangedLinesOnly() {
+		// Subtracting the whole Project from a change would read as issues fixed.
+		analysis.Delta = nil
+	}
+	return analysis, nil
 }
 
 type issueFinding struct {

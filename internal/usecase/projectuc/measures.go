@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/measure"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/projectanalysis"
@@ -91,11 +90,11 @@ func (s *Service) GetMeasures(ctx context.Context, tenantID, projectKey, path st
 		}
 		analysis = &a
 	} else {
-		analyses, _, err := s.analyses.List(ctx, p.TenantID, p.ID, "", 1, time.Time{}, "")
-		if err != nil {
+		latest, err := s.analyses.Latest(ctx, p.TenantID, p.ID, "")
+		if err != nil && !errors.Is(err, shared.ErrNotFound) {
 			return ProjectMeasureResponse{}, err
 		}
-		if len(analyses) == 0 {
+		if err != nil {
 			// No-analysis semantics
 			return ProjectMeasureResponse{
 				State: "not_analyzed",
@@ -113,7 +112,7 @@ func (s *Service) GetMeasures(ctx context.Context, tenantID, projectKey, path st
 				},
 			}, nil
 		}
-		analysis = &analyses[0]
+		analysis = &latest
 	}
 
 	if err := analysis.Snapshot.Validate(); err != nil {

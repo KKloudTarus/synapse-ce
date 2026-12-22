@@ -630,12 +630,12 @@ func (s *Service) projectAcquireRequest(ctx context.Context, p *project.Project)
 	}
 	// Diff against the previous analysis on the SAME branch. result.SourceRef, which becomes the
 	// stored branch, is this request's Ref, so the branch we key on here is p.SourceBinding.Ref.
-	previous, _, err := s.analyses.List(ctx, p.TenantID, p.ID, p.SourceBinding.Ref, 1, time.Time{}, "")
-	if err != nil {
-		return ports.AcquireRequest{}, fmt.Errorf("list comparison baseline: %w", err)
+	previous, err := s.analyses.Latest(ctx, p.TenantID, p.ID, p.SourceBinding.Ref)
+	if err != nil && !errors.Is(err, shared.ErrNotFound) {
+		return ports.AcquireRequest{}, fmt.Errorf("read comparison baseline: %w", err)
 	}
-	if len(previous) > 0 && previous[0].SourceRevision.Kind == projectanalysis.ScanKindGit && previous[0].SourceCommit != "" {
-		request.BaseRef, request.BaseCommit = p.SourceBinding.Ref, previous[0].SourceCommit
+	if err == nil && previous.SourceRevision.Kind == projectanalysis.ScanKindGit && previous.SourceCommit != "" {
+		request.BaseRef, request.BaseCommit = p.SourceBinding.Ref, previous.SourceCommit
 	}
 	return request, nil
 }
@@ -948,13 +948,13 @@ func (s *Service) recordProjectAnalysis(ctx context.Context, engagementID shared
 	// The New-Code baseline is the previous analysis on the SAME branch as the one being recorded,
 	// so a feature branch diffs against its own history, not whichever branch scanned last.
 	recordingBranch := projectanalysis.Analysis{SourceRef: result.SourceRef, CI: ci}.Branch()
-	previous, _, err := s.analyses.List(ctx, p.TenantID, p.ID, baselineBranchForRecording(recordingBranch, ci), 1, time.Time{}, "")
-	if err != nil {
-		return fmt.Errorf("list project analyses: %w", err)
-	}
 	var baseline *projectanalysis.Analysis
-	if len(previous) > 0 {
-		baseline = &previous[0]
+	previous, err := s.analyses.Latest(ctx, p.TenantID, p.ID, baselineBranchForRecording(recordingBranch, ci))
+	switch {
+	case err == nil:
+		baseline = &previous
+	case !errors.Is(err, shared.ErrNotFound):
+		return fmt.Errorf("read baseline analysis: %w", err)
 	}
 	// Complexity trend has a stricter baseline policy than the existing new-code counters: an empty
 	// branch is a wildcard in the store and must never accidentally compare two unrelated branches.
@@ -1248,7 +1248,13 @@ func (s *Service) recordProjectAnalysis(ctx context.Context, engagementID shared
 	if err != nil {
 		return fmt.Errorf("marshal project analysis result: %w", err)
 	}
-	if projectionStore, ok := s.analyses.(ports.ProjectIssueProjectionStore); ok {
+	if analysis.ChangedLinesOnly() {
+		// The issue and hotspot lists describe the Project. Projecting a change into them would also mark its
+		// issues as seen before, so the next full analysis would not list them as new.
+		if err := s.analyses.SaveWithResult(ctx, analysis, data); err != nil {
+			return fmt.Errorf("save project analysis: %w", err)
+		}
+	} else if projectionStore, ok := s.analyses.(ports.ProjectIssueProjectionStore); ok {
 		if err := projectionStore.SaveWithResultAndProjections(ctx, analysis, data, candidates, issueCandidates); err != nil {
 			return fmt.Errorf("save project analysis and projections: %w", err)
 		}

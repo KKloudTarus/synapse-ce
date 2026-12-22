@@ -253,7 +253,7 @@ synapse-cli scan <path|image-ref> [flags]
 | `--offline` | Make the scan run without network egress. Detection uses the local sources only, the owned advisory store, plus Grype's pre-synced database when `SYNAPSE_DETECTION_SOURCES` names it (Grype is not in the default set), and every network-capable resolver and enricher is switched off: npm, composer, poetry, Bundler, Maven, Gradle, the Maven Central JAR SHA-1 lookup, KEV/EPSS, online NVD CVSS backfill, deps.dev and PyPI license metadata, and AI false-positive triage. `SYNAPSE_OFFLINE=true` does the same. Recall drops in exchange; the run makes no outbound request. The owned advisory store is read from Postgres, so an offline scan needs `SYNAPSE_DB_DSN` pointing at a corpus loaded with `sync-advisories`, or Grype listed in `SYNAPSE_DETECTION_SOURCES` with its database pre-synced. With neither, a `full` or `vulnerabilities` scan stops with exit code 3 and `no detection sources resolved` rather than report a dependency scan that matched nothing; `--mode licenses` needs neither. Target acquisition is the one step outside the flag: a registry `--image` reference or a remote git URL is still fetched, so on an air-gapped runner point the scan at a local path or a local OCI layout. |
 | `--ignore-unfixed` | Ignore vulnerabilities that have no fix available. |
 | `--min-confidence low\|medium\|high\|very_high` | Drop findings below this confidence. Findings that carry no confidence (SAST/misconfig) are kept. Useful to cut lower-signal secret matches. |
-| `--base <ref>` | Scope line-anchored findings (SAST, secret, misconfig) to code changed vs this git ref (Clean-as-You-Code), so a repo with a backlog gates the pipeline only on what a change introduces. Dependency/license findings are not line-attributable and are kept, baseline those with `.synapseignore`. Local git repos only (not `--image`). |
+| `--base <ref>` | Scope line-anchored findings (SAST, secret, misconfig) to code changed vs this git ref (Clean-as-You-Code), so a repo with a backlog gates the pipeline only on what a change introduces. Dependency/license findings are not line-attributable and are kept, baseline those with `.synapseignore`. Local git repos only (not `--image`). With `--project`, the server records the result as partial; see [`--base` and `--project`](#--base-and---project). |
 | `--detection-priority comprehensive\|precise` | `comprehensive` (default) reports every match. `precise` moves single-source, non-KEV findings into a needs-verify queue that does not trip `--fail-on`. |
 | `--include-test` | Also gate on findings in test, fixture, and example paths, and on dependencies a manifest declares test-only (a Maven `<scope>test</scope>` dependency, a Gradle dependency used only by test configurations). They are reported but gate-exempt by default. |
 | `--verify-secrets` | Actively confirm each detected credential is live by making one minimal read-only API call to its provider's public host (GitHub, GitLab, OpenAI), stamping the finding verified/unverified/unknown. Opt-in and off by default, and IGNORED under `--offline` (which forbids network egress). It sends the raw leaked secret over the network to the public provider host, so use it only against credentials you are authorized to test; a self-managed-instance token is still sent to the public host and yields `unknown`. The secret is never logged or written to output; a verified live credential is raised to `very_high` confidence, and an unverified or unknown verdict never removes a finding. |
@@ -449,6 +449,30 @@ are the pipeline's own account, since the server did not clone anything. And the
 is the server's: the CLI's `--fail-on` threshold still sets this process's exit code for the
 pipeline, and the server's managed gate verdict is printed alongside it. If they disagree, both are
 right about what they measure, and the server's is the one the console records.
+
+#### `--base` and `--project`
+
+A Project analysis describes the whole Project, and `--base` leaves out every line-anchored finding outside
+the change. When both are given, the server keeps the result in the project's history as partial
+(`changed_lines_only: true` in the analysis response):
+
+- It is compared with the latest full analysis, so its new issues are the ones the change adds. A finding
+  that breaks a gate condition fails the managed gate. Otherwise the gate reports incomplete, never passed.
+- It is not a baseline. The next full push is compared with the last full analysis.
+- The Project overview, the project list, the measures and the issue and hotspot lists do not change. A
+  project whose only analyses are partial reads as not analyzed.
+
+To record the state of a branch, push it without `--base`. In a pull-request pipeline the CLI finds the
+target branch by itself and needs no `--base`: the local report, `--fail-on` and SARIF cover the changed
+lines, while the server receives the full result and compares it with the latest analysis of the target
+branch. Releases up to v0.5.0 sent only the changed lines there. The managed gate of a pull request now also
+reads whole-Project conditions, such as `security_rating`, over the whole Project, as it does for a pull
+request the server scans itself.
+
+This needs a CLI and a server of the same release or newer. A CLI from an earlier release does not say that
+`--base` limited its result, and the server cannot tell, because `.synapseignore` and `--min-confidence`
+shorten a result in the same way. Upgrade the CLI in every pipeline that uses `--base` with `--project`. A
+new CLI warns when the server is too old to keep the result out of the baseline.
 
 A push that fails is an error whatever the local gate says. A pipeline that asked for its result to
 be recorded must not go green because the record silently did not happen.

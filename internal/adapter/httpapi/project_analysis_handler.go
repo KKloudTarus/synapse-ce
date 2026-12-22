@@ -56,6 +56,9 @@ type projectAnalysisResponse struct {
 	Coverage       *measure.CoverageReport            `json:"coverage"`
 	Duplication    measure.DuplicationReport          `json:"duplication"`
 	Rating         rating.Report                      `json:"rating"`
+	// ChangedLinesOnly says the pipeline limited the findings to changed lines, so this analysis is neither
+	// the Project's current state nor a baseline.
+	ChangedLinesOnly bool `json:"changed_lines_only,omitempty"`
 }
 
 func projectAnalysisDTO(analysis projectanalysis.Analysis) projectAnalysisResponse {
@@ -72,6 +75,7 @@ func projectAnalysisDTO(analysis projectanalysis.Analysis) projectAnalysisRespon
 		SourceRevision: analysis.SourceRevision, Capabilities: analysis.Capabilities,
 		Gate: gate, GateInfo: analysis.GateInfo, Issues: analysis.Issues, NewCode: analysis.NewCode, Delta: analysis.Delta,
 		Measures: analysis.Measures, Coverage: analysis.Coverage, Duplication: analysis.Duplication, Rating: analysis.Rating,
+		ChangedLinesOnly: analysis.ChangedLinesOnly(),
 	}
 }
 

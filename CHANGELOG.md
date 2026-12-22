@@ -286,6 +286,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A scan limited to changed lines no longer replaces the Project baseline.** `synapse-cli scan --base`
+  with `--project` recorded only the findings on changed lines as a full analysis, so the overview showed them
+  as the Project total and the next full push reported the whole backlog as new. The server now keeps such a
+  result in the history as partial: it is never a baseline, does not change the overview, measures, issue or
+  hotspot lists, and its gate fails on what it proves or reports incomplete. In a pull-request pipeline without
+  `--base`, the CLI now sends the full result and scopes only its local report, so whole-Project gate
+  conditions apply to pull requests as well. The server cannot recognize a changed-lines result from an older
+  CLI, so upgrade the CLI in pipelines that use `--base`.
+
 - **A capped static analysis no longer passes the Project gate.** When static analysis stopped at a file,
   source-byte or finding limit, the Project analysis recorded the shortened findings as complete, so the
   managed gate could pass and the overview could show an A for security. The analysis now names static
