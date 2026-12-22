@@ -36,6 +36,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
@@ -279,20 +280,14 @@ func newRunner(timeout time.Duration, maxOut int, memMax int64, pidsMax int, del
 	}
 	filter, err := seccompFile()
 	if err != nil {
-		return nil, permanentConstruction(fmt.Errorf("%w: seccomp self-check failed: %v", ErrUnavailable, err))
+		return nil, classifyConstruction(fmt.Errorf("%w: seccomp self-check failed: %w", ErrUnavailable, err))
 	}
 	defer func() { _ = filter.Close() }()
 	// Finding bwrap on PATH is insufficient in a container: the runtime seccomp profile or
 	// kernel policy can still deny namespace/mount setup. Exercise the same namespace and
 	// seccomp primitives used for real runs so production startup fails before accepting work.
 	if err := probeBubblewrap(bwrap, filter); err != nil {
-		probeErr := fmt.Errorf("%w: bubblewrap isolation self-check failed: %v", ErrUnavailable, err)
-		// A probe that ran out of time may succeed on the next attempt once the host is
-		// less loaded; a probe that bubblewrap or the kernel refused will be refused again.
-		if errors.Is(err, context.DeadlineExceeded) {
-			return nil, probeErr
-		}
-		return nil, permanentConstruction(probeErr)
+		return nil, classifyConstruction(fmt.Errorf("%w: bubblewrap isolation self-check failed: %w", ErrUnavailable, err))
 	}
 	slots := make(chan int, netnsSlotCount)
 	for i := 0; i < netnsSlotCount; i++ {
@@ -361,7 +356,7 @@ func newDirectCgroupRunnerReady(ctx context.Context, timeout time.Duration, maxO
 }
 
 // permanentConstructionError marks a runner construction failure that retrying cannot fix:
-// bubblewrap is missing, seccomp cannot be built, or the isolation probe was refused.
+// bubblewrap is missing, seccomp is unsupported, or a self-check failed for a cause that stays.
 // newRunnerReady returns it on the first attempt instead of waiting for cgroup limits.
 type permanentConstructionError struct{ err error }
 
@@ -370,6 +365,53 @@ func (e permanentConstructionError) Error() string { return e.err.Error() }
 func (e permanentConstructionError) Unwrap() error { return e.err }
 
 func permanentConstruction(err error) error { return permanentConstructionError{err: err} }
+
+// userNamespaceLimitFile holds how many user namespaces the kernel allows; 0 turns them off.
+const userNamespaceLimitFile = "/proc/sys/user/max_user_namespaces"
+
+// classifyConstruction marks err as permanent unless its cause can clear while the caller waits.
+func classifyConstruction(err error) error {
+	if transientSelfCheck(err, userNamespaceLimitFile) {
+		return err
+	}
+	return permanentConstruction(err)
+}
+
+// transientSelfCheck reports whether a failed self-check can pass on a later attempt: it ran out of time,
+// the host was short of processes, memory, descriptors or space, or something killed the probe. Any cause it
+// does not know counts as a refusal.
+func transientSelfCheck(err error, namespaceLimitFile string) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var exit *exec.ExitError
+	probeExited := errors.As(err, &exit)
+	message := strings.ToLower(err.Error())
+	for _, errno := range []syscall.Errno{syscall.EAGAIN, syscall.ENOMEM, syscall.EMFILE, syscall.ENFILE, syscall.ENOSPC} {
+		// Bubblewrap reports a failed system call only as text, which ends with the C library's name for it.
+		if errors.Is(err, errno) || probeExited && strings.HasSuffix(message, ": "+errno.Error()) {
+			return true
+		}
+	}
+	if !probeExited {
+		return false
+	}
+	if strings.Contains(message, "(enospc)") {
+		// Its own wording for a reached namespace or mount limit. A limit of 0 is a policy, not a shortage.
+		limit, readErr := os.ReadFile(namespaceLimitFile)
+		return readErr != nil || strings.TrimSpace(string(limit)) != "0"
+	}
+	status, ok := exit.Sys().(syscall.WaitStatus)
+	if !ok {
+		return false
+	}
+	signal := status.Signal()
+	if !status.Signaled() {
+		signal = syscall.Signal(status.ExitStatus() - 128) // how bubblewrap reports a signal that ended its child
+	}
+	// SIGSYS (31 on Linux; package syscall has no name for it on Windows) is a seccomp policy's refusal.
+	return signal > 0 && signal < 65 && signal != 31
+}
 
 // newRunnerReady retries construction until its required cgroup limiter is available. The
 // injected constructor keeps readiness policy deterministic in tests without mutable
@@ -384,7 +426,7 @@ func newRunnerReady(ctx context.Context, timeout time.Duration, maxOut int, memM
 		var permanent permanentConstructionError
 		switch {
 		case errors.As(err, &permanent):
-			// Waiting cannot fix a missing bwrap, an unbuildable seccomp filter or a refused
+			// Waiting cannot fix a missing bwrap, an unsupported seccomp filter or a refused
 			// isolation probe. Report it now under its own name instead of retrying until the
 			// readiness window closes and blaming cgroup limits.
 			return nil, permanent.err
