@@ -7,6 +7,7 @@ let context = { projectKey: 'project', analysisRevision: 0, isRunning: false }
 
 vi.mock('../../lib/api', () => ({ api: {
   projectAnalyses: vi.fn(),
+  projectOverview: vi.fn(),
   listProjectCodeFiles: vi.fn(),
   projectCodeFile: vi.fn(),
   projectCodeDiff: vi.fn(),
@@ -47,22 +48,31 @@ describe('ProjectCodePage', () => {
   })
 
   it('follows latest without adding an analysis query', async () => {
-    vi.mocked(api.projectAnalyses).mockResolvedValueOnce({ items: [{ id: 'latest-1' }] } as never)
+    vi.mocked(api.projectOverview).mockResolvedValueOnce({ latestAnalysis: { id: 'latest-1' } } as never)
     renderPage('/code')
     expect(await screen.findByText('Analysis latest-1')).toBeInTheDocument()
     expect(screen.getByTestId('location')).not.toHaveTextContent('analysis=')
   })
 
-  it('follows the latest full analysis when a newer one covers only changed lines', async () => {
-    vi.mocked(api.projectAnalyses).mockResolvedValueOnce({ items: [{ id: 'partial', changedLinesOnly: true }, { id: 'full' }] } as never)
+  it('follows the latest full analysis however many changed-lines results came after it', async () => {
+    vi.mocked(api.projectOverview).mockResolvedValueOnce({ latestAnalysis: { id: 'full' } } as never)
     renderPage('/code')
     expect(await screen.findByText('Analysis full')).toBeInTheDocument()
+    expect(api.projectOverview).toHaveBeenCalledWith('project', '')
+    expect(api.projectAnalyses).not.toHaveBeenCalled()
+  })
+
+  it('shows the empty state when no full analysis exists', async () => {
+    vi.mocked(api.projectOverview).mockResolvedValueOnce({ latestAnalysis: null } as never)
+    renderPage('/code')
+    expect(await screen.findByText('Empty')).toBeInTheDocument()
+    expect(api.listProjectCodeFiles).not.toHaveBeenCalled()
   })
 
   it('keeps an explicit analysis query pinned', async () => {
     renderPage('/code?analysis=pinned')
     expect(await screen.findByText('Analysis pinned')).toBeInTheDocument()
-    expect(api.projectAnalyses).not.toHaveBeenCalled()
+    expect(api.projectOverview).not.toHaveBeenCalled()
     expect(screen.getByTestId('location')).toHaveTextContent('?analysis=pinned')
   })
 
@@ -119,9 +129,9 @@ describe('ProjectCodePage', () => {
   })
 
   it('reloads latest after analysis revision changes', async () => {
-    vi.mocked(api.projectAnalyses)
-      .mockResolvedValueOnce({ items: [{ id: 'latest-1' }] } as never)
-      .mockResolvedValueOnce({ items: [{ id: 'latest-2' }] } as never)
+    vi.mocked(api.projectOverview)
+      .mockResolvedValueOnce({ latestAnalysis: { id: 'latest-1' } } as never)
+      .mockResolvedValueOnce({ latestAnalysis: { id: 'latest-2' } } as never)
     const view = renderPage('/code')
     expect(await screen.findByText('Analysis latest-1')).toBeInTheDocument()
     context = { ...context, analysisRevision: 1 }
