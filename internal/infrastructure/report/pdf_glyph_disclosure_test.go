@@ -23,8 +23,8 @@ const (
 	glyphJapanese       = "日本語テスト"
 	glyphKana           = "脆弱性レポート"
 	glyphKorean         = "보안 점검"
-	glyphNotice         = "Glyph notice: %d distinct characters could not be drawn with the embedded PDF font and may appear as empty boxes; original text is preserved and remains available in HTML or JSON export."
-	glyphSingularNotice = "Glyph notice: 1 distinct character could not be drawn with the embedded PDF font and may appear as empty boxes; original text is preserved and remains available in HTML or JSON export."
+	glyphNotice         = "Glyph notice: %d distinct characters could not be drawn with the embedded PDF font and may appear as empty boxes; the original text is kept in the PDF text layer."
+	glyphSingularNotice = "Glyph notice: 1 distinct character could not be drawn with the embedded PDF font and may appear as empty boxes; the original text is kept in the PDF text layer."
 )
 
 type glyphFace struct {
