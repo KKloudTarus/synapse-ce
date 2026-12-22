@@ -73,6 +73,7 @@ type spdx3Document struct {
 	SpdxID             string   `json:"spdxId"`
 	CreationInfo       string   `json:"creationInfo"`
 	Name               string   `json:"name"`
+	Comment            string   `json:"comment"`
 	ProfileConformance []string `json:"profileConformance"`
 	RootElement        []string `json:"rootElement"`
 	Element            []string `json:"element"`
@@ -112,6 +113,16 @@ type spdx3Relationship struct {
 	From             string   `json:"from"`
 	RelationshipType string   `json:"relationshipType"`
 	To               []string `json:"to"`
+	Scope            string   `json:"scope,omitempty"` // LifecycleScopedRelationship only
+}
+
+// spdx3LicenseExpression is an SPDX 3.0 simple-licensing license expression a package's declared license
+// relationship points to.
+type spdx3LicenseExpression struct {
+	Type              string `json:"type"`
+	SpdxID            string `json:"spdxId"`
+	CreationInfo      string `json:"creationInfo"`
+	LicenseExpression string `json:"simplelicensing_licenseExpression"`
 }
 
 // SPDX3 returns the engagement's latest scan SBOM as a deterministic SPDX 3.0.1
@@ -154,6 +165,8 @@ func buildSPDX3(doc *sbom.SBOM, target string, created time.Time) spdx3Doc {
 
 	var pkgIDs []string
 	var pkgs []any
+	refs := map[string]string{}
+	var pkgLicense []string
 	agentIDs := []string{creatorID}
 	var agents []any
 	if doc != nil {
@@ -187,6 +200,15 @@ func buildSPDX3(doc *sbom.SBOM, target string, created time.Time) spdx3Doc {
 		for i, c := range comps {
 			id := spdx3IRIBase + "pkg:" + fmt.Sprintf("%d-%s", i, hash12(c.Name+"@"+c.Version+c.PURL))
 			pkgIDs = append(pkgIDs, id)
+			// Same rule as the SPDX 2.3 export: a dependency ID that names two packages maps to none.
+			if ref := c.DependencyID(); ref != "" {
+				if _, ambiguous := refs[ref]; ambiguous {
+					refs[ref] = ""
+				} else {
+					refs[ref] = id
+				}
+			}
+			pkgLicense = append(pkgLicense, spdx3License(c))
 			pkg := spdx3Package{
 				Type:           "software_Package",
 				SpdxID:         id,
@@ -204,32 +226,225 @@ func buildSPDX3(doc *sbom.SBOM, target string, created time.Time) spdx3Doc {
 		}
 	}
 
+	var relationships []spdx3Relationship
+	var licenses []any
+	var licenseIDs []string
+	stats := spdx3Coverage{}
+	if doc != nil {
+		relationships, stats.droppedEdges = spdx3DependencyRelationships(doc.Dependencies, refs, ciID)
+		licenseByExpr := map[string]string{}
+		var exprs []string
+		for i, expr := range pkgLicense {
+			if expr == "" {
+				stats.unlicensed++
+				continue
+			}
+			if strings.Contains(expr, "LicenseRef-") {
+				stats.licenseRefs++
+			}
+			id, ok := licenseByExpr[expr]
+			if !ok {
+				id = spdx3IRIBase + "license:" + hash12(expr)
+				licenseByExpr[expr] = id
+				exprs = append(exprs, expr)
+			}
+			relationships = append(relationships, spdx3Relationship{
+				Type:             "Relationship",
+				SpdxID:           spdx3IRIBase + "rel:" + hash12("hasDeclaredLicense"+pkgIDs[i]+id),
+				CreationInfo:     ciID,
+				From:             pkgIDs[i],
+				RelationshipType: "hasDeclaredLicense",
+				To:               []string{id},
+			})
+		}
+		sort.Strings(exprs)
+		for _, expr := range exprs {
+			licenseIDs = append(licenseIDs, licenseByExpr[expr])
+			licenses = append(licenses, spdx3LicenseExpression{
+				Type:              "simplelicensing_LicenseExpression",
+				SpdxID:            licenseByExpr[expr],
+				CreationInfo:      ciID,
+				LicenseExpression: expr,
+			})
+		}
+	}
+	sort.Slice(relationships, func(i, j int) bool { return relationships[i].SpdxID < relationships[j].SpdxID })
+
 	rootIDs := pkgIDs
 	if len(rootIDs) == 0 {
 		rootIDs = []string{creatorID} // a collection with elements needs at least one root
+	}
+	profiles := []string{"core", "software"}
+	if len(licenses) > 0 {
+		profiles = append(profiles, "simpleLicensing")
+	}
+	elements := append(append([]string(nil), pkgIDs...), agentIDs...)
+	elements = append(elements, licenseIDs...)
+	var containsID string
+	if len(pkgIDs) > 0 {
+		containsID = spdx3IRIBase + "rel:contains"
+		elements = append(elements, containsID)
+	}
+	for _, r := range relationships {
+		elements = append(elements, r.SpdxID)
 	}
 	graph = append(graph, spdx3Document{
 		Type:               "SpdxDocument",
 		SpdxID:             docID,
 		CreationInfo:       ciID,
 		Name:               name,
-		ProfileConformance: []string{"core", "software"},
+		Comment:            stats.comment(),
+		ProfileConformance: profiles,
 		RootElement:        rootIDs,
-		Element:            append(append([]string(nil), pkgIDs...), agentIDs...),
+		Element:            elements,
 	})
 	graph = append(graph, pkgs...)
 	graph = append(graph, creator)
 	graph = append(graph, agents...)
-	if len(pkgIDs) > 0 {
+	graph = append(graph, licenses...)
+	if containsID != "" {
 		graph = append(graph, spdx3Relationship{
 			Type:             "Relationship",
-			SpdxID:           spdx3IRIBase + "rel:contains",
+			SpdxID:           containsID,
 			CreationInfo:     ciID,
 			From:             docID,
 			RelationshipType: "contains",
 			To:               pkgIDs,
 		})
 	}
+	for _, r := range relationships {
+		graph = append(graph, r)
+	}
 
 	return spdx3Doc{Context: spdx3Context, Graph: graph}
+}
+
+// spdx3Coverage counts what the SPDX 3.0.1 export could not carry, so the document can say so.
+type spdx3Coverage struct {
+	droppedEdges int // recorded dependency edges whose endpoints do not each identify one exported package
+	unlicensed   int // packages with no recorded license value
+	licenseRefs  int // packages whose declared license uses a LicenseRef- for an unresolved value
+}
+
+func (c spdx3Coverage) comment() string {
+	parts := []string{
+		"Dependency relationships carry the same package edges as the SPDX 2.3 export of this scan.",
+		"Declared licenses are the license values the scan recorded; no concluded license is asserted.",
+		"A LicenseRef- identifier stands for a recorded value that is not a resolved SPDX license identifier.",
+	}
+	if c.droppedEdges > 0 {
+		parts = append(parts, fmt.Sprintf("%d recorded dependency edge(s) were left out because an endpoint does not identify one exported package.", c.droppedEdges))
+	}
+	if c.licenseRefs > 0 {
+		parts = append(parts, fmt.Sprintf("%d package(s) declare a license with a LicenseRef- identifier.", c.licenseRefs))
+	}
+	if c.unlicensed > 0 {
+		parts = append(parts, fmt.Sprintf("%d package(s) have no recorded license and carry no license relationship.", c.unlicensed))
+	}
+	return strings.Join(parts, " ")
+}
+
+// spdx3DependencyRelationships converts the SPDX 2.3 dependency relationships into SPDX 3.0.1 ones, so both
+// exports carry the same package edges. The 2.3 *_OF types run from the dependency to its dependent; their 3.0.1
+// forms run from the dependent, and development and test scopes become LifecycleScopedRelationship scopes.
+// dropped counts recorded edges whose endpoints do not each identify one exported package.
+func spdx3DependencyRelationships(dependencies []sbom.Dependency, refs map[string]string, ciID string) (out []spdx3Relationship, dropped int) {
+	for _, row := range dependencies {
+		for _, target := range row.DependsOn {
+			if target == row.Ref {
+				continue
+			}
+			if refs[row.Ref] == "" || refs[target] == "" {
+				dropped++
+			}
+		}
+	}
+	// The 3.0.1 export does not yet describe a project package, so project-level rows have no root to
+	// attach to and are left out here; the dropped count above already includes them.
+	relations, _ := spdxDependencyRelationships(dependencies, refs, "")
+	for _, r := range relations {
+		rel := spdx3Relationship{Type: "Relationship", CreationInfo: ciID}
+		switch r.RelationshipType {
+		case "DEPENDS_ON":
+			rel.From, rel.To, rel.RelationshipType = r.SPDXElementID, []string{r.RelatedSPDXElement}, "dependsOn"
+		case "OPTIONAL_DEPENDENCY_OF":
+			rel.From, rel.To, rel.RelationshipType = r.RelatedSPDXElement, []string{r.SPDXElementID}, "hasOptionalDependency"
+		case "PROVIDED_DEPENDENCY_OF":
+			rel.From, rel.To, rel.RelationshipType = r.RelatedSPDXElement, []string{r.SPDXElementID}, "hasProvidedDependency"
+		case "DEV_DEPENDENCY_OF", "TEST_DEPENDENCY_OF":
+			rel.Type = "LifecycleScopedRelationship"
+			rel.From, rel.To, rel.RelationshipType = r.RelatedSPDXElement, []string{r.SPDXElementID}, "dependsOn"
+			rel.Scope = "development"
+			if r.RelationshipType == "TEST_DEPENDENCY_OF" {
+				rel.Scope = "test"
+			}
+		default:
+			continue
+		}
+		rel.SpdxID = spdx3IRIBase + "rel:" + hash12(rel.Type+"|"+rel.RelationshipType+"|"+rel.Scope+"|"+rel.From+"|"+rel.To[0])
+		out = append(out, rel)
+	}
+	return out, dropped
+}
+
+// spdx3License renders a component's recorded licenses as one SPDX license expression, or "" when none is
+// recorded. A value policy resolved to an SPDX identifier is used as is; a proprietary, unresolved or
+// name-only value becomes a LicenseRef-, so it is never read as a listed SPDX license. No-assertion
+// placeholders are dropped.
+func spdx3License(c sbom.Component) string {
+	seen := map[string]bool{}
+	var terms []string
+	for _, l := range c.Licenses {
+		var term string
+		switch {
+		case l.SPDXID != "" && l.Category != sbom.LicenseProprietary && l.Category != sbom.LicenseUnknown:
+			term = l.SPDXID
+			if strings.Contains(term, " ") {
+				term = "(" + term + ")" // a compound expression keeps its own precedence inside the AND
+			}
+		default:
+			value := strings.TrimSpace(l.SPDXID)
+			if value == "" {
+				value = strings.TrimSpace(l.Name)
+			}
+			if value == "" {
+				value = strings.TrimSpace(l.RawValue)
+			}
+			if spdx3NoAssertion(value) {
+				continue
+			}
+			if strings.HasPrefix(value, "LicenseRef-") && spdx3IDString(strings.TrimPrefix(value, "LicenseRef-")) == strings.TrimPrefix(value, "LicenseRef-") {
+				term = value
+			} else {
+				term = "LicenseRef-" + spdx3IDString(value)
+			}
+		}
+		if !seen[term] {
+			seen[term] = true
+			terms = append(terms, term)
+		}
+	}
+	return strings.Join(terms, " AND ")
+}
+
+func spdx3NoAssertion(value string) bool {
+	switch strings.ToUpper(value) {
+	case "", "NOASSERTION", "NONE", "UNKNOWN":
+		return true
+	}
+	return false
+}
+
+// spdx3IDString maps a value to the SPDX idstring alphabet (letters, digits, '.', '-').
+func spdx3IDString(value string) string {
+	var b strings.Builder
+	for _, r := range value {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '.':
+			b.WriteRune(r)
+		default:
+			b.WriteRune('-')
+		}
+	}
+	return strings.Trim(b.String(), "-")
 }
