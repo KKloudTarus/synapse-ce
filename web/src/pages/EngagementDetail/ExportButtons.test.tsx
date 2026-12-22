@@ -1,3 +1,4 @@
+import { FileIcon } from '@untitledui/file-icons'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -18,7 +19,8 @@ describe('Engagement SBOM downloads', () => {
 
     await user.click(screen.getByRole('button', { name: 'Export' }))
     const item = await screen.findByRole('menuitem', { name: label })
-    expect(item.querySelector('mask[id^="json"]')).toBeInTheDocument()
+    const jsonIcon = render(<FileIcon type="json" />).container.querySelector('svg')!
+    expect(item.querySelector('svg')!.innerHTML).toBe(jsonIcon.innerHTML)
     await user.click(item)
 
     await waitFor(() => expect(fetch).toHaveBeenCalledExactlyOnceWith(path, expect.any(Object)))
