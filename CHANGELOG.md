@@ -296,7 +296,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   whose public policy is restricted by those settings is no longer reported as public. If a setting that
   could change the answer cannot be read, public access is unknown and a coverage gap names the bucket. The
   AWS inventory role needs four more read permissions, and the egress allowlist needs one more host per
-  account. See `docs/guide/cloud-posture.md`.
+  account. Runs send more requests per bucket, and a run that reaches its time limit now keeps what it
+  read and reports a gap instead of failing. See `docs/guide/cloud-posture.md`.
 
 - **A pnpm lock that requires a remote tarball or git package reports partial dependency coverage.** The
   package was missing from the inventory while coverage read complete, or was listed with its URL as the

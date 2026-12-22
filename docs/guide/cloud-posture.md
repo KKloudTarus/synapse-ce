@@ -24,7 +24,7 @@ Prefer workload identity, federation, or short-lived role assumption. The connec
 
 ### AWS
 
-Grant `organizations:DescribeOrganization`, `organizations:ListAccounts`, `sts:AssumeRole`, and the read-only actions listed by the connector permission manifest for EC2 regions/instances/network paths, S3 bucket posture (listed below), and IAM users/roles/policies/last-use. For organizations, permit `sts:AssumeRole` only into the named inventory role in member accounts. Denied organization, account, or resource-category access is reported as a coverage gap.
+Grant `organizations:DescribeOrganization`, `organizations:ListAccounts`, `sts:AssumeRole`, and the read-only actions listed by the connector permission manifest for EC2 regions/instances/network paths, S3 bucket posture (listed below), and IAM users/roles/policies/last-use. For organizations, permit `sts:AssumeRole` only into the named inventory role in member accounts. Denied organization, account, or resource-category access is reported as a coverage gap. AWS GovCloud (US) and China accounts are not supported.
 
 The inventory role in each member account needs these S3 actions:
 
@@ -56,7 +56,14 @@ If a setting that could change the answer cannot be read, public access is `unkn
 
 The result covers the bucket policy and the bucket ACL. ACLs on single objects and access point policies are not read. Every AWS run reports them as the `storage-object-acls` and `storage-access-points` coverage gaps.
 
-The account setting is read at most once per account, and only if a bucket's own settings do not already block public access. Each bucket takes two to five requests, including the encryption check. At the default of 5 requests per second, an account with 1,000 buckets that all need five requests takes about 17 minutes. That is longer than the 15-minute limit of a run, so raise `SYNAPSE_CSPM_RATE` for accounts of that size.
+Synapse stops reading a bucket's settings as soon as the answer is decided. The table counts requests per bucket, including the encryption check:
+
+| Settings | Requests per bucket |
+| --- | --- |
+| The account blocks public ACLs and policies | 1, plus 2 per account |
+| The bucket blocks public ACLs and policies | 2 |
+| Nothing is blocked | 4, or 5 when object ownership cancels a public ACL, plus 1 per account |
+| The role lacks the S3 permissions added in this version | 4, plus 1 per account |
 
 #### How EC2 public addresses are decided
 
@@ -68,8 +75,9 @@ Earlier versions read only the bucket policy status. Before the first run after 
 
 1. Add `s3:GetAccountPublicAccessBlock`, `s3:GetBucketPublicAccessBlock`, `s3:GetBucketAcl` and `s3:GetBucketOwnershipControls` to the inventory role in each member account.
 2. Add `aws=<account-id>.s3-control.us-east-1.amazonaws.com` to `SYNAPSE_CSPM_EGRESS_HOSTS` for each member account, with the same value on the API and the worker.
+3. If one scope has more than about 200 buckets, counting every account in the organization, raise `SYNAPSE_CSPM_RATE` or `SYNAPSE_RECON_TIMEOUT`. A bucket now takes up to 5 requests instead of 2. At the defaults, 5 requests per second and 3 minutes, a scope gets about 820 requests before it [reaches its time limit](#time-limit).
 
-Without the permissions, runs still finish, but most buckets change from public or not public to `unknown`, each with a `permission_denied` gap. This includes buckets that an earlier run reported as public, and those get no new finding until the permissions are in place. Without the host, only buckets that depend on the account setting become `unknown`. Each account with such a bucket also adds up to 5 seconds to the run.
+Without the permissions, most buckets change from public or not public to `unknown`, each with a `permission_denied` gap. This includes buckets that an earlier run reported as public, and those get no new finding until the permissions are in place. Without the host, only buckets that depend on the account setting become `unknown`. Each account with such a bucket also adds up to 5 seconds to the run.
 
 With the permissions, a bucket with a public ACL is now reported as public, and a bucket whose public policy is restricted no longer is. Because AWS runs are always partial, a finding from an earlier run is not closed automatically. Review and close it yourself.
 
@@ -86,6 +94,16 @@ Use Workload Identity Federation or service-account impersonation where possible
 `POST /api/v1/engagements/{id}/cspm/runs` returns `202 Accepted` with a durable run ID. Poll `GET /api/v1/engagements/{id}/cspm/runs/{run_id}` until `succeeded`, `partial`, `failed`, or `cancelled`. Every normalized target snapshot is sealed into the engagement evidence chain before assets and findings are published.
 
 Canonical scope identities are `aws:organizations/o-*`, `azure:subscriptions/*`, `azure:managementGroups/*`, `gcp:projects/*`, `gcp:folders/*`, and `gcp:organizations/*`. Engagement scope matching remains exact.
+
+## Time limit
+
+Each scope has `SYNAPSE_RECON_TIMEOUT` to finish, 3 minutes by default. The same setting limits recon runs. All scopes of a run share 15 minutes, or less if the authorization window ends sooner, so a higher value than that has no effect. A run whose scopes together need more than that can still fail; scopes that it already stored are kept.
+
+Synapse stops reading 15 seconds before the limit of the scope, or after 90% of a limit shorter than 150 seconds. It then stores what it has. The run is `partial`, and a `time_limit_reached` coverage gap names the scope. Values that were not read stay `unknown`:
+
+- **AWS:** instances, security groups and users of every account are read before any bucket. Buckets that were already listed stay in the inventory with unknown values. Accounts whose buckets were not listed have a gap.
+- **Google Cloud:** projects are read one after another, so later projects can be missing or incomplete.
+- **Azure:** resources depend on each other across result pages, so an unfinished query keeps no resources, only the subscription if the scope is one.
 
 ## Coverage semantics
 

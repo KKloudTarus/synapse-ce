@@ -11,6 +11,7 @@ import (
 	"time"
 
 	awssdk "github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
@@ -22,7 +23,7 @@ import (
 
 const (
 	accountBlockPath = "/v20180820/configuration/publicAccessBlock"
-	// accountBlockTimeout bounds the only call that needs its own host. The sandbox drops traffic to a
+	// accountBlockTimeout bounds, with its retry, the only call that needs its own host. The sandbox drops traffic to a
 	// host that is not allowlisted, so without a bound every such account would wait for a dial timeout.
 	accountBlockTimeout = 5 * time.Second
 	emptyPayloadSHA256  = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
@@ -37,6 +38,11 @@ type publicAccessBlock struct {
 	ignoreACLs     cloudposture.State
 	restrictPolicy cloudposture.State
 	err            error
+}
+
+// blocksAll reports whether no policy or ACL can make a bucket public.
+func (b publicAccessBlock) blocksAll() bool {
+	return b.ignoreACLs == cloudposture.StateEnabled && b.restrictPolicy == cloudposture.StateEnabled
 }
 
 func observedBlock(ignoreACLs, restrictPolicy *bool, err error) publicAccessBlock {
@@ -89,24 +95,11 @@ func bucketPublicAccess(ctx context.Context, client *s3.Client, bucket string, l
 
 	block := bucketBlock(ctx, client, bucket, limiter)
 	note("bucket public access block", block.err)
-	if block.ignoreACLs != cloudposture.StateEnabled || block.restrictPolicy != cloudposture.StateEnabled {
+	if !block.blocksAll() {
 		account := accountBlock()
 		note("account public access block", account.err)
 		block.ignoreACLs = mostRestrictive(block.ignoreACLs, account.ignoreACLs)
 		block.restrictPolicy = mostRestrictive(block.restrictPolicy, account.restrictPolicy)
-	}
-
-	policy := cloudposture.StateDisabled
-	if block.restrictPolicy != cloudposture.StateEnabled {
-		var err error
-		policy, err = bucketPolicyPublic(ctx, client, bucket, limiter)
-		note("bucket policy status", err)
-		if policy == cloudposture.StateEnabled {
-			if block.restrictPolicy == cloudposture.StateDisabled {
-				return cloudposture.StateEnabled, nil
-			}
-			policy = cloudposture.StateUnknown
-		}
 	}
 
 	acl := cloudposture.StateDisabled
@@ -125,6 +118,20 @@ func bucketPublicAccess(ctx context.Context, client *s3.Client, bucket string, l
 				}
 				acl = cloudposture.StateUnknown
 			}
+		}
+	}
+
+	policy := cloudposture.StateDisabled
+	// With an unknown ACL answer, only a policy that is certainly effective can still settle the result.
+	if block.restrictPolicy == cloudposture.StateDisabled || block.restrictPolicy == cloudposture.StateUnknown && acl == cloudposture.StateDisabled {
+		var err error
+		policy, err = bucketPolicyPublic(ctx, client, bucket, limiter)
+		note("bucket policy status", err)
+		if policy == cloudposture.StateEnabled {
+			if block.restrictPolicy == cloudposture.StateDisabled {
+				return cloudposture.StateEnabled, nil
+			}
+			policy = cloudposture.StateUnknown
 		}
 	}
 
@@ -173,8 +180,10 @@ func bucketACLPublic(ctx context.Context, client *s3.Client, bucket string, limi
 	if err != nil {
 		return cloudposture.StateUnknown, err
 	}
+	incomplete := result.Owner == nil && len(result.Grants) == 0
 	for _, grant := range result.Grants {
-		if grant.Grantee == nil {
+		if grant.Grantee == nil || grant.Grantee.URI == nil && grant.Grantee.ID == nil && grant.Grantee.EmailAddress == nil {
+			incomplete = true
 			continue
 		}
 		// Any permission for one of these groups makes an ACL public, not only READ.
@@ -183,7 +192,7 @@ func bucketACLPublic(ctx context.Context, client *s3.Client, bucket string, limi
 			return cloudposture.StateEnabled, nil
 		}
 	}
-	if result.Owner == nil && len(result.Grants) == 0 {
+	if incomplete {
 		return cloudposture.StateUnknown, errIncompleteResponse
 	}
 	return cloudposture.StateDisabled, nil
@@ -208,14 +217,35 @@ func bucketACLsDisabled(ctx context.Context, client *s3.Client, bucket string, l
 	}
 }
 
-// accountBlock reads the account-level settings with one signed request. They live in the S3 Control API,
-// which has its own SDK module; the signer in the core SDK module covers this single read.
+// accountBlock reads the account-level settings, with the same number of attempts and the same retry
+// conditions as the SDK clients.
 func (c *Connector) accountBlock(ctx context.Context, cfg awssdk.Config, accountID string, limiter *limiter) publicAccessBlock {
 	if err := limiter.wait(ctx); err != nil {
 		return observedBlock(nil, nil, err)
 	}
 	ctx, cancel := context.WithTimeout(ctx, accountBlockTimeout)
 	defer cancel()
+	retryer := retry.NewStandard()
+	for attempt := 1; ; attempt++ {
+		block := c.requestAccountBlock(ctx, cfg, accountID)
+		if block.err == nil || attempt == maxAttempts || !retryer.IsErrorRetryable(block.err) {
+			return block
+		}
+		delay, err := retryer.RetryDelay(attempt, block.err)
+		if err != nil {
+			return block
+		}
+		select {
+		case <-ctx.Done():
+			return block
+		case <-time.After(delay):
+		}
+	}
+}
+
+// requestAccountBlock sends one signed request. The settings live in the S3 Control API, which has its own
+// SDK module; the signer in the core SDK module covers this single read.
+func (c *Connector) requestAccountBlock(ctx context.Context, cfg awssdk.Config, accountID string) publicAccessBlock {
 	endpoint := "https://" + accountID + ".s3-control." + c.opts.Region + ".amazonaws.com"
 	if cfg.BaseEndpoint != nil {
 		endpoint = strings.TrimSuffix(*cfg.BaseEndpoint, "/")

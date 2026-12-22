@@ -212,6 +212,9 @@ func awsEmulator(t *testing.T, deny, unreachable bool) (*httptest.Server, *emula
 		if action == "" && r.URL.Query().Has("publicAccessBlock") {
 			action = "GetPublicAccessBlock"
 		}
+		if action == "" && r.URL.Query().Has("acl") {
+			action = "GetBucketAcl"
+		}
 		if action == "" && r.URL.Path == accountBlockPath {
 			action = "GetAccountPublicAccessBlock"
 		}
@@ -272,6 +275,8 @@ func awsEmulator(t *testing.T, deny, unreachable bool) (*httptest.Server, *emula
 		case "GetPublicAccessBlock":
 			w.WriteHeader(http.StatusNotFound)
 			fmt.Fprint(w, `<Error><Code>NoSuchPublicAccessBlockConfiguration</Code><Message>absent</Message></Error>`)
+		case "GetBucketAcl":
+			fmt.Fprint(w, `<AccessControlPolicy><Owner><ID>owner</ID></Owner><AccessControlList/></AccessControlPolicy>`)
 		case "GetAccountPublicAccessBlock":
 			w.WriteHeader(http.StatusNotFound)
 			fmt.Fprint(w, `<ErrorResponse><Error><Code>NoSuchPublicAccessBlockConfiguration</Code><Message>absent</Message></Error></ErrorResponse>`)

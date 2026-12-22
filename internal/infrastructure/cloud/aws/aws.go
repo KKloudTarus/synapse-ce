@@ -37,6 +37,7 @@ const (
 	defaultMaxAccounts  = 100
 	defaultMaxResources = 1000
 	defaultRate         = 5
+	maxAttempts         = 2
 	// maxListAccountsPageSize is the largest MaxResults AWS Organizations accepts for
 	// ListAccounts. Anything higher is rejected with InvalidInputException rather than clamped.
 	maxListAccountsPageSize = 20
@@ -148,6 +149,9 @@ func (c *Connector) Enumerate(ctx context.Context, scope ports.CloudScope) (clou
 	if len(accounts) >= c.opts.MaxAccounts {
 		gaps = append(gaps, cloudposture.CoverageIssue{Provider: cloudposture.ProviderAWS, Scope: scope.Root, Category: "accounts", Code: "limit_reached", Detail: "account enumeration reached the configured limit"})
 	}
+	// Buckets take several requests each, so every account's list calls run first. A run that reaches its
+	// time limit then loses bucket details rather than whole categories.
+	var readBuckets []func()
 	for _, account := range accounts {
 		accountConfig, gap := c.accountConfig(ctx, base, credential, account, scope.Root)
 		if gap != nil {
@@ -156,6 +160,10 @@ func (c *Connector) Enumerate(ctx context.Context, scope ports.CloudScope) (clou
 			continue
 		}
 		c.enumerateAccount(ctx, accountConfig, account, limiter, &inventory, &gaps)
+		readBuckets = append(readBuckets, func() { c.buckets(ctx, accountConfig, account, limiter, &inventory, &gaps) })
+	}
+	for _, read := range readBuckets {
+		read()
 	}
 	appendUnsupportedCoverage(&inventory, &gaps, scope.Root)
 	if len(gaps) != 0 {
@@ -187,7 +195,7 @@ func (c *Connector) loadConfig(ctx context.Context, credential vaultCredential) 
 	options := []func(*config.LoadOptions) error{
 		config.WithRegion(c.opts.Region),
 		config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(credential.AccessKeyID, credential.SecretAccessKey, credential.SessionToken)),
-		config.WithRetryMaxAttempts(2),
+		config.WithRetryMaxAttempts(maxAttempts),
 	}
 	if c.opts.Endpoint != "" {
 		options = append(options, config.WithBaseEndpoint(c.opts.Endpoint))
@@ -231,6 +239,9 @@ func (c *Connector) accounts(ctx context.Context, client *organizations.Client, 
 }
 
 func (c *Connector) accountConfig(ctx context.Context, base awssdk.Config, credential vaultCredential, account account, root string) (awssdk.Config, *cloudposture.CoverageIssue) {
+	if err := stopped(ctx); err != nil {
+		return awssdk.Config{}, coverageGap(account.id, "account", err)
+	}
 	roleARN := strings.ReplaceAll(credential.RoleARNTemplate, "{account_id}", account.id)
 	result, err := sts.NewFromConfig(base).AssumeRole(ctx, &sts.AssumeRoleInput{RoleArn: awssdk.String(roleARN), RoleSessionName: awssdk.String("synapse-cspm")})
 	if err != nil || result.Credentials == nil {
@@ -246,7 +257,6 @@ func (c *Connector) accountConfig(ctx context.Context, base awssdk.Config, crede
 
 func (c *Connector) enumerateAccount(ctx context.Context, cfg awssdk.Config, account account, limiter *limiter, inventory *cloudposture.Inventory, gaps *[]cloudposture.CoverageIssue) {
 	c.instances(ctx, ec2.NewFromConfig(cfg), account, limiter, inventory, gaps)
-	c.buckets(ctx, cfg, account, limiter, inventory, gaps)
 	c.securityGroups(ctx, ec2.NewFromConfig(cfg), account, limiter, inventory, gaps)
 	c.users(ctx, iam.NewFromConfig(cfg), account, limiter, inventory, gaps)
 }
@@ -283,8 +293,13 @@ func (c *Connector) instances(ctx context.Context, client *ec2.Client, account a
 
 func (c *Connector) buckets(ctx context.Context, cfg awssdk.Config, account account, limiter *limiter, inventory *cloudposture.Inventory, gaps *[]cloudposture.CoverageIssue) {
 	client := s3.NewFromConfig(cfg, func(o *s3.Options) { o.UsePathStyle = true })
-	// Read once per account, and only when a bucket's own settings do not already block public access.
-	accountBlock := sync.OnceValue(func() publicAccessBlock { return c.accountBlock(ctx, cfg, account.id, limiter) })
+	// Read once per account, and only after a bucket whose own settings do not already block public access.
+	// From then on, an account that blocks everything settles its buckets without a request.
+	var knownBlock publicAccessBlock
+	accountBlock := sync.OnceValue(func() publicAccessBlock {
+		knownBlock = c.accountBlock(ctx, cfg, account.id, limiter)
+		return knownBlock
+	})
 	var token *string
 	count := 0
 	for count < c.opts.MaxResourcesPerCategory {
@@ -303,10 +318,14 @@ func (c *Connector) buckets(ctx context.Context, cfg awssdk.Config, account acco
 				continue
 			}
 			resource := cloudposture.Resource{Provider: cloudposture.ProviderAWS, AccountID: account.id, ID: "arn:aws:s3:::" + name, Name: name, Kind: asset.KindStorage, ResourceType: "aws:s3:bucket", Public: cloudposture.StateUnknown, Encrypted: cloudposture.StateUnknown}
-			public, gap := bucketPublicAccess(ctx, client, name, limiter, accountBlock)
-			resource.Public = public
-			if gap != nil {
-				*gaps = append(*gaps, *gap)
+			if knownBlock.blocksAll() {
+				resource.Public = cloudposture.StateDisabled
+			} else {
+				public, gap := bucketPublicAccess(ctx, client, name, limiter, accountBlock)
+				resource.Public = public
+				if gap != nil {
+					*gaps = append(*gaps, *gap)
+				}
 			}
 			if err := limiter.wait(ctx); err != nil {
 				*gaps = append(*gaps, *coverageGap(account.id, "storage", err))
@@ -482,6 +501,9 @@ func coverageGap(scope, category string, err error) *cloudposture.CoverageIssue 
 	code := "unreachable_account"
 	var apiErr smithy.APIError
 	var responseErr *smithyhttp.ResponseError
+	if errors.Is(err, errTimeLimit) {
+		return &cloudposture.CoverageIssue{Provider: cloudposture.ProviderAWS, Scope: scope, Category: category, Code: "time_limit_reached", Detail: "not read before the run reached its time limit"}
+	}
 	if errors.As(err, &responseErr) && responseErr.HTTPStatusCode() == http.StatusForbidden {
 		code = "permission_denied"
 	} else if errors.As(err, &apiErr) {
@@ -517,10 +539,25 @@ type limiter struct{ ticker *time.Ticker }
 func newLimiter(rate int) *limiter {
 	return &limiter{ticker: time.NewTicker(time.Second / time.Duration(rate))}
 }
+
+// errTimeLimit marks a read that never started because the run had used its time. It is separate from
+// context.DeadlineExceeded, which network timeouts also match.
+var errTimeLimit = errors.New("run reached its time limit")
+
+func stopped(ctx context.Context) error {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return errTimeLimit
+	}
+	return ctx.Err()
+}
+
 func (l *limiter) wait(ctx context.Context) error {
+	if err := stopped(ctx); err != nil {
+		return err
+	}
 	select {
 	case <-ctx.Done():
-		return ctx.Err()
+		return stopped(ctx)
 	case <-l.ticker.C:
 		return nil
 	}

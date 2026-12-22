@@ -38,6 +38,10 @@ var (
 	anyAWSACL   = aclReply("http://acs.amazonaws.com/groups/global/AuthenticatedUsers")
 	logsACL     = aclReply("http://acs.amazonaws.com/groups/s3/LogDelivery")
 
+	noGranteeACL       = grantReply(`<Grant><Permission>READ</Permission></Grant>`)
+	emptyGranteeACL    = grantReply(`<Grant><Grantee/><Permission>READ</Permission></Grant>`)
+	noGranteePublicACL = grantReply(`<Grant><Permission>READ</Permission></Grant><Grant><Grantee xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="Group"><URI>http://acs.amazonaws.com/groups/global/AllUsers</URI></Grantee><Permission>READ</Permission></Grant>`)
+
 	enforced = reply{body: `<OwnershipControls><Rule><ObjectOwnership>BucketOwnerEnforced</ObjectOwnership></Rule></OwnershipControls>`}
 	writer   = reply{body: `<OwnershipControls><Rule><ObjectOwnership>ObjectWriter</ObjectOwnership></Rule></OwnershipControls>`}
 )
@@ -47,7 +51,12 @@ func aclReply(group string) reply {
 	if group != "" {
 		grant = `<Grant><Grantee xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="Group"><URI>` + group + `</URI></Grantee><Permission>WRITE</Permission></Grant>`
 	}
-	return reply{body: `<AccessControlPolicy><Owner><ID>owner</ID></Owner><AccessControlList><Grant><Grantee xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="CanonicalUser"><ID>owner</ID></Grantee><Permission>FULL_CONTROL</Permission></Grant>` + grant + `</AccessControlList></AccessControlPolicy>`}
+	return grantReply(grant)
+}
+
+// grantReply adds grants to the one that the bucket owner always has.
+func grantReply(grants string) reply {
+	return reply{body: `<AccessControlPolicy><Owner><ID>owner</ID></Owner><AccessControlList><Grant><Grantee xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="CanonicalUser"><ID>owner</ID></Grantee><Permission>FULL_CONTROL</Permission></Grant>` + grants + `</AccessControlList></AccessControlPolicy>`}
 }
 
 func blockReply(blockNew, ignoreACLs, restrictPolicy bool) reply {
@@ -62,6 +71,9 @@ type bucketEmulator struct {
 	mu                                     sync.Mutex
 	calls                                  map[string]int
 	accountRequest                         *http.Request
+	accounts                               int                               // organization size; zero means one
+	accountRetry                           *reply                            // answer from the second account read on
+	onCall                                 func(operation string, count int) // runs before the answer
 }
 
 func (e *bucketEmulator) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -70,10 +82,14 @@ func (e *bucketEmulator) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	operation := awsOperation(r)
 	e.mu.Lock()
 	e.calls[operation]++
+	count := e.calls[operation]
 	if operation == "GetAccountPublicAccessBlock" {
 		e.accountRequest = r.Clone(context.Background())
 	}
 	e.mu.Unlock()
+	if e.onCall != nil {
+		e.onCall(operation, count)
+	}
 	answer := func(value reply, format string) {
 		if value.status != 0 {
 			w.WriteHeader(value.status)
@@ -90,7 +106,11 @@ func (e *bucketEmulator) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"Organization":{"Id":"o-example","MasterAccountId":"111111111111"}}`)
 	case "ListAccounts":
 		w.Header().Set("Content-Type", "application/x-amz-json-1.1")
-		fmt.Fprint(w, `{"Accounts":[{"Id":"111111111111","Arn":"arn:aws:organizations::111111111111:account/o-example/a","Name":"first"}]}`)
+		var accounts []string
+		for i := range max(e.accounts, 1) {
+			accounts = append(accounts, fmt.Sprintf(`{"Id":"%[1]d","Arn":"arn:aws:organizations::111111111111:account/o-example/%[1]d"}`, 111111111111*(i+1)))
+		}
+		fmt.Fprint(w, `{"Accounts":[`+strings.Join(accounts, ",")+`]}`)
 	case "AssumeRole":
 		fmt.Fprint(w, `<AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><AssumeRoleResult><Credentials><AccessKeyId>temporary</AccessKeyId><SecretAccessKey>temporary-secret</SecretAccessKey><SessionToken>temporary-token</SessionToken><Expiration>2100-01-01T00:00:00Z</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>`)
 	case "DescribeInstances":
@@ -108,6 +128,9 @@ func (e *bucketEmulator) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "GetBucketEncryption":
 		fmt.Fprint(w, `<ServerSideEncryptionConfiguration><Rule><ApplyServerSideEncryptionByDefault><SSEAlgorithm>AES256</SSEAlgorithm></ApplyServerSideEncryptionByDefault></Rule></ServerSideEncryptionConfiguration>`)
 	case "GetAccountPublicAccessBlock":
+		if count > 1 && e.accountRetry != nil {
+			e.account = *e.accountRetry
+		}
 		answer(e.account, `<ErrorResponse><Error><Code>%s</Code><Message>synthetic</Message></Error></ErrorResponse>`)
 	case "GetPublicAccessBlock":
 		answer(e.block, s3Error)
@@ -124,10 +147,15 @@ func (e *bucketEmulator) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (e *bucketEmulator) enumerate(t *testing.T) (cloudposture.Inventory, []cloudposture.CoverageIssue) {
 	t.Helper()
+	return e.enumerateWithin(context.Background(), t)
+}
+
+func (e *bucketEmulator) enumerateWithin(ctx context.Context, t *testing.T) (cloudposture.Inventory, []cloudposture.CoverageIssue) {
+	t.Helper()
 	e.calls = map[string]int{}
 	server := httptest.NewServer(e)
 	defer server.Close()
-	inventory, gaps, err := newTestConnector(t, server.URL, "SYNTHETIC").Enumerate(context.Background(), testScope())
+	inventory, gaps, err := newTestConnector(t, server.URL, "SYNTHETIC").Enumerate(ctx, testScope())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,11 +211,16 @@ func TestBucketPublicAccess(t *testing.T) {
 		"only the new reads are denied": {denied, denied, noPolicy, denied, denied, unknown, "permission_denied",
 			"bucket public access block, account public access block, bucket ACL, object ownership"},
 
-		"empty bucket block":  {off, noContent, noPolicy, everyoneACL, writer, unknown, "provider_error", "bucket public access block"},
-		"empty account block": {noContent, off, noPolicy, everyoneACL, writer, unknown, "provider_error", "account public access block"},
-		"empty policy status": {off, off, noContent, privateACL, writer, unknown, "provider_error", "bucket policy status"},
-		"empty acl":           {off, off, noPolicy, noContent, writer, unknown, "provider_error", "bucket ACL"},
-		"empty ownership":     {off, off, noPolicy, everyoneACL, noContent, unknown, "provider_error", "object ownership"},
+		"empty bucket block":                     {off, noContent, noPolicy, everyoneACL, writer, unknown, "provider_error", "bucket public access block"},
+		"empty account block":                    {noContent, off, noPolicy, everyoneACL, writer, unknown, "provider_error", "account public access block"},
+		"empty policy status":                    {off, off, noContent, privateACL, writer, unknown, "provider_error", "bucket policy status"},
+		"empty acl":                              {off, off, noPolicy, noContent, writer, unknown, "provider_error", "bucket ACL"},
+		"grant without grantee":                  {off, off, noPolicy, noGranteeACL, writer, unknown, "provider_error", "bucket ACL"},
+		"grant with empty grantee":               {off, off, noPolicy, emptyGranteeACL, writer, unknown, "provider_error", "bucket ACL"},
+		"grant without grantee next to public":   {off, off, noPolicy, noGranteePublicACL, writer, public, "", ""},
+		"grant without grantee and acls off":     {off, off, noPolicy, noGranteeACL, enforced, private, "", ""},
+		"unread acl does not hide public policy": {off, off, publicPolicy, noGranteeACL, writer, public, "", ""},
+		"empty ownership":                        {off, off, noPolicy, everyoneACL, noContent, unknown, "provider_error", "object ownership"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			emulator := &bucketEmulator{buckets: 1, account: tc.account, block: tc.block, policy: tc.policy, acl: tc.acl, ownership: tc.ownership}
@@ -227,11 +260,15 @@ func TestBucketPublicAccessCallsAreBounded(t *testing.T) {
 		emulator *bucketEmulator
 		want     string
 	}{
-		"blocked buckets need one call": {&bucketEmulator{block: on}, "GetBucketEncryption=3 GetPublicAccessBlock=3"},
-		"blocked account is read once":  {&bucketEmulator{block: noBlock, account: on}, "GetAccountPublicAccessBlock=1 GetBucketEncryption=3 GetPublicAccessBlock=3"},
-		"denied account is read once": {&bucketEmulator{block: off, account: denied, policy: noPolicy, acl: privateACL},
+		"buckets block everything":  {&bucketEmulator{block: on}, "GetBucketEncryption=3 GetPublicAccessBlock=3"},
+		"account blocks everything": {&bucketEmulator{block: noBlock, account: on}, "GetAccountPublicAccessBlock=1 GetBucketEncryption=3 GetPublicAccessBlock=1"},
+		"nothing blocked and nothing granted": {&bucketEmulator{block: off, account: off, policy: noPolicy, acl: privateACL},
 			"GetAccountPublicAccessBlock=1 GetBucketAcl=3 GetBucketEncryption=3 GetBucketPolicyStatus=3 GetPublicAccessBlock=3"},
-		"worst case": {&bucketEmulator{block: off, account: off, policy: noPolicy, acl: everyoneACL, ownership: writer},
+		"public acl settles without the policy": {&bucketEmulator{block: off, account: off, policy: noPolicy, acl: everyoneACL, ownership: writer},
+			"GetAccountPublicAccessBlock=1 GetBucketAcl=3 GetBucketEncryption=3 GetBucketOwnershipControls=3 GetPublicAccessBlock=3"},
+		"role without the added permissions": {&bucketEmulator{block: denied, account: denied, policy: noPolicy, acl: denied, ownership: denied},
+			"GetAccountPublicAccessBlock=1 GetBucketAcl=3 GetBucketEncryption=3 GetBucketOwnershipControls=3 GetPublicAccessBlock=3"},
+		"worst case": {&bucketEmulator{block: off, account: off, policy: noPolicy, acl: everyoneACL, ownership: enforced},
 			"GetAccountPublicAccessBlock=1 GetBucketAcl=3 GetBucketEncryption=3 GetBucketOwnershipControls=3 GetBucketPolicyStatus=3 GetPublicAccessBlock=3"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -300,4 +337,113 @@ func TestAccountPublicAccessBlockHost(t *testing.T) {
 	if host != "https://111111111111.s3-control.us-east-1.amazonaws.com" {
 		t.Errorf("host = %q", host)
 	}
+}
+
+func TestAccountPublicAccessBlockIsRetriedLikeSDKCalls(t *testing.T) {
+	throttled := reply{status: http.StatusServiceUnavailable, code: "SlowDown"}
+	gateway := reply{status: http.StatusBadGateway}
+	on := blockReply(true, true, true)
+	for name, tc := range map[string]struct {
+		first, second reply
+		calls         int
+		want          cloudposture.State
+	}{
+		"throttled once":       {throttled, on, 2, cloudposture.StateDisabled},
+		"server error once":    {gateway, on, 2, cloudposture.StateDisabled},
+		"server error twice":   {gateway, gateway, 2, cloudposture.StateUnknown},
+		"denied is final":      {denied, on, 1, cloudposture.StateUnknown},
+		"not set is an answer": {noBlock, on, 1, cloudposture.StateEnabled},
+	} {
+		t.Run(name, func(t *testing.T) {
+			emulator := &bucketEmulator{buckets: 1, account: tc.first, accountRetry: &tc.second, block: noBlock, policy: publicPolicy, acl: privateACL}
+			inventory, _ := emulator.enumerate(t)
+			if got := emulator.calls["GetAccountPublicAccessBlock"]; got != tc.calls {
+				t.Errorf("account reads = %d, want %d", got, tc.calls)
+			}
+			for _, resource := range inventory.Resources {
+				if resource.Kind == asset.KindStorage && resource.Public != tc.want {
+					t.Errorf("public = %q, want %q", resource.Public, tc.want)
+				}
+			}
+		})
+	}
+}
+
+// expiringContext reaches its deadline when expire is called, so a test chooses the exact request.
+type expiringContext struct {
+	context.Context
+	done chan struct{}
+	once sync.Once
+}
+
+func (c *expiringContext) expire()               { c.once.Do(func() { close(c.done) }) }
+func (c *expiringContext) Done() <-chan struct{} { return c.done }
+func (c *expiringContext) Err() error {
+	select {
+	case <-c.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
+func TestEnumerateKeepsWhatItReadBeforeTheTimeLimit(t *testing.T) {
+	ctx := &expiringContext{Context: context.Background(), done: make(chan struct{})}
+	emulator := &bucketEmulator{accounts: 2, buckets: 3, account: noBlock, block: noBlock, policy: noPolicy, acl: privateACL,
+		onCall: func(operation string, count int) {
+			if operation == "GetPublicAccessBlock" && count == 2 {
+				ctx.expire()
+			}
+		}}
+	inventory, gaps := emulator.enumerateWithin(ctx, t)
+	if inventory.Complete {
+		t.Error("an interrupted run reported a complete inventory")
+	}
+	if emulator.calls["DescribeInstances"] != 2 || emulator.calls["DescribeSecurityGroups"] != 2 || emulator.calls["ListUsers"] != 2 {
+		t.Errorf("bucket reads ran before the list calls of every account: %v", emulator.calls)
+	}
+	want := map[string]cloudposture.State{"bucket-0": cloudposture.StateDisabled, "bucket-1": cloudposture.StateUnknown, "bucket-2": cloudposture.StateUnknown}
+	seen := 0
+	for _, resource := range inventory.Resources {
+		if resource.Kind != asset.KindStorage {
+			continue
+		}
+		seen++
+		if resource.Public != want[resource.Name] {
+			t.Errorf("%s public = %q, want %q", resource.Name, resource.Public, want[resource.Name])
+		}
+		if resource.Name != "bucket-0" && resource.Encrypted != cloudposture.StateUnknown {
+			t.Errorf("%s encrypted = %q, want unknown", resource.Name, resource.Encrypted)
+		}
+	}
+	if seen != 3 {
+		t.Errorf("listed buckets = %d, want 3", seen)
+	}
+	limited := map[string]bool{}
+	for _, gap := range gaps {
+		if gap.Code == "time_limit_reached" {
+			limited[gap.Scope] = true
+		}
+	}
+	for _, scope := range []string{"arn:aws:s3:::bucket-2", "111111111111", "222222222222"} {
+		if !limited[scope] {
+			t.Errorf("no time limit gap for %s: %#v", scope, gaps)
+		}
+	}
+}
+
+func TestEnumerateReportsAccountsThatTheTimeLimitSkipped(t *testing.T) {
+	ctx := &expiringContext{Context: context.Background(), done: make(chan struct{})}
+	emulator := &bucketEmulator{accounts: 3, onCall: func(operation string, count int) {
+		if operation == "AssumeRole" && count == 2 {
+			ctx.expire()
+		}
+	}}
+	_, gaps := emulator.enumerateWithin(ctx, t)
+	for _, gap := range gaps {
+		if gap.Scope == "333333333333" && gap.Category == "account" && gap.Code == "time_limit_reached" {
+			return
+		}
+	}
+	t.Errorf("no time limit gap for the skipped account: %#v", gaps)
 }
