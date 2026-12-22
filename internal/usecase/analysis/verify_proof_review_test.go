@@ -369,3 +369,62 @@ func TestVerifyProofReviewWithRealEvidenceChain(t *testing.T) {
 		}
 	})
 }
+
+// The proof review covers DAST judgments only: a runtime-confirmed CapSAST judgment is confirmed and
+// emitted without consulting it.
+func TestVerifyDoesNotReviewProofForOtherCapabilities(t *testing.T) {
+	svc, _, _, _ := newSvc()
+	dast := &fakeDASTRecorder{}
+	reviewer := &fakeProofReviewer{reason: dastworkflow.ProofReviewInconsistent}
+	svc.SetDASTRecorder(dast)
+	svc.SetProofReviewer(reviewer)
+	j, err := svc.Propose(context.Background(), "system:taint-scan", "e1", judgment.CapSAST, judgment.SubjectDataFlow, "flow1", sastClaim())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := svc.VerifyRuntime(context.Background(), "human:bob", "e1", j.ID, 85, "runtime proof", j.Version)
+	if err != nil || got.State != judgment.StateConfirmed || len(dast.calls) != 1 || len(reviewer.reviewed) != 0 {
+		t.Fatalf("state=%s findings=%d reviews=%d err=%v; want confirmed, 1, 0, nil", got.State, len(dast.calls), len(reviewer.reviewed), err)
+	}
+}
+
+// Without a proof reviewer a DAST judgment is not confirmed: nothing is sealed, stored or emitted.
+func TestVerifyConfirmationNeedsAProofReviewer(t *testing.T) {
+	for _, vf := range proofVerifiers {
+		t.Run(vf.name, func(t *testing.T) {
+			svc, store, sealer, _ := newSvc()
+			dast := &fakeDASTRecorder{}
+			svc.SetDASTRecorder(dast)
+			j := proposeDAST(t, svc, dastProofClaim("proof-1", "search_reflection"))
+			beforeSeals := len(sealer.kinds)
+
+			_, err := vf.run(svc, j, 85, j.Version)
+			if err == nil || errors.Is(err, shared.ErrValidation) {
+				t.Fatalf("error = %v; want a non-validation error", err)
+			}
+			if len(sealer.kinds) != beforeSeals || store.saved[0].State != judgment.StateProposed || len(dast.calls) != 0 {
+				t.Fatalf("seals=%v stored=%+v findings=%d; want no change", sealer.kinds, store.saved[0], len(dast.calls))
+			}
+		})
+	}
+}
+
+// A stale version is a conflict even when the proof would be rejected, and seals no verdict.
+func TestVerifyStaleVersionConflictsBeforeProofReview(t *testing.T) {
+	for _, vf := range proofVerifiers {
+		t.Run(vf.name, func(t *testing.T) {
+			svc, _, sealer, _ := newSvc()
+			reviewer := &fakeProofReviewer{reason: dastworkflow.ProofReviewInconsistent}
+			svc.SetProofReviewer(reviewer)
+			j := proposeDAST(t, svc, dastProofClaim("proof-1", "search_reflection"))
+			beforeSeals := len(sealer.kinds)
+
+			if _, err := vf.run(svc, j, 85, j.Version+1); !errors.Is(err, shared.ErrConflict) {
+				t.Fatalf("error = %v; want shared.ErrConflict", err)
+			}
+			if len(sealer.kinds) != beforeSeals || len(reviewer.reviewed) != 0 {
+				t.Fatalf("seals=%v reviews=%d; want none", sealer.kinds[beforeSeals:], len(reviewer.reviewed))
+			}
+		})
+	}
+}

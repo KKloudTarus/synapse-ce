@@ -61,8 +61,8 @@ type Service struct {
 	// best-effort. Injected from the composition root – never reachable by the agent.
 	dastRecorder      ports.ConfirmedDASTRecorder
 	promotionRecorder ports.ConfirmedPromotionRecorder
-	// proofReviewer (optional) reviews the sealed proof behind a confirmed DAST judgment, both
-	// when it is presented and before verify confirms or emits it.
+	// proofReviewer reviews the sealed proof behind a confirmed DAST judgment, both when it is
+	// presented and before verify confirms or emits it. Without it no DAST judgment is confirmed.
 	proofReviewer confirmedProofReviewer
 }
 
@@ -194,6 +194,10 @@ func (s *Service) verify(ctx context.Context, verifier string, engagementID, jud
 	if err != nil {
 		return judgment.Judgment{}, err
 	}
+	// A stale request is a conflict whatever its proof says, and it seals nothing.
+	if cur.Version != expectedVersion {
+		return judgment.Judgment{}, shared.ErrConflict
+	}
 	if err := s.reviewConfirmedProof(ctx, engagementID, updated); err != nil {
 		return judgment.Judgment{}, err
 	}
@@ -230,10 +234,14 @@ func (s *Service) verify(ctx context.Context, verifier string, engagementID, jud
 
 // reviewConfirmedProof gates confirmation and emission of a confirmed CapDAST judgment on the
 // sealed proof behind it. A closed rejection reason is an explicit validation refusal; a lookup
-// failure is returned as-is so the caller fails closed. Judgments outside this review pass.
+// failure or a missing reviewer is a non-validation error, so the caller fails closed. Judgments
+// outside this review pass.
 func (s *Service) reviewConfirmedProof(ctx context.Context, engagementID shared.ID, j judgment.Judgment) error {
-	if s.proofReviewer == nil || j.Capability != judgment.CapDAST || j.State != judgment.StateConfirmed {
+	if j.Capability != judgment.CapDAST || j.State != judgment.StateConfirmed {
 		return nil
+	}
+	if s.proofReviewer == nil {
+		return errors.New("DAST proof review is not configured")
 	}
 	reason, err := s.proofReviewer.ReviewConfirmed(ctx, engagementID, j.Claim)
 	if err != nil {
