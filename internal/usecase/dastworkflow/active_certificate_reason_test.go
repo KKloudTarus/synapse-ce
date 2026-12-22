@@ -29,7 +29,7 @@ func TestActiveCertificateReasonSurvivesReload(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			wf, _ := workflowForTest(t, &fakeRunner{}, &fakeApplier{})
-			active, err := wf.promoteActive(ctx, "eng-1", "https://203.0.113.10", "reviewer", "",
+			active, err := wf.promoteActive(ctx, "eng-1", "https://scan.example.test", "reviewer", "",
 				ports.DASTActiveOutcome{Incomplete: tc.incomplete, Reason: tc.reason})
 			if err != nil {
 				t.Fatal(err)

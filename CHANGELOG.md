@@ -289,6 +289,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 - **PDF findings rows are separated when a title wraps.** Each finding row now keeps 1.5 mm
   below it, so a wrapped title's last line no longer sits one line pitch from the next finding.
   Before, every baseline in the table was 8 pt apart, inside a row and between rows alike.
+- **A DAST scan with an IP address target is refused when it is proposed.** Before, an in-scope
+  target such as `http://203.0.113.50:8000/` was stored as a pending approval, approved, and then
+  failed at run time with `invalid egress domain ... must not be an IP literal`, because the helper's
+  egress policy pins a DNS name. The proposal now answers `400` with "DAST scan target must use a
+  host name, not an IP address" and stores nothing. IPv4, IPv6 (including zoned and IPv4-mapped
+  forms) and numeric IPv4 spellings are refused the same way, and a run body with an address target
+  is refused before the helper starts. Host name targets and scope checks are unchanged. The DAST
+  guide states the rule.
 - **One agent's empty sensor health report no longer blocks another agent's.** An empty coverage
   observation names no agent, so two agents of one tenant that recorded one at the same instant derived
   the same report ID; the control plane refused the second with 409 and that agent's P0 health queue
