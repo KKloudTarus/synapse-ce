@@ -1,0 +1,49 @@
+
+               __    _____           __
+   _______  __/ /_  / __(_)___  ____/ /__  _____
+  / ___/ / / / __ \/ /_/ / __ \/ __  / _ \/ ___/
+ (__  ) /_/ / /_/ / __/ / / / / /_/ /  __/ /
+/____/\__,_/_.___/_/ /_/_/ /_/\__,_/\___/_/
+
+		projectdiscovery.io
+
+[INF] Loading provider config from /tmp/h/.config/subfinder/provider-config.yaml
+[INF] Enumerating subdomains for example.com
+[INF] Found 0 subdomains for example.com in 166 milliseconds 840 microseconds
+[INF] Printing source statistics for example.com
+
+ Source               Duration      Results     Errors
+────────────────────────────────────────────────────────
+ alienvault           0s                  0          1
+ anubis               0s                  0          1
+ builtwith            0s                  0          0
+ crtsh                163ms               0          1
+ digitorus            1ms                 0          1
+ dnsdumpster          0s                  0          1
+ hackertarget         0s                  0          1
+ leakix               3ms                 0          1
+ virustotal           0s                  0          0
+
+
+ The following sources were included but skipped...
+
+ bevigil
+ bufferover
+ c99
+ censys
+ certspotter
+ chaos
+ chinaz
+ dnsrepo
+ facebook
+ fofa
+ fullhunt
+ hunter
+ intelx
+ passivetotal
+ quake
+ redhuntlabs
+ robtex
+ securitytrails
+ shodan
+ whoisxmlapi

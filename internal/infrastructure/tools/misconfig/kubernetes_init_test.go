@@ -32,30 +32,16 @@ spec:
       image: debug
 `
 
-// The API rejects probes on an init container that runs to completion, so asking for one is not actionable.
-// restartPolicy: Always makes an init container a sidecar, which can and should declare them.
-func TestKubernetesProbesAreNotAskedOfPlainInitContainers(t *testing.T) {
-	got := scan(t, map[string]string{"pod.yaml": initContainersPod})
-	for resource, want := range map[string]int{
-		"Pod/web container=copy":           0,
-		"Pod/web container=once":           0,
-		"Pod/web container=proxy":          1,
-		"Pod/web container=probed":         0,
-		"Pod/web container=app":            1,
-		"Pod/web ephemeralContainer=debug": 0,
-	} {
-		rules := rulesOf(findingsFor(got, resource))
-		for _, rule := range []string{"kubernetes-no-liveness-probe", "kubernetes-no-readiness-probe"} {
-			if rules[rule] != want {
-				t.Errorf("%s on %s reported %d times, want %d", rule, resource, rules[rule], want)
-			}
-		}
-	}
-}
-
 // Everything but the probe rules still reads a plain init container.
 func TestKubernetesOtherRulesStillReadPlainInitContainers(t *testing.T) {
 	got := scan(t, map[string]string{"pod.yaml": initContainersPod})
+	// Beside the cases of the probe rules: a sidecar that has its probes and an ephemeral container get none.
+	for _, resource := range []string{"Pod/web container=probed", "Pod/web ephemeralContainer=debug"} {
+		rules := rulesOf(findingsFor(got, resource))
+		if len(rules) == 0 || rules["kubernetes-no-liveness-probe"]+rules["kubernetes-no-readiness-probe"] != 0 {
+			t.Errorf("%s: %v, want other rules but no probe rule", resource, rules)
+		}
+	}
 	app, once := rulesOf(findingsFor(got, "Pod/web container=app")), rulesOf(findingsFor(got, "Pod/web container=once"))
 	delete(app, "kubernetes-no-liveness-probe")
 	delete(app, "kubernetes-no-readiness-probe")

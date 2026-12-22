@@ -168,12 +168,14 @@ type k8sContainer struct {
 	Ports []struct {
 		HostPort int `yaml:"hostPort"`
 	} `yaml:"ports"`
-	RestartPolicy   string         `yaml:"restartPolicy"` // on an init container, Always makes it a sidecar
 	LivenessProbe   map[string]any `yaml:"livenessProbe"`
 	ReadinessProbe  map[string]any `yaml:"readinessProbe"`
 	Env             []k8sEnvVar    `yaml:"env"`
 	EnvFrom         []k8sEnvFrom   `yaml:"envFrom"`
 	ImagePullPolicy string         `yaml:"imagePullPolicy"`
+	// RestartPolicy is set only on an init container; Always makes it a sidecar that runs beside the app. It is
+	// kept as a node, so a value of the wrong type does not drop the whole object.
+	RestartPolicy yaml.Node `yaml:"restartPolicy"`
 }
 
 type k8sEnvVar struct {
@@ -783,6 +785,8 @@ func k8sHardening(steps *nodeSteps, rel string, node *yaml.Node, cres string, do
 	// A workload with no liveness probe is never restarted when it wedges: the process is up, serves nothing,
 	// and the platform has no way to tell. With no readiness probe the Service sends traffic to a pod that has
 	// not finished starting, so every deployment drops requests.
+	// The API also rejects probes on a plain init container: it runs to completion before the app starts.
+	// A sidecar (restartPolicy: Always) runs beside the app and takes probes, so it is still checked.
 	probesAllowed := fieldsAllowed && !scope.plainInit
 	if probesAllowed && len(c.LivenessProbe) == 0 {
 		h("kubernetes-no-liveness-probe", "No liveness probe",

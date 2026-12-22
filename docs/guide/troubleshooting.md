@@ -262,10 +262,10 @@ sudo journalctl -k --no-pager | grep -E 'unprivileged_userns|userns_create' | ta
 # apparmor="DENIED" operation="capable" profile="unprivileged_userns" comm="bwrap" capname="net_admin"
 ```
 
-The supported fix is an AppArmor profile that grants user namespaces to the bubblewrap binary and
-nothing else. The attachment path must match the `bwrap` the worker resolves. The packaged unit
-searches `/opt/synapse:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin`, so the Ubuntu package
-resolves to `/usr/bin/bwrap` unless another copy sits earlier on that path.
+The supported fix is an AppArmor profile that grants user namespaces to the bubblewrap binary. The
+attachment path must match the `bwrap` the worker resolves. The packaged unit searches
+`/opt/synapse:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin`, so the Ubuntu package resolves to
+`/usr/bin/bwrap` unless another copy sits earlier on that path.
 
 ```bash
 sudo tee /etc/apparmor.d/synapse-bwrap >/dev/null <<'EOF'
@@ -285,10 +285,23 @@ sudo aa-status | grep synapse-bwrap
 The AppArmor service loads every profile under `/etc/apparmor.d` at boot, so the profile survives
 a reboot without further steps.
 
+The failed units do not start again by themselves. Restart the check unit, which runs the strict
+sandbox suite, and start the worker only when it reports `active`:
+
+```bash
+sudo systemctl reset-failed synapse-worker-sandbox-check.service synapse-worker.service
+sudo systemctl restart synapse-worker-sandbox-check.service
+systemctl is-active synapse-worker-sandbox-check.service      # active
+sudo systemctl restart synapse-worker.service
+```
+
 What the profile changes: any local user who runs `/usr/bin/bwrap` can create a user namespace
-with capabilities inside it, which the restriction otherwise denies. Bubblewrap is built to use
-that safely and drops into the sandbox it was asked for. Every other binary stays restricted, so
-`unshare -Ur true` still fails with `write failed /proc/self/uid_map: Operation not permitted`.
+with capabilities inside it, which the restriction otherwise denies. That includes other programs:
+the user can start any program through `bwrap`, for example with `--cap-add ALL`, and it then holds
+those capabilities inside the namespace. A direct call is still refused, so `unshare -Ur true` fails
+with `write failed /proc/self/uid_map: Operation not permitted`, but that does not stop a user who
+goes through `bwrap`. The capabilities do not apply outside the namespace. They do reach kernel code
+that the restriction is there to protect, so use the profile on a host without untrusted local users.
 `flags=(unconfined)` means the profile adds no AppArmor confinement of its own. The tools inside
 the sandbox run under the `synapse-bwrap` label, and the sandbox's own controls apply to them:
 the read-only root, the network namespace, the seccomp allowlist and the cgroup limits.
@@ -384,9 +397,10 @@ ones that need an API key are skipped unless the key is configured.
 Neither sandbox posture gives it that egress. A network-isolated sandbox has no route at all, and a
 sandbox with kernel egress enforcement allows only the destinations compiled from the engagement
 scope, which does not include the sources. Every source then ends in an error and subfinder exits 0
-with no names. Synapse runs subfinder with `-stats` and reads its per-source table: when the run found
-no names and no source finished without an error, the run ends `failed` at stage
-`no-source-answered` and its error names the failing sources:
+with no names. Synapse runs subfinder with `-stats` and without `-silent`, because `-silent` suppresses the
+per-source table that `-stats` prints on standard error. When the run found no names and the table shows no
+source that answered, the run ends `failed` at stage `no-source-answered` and its error names the failing
+sources (the first five and a count):
 
 ```bash
 curl -s -H "Authorization: Bearer $SYNAPSE_API_TOKEN" \
@@ -394,11 +408,21 @@ curl -s -H "Authorization: Bearer $SYNAPSE_API_TOKEN" \
 ```
 
 `GET .../recon/runs/{rid}/results` answers `available: false` with reason `not_observed` for such a
-run, and the sealed terminal log holds the table the verdict was read from. A run in which at least
-one source answered without an error and found nothing still ends `succeeded` with an observed count
-of 0, which does mean the sources hold no names for the domain. The scope-derived egress policy
-(`internal/usecase/egress/policy.go`) compiles only the engagement scope, so it allows a source only
-when that source's hostname is in scope.
+run, and the sealed terminal log holds the table the verdict was read from. Request URLs and
+credentials in the usual forms (`api_key=`, `X-API-Key`, bearer tokens) are removed from it; other forms, such as
+a basic authorization header, are not. A run in which at least one source answered and found nothing ends `succeeded` with an
+observed count of 0, even when other sources failed: the sources that answered hold no names for the domain,
+and the table shows which ones failed.
+
+A row with 0 results and 0 errors counts as an answer, with exceptions for how subfinder v2.6.6 fills the
+table. `builtwith`, `dnsdb` and `virustotal` print `0s 0 0` without an API key although they asked nothing, so
+such a row counts only when it took at least 100 ms. `bevigil`, `c99`, `gitlab`, `hunter` and `shodan` do not
+count all of their request errors, so their empty row never counts. `crtsh` asks the crt.sh database on TCP
+5432 and then its HTTPS API, so with one error it still gave one empty answer. A source that reports a used-up
+quota as a normal answer, as `hackertarget` does, also reads as empty.
+
+The scope-derived egress policy (`internal/usecase/egress/policy.go`) compiles only the engagement scope, so it
+allows a source only when that source's hostname is in scope.
 
 ### `timeout` inside the sandbox does not bound anything, or a tool cannot fork
 
