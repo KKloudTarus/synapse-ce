@@ -293,6 +293,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Joining the lockfiles that pin one package version no longer slows down with their number, and the kept
+  checksum no longer depends on folder order.** Each further lockfile copied and sorted the whole list of
+  paths: 4,000 `Gemfile.lock` files with the same 100 gems took over two minutes and now take seconds. When
+  two lockfiles record different digests for one version, a third one that repeats either digest no longer
+  brings it back. Two Python lockfiles (`Pipfile.lock`, `poetry.lock`) that list the same hashes in another
+  order keep a checksum: the smallest of the recorded hashes. A pnpm workspace member that two lockfiles cover
+  lists its `package.json` once. The producer version is now `ownsbom/0.38.0`, so SBOMs cached under an earlier
+  version are regenerated.
+
 - **PDF reports state when they cannot draw Chinese, Japanese or Korean text.** The embedded
   Liberation Sans fonts have no glyphs for these scripts, so such characters appear as empty boxes
   while the text layer still extracts correctly. The security report and the document artifact PDF
@@ -365,7 +374,7 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   its lockfile is one of those locations. The package and its vulnerabilities are still counted once.
   npm, pnpm, Yarn and Bun are covered. A checksum one lockfile records is kept whichever lockfile is
   read first, and dropped when two locks record different digests. The producer version is now
-  `ownsbom/0.36.0`, so SBOMs cached under an earlier version are regenerated.
+  `ownsbom/0.37.0`, so SBOMs cached under an earlier version are regenerated.
 - **A gem platform build gets the advisories of its gem version.** `Gemfile.lock` records a platform
   build as `nokogiri (1.16.5-x86_64-linux)`, and the RubyGems comparator read the platform as a
   pre-release, so the build sorted below 1.16.5: an advisory fixed in 1.16.5 was reported on it, one
