@@ -576,7 +576,9 @@ startup it retries until they can apply the memory and PID limits, for up to 60 
 and 5 seconds in `report` mode. A runner that still has no limits refuses every tool, so the worker logs
 `worker sandbox has no resource limits` with the reason and does not claim the job kinds that need it: in
 `enforce` mode, or when no other kind is left, it stops with status 3, and otherwise those jobs stay
-queued for another worker. This does not apply to scans in development without a sandbox, or when both limits are set to `0`.
+queued for another worker. A scan or recon run that no worker claims within its timeout plus five minutes
+is marked failed. None of this applies to scans in development without a sandbox, or when both limits are
+set to `0`.
 
 In `enforce` mode a failed check stops the worker with status 3 before it claims anything, so the host
 never enters service. The systemd unit restarts it within a bounded start limit, and a host whose worker

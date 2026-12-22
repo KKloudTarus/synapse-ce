@@ -46,6 +46,7 @@ func TestNewRunnerReadyRetriesOnlyCausesThatCanClear(t *testing.T) {
 		{"no descriptor on the host", fail("eventfd(): Too many open files in system"), true},
 		{"no space", fail("Can't mkdir newroot: No space left on device"), true},
 		{"mount limit reached", fail("Can't bind mount: Limit exceeded (ENOSPC). (Hint: Check mount-max)"), true},
+		{"shortage after long output", "printf '%0600d\\n' 0 >&2; " + fail("Can't fork for pid 1: Resource temporarily unavailable"), true},
 		{"probe killed", "kill -KILL $$", true},
 		{"sandboxed child killed", "exit 137", true},
 		{"system call refused by a seccomp policy", "kill -SYS $$", false},

@@ -518,7 +518,7 @@ func probeBubblewrap(bwrap string, filter *os.File) error {
 	}
 	message := strings.TrimSpace(string(output))
 	if len(message) > 512 {
-		message = message[:512]
+		message = message[len(message)-512:] // the cause is in its last line
 	}
 	if message == "" {
 		return err
