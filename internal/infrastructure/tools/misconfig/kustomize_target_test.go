@@ -44,6 +44,12 @@ func targetCases() []targetCase {
 		{name: "kind alone beside another kind", files: with(one, "d.yaml", deployment, "kustomization.yaml", patchedBy("a.yaml, d.yaml", "kind: Pod")), want: map[string]string{"api": change}},
 		{name: "kind alone reaching two resources", files: with(two, "kustomization.yaml", patchedBy("a.yaml, b.yaml", "kind: Pod")), want: map[string]string{"api": "a.yaml:2 resource", "web": "b.yaml:2 resource"}},
 		{name: "a list holding both resources", files: with(one, "list.yaml", listOf(targetPod("api", "prod", ""), targetPod("web", "prod", "")), "kustomization.yaml", patchedBy("list.yaml", "kind: Pod")), want: map[string]string{"api": "list.yaml:5 resource", "web": "list.yaml:17 resource"}},
+		{
+			name: "a patch of one item of a list in a base",
+			files: map[string]string{"pid.yaml": targetPatch, "base/kustomization.yaml": "resources: [list.yaml]\n", "base/list.yaml": listOf(one["a.yaml"], beside["b.yaml"]),
+				"kustomization.yaml": patchedBy("base", "kind: Pod", "name: api")},
+			want: map[string]string{"api": change, "web": "base/list.yaml:24 field"},
+		},
 		{name: "a name pattern reaching one of two", files: with(two, "kustomization.yaml", patchedBy("a.yaml, b.yaml", "name: a.*")), want: map[string]string{"api": change}},
 		{name: "patterns are anchored", files: with(one, "b.yaml", targetPod("api-web", "prod", ""), "kustomization.yaml", patchedBy("a.yaml, b.yaml", "kind: P.d", "name: api|x")), want: map[string]string{"api": change}},
 		{name: "a kind pattern reaching two", files: with(two, "kustomization.yaml", patchedBy("a.yaml, b.yaml", "kind: Po.*")), want: map[string]string{"api": "a.yaml:2 resource", "web": "b.yaml:2 resource"}},

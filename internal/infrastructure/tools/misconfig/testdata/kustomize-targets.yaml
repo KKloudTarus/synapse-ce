@@ -402,6 +402,36 @@ a namespace that an inner transformer changed: |
       - image: c:1.0
         name: c
       hostPID: true
+a patch of one item of a list in a base: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
 a patch that reaches nothing: |
     apiVersion: v1
     kind: Pod

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -139,6 +140,18 @@ func TestKubernetesListItemsMatchTheirOwnDocuments(t *testing.T) {
 	}
 }
 
+// An item written as an alias has its findings on the lines of the object it names.
+func TestKubernetesAliasedListItemKeepsItsLines(t *testing.T) {
+	body := "apiVersion: v1\nkind: List\nx-pod: &pod\n" + indent(workloadObject("v1", "Pod", "a"), 2) + "items:\n  - *pod\n"
+	own := scan(t, map[string]string{"list.yaml": workloadObject("v1", "Pod", "a")})
+	line := func(moved int) func(ports.MisconfigRawFinding) int {
+		return func(f ports.MisconfigRawFinding) int { return f.Line + moved }
+	}
+	if got, want := findingKeys(scan(t, map[string]string{"list.yaml": body}), line(0)), findingKeys(own, line(3)); len(want) == 0 || !slices.Equal(got, want) {
+		t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
 // The API server returns a typed list whose items carry neither kind nor apiVersion.
 func TestKubernetesTypedListGivesItsItemsTheirKind(t *testing.T) {
 	const typed = "apiVersion: apps/v1\nkind: DeploymentList\nitems:\n" +
@@ -185,6 +198,7 @@ func TestKubernetesListDisclosesItemsItCouldNotRead(t *testing.T) {
 		{"null entry", listOf(pod) + "  -\n", false, 1},
 		{"aliased object", "apiVersion: v1\nkind: List\nitems:\n  - &p\n" + indent(pod, 4) + "  - *p\n", false, 1},
 		{"items is a mapping", "apiVersion: v1\nkind: List\nitems: {a: b}\n", true, 0},
+		{"items is text", "apiVersion: v1\nkind: List\nitems: text\n", true, 0},
 		{"scalar entry", listOf(pod) + "  - text\n", true, 1},
 		{"entry without a kind", listOf("metadata: {name: x}\n", pod), true, 1},
 		{"entry without an apiVersion", listOf(strings.TrimPrefix(pod, "apiVersion: v1\n")), false, 1},
@@ -336,6 +350,7 @@ func TestKubernetesAliasesDoNotMultiplyTheWork(t *testing.T) {
 		"read: many short containers":           "apiVersion: v1\nkind: Pod\nspec:\n  containers:\n" + strings.Repeat("    - {}\n", 30_000),
 		"read: many volumes far down":           "apiVersion: v1\nkind: Pod\nx: [0" + strings.Repeat(",0", 200_000) + "]\nspec:\n  volumes:\n" + strings.Repeat("    - {hostPath: {path: /}}\n", 20_000),
 		"read: one wide mapping in a few items": list + "x: &a {" + strings.Join(keys[:10_000], ", ") + "}\nitems:\n" + strings.Repeat("  - {kind: Pod, metadata: {<<: *a, annotations: {"+strings.Join(keys[:300], ", ")+"}}}\n", 12),
+		"one wide mapping in many items":        list + "x: &a {" + strings.Join(keys[:900], ", ") + "}\nitems:\n" + strings.Repeat("  - {kind: Pod, metadata: {name: p, annotations: *a}}\n", 8_000),
 		"one mapping under many items":          list + "x: &a {" + strings.Join(keys, ", ") + "}\nitems:\n" + strings.Repeat("  - {<<: *a}\n", 50_000),
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -422,6 +437,104 @@ func TestKubernetesListScanHonoursCancellation(t *testing.T) {
 				t.Errorf("cancelled at check %d: %d findings without an error, want %d", checks, len(report.Findings), want)
 			}
 			break
+		}
+	}
+}
+
+// Each item of a List gives the same findings as the same object in its own document of one file, on the item's own
+// lines. Unlike separate files, one file also shares the findings that compare objects of a namespace.
+func TestKubernetesListItemsAreChecked(t *testing.T) {
+	objects := []string{`apiVersion: apps/v1
+kind: Deployment
+metadata: {name: x}
+spec:
+  template:
+    spec:
+      securityContext: {runAsUser: 0}
+      containers:
+        - {name: app, image: "r.example/a:1"}`, `apiVersion: batch/v1
+kind: CronJob
+metadata: {name: nightly}
+spec:
+  schedule: "0 0 * * *"
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          hostNetwork: true
+          containers:
+            - {name: job, image: "r.example/j:1", securityContext: {privileged: true}}`, `apiVersion: v1
+kind: Pod
+metadata: {name: debug}
+spec:
+  containers:
+    - {name: sh, image: "busybox:latest"}`, `apiVersion: v1
+kind: ConfigMap
+metadata: {name: cfg}
+data: {a: b}`}
+
+	type key struct{ rule, resource string }
+	keys := func(src string) (map[key]int, int) {
+		out := map[key]int{}
+		fs := scan(t, map[string]string{"m.yaml": src})
+		for _, f := range fs {
+			out[key{f.RuleID, f.Resource}] = f.Line
+		}
+		return out, len(fs)
+	}
+
+	// The List form, with every object indented as an item, and the line each object starts on.
+	var list strings.Builder
+	list.WriteString("apiVersion: v1\nkind: List\nitems:\n")
+	starts := make([]int, len(objects))
+	line := 4
+	for i, obj := range objects {
+		starts[i] = line
+		for j, l := range strings.Split(obj, "\n") {
+			prefix := "    "
+			if j == 0 {
+				prefix = "  - "
+			}
+			list.WriteString(prefix + l + "\n")
+			line++
+		}
+	}
+	got, _ := keys(list.String())
+
+	// The same objects as separate documents of one file: cross-document rules (one network-policy finding
+	// per namespace) see the same set either way.
+	var multi strings.Builder
+	mstarts := make([]int, len(objects))
+	mline := 1
+	for i, obj := range objects {
+		multi.WriteString("---\n")
+		mline++
+		mstarts[i] = mline
+		multi.WriteString(obj + "\n")
+		mline += strings.Count(obj, "\n") + 1
+	}
+	single, total := keys(multi.String())
+	want := map[key]int{}
+	for k, l := range single {
+		i := len(mstarts) - 1
+		for i > 0 && l < mstarts[i] {
+			i--
+		}
+		want[k] = l - mstarts[i] + starts[i]
+	}
+	if total == 0 || len(want) == 0 {
+		t.Fatal("the standalone objects produced no findings; the fixture no longer exercises the rules")
+	}
+	if !reflect.DeepEqual(got, want) {
+		for k, l := range want {
+			if got[k] != l {
+				t.Errorf("%s on %s: line %d in the List, want %d", k.rule, k.resource, got[k], l)
+			}
+		}
+		for k := range got {
+			if _, ok := want[k]; !ok {
+				t.Errorf("%s on %s only in the List", k.rule, k.resource)
+			}
 		}
 	}
 }
