@@ -387,8 +387,12 @@ Rules that apply to `--platform`:
   index does list. A tag that names a single-platform image is scanned as is when `--platform` is not set;
   with an explicit `--platform` the image's own platform must match, or the scan exits 3. The same check
   applies to a local `docker save` archive.
-- `all` cannot be combined with `--json`, `--sarif`, `--sarif-out` or `--sbom`, which each produce one
-  document. Run one scan per `--platform` for those outputs.
+- `all` cannot be combined with `--json`, `--sarif`, `--sarif-out`, `--sbom` or `--push-sbom`, which each
+  produce or replace one document; an engagement keeps one active imported SBOM. Run one scan per
+  `--platform` for those outputs.
+- CycloneDX SBOMs (`--sbom` and `--push-sbom`) attribute `metadata.component` to the scanned image:
+  type `container`, the manifest SHA-256, and `synapse:image:platform`, `synapse:image:digest` and
+  `synapse:image:index_digest` properties for the values the scan recorded.
 - `all` resolves the tag once and pins every platform's pull to that index digest, selecting each entry
   by its manifest digest. A tag pushed again during the run cannot mix two pushes into one result: the
   pulls keep reading the index the run started from, and a pull fails if the registry no longer serves
@@ -1127,6 +1131,9 @@ Inspect coverage on its own:
 synapse-cli coverage coverage.info --fail-below 80
 ```
 
+`--fail-below` accepts a finite percentage from 0 to 100. Nonfinite thresholds such as `NaN`
+and `Infinity` are usage errors and exit with code `2`.
+
 ### Code-health commands
 
 These commands run locally without a database or server. Structural checks, complexity
@@ -1140,11 +1147,14 @@ synapse-cli quality <path> [--fail-on SEV] [--min-complexity N] [--include-test-
 synapse-cli rating <path> [--json] [--fail-below GRADE]
 ```
 
+Run `synapse-cli help` for top-level usage, or add `--help` or `-h` to a command. A bare
+`help` in a path position is a path, as in `synapse-cli inventory help`.
+
 | Command | Reports | Gate flag |
 | --- | --- | --- |
 | `inventory` | Languages, files, and lines of code | none |
 | `metrics` | Per-function cyclomatic and cognitive complexity | `--fail-on-complexity N` exits `1` when any function exceeds `N` |
-| `duplication` | Duplicated blocks, lines, and density | `--fail-on-duplication PCT` exits `1` when density exceeds `PCT` |
+| `duplication` | Duplicated blocks, lines, and density | `--fail-on-duplication PCT` requires a finite, non-negative percentage and exits `1` when density exceeds `PCT`. An invalid threshold exits `2`. |
 | `quality` | Maintainability and reliability findings, duplication and complexity bridges, and module coupling maxima | `--fail-on SEV` accepts `critical\|high\|medium\|low\|info` |
 | `rating` | A–E security, reliability, and maintainability grades with technical debt | `--fail-below GRADE` exits `1` when any grade falls below it. When static analysis stopped at a safety cap, the security grade is printed as `<grade> or worse` (JSON: `security_best_case: true`, `incomplete_reason: static_analysis_capped`); a grade that only passes as a best case exits `3` with no verdict, an E grade is exact, and `--fail-below E` always has a verdict because no grade lies below E |
 
@@ -1204,6 +1214,8 @@ synapse-cli build-cvss-db <out.jsonl[.gz]> <nvd-*.json[.gz]...>
 
 Converts NVD JSON feeds into a compact local database. Point `SYNAPSE_NVD_CVSS_DB` at the output to
 backfill CVSS scores with no network access and no API rate limit, which suits air-gapped CI.
+The command reports success after it finishes writing and closes the output. An output failure
+exits `3` and can leave an incomplete file.
 
 ### PR decoration
 

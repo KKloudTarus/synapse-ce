@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -104,9 +105,9 @@ func main() {
 	}
 	// --help anywhere prints the usage and exits 0. Without this, `synapse-cli scan --help` took --help as
 	// the path to scan and failed with a confusing lstat error, and there was no way to ask the binary what
-	// flags it supports.
-	for _, arg := range os.Args[1:] {
-		if arg == "--help" || arg == "-h" || arg == "help" {
+	// flags it supports. The bare help command is only special in command position.
+	for i, arg := range os.Args[1:] {
+		if arg == "--help" || arg == "-h" || (i == 0 && arg == "help") {
 			usageTo(os.Stdout)
 			os.Exit(0)
 		}
@@ -338,19 +339,33 @@ func runBuildCVSSDB(out string, inputs []string) error {
 	if err != nil {
 		return fmt.Errorf("create %s: %w", out, err)
 	}
-	defer func() { _ = f.Close() }()
-	var w io.Writer = f
-	if strings.HasSuffix(strings.ToLower(out), ".gz") {
-		gz := gzip.NewWriter(f)
-		defer func() { _ = gz.Close() }()
-		w = gz
-	}
-	n, err := nvd.BuildDB(paths, w)
+	n, err := writeCVSSDB(paths, f, strings.HasSuffix(strings.ToLower(out), ".gz"))
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "synapse-cli: built CVSS DB %s – %d CVE entries from %d file(s)\n", out, n, len(paths))
 	return nil
+}
+
+// writeCVSSDB writes the database and closes destination, returning the first error.
+func writeCVSSDB(paths []string, destination io.WriteCloser, compressed bool) (n int, err error) {
+	defer func() {
+		if closeErr := destination.Close(); err == nil && closeErr != nil {
+			err = fmt.Errorf("close CVSS database: %w", closeErr)
+		}
+	}()
+	if !compressed {
+		return nvd.BuildDB(paths, destination)
+	}
+	gz := gzip.NewWriter(destination)
+	n, err = nvd.BuildDB(paths, gz)
+	if err != nil {
+		return n, err
+	}
+	if err := gz.Close(); err != nil {
+		return n, fmt.Errorf("finish gzip CVSS database: %w", err)
+	}
+	return n, nil
 }
 
 func runInventory(dir string) error {
@@ -465,8 +480,8 @@ func runDuplication(args []string) error {
 			i++
 		case args[i] == "--fail-on-duplication" && i+1 < len(args):
 			p, err := strconv.ParseFloat(args[i+1], 64)
-			if err != nil || p < 0 {
-				return usageFailed("--fail-on-duplication wants a non-negative percentage, got %q", args[i+1])
+			if err != nil || math.IsNaN(p) || math.IsInf(p, 0) || p < 0 {
+				return usageFailed("--fail-on-duplication wants a finite non-negative percentage, got %q", args[i+1])
 			}
 			failOnPct = p
 			i++
@@ -1066,8 +1081,8 @@ func runCoverage(args []string) error {
 		switch {
 		case args[i] == "--fail-below" && i+1 < len(args):
 			p, err := strconv.ParseFloat(args[i+1], 64)
-			if err != nil || p < 0 || p > 100 {
-				return usageFailed("--fail-below wants a percentage 0-100, got %q", args[i+1])
+			if err != nil || math.IsNaN(p) || p < 0 || p > 100 {
+				return usageFailed("--fail-below wants a finite percentage 0-100, got %q", args[i+1])
 			}
 			failBelow = p
 			i++
@@ -1484,7 +1499,7 @@ func runScan() {
 		fmt.Fprintln(os.Stderr, "synapse-cli: choose only one of --json, --sarif or --sbom; --sarif-out FILE combines with --json or --sbom")
 		os.Exit(2)
 	}
-	if err := validatePlatformFlag(platform, image, jsonOut, sarifOut, sbomOut); err != nil {
+	if err := validatePlatformFlag(platform, image, jsonOut, sarifOut, sbomOut, push.sbom); err != nil {
 		fmt.Fprintf(os.Stderr, "synapse-cli: %v\n", err)
 		os.Exit(2)
 	}
@@ -2313,7 +2328,7 @@ func run(path string, failOn shared.Severity, mode, priority, minConfidence, bas
 		// export uses (#412 req 5): a release SBOM produced by a separate path could drift from the one
 		// customers get, and an engine we would not trust to describe our own artifact has no business
 		// describing theirs.
-		doc, mErr := scauc.MarshalCycloneDX(res.SBOM, res.Target, time.Now().UTC())
+		doc, mErr := marshalScanCycloneDX(res, time.Now().UTC())
 		if mErr != nil {
 			return mErr
 		}
@@ -2344,7 +2359,7 @@ func run(path string, failOn shared.Severity, mode, priority, minConfidence, bas
 		// ahead of the gate verdict main reports.
 		defer writeScanCompletionSummary(os.Stderr, res)
 	default:
-		printReport(target, res)
+		printReport(target, res, pin.Manifest != "")
 		if sarifOut && sarifPath != "" {
 			fmt.Printf("  sarif: %s\n", sarifPath)
 		}
@@ -2373,7 +2388,7 @@ func run(path string, failOn shared.Severity, mode, priority, minConfidence, bas
 				if res.SBOM == nil {
 					fmt.Fprintln(os.Stderr, "warning: --push-sbom was given but the scan produced no SBOM")
 				} else {
-					document, serr := json.Marshal(res.SBOM)
+					document, serr := marshalScanCycloneDX(res, time.Now().UTC())
 					if serr != nil {
 						return fmt.Errorf("encode sbom for the engagement import: %w", serr)
 					}
@@ -2545,7 +2560,13 @@ func markComplianceScope(res *scauc.ScanResult, scanFindings int) {
 	}
 }
 
-func printReport(target string, res *scauc.ScanResult) {
+// marshalScanCycloneDX renders the scan's SBOM in the CycloneDX form that both the --sbom
+// output and the engagement SBOM import expect, carrying the image platform and digests.
+func marshalScanCycloneDX(res *scauc.ScanResult, created time.Time) ([]byte, error) {
+	return scauc.MarshalCycloneDXForImage(res.SBOM, res.Target, created, res.Image)
+}
+
+func printReport(target string, res *scauc.ScanResult, pinned bool) {
 	fmt.Printf("\nSynapse scan – %s\n", target)
 	fmt.Printf("  tools: %s · vuln-db: %s\n", formatToolVersions(res.ToolVersions), res.VulnDBSnapshot)
 	// A confident result can still carry a caveat, such as versions a resolver pinned at scan time. It stays
@@ -2569,13 +2590,13 @@ func printReport(target string, res *scauc.ScanResult) {
 		if img.Digest != "" {
 			fmt.Printf(" @ %s", img.Digest)
 		}
-		platform := img.OS + "/" + img.Architecture
-		if img.Variant != "" {
-			platform += "/" + img.Variant
-		}
-		fmt.Printf(" (%s)\n", platform)
+		fmt.Printf(" (%s)\n", img.PlatformString())
 		if img.IndexDigest != "" {
-			fmt.Printf("    index: %s, not scanned: %s (use --platform to pick one, or --platform all)\n", img.IndexDigest, strings.Join(img.UnscannedPlatforms, ", "))
+			if pinned {
+				fmt.Printf("    index: %s, not scanned: %s\n", img.IndexDigest, strings.Join(img.UnscannedPlatforms, ", "))
+			} else {
+				fmt.Printf("    index: %s, not scanned: %s (use --platform to pick one, or --platform all)\n", img.IndexDigest, strings.Join(img.UnscannedPlatforms, ", "))
+			}
 		}
 		fmt.Printf("    layers: %d total – %d base (estimated OS/distro), %d application\n",
 			len(img.Layers), img.BaseLayerCount, len(img.Layers)-img.BaseLayerCount)
