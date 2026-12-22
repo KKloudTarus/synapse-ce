@@ -160,23 +160,24 @@ export function ProjectActivityView({
           {analyses.map((analysis, index) => {
             const open = expanded === analysis.id
             const first = index === analyses.length - 1 && !hasOlder
-            const isPassed = analysis.gate.passed
+            const { passed, incomplete } = analysis.gate
+            const isIncomplete = !passed && incomplete === true
 
             return (
               <li
                 key={analysis.id}
                 className={cn(
                   'overflow-hidden rounded-xl border transition-all shadow-2xs',
-                  isPassed
+                  passed
                     ? 'border-utility-green-300 bg-success-primary'
-                    : 'border-error bg-error-primary',
+                    : isIncomplete ? 'border-warning-primary bg-warning-primary' : 'border-error bg-error-primary',
                 )}
               >
                 <button
                   type="button"
                   className={cn(
                     'flex w-full flex-wrap items-center justify-between gap-3.5 px-4 py-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand-solid',
-                    isPassed ? 'hover:bg-success-secondary' : 'hover:bg-error-secondary',
+                    passed ? 'hover:bg-success-secondary' : isIncomplete ? 'hover:bg-warning-secondary' : 'hover:bg-error-secondary',
                   )}
                   aria-expanded={open}
                   onClick={() => setExpanded(open ? null : analysis.id)}
@@ -185,9 +186,9 @@ export function ProjectActivityView({
                     <span
                       className={cn(
                         'mt-0.5 inline-flex size-8 shrink-0 items-center justify-center rounded-lg border shadow-2xs',
-                        isPassed
+                        passed
                           ? 'border-utility-green-400 bg-primary text-fg-success-primary'
-                          : 'border-error bg-primary text-fg-error-primary',
+                          : isIncomplete ? 'border-warning-primary bg-primary text-fg-warning-primary' : 'border-error bg-primary text-fg-error-primary',
                       )}
                     >
                       <GitCommit className="size-4.5" aria-hidden="true" />
@@ -240,7 +241,7 @@ export function ProjectActivityView({
                   </div>
 
                   <div className="flex items-center gap-2.5">
-                    <GateStatus passed={analysis.gate.passed} />
+                    <GateStatus passed={passed} incomplete={isIncomplete} />
                     <ChevronDown
                       className={cn(
                         'size-4 text-tertiary transition-transform duration-200',
