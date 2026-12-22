@@ -286,6 +286,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Image scans check the Go standard library compiled into each binary.** The installed-package
+  catalog read a binary's main module and dependencies but not the Go version in the same build
+  information, so standard library advisories never matched: etcd v3.5.7 missed 116 affected records
+  while coverage read complete. Each Go binary now adds a `pkg:golang/stdlib` component at its Go
+  release (`go1.20` is 1.20.0, `go1.21rc2` is 1.21.0-rc.2), so binaries built with different Go
+  versions keep their own findings and binaries sharing a version share one component with every path.
+  A development, custom or missing Go version is listed in a source warning as not assessed and marks
+  the vulnerability engine partial with `analysis_incomplete`. Module matching is unchanged.
+
 - **`packaging/scripts/build-worker-package.sh` stops before it deletes earlier output when `nfpm` is
   missing.** The message names the tool. The packaging and AWS staging checks no longer pipe into
   `grep -q`, which could fail at random or hide a forbidden setting.

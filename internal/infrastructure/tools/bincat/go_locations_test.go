@@ -45,6 +45,7 @@ func TestInstalledGoModuleLocations(t *testing.T) {
 	const (
 		shared  = "pkg:golang/example.org/shared@v1.0.0"
 		apiOnly = "pkg:golang/example.org/api@v2.0.0"
+		stdlib  = "pkg:golang/stdlib@1.27.0"
 		dep     = "dep\texample.org/shared\tv1.0.0\n"
 	)
 	api := moduleELF(t, dep+dep+"dep\texample.org/api\tv2.0.0\n")
@@ -60,11 +61,12 @@ func TestInstalledGoModuleLocations(t *testing.T) {
 		files []file
 		want  map[string][]string
 	}{
-		{"shared", []file{{a, api}, {b, worker}}, map[string][]string{shared: both, apiOnly: {a}}},
-		{"reversed", []file{{b, worker}, {a, api}}, map[string][]string{shared: both, apiOnly: {a}}},
-		{"identical copies", []file{{a, api}, {b, api}}, map[string][]string{shared: both, apiOnly: both}},
-		{"deleted", []file{{a, api}, {b, worker}, {a, nil}}, map[string][]string{shared: {b}}},
-		{"replaced", []file{{a, api}, {b, worker}, {a, worker}}, map[string][]string{shared: both}},
+		// Every binary records go1.27, so the standard library follows each remaining executable.
+		{"shared", []file{{a, api}, {b, worker}}, map[string][]string{shared: both, apiOnly: {a}, stdlib: both}},
+		{"reversed", []file{{b, worker}, {a, api}}, map[string][]string{shared: both, apiOnly: {a}, stdlib: both}},
+		{"identical copies", []file{{a, api}, {b, api}}, map[string][]string{shared: both, apiOnly: both, stdlib: both}},
+		{"deleted", []file{{a, api}, {b, worker}, {a, nil}}, map[string][]string{shared: {b}, stdlib: {b}}},
+		{"replaced", []file{{a, api}, {b, worker}, {a, worker}}, map[string][]string{shared: both, stdlib: both}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -105,7 +107,7 @@ func TestInstalledGoModuleLocations(t *testing.T) {
 
 func TestGoLocationLimitReportsIncompleteCatalog(t *testing.T) {
 	root := t.TempDir()
-	withBounds(t, 10, 2)
+	withBounds(t, 10, 3)
 	data := moduleELF(t, "dep\texample.org/shared\tv1.0.0\n")
 	for _, name := range []string{"a", "b", "c", "d"} {
 		if err := os.WriteFile(filepath.Join(root, name), data, 0o600); err != nil {
@@ -117,8 +119,11 @@ func TestGoLocationLimitReportsIncompleteCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !report.Truncated || len(report.TruncationReasons) != 1 || len(report.Components) != 2 ||
-		len(report.Components[0].Locations) != 3 || report.Components[1].PURL != "pkg:pypi/later@1.0.0" {
+	// The module and the go1.27 standard library share the location cap: three extra paths fit, so the
+	// module keeps a, b and c, the standard library keeps a and b, and the later package is still cataloged.
+	if !report.Truncated || len(report.TruncationReasons) != 1 || len(report.Components) != 3 ||
+		len(report.Components[0].Locations) != 3 || report.Components[1].PURL != "pkg:golang/stdlib@1.27.0" ||
+		len(report.Components[1].Locations) != 2 || report.Components[2].PURL != "pkg:pypi/later@1.0.0" {
 		t.Fatalf("expected bounded locations, a coverage gap and the later package, got %+v", report)
 	}
 }
