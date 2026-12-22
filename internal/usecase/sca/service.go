@@ -3634,9 +3634,12 @@ func (s *Service) runImportedSBOMPipeline(ctx context.Context, actor string, eng
 	snap := ports.ScanSnapshot{ToolVersions: toolVersions, VulnDBSnapshot: vulnDBSnapshot(s.prov.VulnDBSource, now), GrypeDBVersion: grypeDB,
 		InventoryAdmission: admission, InventoryCompleteness: inventoryCompletenessState(inventoryCompleteness.Confident),
 		InventoryAuthoritative: inventoryCompleteness.Confident, InventoryAuthorityReason: "server_validated_import_artifact"}
-	sourceWarnings = append(sourceWarnings, dbFreshnessWarnings(toolVersions, now, s.dbMaxAgeDays)...) // stale-DB freshness policy
-	sourceWarnings = append(sourceWarnings, riskUnavailableWarnings(riskUnavailable)...)               // a risk feed that could not be read
-	sourceWarnings = append(sourceWarnings, detectionSourceWarnings...)                                // sources skipped by the non-strict degrade policy
+	// The freshness policy covers vulnerability/risk feeds, so it applies only when matching was selected.
+	if opts.scansVulnerabilities() {
+		sourceWarnings = append(sourceWarnings, dbFreshnessWarnings(toolVersions, now, s.dbMaxAgeDays)...)
+	}
+	sourceWarnings = append(sourceWarnings, riskUnavailableWarnings(riskUnavailable)...) // a risk feed that could not be read
+	sourceWarnings = append(sourceWarnings, detectionSourceWarnings...)                  // sources skipped by the non-strict degrade policy
 	manifest := buildManifest(toolVersions, snap.VulnDBSnapshot, grypeDB, doc)
 	manifest.SBOMSHA256 = record.SHA256
 	result := &ScanResult{
@@ -4890,9 +4893,12 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 		VulnDBSnapshot: vulnDBSnapshot(s.prov.VulnDBSource, now),
 		GrypeDBVersion: grypeDB,
 	}
-	sourceWarnings = append(sourceWarnings, dbFreshnessWarnings(toolVersions, now, s.dbMaxAgeDays)...) // stale-DB freshness policy
-	sourceWarnings = append(sourceWarnings, riskUnavailableWarnings(riskUnavailable)...)               // a risk feed that could not be read
-	sourceWarnings = append(sourceWarnings, detectionSourceWarnings...)                                // sources skipped by the non-strict degrade policy
+	// The freshness policy covers vulnerability/risk feeds, so it applies only when matching ran.
+	if opts.scansVulnerabilities() && sbomGenErr == nil {
+		sourceWarnings = append(sourceWarnings, dbFreshnessWarnings(toolVersions, now, s.dbMaxAgeDays)...)
+	}
+	sourceWarnings = append(sourceWarnings, riskUnavailableWarnings(riskUnavailable)...) // a risk feed that could not be read
+	sourceWarnings = append(sourceWarnings, detectionSourceWarnings...)                  // sources skipped by the non-strict degrade policy
 	manifest := buildManifest(toolVersions, snap.VulnDBSnapshot, grypeDB, doc)
 	manifest.SourcePackage = publicSourcePackage(req.SourcePackage)
 
@@ -5983,10 +5989,22 @@ func mergeCachedScanResult(current *ScanResult, previous ScanResult, opts ScanOp
 		if preservedVulnerabilities || len(previous.SASTLanguageCoverage) > 0 {
 			current.SASTLanguageCoverage = cloneSASTLanguageCoverage(previous.SASTLanguageCoverage)
 		}
-		// Without findings, carry only stored warnings that match a coverage row.
-		// The broader annotation merge would also restore unrelated warnings.
+		if preservedVulnerabilities || len(previous.ResultAccounting) > 0 {
+			current.ResultAccounting = append([]ResultAccounting(nil), previous.ResultAccounting...)
+		}
+		// Without findings, carry only stored warnings that match a coverage row or an
+		// incomplete accounting row. The broader annotation merge would also restore unrelated warnings.
 		if !preservedVulnerabilities {
 			for _, warning := range sastLanguageWarnings(previous.SASTLanguageCoverage) {
+				if slices.Contains(previous.SourceWarnings, warning) {
+					appendSourceWarningOnce(current, warning)
+				}
+			}
+			for _, row := range current.ResultAccounting {
+				if row.Engine != "sast" || row.Complete {
+					continue
+				}
+				warning := "static analysis " + row.Summary()
 				if slices.Contains(previous.SourceWarnings, warning) {
 					appendSourceWarningOnce(current, warning)
 				}
