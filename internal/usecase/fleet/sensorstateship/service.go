@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/detection"
@@ -17,6 +18,32 @@ import (
 )
 
 var ErrProtocol = errors.New("sensor-state delivery protocol error")
+
+// ErrReportConflict is what a Transport returns when the control plane already holds different signed
+// content under the report ID it was sent. The adapter maps the HTTP 409 answer to it.
+var ErrReportConflict = errors.New("sensor-state report id is held by different content")
+
+// agentReportIDPrefix marks a report ID scoped to the sending agent. Report IDs issued before this
+// scoping are the agent's WAL event IDs, which start with "health_" and identify only the record kind
+// and payload, so two agents of one tenant could derive the same one.
+const agentReportIDPrefix = "sensor_"
+
+// AgentReportID scopes a WAL event ID to the agent that sends it. Control-plane report IDs are unique per
+// tenant, and an empty coverage observation carries nothing that names its agent, so two agents that
+// record one at the same instant would otherwise share an ID and the second would be refused forever.
+// The result is deterministic, so a retry of one record from one agent keeps its ID and is stored once.
+func AgentReportID(agentID, walEventID shared.ID) shared.ID {
+	h := sha256.New()
+	h.Write([]byte("synapse-sensor-state-report-v1\x00"))
+	h.Write([]byte(agentID.String()))
+	h.Write([]byte{0})
+	h.Write([]byte(walEventID.String()))
+	return shared.ID(agentReportIDPrefix + hex.EncodeToString(h.Sum(nil)[:16]))
+}
+
+func isAgentReportID(id shared.ID) bool {
+	return strings.HasPrefix(id.String(), agentReportIDPrefix)
+}
 
 // PrioritySpool is the narrow P0 WAL contract needed by sensor-state delivery.
 type PrioritySpool interface {
@@ -108,6 +135,19 @@ func (s *Service) sendPending(ctx context.Context, state *ports.SensorStateDeliv
 		return false, protocolError(errors.New("sensor-state state has no pending report"))
 	}
 	ack, err := s.transport.ShipSensorState(ctx, s.cfg.Token, pending.Report)
+	if errors.Is(err, ErrReportConflict) && !isAgentReportID(pending.Report.ReportID) {
+		// A report saved by an agent that predates agent-scoped IDs carries its bare WAL event ID. A
+		// conflict proves the control plane holds other content under that ID (an identical retry of our
+		// own report would have been accepted), so this report is not stored anywhere yet. Re-issue it
+		// under the agent-scoped ID instead of stalling the P0 queue behind another agent's report.
+		if rerr := s.reissuePending(ctx, state); rerr != nil {
+			return false, rerr
+		}
+		ack, err = s.transport.ShipSensorState(ctx, s.cfg.Token, pending.Report)
+	}
+	if errors.Is(err, ErrReportConflict) {
+		return false, protocolError(fmt.Errorf("ship sensor-state report %q: %w", pending.Report.ReportID, err))
+	}
 	if err != nil {
 		return false, fmt.Errorf("ship sensor-state report: %w", err)
 	}
@@ -122,6 +162,25 @@ func (s *Service) sendPending(ctx context.Context, state *ports.SensorStateDeliv
 		return false, err
 	}
 	return true, nil
+}
+
+// reissuePending moves a legacy pending report to its agent-scoped ID, signs it again and saves it before
+// the next transmission, so a crash after this point resends the scoped report, never the legacy one.
+func (s *Service) reissuePending(ctx context.Context, state *ports.SensorStateDeliveryState) error {
+	pending := state.Pending
+	report := pending.Report
+	report.States = append([]detection.ClassCoverage(nil), report.States...)
+	report.ReportID = AgentReportID(s.cfg.AgentID, pending.Report.ReportID)
+	report.KeyID = s.cfg.Signer.KeyID
+	report.Signature = fleetagent.SignSensorState(s.cfg.Signer.PrivateKey, report)
+	if err := report.Validate(); err != nil {
+		return protocolError(err)
+	}
+	pending.Report = report
+	if err := s.state.Save(ctx, *state); err != nil {
+		return fmt.Errorf("persist re-issued sensor-state report: %w", err)
+	}
+	return nil
 }
 
 func (s *Service) finalize(ctx context.Context, state *ports.SensorStateDeliveryState) error {
@@ -157,7 +216,7 @@ func BuildReport(agentID, assetID shared.ID, signer Signer, record ports.SpoolRe
 	}
 	if kind == "coverage" && len(states) == 0 {
 		// An empty or null class list is an observation that saw nothing. It ships as an explicit gap
-		// for every class under the original record ID and observation time, so later reports are not
+		// for every class under the record's agent-scoped ID and observation time, so later reports are not
 		// blocked behind it and the missing interval is recorded instead of reading as healthy.
 		states, err = detection.UnobservedCoverage(agentID, observedAt)
 		if err != nil {
@@ -173,7 +232,7 @@ func BuildReport(agentID, assetID shared.ID, signer Signer, record ports.SpoolRe
 	digest := sha256.Sum256(record.Payload)
 	report := fleetagent.SensorStateReport{
 		ProtocolVersion: fleetagent.TelemetryProtocolVersion,
-		ReportID:        record.EventID, AgentID: agentID, HostID: agentID,
+		ReportID:        AgentReportID(agentID, record.EventID), AgentID: agentID, HostID: agentID,
 		AgentSessionID: fleetagent.CanonicalSessionID(agentID), AssetID: assetID,
 		Kind: kind, ObservedAt: observedAt.UTC(), SchemaVersion: schema,
 		PayloadDigest: hex.EncodeToString(digest[:]), States: states, KeyID: signer.KeyID,
