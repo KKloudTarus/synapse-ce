@@ -4310,11 +4310,12 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	// Enrich the SBOM from manifests Syft under-uses: reconstruct
 	// Gemfile.lock dependency edges, recover Maven/Gradle deps Syft can't resolve
 	// from source (added BEFORE detection so they get vuln + license scanned), and
-	// refine scope via pnpm workspace attribution. Best-effort.
+	// refine scope via pnpm workspace attribution. Best-effort: what it left out makes the inventory partial.
+	var enrichmentWarnings []string
 	if s.sbomEnricher != nil {
 		before := countComponents(doc)
 		step = trace.start(stageSBOM, "sbom-enrichment", "manifest-enricher", "Enrich SBOM from manifests", map[string]int{"components": before})
-		s.sbomEnricher.Enrich(ctx, ws.Dir, doc)
+		enrichmentWarnings = s.sbomEnricher.Enrich(ctx, ws.Dir, doc).Warnings
 		trace.succeed(step, "SBOM enrichment completed", map[string]int{"components_before": before, "components": countComponents(doc)})
 	}
 	// Owned standalone-artifact cataloging (.msi product identity) over the workspace dir: the SBOM generator
@@ -4339,10 +4340,10 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	osUnsupportedDistro := ""
 	osApproximateDistro := ""
 	osCatalogFailed := false
-	inventoryPassIncomplete := false
+	inventoryPassIncomplete := len(enrichmentWarnings) > 0
 	// inventoryWarnings carries the cataloging gaps found here into the run's source warnings, which are
 	// assembled further down.
-	var inventoryWarnings []string
+	inventoryWarnings := enrichmentWarnings
 	// goStdlibUnassessed counts Go binaries in the image whose standard library could not be matched because
 	// their build information names no Go release; the vulnerability engine then reports partial coverage.
 	goStdlibUnassessed := 0
@@ -7758,6 +7759,7 @@ func reportCoverageWarnings(warnings []string, gaps []UnreadableCoverage) []stri
 	var out []string
 	for _, warning := range warnings {
 		if strings.HasPrefix(warning, "the installed-package catalog did not cover ") ||
+			strings.HasPrefix(warning, "Gemfile.lock: ") ||
 			strings.HasPrefix(warning, "infrastructure-as-code scan hit its file cap,") ||
 			warning == stageBudgetWarning("infrastructure-as-code scan") ||
 			warning == stageBudgetWarning("secret scan") ||

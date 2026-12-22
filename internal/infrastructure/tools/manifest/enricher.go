@@ -36,6 +36,7 @@ func (Enricher) Enrich(ctx context.Context, dir string, doc *sbom.SBOM) ports.SB
 		return res
 	}
 	var gemEdges []sbom.Dependency
+	gems := newGemGraph()
 	var mavenComps, gradleComps []sbom.Component
 	pnpmScopes := map[string]string{}
 	checksumsByID := map[string][]sbom.Checksum{} // ComponentID (PURL-aware) -> lockfile integrity digests
@@ -54,7 +55,7 @@ func (Enricher) Enrich(ctx context.Context, dir string, doc *sbom.SBOM) ports.SB
 		switch name {
 		case "gemfile.lock":
 			if data := read(path); data != nil {
-				gemEdges = append(gemEdges, parseGemfileLockEdges(data)...)
+				gemEdges = append(gemEdges, parseGemfileLockEdges(data, gems)...)
 			}
 		case "pom.xml":
 			if data := read(path); data != nil {
@@ -104,6 +105,9 @@ func (Enricher) Enrich(ctx context.Context, dir string, doc *sbom.SBOM) ports.SB
 	res.EdgesAdded = mergeEdges(doc, gemEdges)
 	res.ScopesRefined = refineScopes(doc, pnpmScopes)
 	res.ChecksumsAttached = attachChecksums(doc, checksumsByID)
+	if w := gems.warning(); w != "" {
+		res.Warnings = append(res.Warnings, w)
+	}
 	res.Sources = sourcesUsed(gemEdges, mavenComps, gradleComps, pnpmScopes, res.ChecksumsAttached)
 	return res
 }
