@@ -265,6 +265,7 @@ func parseCycloneDX(data []byte) (parsedCycloneDX, error) {
 	ids := make(map[string]bool, len(bom.Components))
 	tools := cdxEvidenceTools(bom.Metadata.Tools, bom.Services)
 	nextID := 0
+	subjectID := ""
 	add := func(c *cdxComponent, subject bool) {
 		if c == nil {
 			return
@@ -296,9 +297,12 @@ func parseCycloneDX(data []byte) (parsedCycloneDX, error) {
 			comp.DependencyRef = id
 		}
 		ids[id] = true
+		if subject {
+			subjectID = id
+		}
 		if ref != "" {
 			refs[ref] = id
-		} else if len(bom.Dependencies) != 0 && !comp.MetadataSubject {
+		} else if len(bom.Dependencies) != 0 && (!comp.MetadataSubject || c.Type == "container" && packageIdentity) {
 			if _, duplicate := legacy[canonical]; duplicate {
 				id = ""
 			}
@@ -339,6 +343,9 @@ func parseCycloneDX(data []byte) (parsedCycloneDX, error) {
 	// An image SBOM has a container root, and what that root lists is direct just as for an application.
 	if (subject.Type == "application" || subject.Type == "container") && strings.TrimSpace(subject.Name) != "" {
 		root = refs[subject.BOMRef]
+		if subject.BOMRef == "" {
+			root = subjectID
+		}
 	}
 	doc.Dependencies = make([]sbom.Dependency, 0, len(bom.Dependencies))
 	for _, d := range bom.Dependencies {

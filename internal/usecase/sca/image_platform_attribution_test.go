@@ -126,54 +126,65 @@ func TestCycloneDXImageRoundTripKeepsDirectDependencies(t *testing.T) {
 	}
 }
 
-// Other tools give the image root a package URL. It must stay the root of its own dependency row when the
-// imported document is exported and imported again.
-func TestCycloneDXContainerRootWithPURLRoundTrips(t *testing.T) {
-	const root, system, pkg = "pkg:oci/debian-app@sha256:aa", "os", "pkg:deb/debian/bash@5.2"
-	data := []byte(`{"bomFormat":"CycloneDX","specVersion":"1.6",
-		"metadata":{"component":{"bom-ref":"` + root + `","type":"container","name":"debian-app:1","purl":"` + root + `"}},
-		"components":[
-			{"bom-ref":"` + system + `","type":"operating-system","name":"debian","version":"12"},
-			{"bom-ref":"` + pkg + `","type":"library","name":"bash","version":"5.2","purl":"` + pkg + `"}],
-		"dependencies":[
-			{"ref":"` + root + `","dependsOn":["` + system + `"]},
-			{"ref":"` + system + `","dependsOn":["` + pkg + `"]}]}`)
-	for _, pass := range []string{"first import", "second import"} {
-		parsed, err := parseCycloneDX(data)
-		if err != nil {
-			t.Fatalf("%s: %v", pass, err)
-		}
-		ids := map[string]bool{}
-		systemID := ""
-		for _, c := range parsed.Components {
-			ids[c.DependencyID()] = true
-			if c.Name == "debian" {
-				systemID = c.DependencyID()
+// Other tools give the image root an identity, and older ones omit its bom-ref and key its dependency row by
+// that identity. Either way it must stay the root of its row when the document is exported and imported again.
+func TestCycloneDXIdentifiedContainerRootRoundTrips(t *testing.T) {
+	const purl, system, pkg = "pkg:oci/debian-app@sha256:aa", "os", "pkg:deb/debian/bash@5.2"
+	for name, tc := range map[string]struct{ fields, row, wantPURL, wantVersion string }{
+		"package URL and bom-ref": {`"bom-ref":"root","purl":"` + purl + `"`, "root", purl, ""},
+		"package URL only":        {`"purl":"` + purl + `"`, purl, purl, ""},
+		"version only":            {`"version":"1"`, "debian-app@1", "", "1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			data := []byte(`{"bomFormat":"CycloneDX","specVersion":"1.6",
+				"metadata":{"component":{"type":"container","name":"debian-app",` + tc.fields + `}},
+				"components":[
+					{"bom-ref":"` + system + `","type":"operating-system","name":"debian","version":"12"},
+					{"bom-ref":"` + pkg + `","type":"library","name":"bash","version":"5.2","purl":"` + pkg + `"}],
+				"dependencies":[
+					{"ref":"` + tc.row + `","dependsOn":["` + system + `"]},
+					{"ref":"` + system + `","dependsOn":["` + pkg + `"]}]}`)
+			for _, pass := range []string{"first import", "second import"} {
+				parsed, err := parseCycloneDX(data)
+				if err != nil {
+					t.Fatalf("%s: %v", pass, err)
+				}
+				ids := map[string]bool{}
+				systemID := ""
+				for _, c := range parsed.Components {
+					ids[c.DependencyID()] = true
+					if c.Name == "debian" {
+						systemID = c.DependencyID()
+					}
+				}
+				if len(parsed.Components) != 3 {
+					t.Fatalf("%s: %d components, want the image, the system and its package", pass, len(parsed.Components))
+				}
+				if !sbom.IsDirect(parsed.Dependencies, ids, systemID) || sbom.IsDirect(parsed.Dependencies, ids, pkg) {
+					t.Fatalf("%s: want the system direct and its package transitive: %+v", pass, parsed.Dependencies)
+				}
+				if data, err = MarshalCycloneDX(&parsed.SBOM, "debian-app", time.Unix(0, 0).UTC()); err != nil {
+					t.Fatalf("%s: %v", pass, err)
+				}
+				var out cdxOutDoc
+				if err := json.Unmarshal(data, &out); err != nil {
+					t.Fatal(err)
+				}
+				root := out.Metadata.Component
+				if root.Type != "container" || root.PURL != tc.wantPURL || root.Version != tc.wantVersion {
+					t.Fatalf("%s: exported root = %+v", pass, root)
+				}
+				children := 0
+				for _, d := range out.Dependencies {
+					if d.Ref == root.BOMRef {
+						children = len(d.DependsOn)
+					}
+				}
+				if children != 1 {
+					t.Fatalf("%s: the exported root lists %d children, want 1: %+v", pass, children, out.Dependencies)
+				}
 			}
-		}
-		if !sbom.IsDirect(parsed.Dependencies, ids, systemID) || sbom.IsDirect(parsed.Dependencies, ids, pkg) {
-			t.Fatalf("%s: want the system direct and its package transitive: %+v", pass, parsed.Dependencies)
-		}
-		if data, err = MarshalCycloneDX(&parsed.SBOM, "debian-app:1", time.Unix(0, 0).UTC()); err != nil {
-			t.Fatalf("%s: %v", pass, err)
-		}
-		var out cdxOutDoc
-		if err := json.Unmarshal(data, &out); err != nil {
-			t.Fatal(err)
-		}
-		subject := out.Metadata.Component
-		if subject.Type != "container" || subject.PURL != root {
-			t.Fatalf("%s: exported root = %+v", pass, subject)
-		}
-		children := 0
-		for _, d := range out.Dependencies {
-			if d.Ref == subject.BOMRef {
-				children = len(d.DependsOn)
-			}
-		}
-		if children != 1 {
-			t.Fatalf("%s: the exported root lists %d children, want 1: %+v", pass, children, out.Dependencies)
-		}
+		})
 	}
 }
 
