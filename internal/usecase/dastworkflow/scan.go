@@ -16,6 +16,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/verdict"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/agent"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/dastprobe"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/dastsession"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/dastsurface"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
@@ -113,6 +114,11 @@ func (c ScanConfig) canonical(ceilings ScanCeilings) ([]byte, error) {
 		return nil, fmt.Errorf("%w: DAST target must match crawler target", shared.ErrValidation)
 	}
 	if err := validateDASTURL(c.Target); err != nil {
+		return nil, err
+	}
+	// The scan helper pins the target's DNS name in its egress policy, so an address target would
+	// pass approval and then fail at run time. Refuse it here, before the proposal is stored.
+	if err := dastprobe.RequireHostName(c.Target); err != nil {
 		return nil, err
 	}
 	if strings.Contains(strings.ToLower(string(mustJSON(c))), "{{secret:") {

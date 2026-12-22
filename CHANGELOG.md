@@ -286,6 +286,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A DAST scan with an IP address target is refused when it is proposed.** Before, an in-scope
+  target such as `http://203.0.113.50:8000/` was stored as a pending approval, approved, and then
+  failed at run time with `invalid egress domain ... must not be an IP literal`, because the helper's
+  egress policy pins a DNS name. The proposal now answers `400` with "DAST scan target must use a
+  host name, not an IP address" and stores nothing. IPv4, IPv6 (including zoned and IPv4-mapped
+  forms) and numeric IPv4 spellings are refused the same way, and a run body with an address target
+  is refused before the helper starts. Host name targets and scope checks are unchanged. The DAST
+  guide states the rule.
 - **`packaging/scripts/build-worker-package.sh` stops before it deletes earlier output when `nfpm` is
   missing.** The message names the tool. The packaging and AWS staging checks no longer pipe into
   `grep -q`, which could fail at random or hide a forbidden setting.
