@@ -21,9 +21,16 @@ func TestSwiftRawStringRepeatedParsing(t *testing.T) {
 	}
 	sp := specs["Swift"]
 
+	// Parsers stay open so that every parse gets its scanner state from a different part of the heap.
+	var parsers []*sitter.Parser
+	defer func() {
+		for _, p := range parsers {
+			p.Close()
+		}
+	}()
 	parse := func(src, wantRaw string) (shape string, rawOK, ok bool) {
 		p := sitter.NewParser()
-		defer p.Close()
+		parsers = append(parsers, p)
 		p.SetLanguage(sp.lang)
 		tree, err := p.ParseCtx(context.Background(), nil, []byte(src))
 		if tree != nil {
