@@ -124,21 +124,24 @@ func TestOfflineLicenseSBOMDisclosesFailedInventory(t *testing.T) {
 }
 
 // TestSBOMCoverageDiagnosticFollowsEngineOutcomes pins the decision to the recorded outcomes: a complete
-// run prints nothing, even with zero components, and an incomplete or unrecorded one prints the summary.
+// run prints only its source warnings, and an incomplete or unrecorded one prints the summary.
 func TestSBOMCoverageDiagnosticFollowsEngineOutcomes(t *testing.T) {
 	failed := scanrun.EngineOutcome{Engine: "inventory", Required: true, Execution: scanrun.EngineFailed, Coverage: scanrun.CoverageUnknown, Reason: scanrun.ReasonEngineError}
 	for _, tc := range []struct {
 		name     string
 		outcomes []scanrun.EngineOutcome
 		want     []string
+		warnings []string
 	}{
 		{name: "complete with no components", outcomes: []scanrun.EngineOutcome{completed("inventory"), completed("licenses")}},
+		{name: "complete with a warning", outcomes: []scanrun.EngineOutcome{completed("inventory"), completed("licenses")},
+			warnings: []string{"a parser note"}, want: []string{"synapse-cli: warning: a parser note\n"}},
 		{name: "failed inventory", outcomes: []scanrun.EngineOutcome{failed, completed("licenses")},
 			want: []string{"engine coverage ", "incomplete: inventory failed (engine_error)"}},
 		{name: "no outcome recorded", want: []string{"no required engine outcome was recorded"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			res := &scauc.ScanResult{EngineOutcomes: tc.outcomes, EngineCoverage: scanrun.ComputeEngineCoverage(tc.outcomes)}
+			res := &scauc.ScanResult{SourceWarnings: tc.warnings, EngineOutcomes: tc.outcomes, EngineCoverage: scanrun.ComputeEngineCoverage(tc.outcomes)}
 			var buf bytes.Buffer
 			writeSBOMCoverageDiagnostic(&buf, res)
 			if len(tc.want) == 0 && buf.Len() != 0 {
