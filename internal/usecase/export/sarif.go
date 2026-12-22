@@ -457,7 +457,7 @@ func buildSARIF(findings []finding.Finding, version string, opts SARIFOptions) *
 			// An advisory is not in the rule catalog, so it would otherwise carry only an id, a title and
 			// an NVD link. The finding's own description is the advisory summary and already names the
 			// release that fixes it, so it fills the same two fields a catalog rule gets.
-			if rule.FullDescription == nil {
+			if rule.FullDescription == nil && f.Kind != finding.KindSecret {
 				if desc := strings.TrimSpace(f.Description); desc != "" {
 					rule.FullDescription = &SARIFText{Text: desc}
 				}
@@ -484,6 +484,9 @@ func buildSARIF(findings []finding.Finding, version string, opts SARIFOptions) *
 		}
 		if fingerprint, ok := fingerprints[strings.TrimSpace(f.DedupKey)]; ok {
 			res.PartialFingerprints = map[string]string{sarifFingerprintKey: fingerprint}
+		}
+		if revision := secretHistoryRevision(f); revision != "" {
+			res.Properties["synapse.historyRevision"] = revision
 		}
 		if codeFlows := sarifDataFlows(f.DataFlow); len(codeFlows) > 0 {
 			res.CodeFlows = codeFlows
@@ -643,6 +646,69 @@ func sarifDataFlows(trace *finding.DataFlowTrace) []SARIFCodeFlow {
 	return []SARIFCodeFlow{{ThreadFlows: []SARIFThreadFlow{{Locations: locations}}}}
 }
 
+// parseSecretHistoryLocation splits a secret-history suffix of the form "<file>:<line>:history" or
+// "<file>:<line>:history:<revision>" into its validated legacy site and introducing revision. A
+// malformed site or a revision that is not a git object id is rejected so unsafe keys fail closed.
+func parseSecretHistoryLocation(value string) (site, revision string, isHistory bool) {
+	if candidate, ok := strings.CutSuffix(value, ":history"); ok {
+		if _, _, valid := validatedLegacyLocation(candidate); valid {
+			return candidate, "", true
+		}
+		return "", "", false
+	}
+	idx := strings.LastIndex(value, ":history:")
+	if idx <= 0 {
+		return "", "", false
+	}
+	revision = value[idx+len(":history:"):]
+	if !isGitObjectID(revision) {
+		return "", "", false
+	}
+	site = value[:idx]
+	if _, _, valid := validatedLegacyLocation(site); !valid {
+		return "", "", false
+	}
+	return site, revision, true
+}
+
+// isGitObjectID accepts 7 to 64 hex digits, an abbreviated or full SHA-1 or SHA-256 id. The history
+// scanner only writes full commit ids, so a crafted key cannot put arbitrary text into the revision property.
+func isGitObjectID(value string) bool {
+	if len(value) < 7 || len(value) > 64 {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
+			return false
+		}
+	}
+	return true
+}
+
+// secretHistoryRevision returns the validated introducing revision carried by a secret-history dedup
+// key, or "" when the finding is not a validated secret-history key. It reads only the structural dedup
+// key, never Description.
+func secretHistoryRevision(f finding.Finding) string {
+	rest, has := strings.CutPrefix(f.DedupKey, "secret:")
+	if !has {
+		return ""
+	}
+	if f.RuleKey != "" {
+		if rest, has = strings.CutPrefix(rest, f.RuleKey+":"); !has {
+			return ""
+		}
+	} else if _, after, found := strings.Cut(rest, ":"); found {
+		rest = after
+	} else {
+		return ""
+	}
+	if _, revision, isHistory := parseSecretHistoryLocation(rest); isHistory {
+		return revision
+	}
+	return ""
+}
+
 func legacyLocationForRule(key, ruleID string) (file string, line int, ok bool) {
 	var rest string
 	for _, kind := range []string{"cq:sast:", "cq:quality:", "cq:reliability:", "sast:", "secret:", "misconfig:"} {
@@ -655,13 +721,22 @@ func legacyLocationForRule(key, ruleID string) (file string, line int, ok bool) 
 	if !has {
 		return "", 0, false
 	}
-	return validatedLegacyLocation(location)
+	if file, line, ok = validatedLegacyLocation(location); ok {
+		return file, line, true
+	}
+	if strings.HasPrefix(key, "secret:") {
+		if site, _, isHistory := parseSecretHistoryLocation(location); isHistory {
+			return validatedLegacyLocation(site)
+		}
+	}
+	return "", 0, false
 }
 
 // firstPartyLoc parses a legacy first-party finding dedup key of the form
 // "<kind>:<ruleID>:<file>:<line>" or "cq:<kind>:<ruleID>:<file>:<line>" into the engine rule id
 // and its physical file:line. Legacy rule ids and trailing lines never contain ':', so a file path that does
-// is recovered as the middle join. Returns ok=false for SCA "vuln:...", "license:...", or malformed keys.
+// is recovered as the middle join. Secret-history keys recover the site before ":history" so rows stored
+// before structured source locations keep a location. Returns ok=false for SCA "vuln:...", "license:...", or malformed keys.
 func firstPartyLoc(key string) (ruleID, file string, line int, ok bool) {
 	var rest string
 	matched := false
@@ -678,7 +753,13 @@ func firstPartyLoc(key string) (ruleID, file string, line int, ok bool) {
 	if separator <= 0 || separator == len(rest)-1 {
 		return "", "", 0, false
 	}
-	file, line, ok = validatedLegacyLocation(rest[separator+1:])
+	location := rest[separator+1:]
+	file, line, ok = validatedLegacyLocation(location)
+	if !ok && strings.HasPrefix(key, "secret:") {
+		if site, _, isHistory := parseSecretHistoryLocation(location); isHistory {
+			file, line, ok = validatedLegacyLocation(site)
+		}
+	}
 	if !ok {
 		return "", "", 0, false
 	}
