@@ -286,6 +286,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Every Project page now shows missing and zero duplication the same way.** Without a duplication report,
+  the analysis detail card showed "Duplication 0%" while its gate card read "no data", and a report with no
+  eligible code lines showed as unavailable on Overview although the gate recorded a measured 0. Overview
+  and the detail card now read the same measured-or-unavailable answer as the gate and Measures: no report
+  is unavailable, a report with no eligible lines is 0%, and nonzero values are unchanged. Analysis
+  responses add `duplication_available` so clients can tell the two cases apart.
+
 - **`packaging/scripts/build-worker-package.sh` stops before it deletes earlier output when `nfpm` is
   missing.** The message names the tool. The packaging and AWS staging checks no longer pipe into
   `grep -q`, which could fail at random or hide a forbidden setting.
