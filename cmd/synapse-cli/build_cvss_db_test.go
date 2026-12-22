@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,6 +31,40 @@ func TestBuildCVSSDBGzipCloseFailure(t *testing.T) {
 	_, err := writeCVSSDB([]string{feed}, destination, true)
 	if !errors.Is(err, writeErr) || !strings.Contains(err.Error(), "finish gzip CVSS database") || exitCodeFor(err) != exitRuntime {
 		t.Fatalf("got %v, want gzip finalization failure with runtime exit code", err)
+	}
+}
+
+func TestBuildCVSSDBReportsFullDevice(t *testing.T) {
+	if _, err := os.Stat("/dev/full"); err != nil {
+		t.Skip("needs /dev/full")
+	}
+	feed := writeCVSSFeed(t)
+	for _, name := range []string{"cvss.jsonl", "cvss.jsonl.gz"} {
+		t.Run(name, func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), name)
+			if err := os.Symlink("/dev/full", out); err != nil {
+				t.Fatal(err)
+			}
+			r, w, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			stderr := os.Stderr
+			os.Stderr = w
+			buildErr := runBuildCVSSDB(out, []string{feed})
+			os.Stderr = stderr
+			_ = w.Close()
+			printed, err := io.ReadAll(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if buildErr == nil || exitCodeFor(buildErr) != exitRuntime {
+				t.Errorf("got %v, want a runtime failure", buildErr)
+			}
+			if len(printed) != 0 {
+				t.Errorf("failed build printed %q", printed)
+			}
+		})
 	}
 }
 
