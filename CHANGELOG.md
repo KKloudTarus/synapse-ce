@@ -300,6 +300,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **License evidence from many lockfiles merges in linear time (#2474).** Each lockfile that lists a package
+  adds one evidence entry, and every merge searched all entries collected so far, so N lockfiles cost about
+  N²/2 comparisons. Merges now keep an index of the evidence a component already carries. With 4,000
+  generated `composer.lock` files of 100 packages each, an offline license scan went from about 11.2 s to
+  3.6 s, with the same output.
 - **Git reads scanned repositories with settings made by Synapse.** `--base`, secret history, git history metrics,
   project comparison and ownership files no longer use the git configuration of the scanned repository. Missing
   objects of a partial clone are not downloaded: `--base` asks you to fetch them first, and secret history reports
