@@ -293,6 +293,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Private Python builds get the fix their lineage publishes.** A PyPI fix such as `1.0+abc.10` is now
+  ordered against the installed build with the same local-version rules that match the range, so
+  `1.0+abc.2` reports `FIX_AVAILABLE` instead of `ADVISORY_DATA_INVALID`. When the order cannot be decided,
+  as for `1.0` or `1.0+abd` against that fix, the finding reports `FIX_ORDER_UNRESOLVED`, lists the fix in
+  `UnresolvedFixedVersions`, and sets `MatchUnresolved` with a sentence in the description. A fix that is
+  really older is still rejected. Both the stored advisory source and the live OSV path apply the rule.
 - **A SAST guard on one member of a request container no longer covers another member.**
   `if (!validate(q.debug))` used to mark `fetch(q.url)` as `guarded`. A guard now counts for a sink
   that reads members of a container only when it checks one of those members or the whole container
