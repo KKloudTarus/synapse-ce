@@ -307,6 +307,25 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   read and reports a gap instead of failing. A finding whose cause could not be read again keeps its
   attack-path link. See `docs/guide/cloud-posture.md`.
 
+- **Every Project page now shows missing and zero duplication the same way.** Without a duplication report,
+  the analysis detail card showed "Duplication 0%" while its gate card read "no data", and a report with no
+  eligible code lines showed as unavailable on Overview although the gate recorded a measured 0. Overview
+  and the detail card now read the same measured-or-unavailable answer as the gate and Measures: no report
+  is unavailable, a report with no eligible lines is 0%, and nonzero values are unchanged. Analysis
+  responses add `duplication_available` so clients can tell the two cases apart.
+- **Running an undecided DAST proposal answers 409, not a retryable 500.** The scan run route and the
+  runtime verification run route now reply "action awaiting human approval: decide the approval before
+  running it" with code `conflict` and `retryable: false`, through the shared error mapping, so any
+  route that hands it a pending approval answers the same way. The approval gate is unchanged: the
+  target receives no request, nothing is stored, and the refusal is no longer logged at ERROR. A durable
+  verification run submitted for an undecided action now fails with `approval_pending` instead of
+  `run_failed`.
+- **A global audit append links to the global chain, not to a newer tenant row.** On a connection
+  that bypasses row-level security, `Record` and `RecordOnce` read the chain head as the newest hashed
+  `audit_log` row of any chain. When that row belonged to a tenant chain (`hash_version = 2`), the new
+  global row linked to it, and `synapse-verify-restore` then reported the global chain broken. Both
+  paths now read the newest `hash_version = 1` row, and a database with only tenant rows starts the
+  global chain with an empty previous hash. Existing rows are not rewritten.
 - **A PHP license scan uses the licenses `composer.lock` records.** Each package now carries the license
   its lock entry lists, with the lock as the source, in the JSON report and the CycloneDX export. Before,
   every Composer package read as having no license, so an offline scan warned `No license metadata
@@ -389,7 +408,6 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 - **A DAST finding whose stored proof fails review is no longer shown as runtime-confirmed.** The
   console lists, new tickets, PDF, HTML, DOCX, SARIF and the agent tools now title it `Proof not valid:`
   or `Proof not available:` and say why. The stored finding, judgment and proof are unchanged.
-
 - **`packaging/scripts/build-worker-package.sh` stops before it deletes earlier output when `nfpm` is
   missing.** The message names the tool. The packaging and AWS staging checks no longer pipe into
   `grep -q`, which could fail at random or hide a forbidden setting.
