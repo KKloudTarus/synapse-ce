@@ -662,7 +662,9 @@ func TestVerifierAcceptsExcerptsGrownByRedaction(t *testing.T) {
 						return Response{}, err
 					}
 					return Response{Status: 200, Header: http.Header{"Content-Type": {"text/html"}}, Body: []byte(page(u.Query().Get("q")))}, nil
-				}, Options{Base: base, Redact: func(s string) string { return redact.String(strings.ReplaceAll(secret.ReplaceAllString(s, "k=[REDACTED]"), "TED", "[REDACTED]"), nil) }})
+				}, Options{Base: base, Redact: func(s string) string {
+					return redact.String(strings.ReplaceAll(secret.ReplaceAllString(s, "k=[REDACTED]"), "TED", "[REDACTED]"), nil)
+				}})
 			if err != nil || len(outcome.Proofs) != 1 {
 				t.Fatalf("body %.20q: proofs=%d err=%v", around, len(outcome.Proofs), err)
 			}
