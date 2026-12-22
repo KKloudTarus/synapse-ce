@@ -279,7 +279,7 @@ func parseCycloneDX(data []byte) (parsedCycloneDX, error) {
 		comp.FirstParty = subject
 		ref := c.BOMRef
 		packageIdentity := !subject || metadataComponentHasIdentity(*c)
-		comp.MetadataSubject = subject && (c.Type == "application" || !packageIdentity && validCDXComponentType(c.Type))
+		comp.MetadataSubject = subject && (c.Type == "application" || c.Type == "container" || !packageIdentity && validCDXComponentType(c.Type))
 		if !packageIdentity {
 			if !comp.MetadataSubject {
 				return
