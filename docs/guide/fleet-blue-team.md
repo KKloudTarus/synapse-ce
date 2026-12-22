@@ -458,7 +458,8 @@ queued command or an `applied` record alone does not establish a verified host e
 verification result. The `POST /api/v1/redteam/halt` kill switch also cancels pending response actions.
 Its `response_halt` field keeps the stored dispatch fence apart from commands dispatched before the halt
 that still await verification, and `GET /api/v1/blueteam/response/halt` reads both back after a restart.
-The Response operations page shows the same state under **Halt offensive work**.
+The Response operations page shows the same state under **Halt offensive work**. A halt stays in force: there
+is no resume yet, so response actions approved after it are cancelled.
 
 Verification waits for accepted process lifecycle telemetry and continuous process coverage before
 sealing a target receipt and dispatching the independent observer. It uses the authenticated agent's

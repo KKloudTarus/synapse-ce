@@ -457,9 +457,9 @@ restore as intact.
 | Variable | Default | Description |
 | --- | --- | --- |
 | `SYNAPSE_SBOM_PRODUCER` | `ownsbom` | `ownsbom` (default; detection-independent owned parsers across 23 ecosystems with dep-graph edges, so no third-party scanner binary is required) or `syft` (the pinned Syft binary, an opt-in cross-check). Set `syft` to roll back. |
-| `SYNAPSE_SYFT_BIN` | `syft` | Syft executable, resolved on PATH. Synapse starts it in an empty temporary folder, so a `.syft.yaml` in the current folder is not read. Outside the sandbox, `SYFT_CONFIG` and the files in your home and XDG folders still work, unless the file lies inside the scanned folder. Relative paths inside such a file refer to the temporary folder. Synapse always sets `SYFT_GOLANG_USE_PACKAGES_LIB=false`, so Syft does not run `go` in the scanned folder, and `SYFT_CHECK_FOR_APP_UPDATE=false`. |
-| `SYNAPSE_GRYPE_BIN` | `grype` | Grype executable. Missing means detection degrades to the live source only. |
-| `SYNAPSE_GRYPE_DB_DIR` | (online) | Pin Grype's vulnerability database to a pre-synced directory for offline, reproducible scans. |
+| `SYNAPSE_SYFT_BIN` | `syft` | Syft executable, resolved on PATH. Synapse starts it in an empty temporary folder, so a `.syft.yaml` in the current folder is not read. Outside the sandbox, `SYFT_CONFIG` and the files in your home and XDG folders still work, unless the file lies inside the scanned folder or a link to it passes through that folder. If a CI job sets `HOME` to a folder that contains the scanned one, files in that home folder are read, so point `HOME` elsewhere when the repository can write there. Relative paths inside such a file refer to the temporary folder. Synapse always sets `SYFT_GOLANG_USE_PACKAGES_LIB=false`, so Syft does not run `go` in the scanned folder, and `SYFT_CHECK_FOR_APP_UPDATE=false`. |
+| `SYNAPSE_GRYPE_BIN` | `grype` | Grype executable. Missing means detection degrades to the live source only. Synapse starts it in an empty temporary folder, so a `.grype.yaml` in the current folder is not read; `GRYPE_CONFIG` and the files in your home and XDG folders follow the same rules as those of Syft. Synapse always sets `GRYPE_CHECK_FOR_APP_UPDATE=false`. |
+| `SYNAPSE_GRYPE_DB_DIR` | (online) | Pin Grype's vulnerability database to a pre-synced directory for offline, reproducible scans. When it is empty, an offline scan uses the database Grype already has and does not download one. |
 | `SYNAPSE_DETECTION_SOURCES` | (owned default) | Comma list selecting and ordering the vulnerability detection sources from `grype`, `osv`, `advisory-store` (Synapse's own advisory corpus). Empty selects the owned-only default: `osv` unless offline, then `advisory-store` when `SYNAPSE_OWNED_ADVISORY` (the default), with Grype dropped to an opt-in cross-check. Dropping Grype does not silently lower OS-package recall: the OS-distro coverage guard marks a scan not-confident when an OS-package's distro is not covered by the owned store and Grype is absent. When set it is authoritative, so an operator restores Grype with `osv,grype,advisory-store`. Unknown names fail closed at startup. |
 | `SYNAPSE_STRICT_SOURCES` | `false` | Fail closed on a detection-source error. Default degrades: a source that errors (a transient OSV.dev outage, an advisory-store read blip) is skipped with a warning and the remaining sources still run, matching how Grype self-degrades when its binary or database is absent. |
 | `SYNAPSE_SCAN_TIMEOUT` | `10m` | Per-scan timeout. 0 disables. |
@@ -500,7 +500,7 @@ Most of these ship ON by default (safe, best-effort). See [Features](features.md
 | Variable | Default | Description |
 | --- | --- | --- |
 | `SYNAPSE_SECRET_SCAN_ENABLED` | `true` | Secret scanning over the workspace (regex plus entropy). Matches are redacted; the raw secret never reaches logs, evidence, or the report. |
-| `SYNAPSE_SECRET_HISTORY_ENABLED` | `false` | Also scan git history (every blob reachable from all refs) for a secret committed then removed. Best-effort on a git repository; matches redacted. |
+| `SYNAPSE_SECRET_HISTORY_ENABLED` | `false` | Also scan git history (every blob reachable from all refs) for a secret committed then removed. Best-effort on a git repository; matches redacted. Git does not use the configuration or hooks of the scanned repository, and a partial clone is scanned without the objects it lacks. |
 | `SYNAPSE_SECRET_VERIFY_ENABLED` | `false` | Opt-in active verification for GitHub, GitLab, OpenAI, AWS, and Vault credentials. SECURITY-SENSITIVE: it sends raw detected material over the network to the issuing provider, so enable it only for an authorized assessment. AWS is checked only when a unique nearby access-key/secret-key pair (and an `ASIA` session token) can be correlated; ambiguous/incomplete pairs make no request. Requests use SSRF-hardened, rate-limited clients with no proxy or redirects, raw values are never logged/sealed/reported, and at most 100 distinct credentials are checked per scan. A verified credential raises confidence; unknown/unverified never suppresses the finding. `--offline` disables verification. |
 | `SYNAPSE_SECRET_VERIFY_RPS` | `5` | Cap on the secret verifier's outbound provider requests per second. Only meaningful when `SYNAPSE_SECRET_VERIFY_ENABLED` is `true`. |
 | `SYNAPSE_SECRET_VERIFY_VAULT_ADDR` | (none) | Optional absolute HTTPS Vault base address. Required only for Vault-token verification. Private RFC1918 addresses are permitted, while loopback, link-local, multicast, redirects, and ambient proxies remain blocked. |
@@ -979,7 +979,7 @@ rejects private addresses.
 | `SYNAPSE_PROJECT_UPLOAD_DIR` | `data/project-uploads` | Server-owned directory for uploaded project source bundles. With `SYNAPSE_BLOB_ENDPOINT` set, the API also copies each upload to the object store and a worker that lacks the file fetches it here for the analysis; without one, share this directory between the API and every worker. See [deployment](deployment.md#uploaded-project-archives-and-workers-on-other-hosts). |
 | `SYNAPSE_PROJECT_ANALYSIS_COMPLETION_TIMEOUT` | `SYNAPSE_SCAN_TIMEOUT` | Maximum wait for project-analysis completion. The default follows `SYNAPSE_SCAN_TIMEOUT`, which is `10m` unless changed. The wait is one minute when the value that applies is zero or negative. |
 | `SYNAPSE_APPROVAL_SWEEP_INTERVAL` | `1m` | Sweep interval for expired pending approvals. |
-| `SYNAPSE_PROMOTION_RECONCILE_INTERVAL` | `1m` | Interval for deterministic promotion-rule reevaluation. |
+| `SYNAPSE_PROMOTION_RECONCILE_INTERVAL` | `1m` | Interval for deterministic promotion-rule reevaluation and for recording DAST findings that confirmed judgments are missing. |
 
 ### Advisory, NVD, and resolver access
 
@@ -992,10 +992,10 @@ allowlist; an empty or overly broad allowlist must not become an implicit networ
 | `SYNAPSE_NVD_API_KEY` | empty | NVD API key. Keep it in the process environment or secret manager; never put it in source. |
 | `SYNAPSE_NVD_BUDGET` | `20s` | Per-request NVD enrichment budget. |
 | `SYNAPSE_NVD_CVSS_DB` | empty | CLI path to an offline CVSS database built with `build-cvss-db`. |
-| `SYNAPSE_MAVEN_RESOLVE_ENABLED` | `false` | Resolve Maven metadata from allowlisted repositories. |
+| `SYNAPSE_MAVEN_RESOLVE_ENABLED` | `false` | Resolve Maven metadata from allowlisted repositories. Runs `mvn` on the project, so its POM files, plugins and extensions can run code, and a project with several modules is compiled. The API requires the sandbox; the CLI runs it directly, so use it there only on projects you trust. |
 | `SYNAPSE_MAVEN_REPO_HOSTS` | empty | Comma-separated Maven host allowlist. |
 | `SYNAPSE_MAVEN_LOCAL_REPO` | platform default | Local Maven repository override. |
-| `SYNAPSE_GRADLE_RESOLVE_ENABLED` | `false` | Resolve Gradle metadata. Requires an isolated Gradle home and approved hosts. |
+| `SYNAPSE_GRADLE_RESOLVE_ENABLED` | `false` | Resolve Gradle metadata. Requires an isolated Gradle home and approved hosts. Gradle evaluates `settings.gradle` and `build.gradle`, i.e. runs project code. The API requires the sandbox; the CLI runs it directly, so use it there only on projects you trust. |
 | `SYNAPSE_GRADLE_HOME` | empty | Isolated Gradle user-home directory. |
 | `SYNAPSE_GRADLE_HTTP_TIMEOUT_MS` | implementation default | Gradle HTTP timeout in milliseconds. |
 | `SYNAPSE_NPM_RESOLVE_ENABLED` | `false` | Resolve npm manifests from allowlisted registries. |

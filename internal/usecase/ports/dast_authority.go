@@ -39,6 +39,14 @@ type DASTApprovalOwnershipReader interface {
 	DASTApprovalOwnership(ctx context.Context, actionID shared.ID) (DASTApprovalOwnership, error)
 }
 
+// DASTProbeApprovalReader reads who proposed the verifier probe that confirmed a judgment.
+type DASTProbeApprovalReader interface {
+	// DASTProbeSelfApproved reports whether the stored approvals and the audit log show that verifier also
+	// proposed the probe of run. A verdict sealed without a durable run is matched to every probe of the
+	// judgment that verifier approved before approvals named their proposer. Missing records report false.
+	DASTProbeSelfApproved(ctx context.Context, engagementID, judgmentID, runID shared.ID, verifier string) (bool, error)
+}
+
 // DASTRunAuthorization contains persisted authority, never requester metadata.
 // The evidence records are targeted indexed reads, not an engagement-wide scan.
 type DASTRunAuthorization struct {

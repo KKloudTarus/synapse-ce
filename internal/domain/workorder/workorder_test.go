@@ -2,9 +2,14 @@ package workorder
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/fleetagent"
+	rdom "github.com/KKloudTarus/synapse-ce/internal/domain/response"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/responsesaga"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 )
 
@@ -124,5 +129,68 @@ func TestSigningPayloadStableAndCoversFields(t *testing.T) {
 	w3.NotAfter = testNotAfter.Add(time.Hour)
 	if w3.SigningPayload() == p1 {
 		t.Fatalf("changing not_after must change the signing payload")
+	}
+}
+
+// PostgreSQL keeps microseconds. An order whose signed envelope ends between two microseconds must read
+// back as valid, and one whose envelope really outlives it must not.
+func TestResponseBindingSurvivesStoredPrecision(t *testing.T) {
+	const process = "pe_11111111111111111111111111111111"
+	action, err := rdom.NewAction("action-1", rdom.KindStopProcess, process)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, err := rdom.CanonicalDigest(action)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notAfter := testNotAfter.Add(123456789 * time.Nanosecond)
+	target := responsesaga.TargetFingerprint{Kind: responsesaga.FingerprintProcess, ProcessAssetID: "as1", ProcessEntityID: process}
+	hex64 := strings.Repeat("a", 64)
+	attach := map[string]func(*WorkOrder) error{
+		CapabilityResponseProcess: func(w *WorkOrder) error {
+			return w.AttachResponseCommand(fleetagent.ResponseCommand{
+				ProtocolVersion: fleetagent.ResponseCommandProtocolVersion, CommandID: "wo1", TenantID: "t1", AgentID: "ag1", AssetID: "as1",
+				EngagementID: "eng1", Action: action, ActionDigest: digest, AttemptKey: "idem1", VerificationChallenge: hex64,
+				AuthorizationTarget: engagement.Target{Kind: engagement.TargetProcess, Value: process}, Target: target,
+				IssuedAt: testNow, NotAfter: notAfter, SigningKeyID: "key",
+			})
+		},
+		CapabilityResponseHalt: func(w *WorkOrder) error {
+			return w.AttachResponseHaltCommand(fleetagent.ResponseHaltCommand{
+				ProtocolVersion: fleetagent.ResponseHaltCommandProtocolVersion, CommandID: "wo1", TenantID: "t1", AgentID: "ag1", AssetID: "as1",
+				Generation: 1, AttemptKey: "idem1", IssuedAt: testNow, NotAfter: notAfter, SigningKeyID: "key",
+			})
+		},
+		CapabilityResponseObserve: func(w *WorkOrder) error {
+			return w.AttachResponseObservation(fleetagent.ResponseObservationRequest{
+				ProtocolVersion: fleetagent.ResponseObservationProtocolVersion, RequestID: "wo1", TenantID: "t1", ObserverAgentID: "ag1", AssetID: "as1",
+				EngagementID: "eng1", ActionID: action.ID, ActionDigest: digest, AttemptKey: "idem1", VerificationChallenge: hex64,
+				ReceiptID: "receipt-1", ReceiptDigest: hex64, Target: target, AttemptedAt: testNow, IssuedAt: testNow, NotAfter: notAfter,
+			})
+		},
+	}
+	for capability, bind := range attach {
+		t.Run(capability, func(t *testing.T) {
+			w, err := New("wo1", "t1", "as1", "ag1", capability, "eng1", "idem1", notAfter, 1, testNow)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := bind(w); err != nil {
+				t.Fatalf("attach: %v", err)
+			}
+			payload := w.SigningPayload()
+			w.NotAfter = w.NotAfter.Truncate(time.Microsecond)
+			if err := w.ValidateResponseBinding(); err != nil {
+				t.Fatalf("stored order was refused: %v", err)
+			}
+			if w.SigningPayload() != payload {
+				t.Fatal("storing the order changed its signing payload")
+			}
+			w.NotAfter = w.NotAfter.Add(-time.Microsecond)
+			if err := w.ValidateResponseBinding(); !errors.Is(err, shared.ErrForbidden) {
+				t.Fatalf("an envelope that outlives its order: err=%v, want ErrForbidden", err)
+			}
+		})
 	}
 }

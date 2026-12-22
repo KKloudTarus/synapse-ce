@@ -1334,6 +1334,16 @@ func usage() {
 	os.Exit(2)
 }
 
+// scanSARIFOptions builds the SARIF options an image or directory scan's findings are exported
+// with, shared by both SARIF call paths (--sarif/--sarif-out and the engagement push) so they
+// attribute findings alike: an image scan carries its identity on the options, so the document
+// names the platform the findings were found on and keeps the platforms dedupable apart.
+func scanSARIFOptions(res *scauc.ScanResult, opts exportuc.SARIFOptions) exportuc.SARIFOptions {
+	opts.Image = res.Image
+	return opts
+}
+
+// runScan executes a scan and reports or exports its result.
 func runScan() {
 	if len(os.Args) < 3 {
 		usage()
@@ -2048,9 +2058,9 @@ func run(path string, failOn shared.Severity, mode, priority, minConfidence, bas
 		fmt.Fprintln(os.Stderr, "synapse-cli: image mode – source SAST skipped (run SAST at source; image scan covers SCA/OS-CVE + secret + misconfig)")
 	}
 	if cfg.SecretScanEnabled {
-		sca.SetSecretScanner(secretscan.New())                // deterministic, redacted secret scan (CI-friendly)
-		sca.SetIncludeTestSecrets(includeTest)                // by default suppress test/fixture/docs/detector-pattern secrets (fake creds)
-		sca.SetSecretHistoryEnabled(cfg.SecretHistoryEnabled) // opt-in: also scan git history for committed-then-removed secrets
+		sca.SetSecretScanner(secretscan.New().WithOwnCheckout()) // deterministic, redacted secret scan (CI-friendly)
+		sca.SetIncludeTestSecrets(includeTest)                   // by default suppress test/fixture/docs/detector-pattern secrets (fake creds)
+		sca.SetSecretHistoryEnabled(cfg.SecretHistoryEnabled)    // opt-in: also scan git history for committed-then-removed secrets
 		if cfg.SecretVerifyEnabled {
 			// --verify-secrets (D6.3): confirm each detected credential is live via one read-only provider
 			// call. Sends the raw secret to its issuing provider over the network; opt-in, rate-limited, and
@@ -2306,10 +2316,10 @@ func run(path string, failOn shared.Severity, mode, priority, minConfidence, bas
 		if rerr != nil {
 			return nil, fmt.Errorf("load rule catalog for sarif: %w", rerr)
 		}
-		out, err := exportuc.MarshalSARIF(res.Findings, res.ToolVersions["synapse"], exportuc.SARIFOptions{
+		out, err := exportuc.MarshalSARIF(res.Findings, res.ToolVersions["synapse"], scanSARIFOptions(res, exportuc.SARIFOptions{
 			Manifest: manifestFor, Fix: fixFor, AIGateExemption: exemptionFor, RuleMeta: ruleMeta,
 			RunProperties: findingGateResult.sarifProperties(),
-		})
+		}))
 		if err != nil {
 			return nil, fmt.Errorf("encode sarif: %w", err)
 		}
@@ -2380,7 +2390,7 @@ func run(path string, failOn shared.Severity, mode, priority, minConfidence, bas
 			if rerr != nil {
 				return fmt.Errorf("load rule catalog for the engagement ingest: %w", rerr)
 			}
-			document, merr := exportuc.MarshalSARIF(res.Findings, buildinfo.App(), exportuc.SARIFOptions{RuleMeta: ruleMeta})
+			document, merr := exportuc.MarshalSARIF(res.Findings, buildinfo.App(), scanSARIFOptions(res, exportuc.SARIFOptions{RuleMeta: ruleMeta}))
 			if merr != nil {
 				return fmt.Errorf("encode findings for the engagement ingest: %w", merr)
 			}

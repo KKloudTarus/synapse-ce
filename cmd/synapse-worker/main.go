@@ -1301,7 +1301,12 @@ func main() {
 	{
 		var dastProber dastrunuc.Prober
 		if egressLive {
-			dastJudgmentSvc, jerr := newDASTJudgmentService(postgres.NewJudgmentRepository(pool), evidenceService, auditLog, clock, ids)
+			dastRecorder, ferr := newRecorderFindings(cfg, pool, postgres.NewFindingRepository(pool), repo, postgres.NewAssetRepository(pool), postgres.NewAttackPathStore(pool), auditLog, clock, ids)
+			if ferr != nil {
+				log.Error("DAST finding recorder init failed", "err", ferr)
+				os.Exit(1)
+			}
+			dastJudgmentSvc, jerr := newDASTJudgmentService(postgres.NewJudgmentRepository(pool), evidenceService, dastRecorder, auditLog, clock, ids)
 			if jerr != nil {
 				log.Error("DAST judgment service init failed", "err", jerr)
 				os.Exit(1)
