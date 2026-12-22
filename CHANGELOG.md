@@ -9,6 +9,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **`scan` discloses findings without a severity that `--fail-on` leaves out.** A finding whose
+  advisory carries no severity ranks below every threshold, `info` included, so a scan with such
+  findings used to exit 0 with no word that they were not judged. Stderr now prints how many were
+  reported but not judged, the `--json` document carries a `gate` object with the same count
+  (`unrated_not_judged`) next to the rest of the `--fail-on` decision, and a SARIF run carries it as
+  `synapse.gate`. The new `--fail-on-unknown` flag makes those findings fail the run.
+
 - **Paired delivery trials run against live ingress.** `test/livedelivery` starts real `synapse-api`
   processes in front of one PostgreSQL database, one per peer for the dedicated arm and one for the
   shared arm, and independently enrolled peer processes that each run `DriveClient` and ship signed
@@ -294,6 +301,80 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   build, then the only build, then every build. All 105 edges of that lockfile are exported and none is
   invented, the result no longer depends on entry order, and lockfiles without platform builds keep their
   edges. The rule is in the scan coverage guide.
+- **Image scans check the Go standard library compiled into each binary.** The installed-package
+  catalog read a binary's main module and dependencies but not the Go version in the same build
+  information, so standard library advisories never matched: etcd v3.5.7 missed 116 affected records
+  while coverage read complete. Each Go binary now adds a `pkg:golang/stdlib` component at its Go
+  release (`go1.20` is 1.20.0, `go1.21rc2` is 1.21.0-rc.2), so binaries built with different Go
+  versions keep their own findings and binaries sharing a version share one component with every path.
+  A development, custom or missing Go version is listed in a source warning as not assessed and marks
+  the vulnerability engine partial with `analysis_incomplete`. Module matching is unchanged.
+- **The SPDX 2.3 export is valid for an empty inventory, marks direct dependencies, and names only the
+  tools that produced the inventory.** An empty inventory exported `packages` and `relationships` as
+  `null`, which the official schema rejects; they are now arrays. The document now describes a package
+  for the scanned project, which `CONTAINS` every inventoried package and `DEPENDS_ON` the packages its
+  manifests declare, so a direct dependency differs from a transitive one; on the Immich Dart lockfile the
+  export marks the same 72 direct dependencies as CycloneDX. A graph without project-level rows says so in
+  `creationInfo.comment`. `creationInfo.creators` no longer names Syft for scans the owned producer ran:
+  it names Synapse, plus Syft when the scan used it or the generator an imported document declares.
+- **A DAST scan with an IP address target is refused when it is proposed.** Before, an in-scope
+  target such as `http://203.0.113.50:8000/` was stored as a pending approval, approved, and then
+  failed at run time with `invalid egress domain ... must not be an IP literal`, because the helper's
+  egress policy pins a DNS name. The proposal now answers `400` with "DAST scan target must use a
+  host name, not an IP address" and stores nothing. IPv4, IPv6 (including zoned and IPv4-mapped
+  forms) and numeric IPv4 spellings are refused the same way, and a run body with an address target
+  is refused before the helper starts. Host name targets and scope checks are unchanged. The DAST
+  guide states the rule.
+- **One agent's empty sensor health report no longer blocks another agent's.** An empty coverage
+  observation names no agent, so two agents of one tenant that recorded one at the same instant derived
+  the same report ID; the control plane refused the second with 409 and that agent's P0 health queue
+  stopped while its heartbeats still succeeded. Sensor-state reports now go out under an ID scoped to
+  the sending agent (`sensorstateship.AgentReportID`), deterministic per agent and WAL record so a retry
+  is still stored once and a reused ID with different content is still refused. A report an older agent
+  saved under the bare WAL ID is re-issued under the scoped ID only when the control plane answers that
+  the bare ID holds other content, so an agent stuck on this conflict drains its queue after upgrading.
+- **A quoted shell command no longer hides a request-chosen `executable=` or `env=`.**
+  `subprocess.run("ls -- " + shlex.quote(d), shell=True, executable=a)` and the same call with
+  `env={"LD_PRELOAD": a}` are reported again as command injection, since the caller still picks the
+  program or a library loaded into it. Constant values (a string literal, `None`, the process's own
+  environment, or a dict of string literals) add no finding, and a call that continues on the next line is
+  reported because its other arguments cannot be seen. The skip also accepts three more fully quoted forms:
+  a `%` tuple of quoted operands (`"cp -- %s %s" % (shlex.quote(a), shlex.quote(b))`), adjacent string
+  literals (`"ls " "-l -- " + shlex.quote(d)`) and a parenthesized command text. A tuple that mixes a raw
+  value with quoted ones is still reported.
+- **The Engagements page no longer reports zero engagements when the list fails to load.** After a
+  failed first load it shows the error and a Retry button, with no zero totals, no "0 engagements
+  found" and no "No engagements yet". When a later refresh fails, the page keeps the list that last
+  loaded and says it may be out of date, with a Retry button. An account with no engagements still
+  sees the empty state.
+- **PDF finding titles keep a 2 mm gap before the status column.** A title line that filled its
+  column used to end 0.27 pt from the status, so a row read as `ssti-arithmeticopen`. Titles now wrap
+  inside the column minus the gap, and an unbroken identifier is split to the same narrower width,
+  so no characters are lost and the first row still stays with the table header.
+
+- **`Gemfile.lock` and `Pipfile.lock` packages from git, a URL or a local path are disclosed.** They were
+  missing without a warning while coverage read complete, and a `Pipfile.lock` entry with both a source and a
+  version was listed as the PyPI package with that name. A warning now names each package without its URL or
+  path, dependency resolution is partial, and `--require-complete` exits 1. The project's own entry, such as
+  `PATH remote: .`, does not count. A package from another folder of the scanned project is named without
+  changing coverage.
+
+- **A required pnpm package that is missing from its lock makes dependency coverage partial at any depth.** Only
+  a direct dependency of the lock's own project did. A package that another package or another workspace
+  member requires now counts too, and `--require-complete` exits 1. Missing optional packages do not count.
+  `scan --sbom` now prints the source warnings of a complete scan on stderr, as `--json` does. Before, it
+  dropped the warnings of every parser.
+
+- **Every document of a `pnpm-lock.yaml` is read.** pnpm 11 and 12 can write a first YAML document for pnpm
+  itself and for `configDependencies`. Only that document was read, so the project's own dependencies were
+  missing while coverage read complete. The project's packages are now listed as in a lock with one document,
+  and the packages of the first document are listed as development dependencies. A lock with an unknown
+  layout or `lockfileVersion` reports partial dependency coverage.
+
+- **A DAST finding whose stored proof fails review is no longer shown as runtime-confirmed.** The
+  console lists, new tickets, PDF, HTML, DOCX, SARIF and the agent tools now title it `Proof not valid:`
+  or `Proof not available:` and say why. The stored finding, judgment and proof are unchanged.
+
 - **`packaging/scripts/build-worker-package.sh` stops before it deletes earlier output when `nfpm` is
   missing.** The message names the tool. The packaging and AWS staging checks no longer pipe into
   `grep -q`, which could fail at random or hide a forbidden setting.
