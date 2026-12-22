@@ -116,6 +116,7 @@ function LatestAnalysisView({
     snapshot.duplication && snapshot.duplication.totalLines > 0
       ? (100 * snapshot.duplication.duplicatedLines) / snapshot.duplication.totalLines
       : 0
+  const isNewCode = lens === 'new-code'
   const dimension = ratedDimensionForNavigation(focus, lens)
   const navigationKey = `${projectKey}:${analysisRevision}:${lens}:${focus ?? 'none'}`
 
@@ -154,7 +155,7 @@ function LatestAnalysisView({
 
       {/* Section 2: Analysis Summary & Quality Ratings */}
       <Card
-        title={lens === 'new-code' ? 'New Code period' : 'Analysis summary'}
+        title={isNewCode ? 'New Code period' : 'Analysis summary'}
         titleId={projectAnalysisLandmarks.newCode}
         titleTabIndex={-1}
         titleClassName="scroll-mt-6 rounded-sm focus:outline-none focus:ring-2 focus:ring-brand/60"
@@ -175,13 +176,13 @@ function LatestAnalysisView({
           <MetricCell label="Total Issues" value={snapshot.issues.total} icon={Virus} />
           <MetricCell label="New Issues" value={snapshot.newCode.counts.total} icon={AlertTriangle} />
           <MetricCell
-            label="Line Coverage"
-            value={coverage === null ? 'Not supplied' : formatOverviewPercentage(coverage)}
+            label={isNewCode ? 'New Code Coverage' : 'Line Coverage'}
+            value={isNewCode ? formatChangedLinePercentage(snapshot.measures.new_coverage) : coverage === null ? 'Not supplied' : formatOverviewPercentage(coverage)}
             icon={ShieldTick}
           />
           <MetricCell
-            label="Duplication"
-            value={snapshot.duplication ? formatOverviewPercentage(duplication) : 'Unavailable'}
+            label={isNewCode ? 'New Code Duplication' : 'Duplication'}
+            value={isNewCode ? formatChangedLinePercentage(snapshot.measures.new_duplication) : snapshot.duplication ? formatOverviewPercentage(duplication) : 'Unavailable'}
             icon={Copy01}
           />
           <MetricCell
@@ -352,6 +353,10 @@ function ratedDimensionForNavigation(
 ): RatedFindingDimension | null {
   if (lens !== 'overall') return null
   return focus === 'security' || focus === 'reliability' || focus === 'maintainability' ? focus : null
+}
+
+function formatChangedLinePercentage(value: number | undefined): string {
+  return typeof value === 'number' && value >= 0 && value <= 100 ? formatOverviewPercentage(value) : 'Unavailable'
 }
 
 function MetricCell({

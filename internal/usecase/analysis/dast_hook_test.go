@@ -48,6 +48,7 @@ func TestVerifyConfirmedNativeDASTEmitsDAST(t *testing.T) {
 	sast := &fakeSASTRecorder{}
 	svc.SetDASTRecorder(dast)
 	svc.SetSASTRecorder(sast)
+	svc.SetProofReviewer(&fakeProofReviewer{})
 	claim := judgment.DASTClaim{CWE: "CWE-79", Location: "/search", Rule: "reflected-xss", Source: "first_party", Fingerprint: "search_reflection", ProofEvidenceID: "proof-1"}
 	j, err := svc.Propose(context.Background(), "system:dast", "e1", judgment.CapDAST, judgment.SubjectEngagement, "e1", claim)
 	if err != nil {

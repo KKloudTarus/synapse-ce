@@ -2,10 +2,66 @@ package ownsbom
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 )
+
+func TestPipfileIncludesCustomCategories(t *testing.T) {
+	const metadata = `"_meta": {"version": {"version": "==0.0.1"}}`
+	const defaults = `"default": {"Shared_Name": {"version": "==1.0.0"}}`
+	const develop = `"develop": {"lint": {"version": "==2.0.0"}}`
+	const docs = `"docs": {"shared-name": {"version": "==1.0.0"}, "Docs_Tool": {"version": "==3.0.0"}}`
+	const deploy = `"deploy": {"docs-tool": {"version": "==3.0.0", "hashes": ["sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]}, "lint": {"version": "==2.0.0"}, "deploy-tool": {"version": "==4.0.0"}, "unpinned": {"version": "*"}}`
+	parse := func(parts string) []sbom.Component {
+		t.Helper()
+		items, deps, err := (Pipfile{}).Parse(t.Context(), ParseInput{Path: "Pipfile.lock", Content: []byte("{" + parts + "}")})
+		if err != nil || len(deps) != 0 {
+			t.Fatalf("parse returned dependencies %v or error %v", deps, err)
+		}
+		return items
+	}
+	items := parse(metadata + "," + defaults + "," + develop + "," + docs + "," + deploy)
+	if len(items) != 4 {
+		t.Fatalf("got %d components, want 4: %+v", len(items), items)
+	}
+	want := map[string]string{
+		"pkg:pypi/shared-name@1.0.0": sbom.ScopeProduction,
+		"pkg:pypi/lint@2.0.0":        sbom.ScopeDevelopment,
+		"pkg:pypi/docs-tool@3.0.0":   sbom.ScopeUnknown,
+		"pkg:pypi/deploy-tool@4.0.0": sbom.ScopeUnknown,
+	}
+	for _, c := range items {
+		if want[c.PURL] == "" || c.Scope != want[c.PURL] {
+			t.Errorf("%s scope = %q, want %q", c.PURL, c.Scope, want[c.PURL])
+		}
+		if c.Name == "docs-tool" && len(c.Checksums) != 1 {
+			t.Errorf("docs-tool hashed artifact missing: %+v", c.Checksums)
+		}
+	}
+	reordered := parse(deploy + "," + docs + "," + develop + "," + defaults + "," + metadata)
+	if !reflect.DeepEqual(items, reordered) {
+		t.Errorf("category order changed the resulting inventory")
+	}
+}
+
+func TestPipfileCustomCategoryShapes(t *testing.T) {
+	parse := func(lock string) ([]sbom.Component, error) {
+		items, _, err := (Pipfile{}).Parse(t.Context(), ParseInput{Path: "Pipfile.lock", Content: []byte(lock)})
+		return items, err
+	}
+	const defaults = `{"default": {"requests": {"version": "==2.31.0"}}, `
+	for _, value := range []string{`"text"`, `7`, `true`, `null`, `["requests"]`} {
+		items, err := parse(defaults + `"extra": ` + value + `}`)
+		if err != nil || len(items) != 1 || items[0].Name != "requests" {
+			t.Errorf("top-level value %s: components %+v, error %v", value, items, err)
+		}
+	}
+	if _, err := parse(defaults + `"docs": {"sphinx": "==7.0.0"}}`); err == nil {
+		t.Error("a malformed package in a custom category was dropped silently")
+	}
+}
 
 const pipfileLockFixture = `{
   "_meta": {"hash": {"sha256": "abc"}},
