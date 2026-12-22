@@ -1,61 +1,46 @@
 package ownsbom
 
 import (
+	"maps"
 	"slices"
 	"strings"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 )
 
-// mergeLocations lists every manifest that names one package version, sorted and without duplicates, so the
-// owners of each lockfile see the component whichever directory the walk reached first.
-func mergeLocations(dst, src sbom.Component) []string {
-	paths := make([]string, 0, len(dst.Locations)+len(src.Locations)+2)
-	paths = append(paths, dst.Locations...)
-	paths = append(paths, dst.Location)
-	paths = append(paths, src.Locations...)
-	paths = append(paths, src.Location)
-	paths = slices.DeleteFunc(paths, func(p string) bool { return p == "" })
-	slices.Sort(paths)
-	return slices.Compact(paths)
+// lockPins collects what each lockfile records for one package version. The walk only adds to it, and apply
+// sorts once at the end, so the cost does not grow with the square of the number of lockfiles.
+type lockPins struct {
+	paths []string
+	// checksums is keyed by upper-case algorithm. A zero value marks an algorithm that two lockfiles disagree
+	// about. It stays for the rest of the walk, so a later lockfile cannot settle the conflict.
+	checksums map[string]sbom.Checksum
 }
 
-// mergeChecksums joins the digests two lockfiles record for one package version. A digest only one of them
-// records is kept, so the result does not depend on which lockfile was read first. When both record the
-// same algorithm with different values the locks disagree about the artifact, and neither value is kept.
-func mergeChecksums(dst, src []sbom.Checksum) []sbom.Checksum {
-	if len(src) == 0 {
-		return dst
+func (p *lockPins) add(c sbom.Component) {
+	if c.Location != "" {
+		p.paths = append(p.paths, c.Location)
 	}
-	if len(dst) == 0 {
-		return slices.Clone(src)
+	for _, sum := range c.Checksums {
+		algorithm := strings.ToUpper(sum.Algorithm)
+		if held, ok := p.checksums[algorithm]; ok && held.Value != sum.Value {
+			sum = sbom.Checksum{}
+		}
+		p.checksums[algorithm] = sum
 	}
-	byAlgorithm := make(map[string][]string, len(dst)+len(src))
-	for _, set := range [][]sbom.Checksum{dst, src} {
-		for _, c := range set {
-			key := strings.ToUpper(c.Algorithm)
-			if !slices.Contains(byAlgorithm[key], c.Value) {
-				byAlgorithm[key] = append(byAlgorithm[key], c.Value)
-			}
+}
+
+// apply lists every lockfile on c, sorted, and keeps the checksums that no two lockfiles disagree about. A
+// pnpm workspace member has one manifest however many lockfiles cover it, so its Locations stay as parsed.
+func (p *lockPins) apply(c *sbom.Component) {
+	slices.Sort(p.paths)
+	if paths := slices.Compact(p.paths); len(paths) > 1 {
+		c.Locations = paths
+	}
+	c.Checksums = nil
+	for _, algorithm := range slices.Sorted(maps.Keys(p.checksums)) {
+		if sum := p.checksums[algorithm]; sum.Value != "" {
+			c.Checksums = append(c.Checksums, sum)
 		}
 	}
-	out := make([]sbom.Checksum, 0, len(byAlgorithm))
-	for _, set := range [][]sbom.Checksum{dst, src} {
-		for _, c := range set {
-			key := strings.ToUpper(c.Algorithm)
-			values, ok := byAlgorithm[key]
-			if !ok {
-				continue // already emitted, or dropped as conflicting
-			}
-			if len(values) == 1 {
-				out = append(out, c)
-			}
-			delete(byAlgorithm, key)
-		}
-	}
-	slices.SortStableFunc(out, func(a, b sbom.Checksum) int { return strings.Compare(a.Algorithm, b.Algorithm) })
-	if len(out) == 0 {
-		return nil
-	}
-	return out
 }
