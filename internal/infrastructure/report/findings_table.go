@@ -5,7 +5,6 @@ import (
 
 	"github.com/johnfercher/go-tree/node"
 	"github.com/johnfercher/maroto/v2/pkg/components/row"
-	"github.com/johnfercher/maroto/v2/pkg/components/text"
 	"github.com/johnfercher/maroto/v2/pkg/consts/align"
 	"github.com/johnfercher/maroto/v2/pkg/consts/fontstyle"
 	"github.com/johnfercher/maroto/v2/pkg/core"
@@ -30,15 +29,15 @@ func addFindingTable(m core.Maroto, measure *columnMeasurer, findings []finding.
 			title += "  [KEV]"
 		}
 		detail := &findingTableRow{Row: row.New().Add(
-			text.NewCol(2, string(f.Severity), props.Text{Size: 8, Style: fontstyle.Bold, Color: sevColor(f.Severity)}),
-			text.NewCol(6, measure.fitInset(title, 6, 8, findingTitleGap), props.Text{Size: 8, Right: findingTitleGap}),
-			text.NewCol(2, statusText(f.Status), props.Text{Size: 8}),
-			text.NewCol(2, fmt.Sprintf("%.2f", f.RiskScore), props.Text{Size: 8, Align: align.Right}),
+			drawableCol(2, string(f.Severity), props.Text{Size: 8, Style: fontstyle.Bold, Color: sevColor(f.Severity)}),
+			drawableCol(6, measure.fitInset(title, 6, 8, findingTitleGap), props.Text{Size: 8, Right: findingTitleGap}),
+			drawableCol(2, statusText(f.Status), props.Text{Size: 8}),
+			drawableCol(2, fmt.Sprintf("%.2f", f.RiskScore), props.Text{Size: 8, Align: align.Right}),
 		)}
 		if i == 0 {
 			detail.prefix = []core.Row{
-				text.NewRow(4, ""),
-				text.NewRow(7, "Findings", props.Text{Size: 12, Style: fontstyle.Bold}),
+				drawableRow(4, ""),
+				drawableRow(7, "Findings", props.Text{Size: 12, Style: fontstyle.Bold}),
 				findingTableLabels(),
 			}
 		} else {
@@ -50,10 +49,10 @@ func addFindingTable(m core.Maroto, measure *columnMeasurer, findings []finding.
 
 func findingTableLabels() core.Row {
 	return row.New(6).Add(
-		text.NewCol(2, "SEVERITY", hdr()),
-		text.NewCol(6, "FINDING", hdr()),
-		text.NewCol(2, "STATUS", hdr()),
-		text.NewCol(2, "RISK", hdr()),
+		drawableCol(2, "SEVERITY", hdr()),
+		drawableCol(6, "FINDING", hdr()),
+		drawableCol(2, "STATUS", hdr()),
+		drawableCol(2, "RISK", hdr()),
 	)
 }
 

@@ -297,9 +297,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   Liberation Sans fonts have no glyphs for these scripts, so such characters appear as empty boxes
   while the text layer still extracts correctly. The security report and the document artifact PDF
   now check every stored text they draw against the fonts' cmap tables and, when any character is
-  missing, add a rendering note under the title. The note counts the affected items by kind, names
-  the scripts, lists up to ten affected finding IDs and points to the HTML and DOCX exports. A report
-  whose text the fonts draw gets no note, so its bytes are unchanged; no font was added.
+  missing, add a rendering note under the title. Whitespace such as the ideographic space U+3000
+  counts as missing when the fonts lack it. The note counts the affected items by kind, names the
+  scripts and lists up to ten affected finding IDs. The security report note points to the HTML and
+  DOCX exports; closure report and quality summary PDFs have no other export, and their note says
+  so. A character outside the Basic Multilingual Plane, such as an emoji or U+20BB7, no longer
+  crashes the PDF writer with `index out of range [65536]`: it is drawn as a white square and
+  counted in the note. A report whose text the fonts draw gets no note, so its bytes are unchanged;
+  no font was added.
 - **The SBOM scan cache no longer reports one source tree's packages for another.** The cache key was file
   metadata (relative path, size, modification time) plus the producer version, so two trees whose files
   shared that metadata, as reproducible archives make them, got whichever inventory was stored first: a

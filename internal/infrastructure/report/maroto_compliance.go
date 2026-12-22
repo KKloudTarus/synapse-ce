@@ -1,7 +1,6 @@
 package report
 
 import (
-	"github.com/johnfercher/maroto/v2/pkg/components/text"
 	"github.com/johnfercher/maroto/v2/pkg/consts/fontstyle"
 	"github.com/johnfercher/maroto/v2/pkg/core"
 	"github.com/johnfercher/maroto/v2/pkg/props"
@@ -16,13 +15,13 @@ func addComplianceMapping(m core.Maroto, sec ports.ReportSection) {
 	if len(sec.Paragraphs) == 0 {
 		section(m, sec.Heading)
 	} else {
-		sectionWithFirstValue(m, sec.Heading, text.NewCol(12, sec.Paragraphs[0], props.Text{Size: 9, Style: fontstyle.Bold}))
+		sectionWithFirstValue(m, sec.Heading, drawableCol(12, sec.Paragraphs[0], props.Text{Size: 9, Style: fontstyle.Bold}))
 	}
 	for i, paragraph := range sec.Paragraphs {
 		if i == 0 {
 			continue
 		}
-		m.AddAutoRow(text.NewCol(12, paragraph, props.Text{Size: 8, Color: gray()}))
+		m.AddAutoRow(drawableCol(12, paragraph, props.Text{Size: 8, Color: gray()}))
 	}
 	if sec.Table == nil || len(sec.Table.Headers) != 4 {
 		return
@@ -30,7 +29,7 @@ func addComplianceMapping(m core.Maroto, sec ports.ReportSection) {
 	widths := [4]int{3, 3, 3, 3}
 	header := make([]core.Col, 0, 4)
 	for i, h := range sec.Table.Headers {
-		header = append(header, text.NewCol(widths[i], h, hdr()))
+		header = append(header, drawableCol(widths[i], h, hdr()))
 	}
 	m.AddRow(6, header...)
 	for _, row := range sec.Table.Rows {
@@ -43,7 +42,7 @@ func addComplianceMapping(m core.Maroto, sec ports.ReportSection) {
 			if i == 0 {
 				style.Style = fontstyle.Bold
 			}
-			cols = append(cols, text.NewCol(widths[i], cell, style))
+			cols = append(cols, drawableCol(widths[i], cell, style))
 		}
 		m.AddAutoRow(cols...)
 	}

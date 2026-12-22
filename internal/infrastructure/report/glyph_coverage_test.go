@@ -27,7 +27,10 @@ func TestUndrawableRunesFollowTheEmbeddedFonts(t *testing.T) {
 		{name: "japanese kana", text: "セキュリティ報告", want: "セキュリティ報告"},
 		{name: "korean", text: "보안 보고서", want: "보안고서"},
 		{name: "mixed keeps first appearance and drops repeats", text: "Lỗi 年度 report 年", want: "年度"},
-		{name: "spaces and controls are layout", text: " \t\n", want: ""},
+		{name: "ascii space and controls are layout", text: " \t\n", want: ""},
+		{name: "ideographic space has no glyph", text: "a\u3000b", want: "\u3000"},
+		{name: "no-break space has a glyph", text: "a\u00a0b", want: ""},
+		{name: "characters above the plane are always reported", text: "x\U00020BB7\U0001F600", want: "\U00020BB7\U0001F600"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -86,7 +89,7 @@ func TestGlyphGapsNote(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			note := gaps.note()
+			note := gaps.note(securityReportAlternatives)
 			if len(tc.want) == 0 {
 				if note != "" {
 					t.Fatalf("note = %q, want none", note)

@@ -24,6 +24,58 @@ import (
 // the original character, so a check on extracted text cannot see the loss. The
 // renderer therefore checks each text against the fonts' own cmap tables and
 // states in the PDF which items it could not draw.
+//
+// gofpdf also keeps a width table of exactly 65,536 entries and indexes it with
+// every rune it has drawn, so one character outside the Basic Multilingual Plane
+// (an emoji, or a CJK Extension B character such as U+20BB7) panics the PDF
+// writer. Every text the report draws therefore passes through drawablePDFText,
+// which replaces such characters with a drawable placeholder before maroto sees
+// them, and the rendering note counts each replacement.
+
+// pdfPlaneLimit is the highest rune gofpdf can encode.
+const pdfPlaneLimit = 0xFFFF
+
+// pdfPlaceholder replaces a character gofpdf cannot encode. The embedded fonts
+// draw it (U+25A1 WHITE SQUARE), so the substitute is itself visible.
+const pdfPlaceholder = '\u25A1'
+
+// drawablePDFText returns s with every rune above the Basic Multilingual Plane
+// replaced by pdfPlaceholder. Text without such runes is returned unchanged, so
+// a fully drawable report keeps its exact bytes.
+func drawablePDFText(s string) string {
+	if !hasRuneAbovePlane(s) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if r > pdfPlaneLimit {
+			b.WriteRune(pdfPlaceholder)
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func hasRuneAbovePlane(s string) bool {
+	for _, r := range s {
+		if r > pdfPlaneLimit {
+			return true
+		}
+	}
+	return false
+}
+
+// drawableCol and drawableRow are the only way the PDF renderers
+// add text, so no caller can hand gofpdf a rune it cannot encode.
+func drawableCol(size int, value string, ps ...props.Text) core.Col {
+	return text.NewCol(size, drawablePDFText(value), ps...)
+}
+
+func drawableRow(height float64, value string, ps ...props.Text) core.Row {
+	return text.NewRow(height, drawablePDFText(value), ps...)
+}
 
 // reportFonts holds the parsed embedded fonts. The parsed fonts are immutable,
 // so parsing once and sharing them is safe for concurrent renders.
@@ -40,8 +92,12 @@ var reportFonts = sync.OnceValues(func() ([]*sfnt.Font, error) {
 })
 
 // undrawableRunes returns the distinct characters of s that either embedded
-// font lacks, in order of first appearance. Spaces and control characters are
-// layout, not glyphs, and are skipped.
+// font lacks, in order of first appearance. Control characters and the ASCII
+// space are layout, not glyphs, and are skipped. Every other character, including
+// whitespace such as the ideographic space U+3000, must have a glyph: gofpdf
+// draws a missing one as an empty box whatever its category. A character above
+// the Basic Multilingual Plane is always reported, because the renderer replaces
+// it with pdfPlaceholder.
 func undrawableRunes(s string) ([]rune, error) {
 	fonts, err := reportFonts()
 	if err != nil {
@@ -50,7 +106,11 @@ func undrawableRunes(s string) ([]rune, error) {
 	var buffer sfnt.Buffer
 	var missing []rune
 	for _, r := range s {
-		if unicode.IsSpace(r) || unicode.IsControl(r) || slices.Contains(missing, r) {
+		if r == ' ' || unicode.IsControl(r) || slices.Contains(missing, r) {
+			continue
+		}
+		if r > pdfPlaneLimit {
+			missing = append(missing, r)
 			continue
 		}
 		for _, font := range fonts {
@@ -76,11 +136,14 @@ type pdfTextItem struct {
 }
 
 // glyphGaps collects the items whose text the PDF cannot fully draw.
+// replaced counts the characters above the Basic Multilingual Plane that the
+// renderer drew as pdfPlaceholder.
 type glyphGaps struct {
-	items   int
-	labels  map[string]int
-	refs    []string
-	scripts map[string]bool
+	items    int
+	labels   map[string]int
+	refs     []string
+	scripts  map[string]bool
+	replaced int
 }
 
 const maxNotedRefs = 10
@@ -101,7 +164,14 @@ func findGlyphGaps(items []pdfTextItem) (glyphGaps, error) {
 			gaps.refs = append(gaps.refs, item.ref)
 		}
 		for _, r := range missing {
-			gaps.scripts[scriptName(r)] = true
+			if r <= pdfPlaneLimit {
+				gaps.scripts[scriptName(r)] = true
+			}
+		}
+		for _, r := range item.text {
+			if r > pdfPlaneLimit {
+				gaps.replaced++
+			}
 		}
 	}
 	return gaps, nil
@@ -117,14 +187,19 @@ func scriptName(r rune) string {
 		return "Japanese kana"
 	case unicode.Is(unicode.Hangul, r):
 		return "Korean Hangul"
+	case unicode.IsSpace(r):
+		return "wide spaces"
 	default:
 		return "other characters"
 	}
 }
 
 // note returns the rendering note, or "" when every item can be drawn. The note
-// is plain Latin text, so it is itself always drawable.
-func (g glyphGaps) note() string {
+// is plain Latin text, so it is itself always drawable. alternatives names the
+// other formats this document kind is exported in, such as "the HTML and DOCX
+// exports"; it is empty for a document that has no other export, and the note
+// then claims none.
+func (g glyphGaps) note(alternatives string) string {
 	if g.items == 0 {
 		return ""
 	}
@@ -144,8 +219,22 @@ func (g glyphGaps) note() string {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Rendering note: this PDF cannot draw some characters in %d item(s): %s. ", g.items, strings.Join(parts, ", "))
-	fmt.Fprintf(&b, "The embedded font has no glyphs for %s, so they appear as empty boxes. ", strings.Join(scripts, ", "))
-	b.WriteString("The text layer keeps the original characters, and the HTML and DOCX exports show them.")
+	if len(scripts) > 0 {
+		fmt.Fprintf(&b, "The embedded font has no glyphs for %s, so they appear as empty boxes. ", strings.Join(scripts, ", "))
+	}
+	if g.replaced > 0 {
+		fmt.Fprintf(&b, "%d character(s) outside the Basic Multilingual Plane, such as emoji, are replaced by a white square in both the drawn text and the text layer. ", g.replaced)
+	}
+	switch {
+	case alternatives != "" && g.replaced > 0:
+		fmt.Fprintf(&b, "The text layer keeps the other original characters, and %s show the full text.", alternatives)
+	case alternatives != "":
+		fmt.Fprintf(&b, "The text layer keeps the original characters, and %s show them.", alternatives)
+	case g.replaced > 0:
+		b.WriteString("This document has no other export; the text layer keeps the other original characters.")
+	default:
+		b.WriteString("This document has no other export; the text layer keeps the original characters, so copying or searching the PDF text recovers them.")
+	}
 	if len(g.refs) > 0 {
 		shown := g.refs
 		if len(shown) > maxNotedRefs {
@@ -160,16 +249,25 @@ func (g glyphGaps) note() string {
 	return b.String()
 }
 
+// Alternatives each PDF kind can name in its rendering note. The security
+// report is also exported as HTML and DOCX; a document artifact (an assessment
+// closure report or a project quality summary) is published only as this PDF
+// and its page projection, so its note names no other export.
+const (
+	securityReportAlternatives   = "the HTML and DOCX exports"
+	documentArtifactAlternatives = ""
+)
+
 // addRenderingNote adds the note as an auto-height row when any item cannot be
 // drawn. A report whose text is fully drawable gets no row, so its bytes are
 // unchanged.
-func addRenderingNote(m core.Maroto, items []pdfTextItem) error {
+func addRenderingNote(m core.Maroto, items []pdfTextItem, alternatives string) error {
 	gaps, err := findGlyphGaps(items)
 	if err != nil {
 		return err
 	}
-	if note := gaps.note(); note != "" {
-		m.AddAutoRow(text.NewCol(12, note, props.Text{Size: 8, Color: &props.Color{Red: 160, Green: 70, Blue: 0}}))
+	if note := gaps.note(alternatives); note != "" {
+		m.AddAutoRow(drawableCol(12, note, props.Text{Size: 8, Color: &props.Color{Red: 160, Green: 70, Blue: 0}}))
 	}
 	return nil
 }
