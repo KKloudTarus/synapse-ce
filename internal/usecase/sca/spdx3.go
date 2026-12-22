@@ -359,7 +359,10 @@ func spdx3DependencyRelationships(dependencies []sbom.Dependency, refs map[strin
 			}
 		}
 	}
-	for _, r := range spdxDependencyRelationships(dependencies, refs) {
+	// The 3.0.1 export does not yet describe a project package, so project-level rows have no root to
+	// attach to and are left out here; the dropped count above already includes them.
+	relations, _ := spdxDependencyRelationships(dependencies, refs, "")
+	for _, r := range relations {
 		rel := spdx3Relationship{Type: "Relationship", CreationInfo: ciID}
 		switch r.RelationshipType {
 		case "DEPENDS_ON":

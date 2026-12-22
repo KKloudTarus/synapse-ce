@@ -435,10 +435,13 @@ func TestStoredScanExportsMatchAcrossSPDXVersions(t *testing.T) {
 		t.Fatal(err)
 	}
 	var edges23Count, licensed23 int
+	// SPDX 2.3 also describes the scanned project and links it to every package; the 3.0.1 export has no
+	// project package yet, so only edges between inventoried components are compared.
 	for _, r := range doc23.Relationships {
-		if r.RelationshipType != "DESCRIBES" {
-			edges23Count++
+		if r.RelationshipType == "DESCRIBES" || strings.HasPrefix(r.SPDXElementID, "SPDXRef-Project-") || strings.HasPrefix(r.RelatedSPDXElement, "SPDXRef-Project-") {
+			continue
 		}
+		edges23Count++
 	}
 	for _, p := range doc23.Packages {
 		if p.LicenseDeclared != "NOASSERTION" {

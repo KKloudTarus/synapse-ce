@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
@@ -55,17 +56,22 @@ func TestExportSPDXDefaultCarriesEdgesAndLicenses(t *testing.T) {
 			LicenseDeclared string `json:"licenseDeclared"`
 		} `json:"packages"`
 		Relationships []struct {
+			From             string `json:"spdxElementId"`
 			RelationshipType string `json:"relationshipType"`
+			To               string `json:"relatedSpdxElement"`
 		} `json:"relationships"`
 	}
 	if err := json.Unmarshal(exportSPDXBody(t, data, "?version=2.3"), &doc23); err != nil {
 		t.Fatal(err)
 	}
 	edges23, licenses23 := 0, 0
+	// SPDX 2.3 also describes the scanned project and links it to every package; the 3.0.1 export has no
+	// project package yet, so only edges between inventoried components are compared.
 	for _, r := range doc23.Relationships {
-		if r.RelationshipType != "DESCRIBES" {
-			edges23++
+		if r.RelationshipType == "DESCRIBES" || strings.HasPrefix(r.From, "SPDXRef-Project-") || strings.HasPrefix(r.To, "SPDXRef-Project-") {
+			continue
 		}
+		edges23++
 	}
 	for _, p := range doc23.Packages {
 		if p.LicenseDeclared != "NOASSERTION" {

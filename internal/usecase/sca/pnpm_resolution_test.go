@@ -280,9 +280,9 @@ snapshots:
 	}
 }
 
-// The required-root condition triggers only for the lock's own project's direct nonoptional external
-// selections: a miss owned by another importer, a local workspace link and an optional-only miss stay
-// complete, as do an empty importer and a legacy lock with no importer declarations at all.
+// A required external selection without a snapshot flags the document for any importer and at any depth. A
+// local workspace link and a miss behind an optional declaration stay complete, as do an empty importer and
+// a legacy lock with no importer declarations at all.
 func TestOwnedPnpmRequiredTriggerBounds(t *testing.T) {
 	registry, err := ownsbom.New(ownsbom.Pnpm{})
 	if err != nil {
@@ -291,9 +291,11 @@ func TestOwnedPnpmRequiredTriggerBounds(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		lock string
+		want bool
 	}{
 		{
 			name: "another importer owns the miss",
+			want: true,
 			lock: `lockfileVersion: '9.0'
 
 importers:
@@ -330,6 +332,7 @@ snapshots:
 		},
 		{
 			name: "transitive-only snapshot miss",
+			want: true,
 			lock: `lockfileVersion: '9.0'
 
 importers:
@@ -362,6 +365,55 @@ packages:
 
 snapshots:
   first-kit@1.0.0: {}
+`,
+		},
+		{
+			name: "misses behind optional declarations",
+			lock: `lockfileVersion: '9.0'
+
+importers:
+  .:
+    dependencies:
+      first-kit: {specifier: ^1.0.0, version: 1.0.0}
+    optionalDependencies:
+      third-kit: {specifier: ^1.0.0, version: 1.0.0}
+
+packages:
+  first-kit@1.0.0: {}
+  third-kit@1.0.0: {}
+
+snapshots:
+  first-kit@1.0.0:
+    optionalDependencies:
+      second-kit: 1.0.0
+  third-kit@1.0.0:
+    dependencies:
+      second-kit: 1.0.0
+`,
+		},
+		{
+			name: "an optional path and a required path to one miss",
+			want: true,
+			lock: `lockfileVersion: '9.0'
+
+importers:
+  .:
+    dependencies:
+      first-kit: {specifier: ^1.0.0, version: 1.0.0}
+    optionalDependencies:
+      third-kit: {specifier: ^1.0.0, version: 1.0.0}
+
+packages:
+  first-kit@1.0.0: {}
+  third-kit@1.0.0: {}
+
+snapshots:
+  first-kit@1.0.0:
+    dependencies:
+      third-kit: 1.0.0
+  third-kit@1.0.0:
+    dependencies:
+      second-kit: 1.0.0
 `,
 		},
 		{
@@ -428,8 +480,8 @@ snapshots:
 			if err != nil {
 				t.Fatal(err)
 			}
-			if doc.UnresolvedRequiredSelection {
-				t.Fatalf("%s must not flag the document", tc.name)
+			if doc.UnresolvedRequiredSelection != tc.want {
+				t.Fatalf("UnresolvedRequiredSelection = %v, want %v", doc.UnresolvedRequiredSelection, tc.want)
 			}
 		})
 	}
