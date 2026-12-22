@@ -196,3 +196,18 @@ replace b => c v2.0.0
 		t.Errorf("Lookup(b@v1.0.0) = (%q, %q), want (%q, %q)", h1, module, sumB, "c@v2.0.0")
 	}
 }
+
+// A target the parser cannot read still marks the module as replaced, so the original coordinate's sum is
+// never attributed to it.
+func TestLookupUnreadableReplacementTargetStaysUnknown(t *testing.T) {
+	gomod := "module app\n\n" +
+		"replace a => \"../unclosed\n" +
+		"replace b v1.0.0 => `example.org/b v1.0.1\n"
+	sums := ContentSums([]byte("a v1.0.0 " + sumA + "\nb v1.0.0 " + sumA + "\nexample.org/b v1.0.1 " + sumB + "\n"))
+	replaced := ParseReplacements([]byte(gomod))
+	for _, path := range []string{"a", "b"} {
+		if h1, module := Lookup(sums, replaced, path, "v1.0.0"); h1 != "" || module != "" {
+			t.Errorf("Lookup(%s@v1.0.0) = (%q, %q), want empty", path, h1, module)
+		}
+	}
+}

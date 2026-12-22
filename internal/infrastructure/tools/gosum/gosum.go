@@ -112,12 +112,10 @@ func (r Replacements) add(directive string) {
 	if path == "" || version != "" && !strings.HasPrefix(version, "v") {
 		return
 	}
+	// An unreadable target still replaces the module; it only leaves the source unknown.
 	right, ok := replacementTokens(target)
-	if !ok {
-		return
-	}
 	var replacement Replacement
-	if len(right) == 2 && right[0] != "" && strings.HasPrefix(right[1], "v") && !localReplacementPath(right[0]) {
+	if ok && len(right) == 2 && right[0] != "" && strings.HasPrefix(right[1], "v") && !localReplacementPath(right[0]) {
 		replacement = Replacement{Path: right[0], Version: right[1], Versioned: true}
 	}
 	if r[path] == nil {
