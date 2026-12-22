@@ -456,8 +456,10 @@ and the structural and bug checks. These differences remain:
   `CGO_ENABLED=1 go install github.com/KKloudTarus/synapse-ce/cmd/synapse-ast@<version of the CLI>`, and put it
   next to `synapse-cli` or on `PATH`, or set `SYNAPSE_AST_BIN`. The [`full` image](#container-image-docker) contains
   it. If the helper is missing, was built without its parser, or fails, the analysis is recorded as
-  incomplete: a gate condition that reads a reliability or maintainability grade, or a count of new or
-  critical issues, cannot pass, and the CLI prints `INCOMPLETE` with the checks that are missing.
+  incomplete: a gate condition that reads a grade, a count of new or critical issues, new vulnerabilities or
+  reviewed security hotspots cannot pass, and the CLI prints `INCOMPLETE` with the checks that are missing.
+- **Static analysis must stay on.** With `SYNAPSE_SAST_ENABLED=false` on the runner, a pushed analysis is
+  incomplete as well. A server that has it switched off keeps its gate, because there the operator chose it.
 - **The helper parses the source without a sandbox**, as it does for complexity. A server runs it only in its
   sandbox.
 - **An older CLI does not run these two checks.** The server records them as missing, so its gate reads

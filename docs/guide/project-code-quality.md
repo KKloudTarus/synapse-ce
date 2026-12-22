@@ -113,8 +113,8 @@ the code. The measures cover rule-based findings only, so dependency vulnerabili
 list but not here. Severity counts in the measures include security hotspots.
 
 Each grade names the checks it depends on. Maintainability needs the duplication walk and the structural
-check; reliability needs the structural and bug checks; security comes from the rule engine, which runs
-on every analysis. When a required check did not run, the analysis `rating.gaps` lists the dimension and
+check; reliability needs the structural and bug checks; security needs the structural check, next to the
+rule engines that run on every analysis. When a required check did not run, the analysis `rating.gaps` lists the dimension and
 each missing check with a status: `unavailable` (for example `confined_tool_runner_unavailable` when no
 sandbox runner is configured), `failed`, or `not_requested`. The stored grade is unchanged and reads as
 a lower bound. When a required check is `unavailable` or `failed`, the Project overview and the measures
@@ -123,7 +123,8 @@ a letter, and the analysis page marks the grade `incomplete` with a tooltip nami
 (`partial` for a check nobody requested). An `unavailable` or `failed` check marks the `code_quality`
 engine coverage partial (reason `unavailable` or `engine_error`), and a quality gate with a condition
 on that grade reports the analysis incomplete instead of passing. When the structural or bug check is
-missing, a condition on a count of new or critical issues does the same. The analysis response carries
+missing, a condition on a count of new or critical issues does the same. Without the structural check, so do
+conditions on new vulnerabilities and on reviewed security hotspots. The analysis response carries
 `gate.incomplete: true` and the console shows "Gate incomplete". A failed check does not fail the
 scan: the rule engine, the duplication walk and every check that ran keep their findings, and the
 scan records a warning naming the failed check. A check that a server deliberately did not request leaves
@@ -133,8 +134,8 @@ the reason `not_requested`, so it is judged as missing; see
 and bug checks through the same confined `synapse-ast` runner as complexity; complexity stays metrics-only there, so it adds
 no maintainability findings. A `code_quality` engine that the scan time budget stopped
 (`deadline_exceeded`) or skipped (`budget_exhausted`) ran none of its checks, so the analysis lists
-duplication, structural and bugs as `unavailable` with that reason, and a gate with a condition on the
-maintainability or reliability grade reports the analysis incomplete.
+duplication, structural and bugs as `unavailable` with that reason, and a gate with a condition on a
+grade or a count that needs them reports the analysis incomplete.
 
 Static analysis that stops at a file, source-byte or finding limit, meets a path it cannot read, or runs out
 of scan time leaves findings out, so every count and grade built on it is a lower bound. The analysis then

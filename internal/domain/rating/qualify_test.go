@@ -24,6 +24,7 @@ func TestQualifyRecordsGradesWithoutRequiredChecks(t *testing.T) {
 			want: []Gap{
 				{Dimension: Maintainability, Missing: []CheckOutcome{notRequested("structural")}},
 				{Dimension: Reliability, Missing: []CheckOutcome{notRequested("bugs"), notRequested("structural")}},
+				{Dimension: Security, Missing: []CheckOutcome{notRequested("structural")}},
 			},
 		},
 		{
@@ -39,8 +40,9 @@ func TestQualifyRecordsGradesWithoutRequiredChecks(t *testing.T) {
 					{Check: "bugs", Status: CheckUnavailable, Reason: "confined_tool_runner_unavailable"},
 					{Check: "structural", Status: CheckUnavailable, Reason: "confined_tool_runner_unavailable"},
 				}},
+				{Dimension: Security, Missing: []CheckOutcome{{Check: "structural", Status: CheckUnavailable, Reason: "confined_tool_runner_unavailable"}}},
 			},
-			unsupported: map[Dimension]bool{Maintainability: true, Reliability: true},
+			unsupported: map[Dimension]bool{Maintainability: true, Reliability: true, Security: true},
 		},
 		{
 			name:        "failed bug check leaves maintainability qualified",
@@ -64,8 +66,9 @@ func TestQualifyRecordsGradesWithoutRequiredChecks(t *testing.T) {
 					{Check: "bugs", Status: CheckUnavailable, Reason: "deadline_exceeded"},
 					{Check: "structural", Status: CheckUnavailable, Reason: "deadline_exceeded"},
 				}},
+				{Dimension: Security, Missing: []CheckOutcome{{Check: "structural", Status: CheckUnavailable, Reason: "deadline_exceeded"}}},
 			},
-			unsupported: map[Dimension]bool{Maintainability: true, Reliability: true},
+			unsupported: map[Dimension]bool{Maintainability: true, Reliability: true, Security: true},
 		},
 		{
 			name:     "no outcomes counts every required check as not requested",
@@ -73,6 +76,7 @@ func TestQualifyRecordsGradesWithoutRequiredChecks(t *testing.T) {
 			want: []Gap{
 				{Dimension: Maintainability, Missing: []CheckOutcome{notRequested("duplication"), notRequested("structural")}},
 				{Dimension: Reliability, Missing: []CheckOutcome{notRequested("bugs"), notRequested("structural")}},
+				{Dimension: Security, Missing: []CheckOutcome{notRequested("structural")}},
 			},
 		},
 		{
@@ -118,7 +122,7 @@ func TestQualifyReplacesEarlierGaps(t *testing.T) {
 func TestRequiredChecksIsACopy(t *testing.T) {
 	got := RequiredChecks(Reliability)
 	got[0] = "mutated"
-	if RequiredChecks(Reliability)[0] != "bugs" || len(RequiredChecks(Security)) != 0 {
+	if RequiredChecks(Reliability)[0] != "bugs" {
 		t.Fatal("RequiredChecks exposed its table")
 	}
 }

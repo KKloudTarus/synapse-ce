@@ -66,10 +66,18 @@ func TestStaticAnalysisThatStoppedEarlyWithholdsThePass(t *testing.T) {
 		"skipped by the time budget":  outcome(scanrun.EngineNotRun, scanrun.CoverageUnknown, scanrun.ReasonBudgetExhausted),
 	}
 	complete := map[string]scanrun.EngineOutcome{
-		"within its limits": outcome(scanrun.EngineCompleted, scanrun.CoverageComplete, scanrun.ReasonNone),
-		"disabled":          outcome(scanrun.EngineNotRun, scanrun.CoverageUnknown, scanrun.ReasonDisabled),
+		"within its limits":  outcome(scanrun.EngineCompleted, scanrun.CoverageComplete, scanrun.ReasonNone),
+		"nothing to analyze": {Engine: "sast", Execution: scanrun.EngineNotRun, Coverage: scanrun.CoverageNotApplicable, Reason: scanrun.ReasonNotApplicable},
 	}
+	switchedOff := scanrun.EngineOutcome{Engine: "sast", Execution: scanrun.EngineNotRun, Coverage: scanrun.CoverageNotApplicable, Reason: scanrun.ReasonNotSelected}
 	for _, origin := range []projectanalysis.Origin{projectanalysis.OriginServer, projectanalysis.OriginCI} {
+		// A server chooses its engines for the Project. A pipeline that switched static analysis off does not.
+		delete(complete, "switched off")
+		if origin == projectanalysis.OriginCI {
+			stopped["switched off"] = switchedOff
+		} else {
+			complete["switched off"] = switchedOff
+		}
 		for name, o := range stopped {
 			t.Run(string(origin)+"/"+name, func(t *testing.T) {
 				clean, overview := record(t, origin, scauc.ScanResult{CodeQuality: allChecks, EngineOutcomes: []scanrun.EngineOutcome{o}})
@@ -116,6 +124,7 @@ func TestCappedStaticAnalysisWithholdsThePassWhateverTheGateReads(t *testing.T) 
 
 func TestMeasuresWithholdAnUndecidedSecurityGrade(t *testing.T) {
 	stopped := []scanrun.EngineOutcome{{Engine: "sast", Execution: scanrun.EngineCompleted, Coverage: scanrun.CoveragePartial, Reason: scanrun.ReasonTruncated}}
+	completed := codequality.ASTOutcome{Status: "completed"}
 	for name, tc := range map[string]struct {
 		result scauc.ScanResult
 		want   string
@@ -130,6 +139,7 @@ func TestMeasuresWithholdAnUndecidedSecurityGrade(t *testing.T) {
 				t.Fatal(err)
 			}
 			tc.result.CodeQuality = pipelineResult().CodeQuality
+			tc.result.CodeQuality.ASTCoverage = astReport(completed, completed).ASTCoverage
 			if _, err := svc.ImportAnalysis(context.Background(), "tenant", "project", ImportAnalysisInput{Actor: "ci-bot", Result: &tc.result}); err != nil {
 				t.Fatal(err)
 			}
@@ -154,6 +164,10 @@ func TestTruncatedCodeQualityKeepsAProvenFailureAndStaysVisible(t *testing.T) {
 	}
 	if got := analysis.Rating.MissingChecks(); len(got) != 1 || got[0].String() != "code_quality failed (truncated)" {
 		t.Fatalf("missing checks=%v", got)
+	}
+	// The code-quality rule engine reports security problems as well.
+	if !analysis.Rating.Unsupported(rating.Security) {
+		t.Fatalf("gaps=%+v, want one on security", analysis.Rating.Gaps)
 	}
 }
 

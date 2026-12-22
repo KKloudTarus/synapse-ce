@@ -6,8 +6,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/hotspot"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/qualitygate"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/rating"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 )
 
 func TestRatingGapsQualifyTheGradeAndTheGate(t *testing.T) {
@@ -79,6 +82,51 @@ func TestRatingGapsQualifyTheGradeAndTheGate(t *testing.T) {
 				t.Fatalf("gaps lost across a store round trip: %+v", decoded.Rating.Gaps)
 			}
 		})
+	}
+}
+
+// Whatever number a structural finding can change, a gate on that number cannot pass while the check is missing.
+func TestEveryGateMetricAStructuralFindingCanChangeNeedsTheCheck(t *testing.T) {
+	build := func(findings []finding.Finding, hotspots int, gate qualitygate.Gate, gaps []rating.Gap) Analysis {
+		t.Helper()
+		summary, err := hotspot.NewSummary(hotspots, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		analysis, err := Build(Input{ID: "a1", TenantID: "tenant", ProjectID: "project", LinesOfCode: 1, Findings: findings, Hotspots: summary, NewHotspots: summary, Gate: gate, RatingGaps: gaps})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return analysis
+	}
+	clean := build(nil, 0, qualitygate.Gate{}, nil).Measures
+	changed := map[string]bool{}
+	compare := func(got qualitygate.Snapshot) {
+		for metric, value := range got {
+			if value != clean[metric] {
+				changed[metric] = true
+			}
+		}
+	}
+	for _, kind := range []finding.Kind{finding.KindQuality, finding.KindReliability, finding.KindSAST} {
+		for _, severity := range []shared.Severity{shared.SeverityCritical, shared.SeverityHigh, shared.SeverityMedium} {
+			compare(build([]finding.Finding{{DedupKey: "k", Kind: kind, Severity: severity, Status: finding.StatusOpen}}, 0, qualitygate.Gate{}, nil).Measures)
+		}
+	}
+	compare(build(nil, 1, qualitygate.Gate{}, nil).Measures)
+	if len(changed) < 11 {
+		t.Fatalf("the findings changed only %v", changed)
+	}
+	outcomes := []rating.CheckOutcome{{Check: "duplication", Status: rating.CheckCompleted}, {Check: "bugs", Status: rating.CheckCompleted}, {Check: "structural", Status: rating.CheckUnavailable, Reason: "backend_unavailable"}}
+	gaps := rating.Qualify(rating.Report{}, outcomes).Gaps
+	for metric := range changed {
+		gate := qualitygate.Gate{Conditions: []qualitygate.Condition{{Metric: metric, Op: qualitygate.OpGE, Threshold: 0}}}
+		if got := build(nil, 0, gate, nil).Gate; !got.Passed {
+			t.Errorf("%s with every check: %+v", metric, got)
+		}
+		if got := build(nil, 0, gate, gaps).Gate; got.Passed || !got.Incomplete {
+			t.Errorf("%s without the structural check: %+v, want incomplete", metric, got)
+		}
 	}
 }
 

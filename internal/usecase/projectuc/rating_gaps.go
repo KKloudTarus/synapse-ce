@@ -26,11 +26,21 @@ func analysisRatingGaps(result *scauc.ScanResult, origin projectanalysis.Origin)
 		gaps = rating.AddGap(gaps, rating.Maintainability, stopped)
 		if findings {
 			gaps = rating.AddGap(gaps, rating.Reliability, stopped)
+			gaps = rating.AddGap(gaps, rating.Security, stopped)
 		}
 	}
 	for _, o := range result.EngineOutcomes {
-		if o.Engine == "sast" && engineStoppedEarly(o) {
-			return rating.AddGap(gaps, rating.Security, rating.CheckOutcome{Check: rating.CheckStaticAnalysis, Status: rating.CheckFailed, Reason: stableReason(string(o.Reason))})
+		if o.Engine != "sast" {
+			continue
+		}
+		stopped := rating.CheckOutcome{Check: rating.CheckStaticAnalysis, Status: rating.CheckFailed, Reason: stableReason(string(o.Reason))}
+		switch {
+		case engineStoppedEarly(o):
+			return rating.AddGap(gaps, rating.Security, stopped)
+		case origin == projectanalysis.OriginCI && o.Execution == scanrun.EngineNotRun && o.Reason != scanrun.ReasonNotApplicable:
+			// Switched off on the runner. As in pushedCheckOutcome, that is not the Project's choice.
+			stopped.Status = rating.CheckUnavailable
+			return rating.AddGap(gaps, rating.Security, stopped)
 		}
 	}
 	return gaps
@@ -87,7 +97,7 @@ func codeQualityRatingGaps(result *scauc.ScanResult, origin projectanalysis.Orig
 
 func qualityGaps(outcome func(check string) rating.CheckOutcome) []rating.Gap {
 	var outcomes []rating.CheckOutcome
-	for _, dim := range []rating.Dimension{rating.Maintainability, rating.Reliability} {
+	for _, dim := range []rating.Dimension{rating.Maintainability, rating.Reliability, rating.Security} {
 		for _, check := range rating.RequiredChecks(dim) {
 			outcomes = append(outcomes, outcome(check))
 		}

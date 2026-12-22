@@ -88,11 +88,12 @@ type Gap struct {
 	Missing   []CheckOutcome `json:"missing"`
 }
 
-// requiredChecks lists the code-quality checks each grade depends on. Security is graded from the rule
-// engine, which runs on every analysis, so it requires none of the optional checks.
+// requiredChecks lists the code-quality checks each grade depends on. The structural rules report security
+// problems too, next to the rule engines that run on every analysis.
 var requiredChecks = map[Dimension][]string{
 	Maintainability: {"duplication", "structural"},
 	Reliability:     {"bugs", "structural"},
+	Security:        {"structural"},
 }
 
 // RequiredChecks returns the sorted checks dim's grade depends on.

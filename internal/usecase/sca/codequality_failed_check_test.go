@@ -70,8 +70,7 @@ func TestProjectScanKeepsCodeQualityWhenARequiredCheckFails(t *testing.T) {
 		{
 			name:          "structural and bug checks fail",
 			checks:        astCheckFake{structErr: failure, bugErr: failure},
-			wantUnsupport: []rating.Dimension{rating.Maintainability, rating.Reliability},
-			wantSupported: []rating.Dimension{rating.Security},
+			wantUnsupport: []rating.Dimension{rating.Maintainability, rating.Reliability, rating.Security},
 			wantWarning:   "code-quality structural, bugs check failed",
 			wantFindings:  1,
 		},

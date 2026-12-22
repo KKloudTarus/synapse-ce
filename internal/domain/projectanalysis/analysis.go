@@ -346,7 +346,8 @@ func Build(in Input) (Analysis, error) {
 	gate := qualitygate.Evaluate(gateDef, measures)
 	// Findings are missing, so the counts and grades are a lower bound. That withholds a pass, but it cannot
 	// undo a failure the findings already prove.
-	lowerBound := in.AnalysisTruncated || overallRating.Unsupported(rating.Security) || gatesUnsupportedRating(gateDef, overallRating)
+	staticAnalysisStopped := slices.ContainsFunc(overallRating.MissingChecks(), func(o rating.CheckOutcome) bool { return o.Check == rating.CheckStaticAnalysis })
+	lowerBound := in.AnalysisTruncated || staticAnalysisStopped || gatesUnsupportedRating(gateDef, overallRating)
 	gate.Incomplete = lowerBound && !gate.ProvenFailure(in.AnalysisTruncated)
 	gate.Passed = gate.Passed && !lowerBound
 
@@ -711,22 +712,25 @@ func without(a, b []string) []string {
 	return out
 }
 
-// ratingGateMetrics maps the gate metrics that read a grade to the graded dimension.
-var ratingGateMetrics = map[string]rating.Dimension{
-	qualitygate.MetricSecurityRating:  rating.Security,
-	qualitygate.MetricReliability:     rating.Reliability,
-	qualitygate.MetricMaintainability: rating.Maintainability,
+// gateMetricDimensions maps the gate metrics that read one dimension's findings to that dimension. They need
+// the checks its grade needs.
+var gateMetricDimensions = map[string]rating.Dimension{
+	qualitygate.MetricSecurityRating:              rating.Security,
+	qualitygate.MetricNewVulnerability:            rating.Security,
+	qualitygate.MetricSecurityHotspotsReviewed:    rating.Security,
+	qualitygate.MetricNewSecurityHotspotsReviewed: rating.Security,
+	qualitygate.MetricReliability:                 rating.Reliability,
+	qualitygate.MetricMaintainability:             rating.Maintainability,
 }
 
-// severityCountMetrics count findings of every kind, so a missing bug or structural check lowers them. The
-// secret, vulnerability and hotspot metrics do not read those checks.
+// severityCountMetrics count findings of every kind, so a missing bug or structural check lowers them.
 var severityCountMetrics = map[string]bool{
 	qualitygate.MetricNewCritical: true, qualitygate.MetricNewHigh: true, qualitygate.MetricNewMedium: true,
 	qualitygate.MetricNewIssues: true, qualitygate.MetricTotalCritical: true,
 }
 
-// gatesUnsupportedRating reports whether the gate holds a condition on a grade or a finding count whose
-// check was unavailable or failed. Such a value is a lower bound, so the gate cannot pass on it. A check that
+// gatesUnsupportedRating reports whether the gate holds a condition on a grade, a finding count or a hotspot
+// review whose check was unavailable or failed. Such a value is a lower bound, so the gate cannot pass on it. A check that
 // was not requested leaves the grade qualified in the report but does not block the gate.
 func gatesUnsupportedRating(gate qualitygate.Gate, rep rating.Report) bool {
 	findingsMissing := slices.ContainsFunc(rep.MissingChecks(), func(o rating.CheckOutcome) bool { return o.Check == "bugs" || o.Check == "structural" })
@@ -734,7 +738,7 @@ func gatesUnsupportedRating(gate qualitygate.Gate, rep rating.Report) bool {
 		if findingsMissing && severityCountMetrics[c.Metric] {
 			return true
 		}
-		if dim, ok := ratingGateMetrics[c.Metric]; ok && rep.Unsupported(dim) {
+		if dim, ok := gateMetricDimensions[c.Metric]; ok && rep.Unsupported(dim) {
 			return true
 		}
 	}

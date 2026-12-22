@@ -52,6 +52,8 @@ func TestPushedAnalysisNeedsTheStructuralAndBugChecks(t *testing.T) {
 		{name: "one check failed", origin: projectanalysis.OriginCI, report: astReport(completed, failed), missing: []string{"bugs failed (analysis_failed)"}},
 		{name: "unknown status and free-text reason", origin: projectanalysis.OriginCI, report: astReport(codequality.ASTOutcome{Status: "fine"}, codequality.ASTOutcome{Status: "failed", Reason: "`x` [y](https://example.invalid)"}), missing: []string{"structural unavailable (not_requested)", "bugs failed"}},
 		{name: "a finding count depends on the checks", origin: projectanalysis.OriginCI, report: notRequestedReport(), gate: gate(qualitygate.MetricNewHigh), missing: []string{"structural unavailable (not_requested)", "bugs unavailable (not_requested)"}},
+		{name: "the security grade depends on the structural check", origin: projectanalysis.OriginCI, report: astReport(unavailable, completed), gate: gate(qualitygate.MetricSecurityRating), missing: []string{"structural unavailable (backend_unavailable)"}},
+		{name: "the security grade does not depend on the bug check", origin: projectanalysis.OriginCI, report: astReport(completed, failed), gate: gate(qualitygate.MetricSecurityRating), pass: true, missing: []string{"bugs failed (analysis_failed)"}},
 		{name: "a secret count does not", origin: projectanalysis.OriginCI, report: notRequestedReport(), gate: gate(qualitygate.MetricNewSecret), pass: true, missing: []string{"structural unavailable (not_requested)", "bugs unavailable (not_requested)"}},
 		{name: "a server may choose not to ask", origin: projectanalysis.OriginServer, report: notRequestedReport(), pass: true},
 		{name: "a server without a code-quality engine", origin: projectanalysis.OriginServer, pass: true},
@@ -79,6 +81,9 @@ func TestPushedAnalysisNeedsTheStructuralAndBugChecks(t *testing.T) {
 				}
 				if missing := tc.missing != nil; missing != (overview.Overall.Reliability.Grade == nil) {
 					t.Fatalf("overview reliability=%+v", overview.Overall.Reliability)
+				}
+				if missing := strings.Contains(strings.Join(tc.missing, " "), "structural"); missing != (overview.Overall.Security.Grade == nil) {
+					t.Fatalf("overview security=%+v", overview.Overall.Security)
 				}
 			}
 			if analysis.Gate.Passed != tc.pass || analysis.Gate.Incomplete == tc.pass {

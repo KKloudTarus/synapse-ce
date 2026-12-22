@@ -308,7 +308,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `synapse-ast`, so install it on the CI runner (see the CLI guide). The first push with these checks can
   report existing problems as new issues, and `--fail-on` reads them too. An analysis whose baseline completed
   different checks now says so, also on the Overview, Analysis and Activity pages. On a server too, a count
-  condition such as `new_high` no longer passes when one of these checks is missing.
+  condition such as `new_high` no longer passes when one of these checks is missing. The structural check also
+  reports security problems, so without it the security grade reads as unavailable, and conditions on it, on
+  new vulnerabilities or on reviewed hotspots do not pass either. A push from a runner with
+  `SYNAPSE_SAST_ENABLED=false` is incomplete too.
 
 - **A scan limited to changed lines no longer replaces the Project baseline.** `synapse-cli scan --base`
   with `--project` recorded only the findings on changed lines as a full analysis, so the overview showed them
