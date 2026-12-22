@@ -331,7 +331,7 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 			// A manifest that a SUCCESSFUL kustomize render already covered (an explicit resource in a root's
 			// closure) is patched in the render, so scanning it raw as well would double-count the resource.
 			if !kustomizeCovered[path] {
-				mergeK8sScanResult(&kubernetes, scanKubernetes(rel, data))
+				mergeK8sScanResult(&kubernetes, scanKubernetes(ctx, rel, data))
 			}
 		case cfgTerraform:
 			// Defer: Terraform is evaluated per module directory after the walk, so a child module sees the

@@ -371,7 +371,7 @@ spec:
         privileged: true
 `
 	origin := func(k8sDoc) (string, int) { return "overlays/prod/pod.yaml", 7 }
-	res := scanKubernetesFrom("render", []byte(render), origin)
+	res := scanKubernetesFrom(t.Context(), "render", []byte(render), origin)
 	var n int
 	for _, f := range res.findings {
 		if f.File != "overlays/prod/pod.yaml" || f.Line != 7 {

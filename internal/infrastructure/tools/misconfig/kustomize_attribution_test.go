@@ -106,7 +106,7 @@ func TestKustomizeFieldAttribution(t *testing.T) {
 // the same resources, as many times, as a scan of the render with no attribution at all.
 func assertAttributionPreservesFindings(t *testing.T, got []ports.MisconfigRawFinding, rendered []byte) {
 	t.Helper()
-	result := scanKubernetesFrom("kustomization.yaml", rendered, nil)
+	result := scanKubernetesFrom(t.Context(), "kustomization.yaml", rendered, nil)
 	plain := append(append(result.findings, networkPolicyFindings(result)...), secretReaderFindings(result)...)
 	key := func(fs []ports.MisconfigRawFinding) []string {
 		out := make([]string, 0, len(fs))
@@ -445,7 +445,7 @@ func TestKustomizeBlockReRunsAreSharedAndBounded(t *testing.T) {
 		if attr == nil {
 			t.Fatal("attribution index not built")
 		}
-		got := scanKubernetesAttributed("kustomization.yaml", []byte(render), attr.origin(), attr.resolveField("kustomization.yaml")).findings
+		got := scanKubernetesAttributed(t.Context(), "kustomization.yaml", []byte(render), attr.origin(), attr.resolveField("kustomization.yaml")).findings
 		return attr, got
 	}
 	const rule = "kubernetes-no-read-only-root-fs"

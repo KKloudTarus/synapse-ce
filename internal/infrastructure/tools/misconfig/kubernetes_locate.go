@@ -74,8 +74,16 @@ func mappingValue(node *yaml.Node, key string) *yaml.Node {
 }
 
 func mappingValueDepth(node *yaml.Node, key string, depth int) *yaml.Node {
+	if depth > maxAliasHops {
+		return nil
+	}
+	return searchMapping(node, key, func(source *yaml.Node) *yaml.Node { return mappingValueDepth(source, key, depth+1) })
+}
+
+// searchMapping is one level of mappingValue. inherited looks the key up in a mapping named by a merge key.
+func searchMapping(node *yaml.Node, key string, inherited func(source *yaml.Node) *yaml.Node) *yaml.Node {
 	node = resolveAlias(node)
-	if node == nil || node.Kind != yaml.MappingNode || depth > maxAliasHops {
+	if node == nil || node.Kind != yaml.MappingNode {
 		return nil
 	}
 	var merge *yaml.Node
@@ -98,7 +106,7 @@ func mappingValueDepth(node *yaml.Node, key string, depth int) *yaml.Node {
 		sources = merge.Content
 	}
 	for _, source := range sources {
-		if v := mappingValueDepth(source, key, depth+1); v != nil {
+		if v := inherited(source); v != nil {
 			return v
 		}
 	}

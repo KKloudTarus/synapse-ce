@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -309,6 +310,107 @@ func TestHelmTemplateKindLinesReadsListItems(t *testing.T) {
 	for kind, want := range map[string]int{"Pod": 3, "Deployment": 0, "ServiceAccount": 8} {
 		if got[kind] != want {
 			t.Errorf("%s on line %d, want %d", kind, got[kind], want)
+		}
+	}
+}
+
+// Aliases let a small file name an enormous tree. Each of these would take hours if every copy were visited, so
+// the generous limit cannot fail on a slow machine. The other file of the tree keeps its findings.
+func TestKubernetesAliasesDoNotMultiplyTheWork(t *testing.T) {
+	chain := "x0: &a0 {z: 1}\n"
+	for i := 1; i <= 8; i++ {
+		chain += fmt.Sprintf("x%d: &a%d {<<: [%s]}\n", i, i, strings.TrimSuffix(strings.Repeat(fmt.Sprintf("*a%d, ", i-1), 30), ", "))
+	}
+	top := "<<: [" + strings.TrimSuffix(strings.Repeat("*a8, ", 30), ", ") + "]"
+	const list = "apiVersion: v1\nkind: List\n"
+	keys := make([]string, 200_000)
+	for i := range keys {
+		keys[i] = fmt.Sprintf("k%d: 1", i)
+	}
+	for name, tc := range map[string]struct {
+		body string
+		gap  int
+	}{
+		"merge keys in a document":     {"apiVersion: v1\n" + chain + top + "\n# kind: Pod\n", 0},
+		"merge keys in a List item":    {list + chain + "items:\n  - {" + top + "}\n", 1},
+		"one sequence for many lists":  {list + "x: &a [0" + strings.Repeat(",0", 500_000) + "]\nitems:\n" + strings.Repeat("  - {kind: List, items: *a}\n", 50_000), 1},
+		"one mapping under many items": {list + "x: &a {" + strings.Join(keys, ", ") + "}\nitems:\n" + strings.Repeat("  - {<<: *a}\n", 150_000), 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if len(tc.body) > maxFileBytes {
+				t.Fatalf("the scanner would skip a file of %d bytes", len(tc.body))
+			}
+			root := t.TempDir()
+			writeTree(t, root, map[string]string{"bad.yaml": tc.body, "pod.yaml": workloadObject("v1", "Pod", "a")})
+			done := make(chan ports.MisconfigScanReport, 1)
+			go func() {
+				report, err := New().ScanConfigsReport(context.Background(), root)
+				if err != nil {
+					t.Error(err)
+				}
+				done <- report
+			}()
+			select {
+			case report := <-done:
+				if len(countRule(report.Findings, "kubernetes-privileged")) != 1 {
+					t.Errorf("the other file lost its findings: %v", rulesOf(report.Findings))
+				}
+				if report.UnassessedInputs != tc.gap {
+					t.Errorf("%d unassessed inputs %v, want %d", report.UnassessedInputs, report.UnassessedReasons, tc.gap)
+				}
+			case <-time.After(2 * time.Minute):
+				t.Fatal("the scan did not finish")
+			}
+		})
+	}
+}
+
+// A second list over one items sequence adds nothing, unless it gives the items another kind.
+func TestKubernetesListsThatShareTheirItems(t *testing.T) {
+	const shared = "apiVersion: v1\nkind: List\nx: &items\n  - metadata: {name: web}\n    spec: {template: {spec: {containers: [{name: c, image: c}]}}}\nitems:\n  - {kind: DeploymentList, items: *items}\n"
+	for second, gap := range map[string]int{"DeploymentList": 0, "StatefulSetList": 1} {
+		root := t.TempDir()
+		writeTree(t, root, map[string]string{"list.yaml": shared + "  - {kind: " + second + ", items: *items}\n"})
+		report, err := New().ScanConfigsReport(context.Background(), root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := len(countRule(report.Findings, "kubernetes-no-seccomp")); n != 1 || report.UnassessedInputs != gap {
+			t.Errorf("%s: %d findings and %d unassessed inputs, want 1 and %d", second, n, report.UnassessedInputs, gap)
+		}
+	}
+}
+
+// countdownContext is cancelled after a number of checks, so a test can stop a scan at every point it can stop.
+type countdownContext struct {
+	context.Context
+	left int
+}
+
+func (c *countdownContext) Err() error {
+	if c.left--; c.left < 0 {
+		return context.Canceled
+	}
+	return nil
+}
+
+// A scan cancelled inside a List stops there and says so. It never returns part of the findings as a result.
+func TestKubernetesListScanHonoursCancellation(t *testing.T) {
+	list := listOf(listObjects()...)
+	// One check before the document and one before each item.
+	if got := scanKubernetes(&countdownContext{context.Background(), 3}, "list.yaml", []byte(list)); len(got.workloads) != 2 {
+		t.Errorf("read %d items after two of them were allowed", len(got.workloads))
+	}
+	root := t.TempDir()
+	writeTree(t, root, map[string]string{"list.yaml": list})
+	want := len(scan(t, map[string]string{"list.yaml": list}))
+	for checks := 0; ; checks++ {
+		report, err := New().ScanConfigsReport(&countdownContext{context.Background(), checks}, root)
+		if err == nil {
+			if len(report.Findings) != want {
+				t.Errorf("cancelled at check %d: %d findings without an error, want %d", checks, len(report.Findings), want)
+			}
+			break
 		}
 	}
 }

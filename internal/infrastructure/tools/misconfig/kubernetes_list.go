@@ -52,10 +52,10 @@ func k8sObjectNodes(node *yaml.Node) (nodes []*yaml.Node, isList, complete bool)
 	if root.Kind == yaml.DocumentNode && len(root.Content) == 1 {
 		root = root.Content[0]
 	}
-	if !isK8sList(root) {
+	w := k8sListWalk{seen: map[*yaml.Node]bool{}, walked: map[*yaml.Node]string{}, found: map[k8sLookup]*yaml.Node{}, complete: true}
+	if !w.isList(root) {
 		return []*yaml.Node{node}, false, true
 	}
-	w := k8sListWalk{seen: map[*yaml.Node]bool{}, complete: true}
 	w.add(root, 0)
 	// The items are decoded one by one, which would give each its own alias budget. Decoding them together
 	// first applies the decoder's guard against alias expansion to the List as a whole.
@@ -68,14 +68,23 @@ func k8sObjectNodes(node *yaml.Node) (nodes []*yaml.Node, isList, complete bool)
 	return w.items, true, w.complete
 }
 
+// k8sListWalk collects the items of a List. It runs before the decoder's guard against alias expansion, so it
+// visits each mapping and each items sequence of the file once, however often aliases repeat them.
 type k8sListWalk struct {
 	items    []*yaml.Node
 	seen     map[*yaml.Node]bool
+	walked   map[*yaml.Node]string // items sequence -> the kind its list gives to items without one
+	found    map[k8sLookup]*yaml.Node
 	complete bool
 }
 
+type k8sLookup struct {
+	node *yaml.Node
+	key  string
+}
+
 func (w *k8sListWalk) add(list *yaml.Node, depth int) {
-	items := mappingValue(list, "items")
+	items := w.value(list, "items")
 	if isNullNode(items) {
 		return // an empty List
 	}
@@ -84,7 +93,12 @@ func (w *k8sListWalk) add(list *yaml.Node, depth int) {
 		w.complete = false
 		return
 	}
-	itemKind := strings.TrimSuffix(k8sNodeKind(list), "List")
+	itemKind := strings.TrimSuffix(w.kind(list), "List")
+	if previous, again := w.walked[items]; again {
+		w.complete = w.complete && previous == itemKind
+		return
+	}
+	w.walked[items] = itemKind
 	for _, entry := range items.Content {
 		if isNullNode(entry) {
 			continue
@@ -94,7 +108,7 @@ func (w *k8sListWalk) add(list *yaml.Node, depth int) {
 			w.complete = false
 			continue
 		}
-		kind := k8sNodeKind(item)
+		kind := w.kind(item)
 		if w.seen[item] {
 			// An alias to an object already read is the same object. Without a kind of its own it could be
 			// another one here, so it is not claimed as read.
@@ -103,7 +117,7 @@ func (w *k8sListWalk) add(list *yaml.Node, depth int) {
 		}
 		w.seen[item] = true
 		switch {
-		case isK8sList(item):
+		case w.isList(item):
 			w.add(item, depth+1)
 		case kind != "":
 			w.items = append(w.items, item)
@@ -121,16 +135,36 @@ func (w *k8sListWalk) add(list *yaml.Node, depth int) {
 	}
 }
 
-// isK8sList reports whether a mapping is a collection of objects. A kind that only ends in List and has no
+// isList reports whether a mapping is a collection of objects. A kind that only ends in List and has no
 // items is an ordinary object.
-func isK8sList(node *yaml.Node) bool {
-	return strings.HasSuffix(k8sNodeKind(node), "List") && mappingValue(node, "items") != nil
+func (w *k8sListWalk) isList(node *yaml.Node) bool {
+	return strings.HasSuffix(w.kind(node), "List") && w.value(node, "items") != nil
 }
 
-func k8sNodeKind(node *yaml.Node) string {
-	kind := resolveAlias(mappingValue(node, "kind"))
+func (w *k8sListWalk) kind(node *yaml.Node) string {
+	kind := resolveAlias(w.value(node, "kind"))
 	if kind == nil || kind.Kind != yaml.ScalarNode || isNullNode(kind) {
 		return ""
 	}
 	return kind.Value
+}
+
+// value is mappingValue with one search per anchored mapping and key. Only an anchor lets a mapping be reached
+// again, through an alias or a merge key.
+func (w *k8sListWalk) value(node *yaml.Node, key string) *yaml.Node {
+	node = resolveAlias(node)
+	if node == nil {
+		return nil
+	}
+	inherited := func(source *yaml.Node) *yaml.Node { return w.value(source, key) }
+	if node.Anchor == "" {
+		return searchMapping(node, key, inherited)
+	}
+	at := k8sLookup{node, key}
+	if value, done := w.found[at]; done {
+		return value
+	}
+	w.found[at] = nil // a mapping that merges itself adds nothing
+	w.found[at] = searchMapping(node, key, inherited)
+	return w.found[at]
 }

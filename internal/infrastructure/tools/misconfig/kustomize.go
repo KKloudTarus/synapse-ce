@@ -239,9 +239,9 @@ func (s *Scanner) renderKustomization(ctx context.Context, root, dir, relDir str
 	agg := filepath.ToSlash(filepath.Join(relDir, "kustomization.yaml"))
 	attr := buildKustomizeAttribution(root, dir)
 	if attr == nil {
-		return scanKubernetesFrom(agg, rendered, nil), true, ""
+		return scanKubernetesFrom(ctx, agg, rendered, nil), true, ""
 	}
-	return scanKubernetesAttributed(agg, rendered, attr.origin(), attr.resolveField(agg)), true, ""
+	return scanKubernetesAttributed(ctx, agg, rendered, attr.origin(), attr.resolveField(agg)), true, ""
 }
 
 // kustomizeOriginIndex maps a rendered document back to the manifest that declared it, keyed by

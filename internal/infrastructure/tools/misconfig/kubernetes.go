@@ -2,6 +2,7 @@ package misconfig
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -295,16 +296,17 @@ type k8sOrigin func(doc k8sDoc) (string, int)
 // value.
 type k8sFieldOrigin func(doc k8sDoc, docNode *yaml.Node, renderLine int, rule, resource string) (string, int, string)
 
-func scanKubernetes(rel string, data []byte) k8sScanResult {
-	return scanKubernetesFrom(rel, data, nil)
+func scanKubernetes(ctx context.Context, rel string, data []byte) k8sScanResult {
+	return scanKubernetesFrom(ctx, rel, data, nil)
 }
 
-func scanKubernetesFrom(rel string, data []byte, origin k8sOrigin) k8sScanResult {
-	return scanKubernetesAttributed(rel, data, origin, nil)
+func scanKubernetesFrom(ctx context.Context, rel string, data []byte, origin k8sOrigin) k8sScanResult {
+	return scanKubernetesAttributed(ctx, rel, data, origin, nil)
 }
 
-// scanKubernetesAttributed is scanKubernetesFrom with a per-finding field resolver for rendered documents.
-func scanKubernetesAttributed(rel string, data []byte, origin k8sOrigin, fields k8sFieldOrigin) k8sScanResult {
+// scanKubernetesAttributed is scanKubernetesFrom with a per-finding field resolver for rendered documents. It
+// stops early when ctx is done, so the caller must check ctx before it uses the result.
+func scanKubernetesAttributed(ctx context.Context, rel string, data []byte, origin k8sOrigin, fields k8sFieldOrigin) k8sScanResult {
 	out := k8sScanResult{policyNamespaces: make(map[string]struct{}), secretReaders: make(map[string]k8sRoleFact)}
 	// Refuse pathologically deep documents BEFORE decoding: yaml.v3 recurses per nesting level with no
 	// depth cap, so a crafted deep document would overflow the goroutine stack (an unrecoverable fatal),
@@ -313,7 +315,7 @@ func scanKubernetesAttributed(rel string, data []byte, origin k8sOrigin, fields 
 		return out
 	}
 	dec := yaml.NewDecoder(bytes.NewReader(data))
-	for {
+	for ctx.Err() == nil {
 		var node yaml.Node
 		if err := dec.Decode(&node); err != nil {
 			if errors.Is(err, io.EOF) {
@@ -326,6 +328,9 @@ func scanKubernetesAttributed(rel string, data []byte, origin k8sOrigin, fields 
 			out.partialLists = []string{rel}
 		}
 		for _, object := range objects {
+			if ctx.Err() != nil {
+				return out
+			}
 			out.addObject(rel, object, origin, fields)
 		}
 	}

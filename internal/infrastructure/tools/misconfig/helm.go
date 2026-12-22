@@ -92,7 +92,7 @@ func scanHelmChart(ctx context.Context, runner ports.ToolRunner, direct bool, he
 	if len(rendered) > maxRenderedBytes {
 		rendered = rendered[:maxRenderedBytes]
 	}
-	return scanKubernetesFrom(filepath.ToSlash(filepath.Join(relDir, "Chart.yaml")), rendered,
+	return scanKubernetesFrom(ctx, filepath.ToSlash(filepath.Join(relDir, "Chart.yaml")), rendered,
 		helmOriginIndex(chartDir, relDir, rendered))
 }
 
