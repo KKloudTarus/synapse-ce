@@ -68,7 +68,9 @@ func (s *Scanner) ScanHistory(ctx context.Context, repoDir string) (ports.Secret
 	}
 	open := gitrepo.Open
 	if s.ownCheckout {
-		open = gitrepo.OpenForOperator
+		open = func(ctx context.Context, dir string) (*gitrepo.Repository, error) {
+			return gitrepo.OpenForOperator(ctx, dir, "")
+		}
 	}
 	repo, err := open(ctx, repoDir)
 	if err != nil {

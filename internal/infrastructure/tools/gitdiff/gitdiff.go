@@ -36,7 +36,7 @@ func Changed(ctx context.Context, dir, base string) (ChangedLines, error) {
 		// Reject a ref that would be parsed as a git option (e.g. --output=...): option injection.
 		return nil, fmt.Errorf("gitdiff: base ref %q must not start with '-'", base)
 	}
-	repo, err := gitrepo.OpenForOperator(ctx, dir)
+	repo, err := gitrepo.OpenForOperator(ctx, dir, base)
 	if err != nil {
 		return nil, fmt.Errorf("git diff against %q: %w", base, err)
 	}

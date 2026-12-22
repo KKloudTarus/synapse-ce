@@ -67,10 +67,7 @@ func operatorConfig(ctx context.Context, dir string) ([]setting, error) {
 // readConfig reads a git configuration file without following includes. It stops at the first line it cannot read.
 // Reading it here keeps git itself, and so every feature of its configuration, away from the file.
 func readConfig(path string) []setting {
-	if !isFile(path) {
-		return nil
-	}
-	data, err := os.ReadFile(path) // #nosec G304 -- a regular file in the scanned git folder
+	data, err := readSmall(path)
 	if err != nil {
 		return nil
 	}
