@@ -286,6 +286,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **PDF finding titles keep a 2 mm gap before the status column.** A title line that filled its
+  column used to end 0.27 pt from the status, so a row read as `ssti-arithmeticopen`. Titles now wrap
+  inside the column minus the gap, and an unbroken identifier is split to the same narrower width,
+  so no characters are lost and the first row still stays with the table header.
+
 - **`Gemfile.lock` and `Pipfile.lock` packages from git, a URL or a local path are disclosed.** They were
   missing without a warning while coverage read complete, and a `Pipfile.lock` entry with both a source and a
   version was listed as the PyPI package with that name. A warning now names each package without its URL or
