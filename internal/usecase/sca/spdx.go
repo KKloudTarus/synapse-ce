@@ -106,22 +106,29 @@ func (r ScanResult) scanTime() time.Time {
 // deployment, and it names and hashes the target.
 func (r ScanResult) exportTarget() string { return privacy.ScrubURLCredentials(r.Target) }
 
-func buildSPDX(doc *sbom.SBOM, target string, created time.Time) spdxDoc {
-	name := target
+// spdxDocumentName returns the name both SPDX exports give the document and its project, and the suffix that
+// makes the document identifier unique. The suffix covers the whole target, so two directories with one base
+// name keep separate identifiers.
+func spdxDocumentName(target string, created time.Time) (name, suffix string) {
+	name = target
 	if name == "" {
 		name = "synapse-sbom"
 	}
-	// The hash covers the whole target, so two directories with one base name keep separate namespaces.
-	namespace := "-" + hash12(name+created.Format(time.RFC3339))
+	suffix = "-" + hash12(name+created.Format(time.RFC3339))
 	if filepath.IsAbs(name) {
 		name = filepath.Base(name) // a local path describes the scanning host, not the project
 	}
+	return name, suffix
+}
+
+func buildSPDX(doc *sbom.SBOM, target string, created time.Time) spdxDoc {
+	name, suffix := spdxDocumentName(target, created)
 	out := spdxDoc{
 		SPDXVersion:       "SPDX-2.3",
 		DataLicense:       "CC0-1.0",
 		SPDXID:            "SPDXRef-DOCUMENT",
 		Name:              name,
-		DocumentNamespace: "https://synapse.local/spdx/" + spdxSlug(name) + namespace,
+		DocumentNamespace: "https://synapse.local/spdx/" + spdxSlug(name) + suffix,
 		CreationInfo: spdxCreation{
 			Created:  created.Format(time.RFC3339),
 			Creators: spdxCreators(doc),
@@ -144,35 +151,15 @@ func buildSPDX(doc *sbom.SBOM, target string, created time.Time) spdxDoc {
 		}
 		return comps[i].Version < comps[j].Version
 	})
-	rootID := ""
 	ids := make([]string, len(comps))
-	refs := make(map[string]string, len(comps))
 	for i, c := range comps {
-		id := fmt.Sprintf("SPDXRef-Package-%d-%s", i, hash12(c.Name+"@"+c.Version+c.PURL))
-		ids[i] = id
-		if ref := c.DependencyID(); ref != "" {
-			if _, ambiguous := refs[ref]; ambiguous {
-				refs[ref] = "" // The stored graph cannot distinguish these packages.
-			} else {
-				refs[ref] = id
-			}
-		}
-		if c.MetadataSubject && rootID == "" {
-			rootID = id // an imported document's own subject is the project
-		}
-		out.Packages = append(out.Packages, spdxPackageOf(c, id))
+		ids[i] = fmt.Sprintf("SPDXRef-Package-%d-%s", i, hash12(c.Name+"@"+c.Version+c.PURL))
+		out.Packages = append(out.Packages, spdxPackageOf(c, ids[i]))
 	}
-	if rootID == "" {
-		root := spdxProjectPackage(name, subject)
-		rootID = root.SPDXID
-		if subject != nil {
-			if ref := subject.DependencyID(); ref != "" {
-				if _, taken := refs[ref]; !taken {
-					refs[ref] = rootID
-				}
-			}
-		}
-		out.Packages = append([]spdxPackage{root}, out.Packages...)
+	project := spdxProjectPackage(name, subject)
+	refs, rootID := spdxGraphRefs(comps, ids, subject, project.SPDXID)
+	if rootID == project.SPDXID {
+		out.Packages = append([]spdxPackage{project}, out.Packages...)
 	}
 	// The document describes the project. The project contains every inventoried package and depends on
 	// the packages its manifests declare, so a direct dependency differs from a transitive one.
@@ -191,10 +178,40 @@ func buildSPDX(doc *sbom.SBOM, target string, created time.Time) spdxDoc {
 			RelatedSPDXElement: pkg.SPDXID,
 		})
 	}
-	edges, direct := spdxDependencyRelationships(dependencies, refs, rootID)
+	edges, direct, _ := spdxDependencyRelationships(dependencies, refs, rootID)
 	out.Relationships = append(out.Relationships, edges...)
 	out.CreationInfo.Comment = spdxDirectDependencyGaps(comps, ids, direct, rootID)
 	return out
+}
+
+// spdxGraphRefs maps the dependency IDs of the stored graph to exported package IDs, ids being those of comps,
+// and picks the project: an imported document's own subject when it is a component, else projectID. Both SPDX
+// exports use it, so they carry the same edges.
+func spdxGraphRefs(comps []sbom.Component, ids []string, subject *sbom.Component, projectID string) (refs map[string]string, root string) {
+	refs = make(map[string]string, len(comps))
+	for i, c := range comps {
+		if ref := c.DependencyID(); ref != "" {
+			if _, ambiguous := refs[ref]; ambiguous {
+				refs[ref] = "" // The stored graph cannot distinguish these packages.
+			} else {
+				refs[ref] = ids[i]
+			}
+		}
+		if c.MetadataSubject && root == "" {
+			root = ids[i]
+		}
+	}
+	if root != "" {
+		return refs, root
+	}
+	if subject != nil {
+		if ref := subject.DependencyID(); ref != "" {
+			if _, taken := refs[ref]; !taken {
+				refs[ref] = projectID
+			}
+		}
+	}
+	return refs, projectID
 }
 
 // spdxDirectDependencyGaps names the package types for which the graph has no project-level edge, or returns
@@ -318,8 +335,9 @@ func spdxToolText(s string) string {
 
 // spdxDependencyRelationships translates only recorded edges whose endpoints each identify one exported
 // package. A manifest's synthetic project row starts at root. An edge that is both optional and scoped
-// carries one relationship per classification. direct holds the packages an edge links to root.
-func spdxDependencyRelationships(dependencies []sbom.Dependency, refs map[string]string, root string) (relationships []spdxRelation, direct map[string]bool) {
+// carries one relationship per classification. direct holds the packages an edge links to root,
+// and dropped counts the edges left out because an endpoint does not identify one exported package.
+func spdxDependencyRelationships(dependencies []sbom.Dependency, refs map[string]string, root string) (relationships []spdxRelation, direct map[string]bool, dropped int) {
 	direct = make(map[string]bool)
 	seen := make(map[spdxRelation]bool)
 	add := func(from, relationshipType, to string) {
@@ -333,9 +351,6 @@ func spdxDependencyRelationships(dependencies []sbom.Dependency, refs map[string
 		parent := refs[row.Ref]
 		if row.ProjectRoot && row.Ref != "" {
 			parent = root
-		}
-		if parent == "" {
-			continue
 		}
 		var classified []string
 		if row.Optional {
@@ -351,7 +366,10 @@ func spdxDependencyRelationships(dependencies []sbom.Dependency, refs map[string
 		}
 		for _, target := range row.DependsOn {
 			child := refs[target]
-			if child == "" || child == parent {
+			if target != row.Ref && (parent == "" || child == "") {
+				dropped++
+			}
+			if parent == "" || child == "" || child == parent {
 				continue
 			}
 			if parent == root {
@@ -375,7 +393,7 @@ func spdxDependencyRelationships(dependencies []sbom.Dependency, refs map[string
 		}
 		return a.RelationshipType < b.RelationshipType
 	})
-	return relationships, direct
+	return relationships, direct, dropped
 }
 
 // spdxChecksums renders a component's integrity digests as SPDX 2.3 checksums: the legacy SHA1 field plus any

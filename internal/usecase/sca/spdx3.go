@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -145,10 +146,7 @@ func (s *Service) SPDX3(ctx context.Context, engagementID shared.ID) ([]byte, er
 }
 
 func buildSPDX3(doc *sbom.SBOM, target string, created time.Time) spdx3Doc {
-	name := target
-	if name == "" {
-		name = "synapse-sbom"
-	}
+	name, suffix := spdxDocumentName(target, created)
 	const ciID = "_:creationInfo"
 	const creatorID = spdx3IRIBase + "agent:synapse"
 	ci := spdx3CreationInfo{
@@ -159,18 +157,20 @@ func buildSPDX3(doc *sbom.SBOM, target string, created time.Time) spdx3Doc {
 		CreatedBy:   []string{creatorID},
 	}
 	creator := spdx3Agent{Type: "SoftwareAgent", SpdxID: creatorID, CreationInfo: ciID, Name: "Synapse"}
-	docID := spdx3IRIBase + "doc:" + spdxSlug(name) + "-" + hash12(name+created.Format(time.RFC3339))
+	docID := spdx3IRIBase + "doc:" + spdxSlug(name) + suffix
 
 	graph := []any{ci}
 
 	var pkgIDs []string
 	var pkgs []any
-	refs := map[string]string{}
+	var comps []sbom.Component
+	var subject *sbom.Component
 	var pkgLicense []string
 	agentIDs := []string{creatorID}
 	var agents []any
 	if doc != nil {
-		comps := append([]sbom.Component(nil), doc.Components...)
+		subject = doc.DeclaredSubject
+		comps = append(comps, doc.Components...)
 		sort.SliceStable(comps, func(i, j int) bool {
 			if comps[i].Name != comps[j].Name {
 				return comps[i].Name < comps[j].Name
@@ -200,14 +200,6 @@ func buildSPDX3(doc *sbom.SBOM, target string, created time.Time) spdx3Doc {
 		for i, c := range comps {
 			id := spdx3IRIBase + "pkg:" + fmt.Sprintf("%d-%s", i, hash12(c.Name+"@"+c.Version+c.PURL))
 			pkgIDs = append(pkgIDs, id)
-			// Same rule as the SPDX 2.3 export: a dependency ID that names two packages maps to none.
-			if ref := c.DependencyID(); ref != "" {
-				if _, ambiguous := refs[ref]; ambiguous {
-					refs[ref] = ""
-				} else {
-					refs[ref] = id
-				}
-			}
 			pkgLicense = append(pkgLicense, spdx3License(c))
 			pkg := spdx3Package{
 				Type:           "software_Package",
@@ -226,12 +218,30 @@ func buildSPDX3(doc *sbom.SBOM, target string, created time.Time) spdx3Doc {
 		}
 	}
 
+	// The project is the same package the SPDX 2.3 export describes.
+	project := spdx3Package{
+		Type:          "software_Package",
+		SpdxID:        spdx3IRIBase + "pkg:project-" + hash12(name),
+		CreationInfo:  ciID,
+		Name:          name,
+		CopyrightText: "NOASSERTION",
+	}
+	if subject != nil {
+		if subject.Name != "" {
+			project.Name = subject.Name
+		}
+		project.PackageVersion, project.PackageURL = subject.Version, subject.PURL
+	}
+	refs, rootID := spdxGraphRefs(comps, pkgIDs, subject, project.SpdxID)
+
 	var relationships []spdx3Relationship
 	var licenses []any
 	var licenseIDs []string
 	stats := spdx3Coverage{}
 	if doc != nil {
-		relationships, stats.droppedEdges = spdx3DependencyRelationships(doc.Dependencies, refs, ciID)
+		var direct map[string]bool
+		relationships, direct, stats.droppedEdges = spdx3DependencyRelationships(doc.Dependencies, refs, rootID, ciID)
+		stats.directGaps = spdxDirectDependencyGaps(comps, pkgIDs, direct, rootID)
 		licenseByExpr := map[string]string{}
 		var exprs []string
 		for i, expr := range pkgLicense {
@@ -270,9 +280,10 @@ func buildSPDX3(doc *sbom.SBOM, target string, created time.Time) spdx3Doc {
 	}
 	sort.Slice(relationships, func(i, j int) bool { return relationships[i].SpdxID < relationships[j].SpdxID })
 
-	rootIDs := pkgIDs
-	if len(rootIDs) == 0 {
-		rootIDs = []string{creatorID} // a collection with elements needs at least one root
+	contained := slices.DeleteFunc(slices.Clone(pkgIDs), func(id string) bool { return id == rootID })
+	if rootID == project.SpdxID {
+		pkgIDs = append([]string{rootID}, pkgIDs...)
+		pkgs = append([]any{project}, pkgs...)
 	}
 	profiles := []string{"core", "software"}
 	if len(licenses) > 0 {
@@ -281,7 +292,7 @@ func buildSPDX3(doc *sbom.SBOM, target string, created time.Time) spdx3Doc {
 	elements := append(append([]string(nil), pkgIDs...), agentIDs...)
 	elements = append(elements, licenseIDs...)
 	var containsID string
-	if len(pkgIDs) > 0 {
+	if len(contained) > 0 {
 		containsID = spdx3IRIBase + "rel:contains"
 		elements = append(elements, containsID)
 	}
@@ -295,7 +306,7 @@ func buildSPDX3(doc *sbom.SBOM, target string, created time.Time) spdx3Doc {
 		Name:               name,
 		Comment:            stats.comment(),
 		ProfileConformance: profiles,
-		RootElement:        rootIDs,
+		RootElement:        []string{rootID},
 		Element:            elements,
 	})
 	graph = append(graph, pkgs...)
@@ -307,9 +318,9 @@ func buildSPDX3(doc *sbom.SBOM, target string, created time.Time) spdx3Doc {
 			Type:             "Relationship",
 			SpdxID:           containsID,
 			CreationInfo:     ciID,
-			From:             docID,
+			From:             rootID,
 			RelationshipType: "contains",
-			To:               pkgIDs,
+			To:               contained,
 		})
 	}
 	for _, r := range relationships {
@@ -324,13 +335,18 @@ type spdx3Coverage struct {
 	droppedEdges int // recorded dependency edges whose endpoints do not each identify one exported package
 	unlicensed   int // packages with no recorded license value
 	licenseRefs  int // packages whose declared license uses a LicenseRef- for an unresolved value
+
+	directGaps string // the SPDX 2.3 note on package types without recorded direct dependencies
 }
 
 func (c spdx3Coverage) comment() string {
 	parts := []string{
-		"Dependency relationships carry the same package edges as the SPDX 2.3 export of this scan.",
+		"Dependency relationships carry the same edges as the SPDX 2.3 export of this scan, including those of the project.",
 		"Declared licenses are the license values the scan recorded; no concluded license is asserted.",
 		"A LicenseRef- identifier stands for a recorded value that is not a resolved SPDX license identifier.",
+	}
+	if c.directGaps != "" {
+		parts = append(parts, c.directGaps)
 	}
 	if c.droppedEdges > 0 {
 		parts = append(parts, fmt.Sprintf("%d recorded dependency edge(s) were left out because an endpoint does not identify one exported package.", c.droppedEdges))
@@ -345,23 +361,10 @@ func (c spdx3Coverage) comment() string {
 }
 
 // spdx3DependencyRelationships converts the SPDX 2.3 dependency relationships into SPDX 3.0.1 ones, so both
-// exports carry the same package edges. The 2.3 *_OF types run from the dependency to its dependent; their 3.0.1
+// exports carry the same edges. The 2.3 *_OF types run from the dependency to its dependent; their 3.0.1
 // forms run from the dependent, and development and test scopes become LifecycleScopedRelationship scopes.
-// dropped counts recorded edges whose endpoints do not each identify one exported package.
-func spdx3DependencyRelationships(dependencies []sbom.Dependency, refs map[string]string, ciID string) (out []spdx3Relationship, dropped int) {
-	for _, row := range dependencies {
-		for _, target := range row.DependsOn {
-			if target == row.Ref {
-				continue
-			}
-			if refs[row.Ref] == "" || refs[target] == "" {
-				dropped++
-			}
-		}
-	}
-	// The 3.0.1 export does not yet describe a project package, so project-level rows have no root to
-	// attach to and are left out here; the dropped count above already includes them.
-	relations, _ := spdxDependencyRelationships(dependencies, refs, "")
+func spdx3DependencyRelationships(dependencies []sbom.Dependency, refs map[string]string, root, ciID string) (out []spdx3Relationship, direct map[string]bool, dropped int) {
+	relations, direct, dropped := spdxDependencyRelationships(dependencies, refs, root)
 	for _, r := range relations {
 		rel := spdx3Relationship{Type: "Relationship", CreationInfo: ciID}
 		switch r.RelationshipType {
@@ -384,7 +387,7 @@ func spdx3DependencyRelationships(dependencies []sbom.Dependency, refs map[strin
 		rel.SpdxID = spdx3IRIBase + "rel:" + hash12(rel.Type+"|"+rel.RelationshipType+"|"+rel.Scope+"|"+rel.From+"|"+rel.To[0])
 		out = append(out, rel)
 	}
-	return out, dropped
+	return out, direct, dropped
 }
 
 // spdx3License renders a component's recorded licenses as one SPDX license expression, or "" when none is

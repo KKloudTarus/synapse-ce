@@ -267,7 +267,7 @@ func TestSPDXSeparatesDirectFromTransitiveDependencies(t *testing.T) {
 			if inventory := len(spdxInventoryPackages(got)); contained != inventory {
 				t.Fatalf("project contains %d packages, inventory has %d", contained, inventory)
 			}
-			if gaps := spdxCommentGaps(got); gaps != tc.gaps {
+			if gaps := spdxCommentGaps(got.CreationInfo.Comment); gaps != tc.gaps {
 				t.Fatalf("comment names %q, want %q", gaps, tc.gaps)
 			}
 			// CycloneDX marks the same direct set from the same stored graph.
@@ -302,9 +302,9 @@ func TestSPDXSeparatesDirectFromTransitiveDependencies(t *testing.T) {
 	}
 }
 
-// spdxCommentGaps returns the package types the creation comment names, or "" without a comment.
-func spdxCommentGaps(doc spdxDoc) string {
-	_, rest, _ := strings.Cut(doc.CreationInfo.Comment, "direct dependencies of the project: ")
+// spdxCommentGaps returns the package types an export's comment names, or "" when it names none.
+func spdxCommentGaps(comment string) string {
+	_, rest, _ := strings.Cut(comment, "direct dependencies of the project: ")
 	types, _, _ := strings.Cut(rest, ". ")
 	return types
 }
@@ -331,7 +331,7 @@ func TestSPDXCommentNamesPackageTypesWithoutProjectEdges(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := buildSPDX(&sbom.SBOM{Source: "ownsbom", Components: tc.comps, Dependencies: npmEdges}, "app", time.Unix(0, 0).UTC())
-			if gaps := spdxCommentGaps(got); gaps != tc.want {
+			if gaps := spdxCommentGaps(got.CreationInfo.Comment); gaps != tc.want {
 				t.Errorf("comment names %q, want %q (comment %q)", gaps, tc.want, got.CreationInfo.Comment)
 			}
 			if edges := spdxProjectEdges(got); !slices.Equal(edges, []string{"project DEPENDS_ON react"}) {
@@ -379,10 +379,22 @@ func TestSBOMExportsDoNotRepeatCredentialsOrLocalPaths(t *testing.T) {
 	if doc.Name != "client-app" || doc.Packages[0].Name != "client-app" {
 		t.Errorf("document %q, project %q, want the directory name", doc.Name, doc.Packages[0].Name)
 	}
+	if raw := marshalSPDX3Target(t, dir); bytes.Contains(raw, []byte(filepath.Dir(dir))) || !bytes.Contains(raw, []byte(`"client-app"`)) {
+		t.Errorf("spdx 3 repeats the local path:\n%s", raw)
+	}
 	other := buildSPDX(nil, filepath.Join(t.TempDir(), "client-app"), time.Unix(0, 0).UTC())
 	if other.DocumentNamespace == doc.DocumentNamespace {
 		t.Error("two directories with one base name share a document namespace")
 	}
+}
+
+func marshalSPDX3Target(t *testing.T, target string) []byte {
+	t.Helper()
+	out, err := json.Marshal(buildSPDX3(&sbom.SBOM{}, target, time.Unix(0, 0).UTC()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
 
 func packageName(doc spdxDoc, id string) string {
