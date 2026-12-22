@@ -26,10 +26,10 @@ type findingGate struct {
 	UnratedJudged int `json:"unrated_judged"`
 	// UnratedNotJudged counts gating findings without a severity that --fail-on left out of the decision.
 	UnratedNotJudged int `json:"unrated_not_judged"`
-	// BackgroundExempt and AIExempt count findings at or above FailOn held back by test scope or by the
-	// verified false-positive policy. They match the notices the scan already prints.
+	// BackgroundExempt counts findings at or above FailOn, or without a severity, held back by test scope.
 	BackgroundExempt int `json:"background_exempt"`
-	AIExempt         int `json:"ai_exempt"`
+	// AIExempt counts findings at or above FailOn held back by the verified false-positive policy.
+	AIExempt int `json:"ai_exempt"`
 }
 
 // failing is the number of findings that fail the run.
@@ -38,7 +38,7 @@ func (g findingGate) failing() int { return g.AtOrAbove + g.UnratedJudged }
 // evaluateFindingGate applies --fail-on to res. Findings accepted by .synapseignore/VEX and precise-mode
 // needs-verify findings never gate. A test-scope finding gates only with --include-test, and a finding
 // the verified false-positive policy exempts never gates; neither of those is counted as unrated, because
-// its severity is not why it was left out.
+// its severity is not why it was left out. A test-scope finding without a severity counts in BackgroundExempt.
 func evaluateFindingGate(res *scauc.ScanResult, failOn shared.Severity, failOnUnknown, includeTest bool, aiExempt map[string]bool) findingGate {
 	g := findingGate{FailOn: failOn, FailOnUnknown: failOnUnknown}
 	if res == nil {
@@ -57,9 +57,7 @@ func evaluateFindingGate(res *scauc.ScanResult, failOn shared.Severity, failOnUn
 			continue
 		}
 		if !includeTest && sbom.IsBackgroundScope(f.Scope) {
-			if !unrated {
-				g.BackgroundExempt++
-			}
+			g.BackgroundExempt++
 			continue
 		}
 		if aiExempt[f.DedupKey] {
@@ -97,7 +95,7 @@ func (g findingGate) sarifProperties() map[string]any {
 // writeNotices prints the gate's disclosure lines to w (stderr), ahead of the verdict.
 func (g findingGate) writeNotices(w io.Writer) {
 	if g.BackgroundExempt > 0 {
-		_, _ = fmt.Fprintf(w, "synapse-cli: %d background/test-scope finding(s) at or above %s reported but exempt from the gate (use --include-test to gate them)\n", g.BackgroundExempt, g.FailOn)
+		_, _ = fmt.Fprintf(w, "synapse-cli: %d background/test-scope finding(s) at or above %s or without a severity reported but exempt from the gate (use --include-test to gate them; one without a severity also needs --fail-on-unknown)\n", g.BackgroundExempt, g.FailOn)
 	}
 	if g.AIExempt > 0 {
 		_, _ = fmt.Fprintf(w, "synapse-cli: %d verified low-risk false-positive candidate(s) at or above %s held back from the gate by policy (reported; not deleted)\n", g.AIExempt, g.FailOn)

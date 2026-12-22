@@ -65,11 +65,12 @@ func (p pipfilePkg) report(sources *lockSources, name string) bool {
 }
 
 // pyHashChecksums converts a Python lockfile hash list ("<alg>:<hex>", e.g. "sha256:abc…", as Pipfile.lock
-// and poetry.lock record one per artifact file) into component Checksums, keeping the FIRST hash of each
+// and poetry.lock record one per artifact file) into component Checksums, keeping the SMALLEST hash of each
 // algorithm (the files share an algorithm but differ per wheel/sdist, and one representative digest is enough
-// for integrity). Malformed entries are skipped; returns nil when none parse.
+// for integrity). The smallest does not depend on the order of the list, so two lockfiles with the same files
+// agree. Malformed entries are skipped; returns nil when none parse.
 func pyHashChecksums(hashes []string) []sbom.Checksum {
-	seen := map[string]bool{}
+	seen := map[string]int{} // algorithm -> position in out
 	var out []sbom.Checksum
 	for _, h := range hashes {
 		i := strings.IndexByte(h, ':')
@@ -78,10 +79,14 @@ func pyHashChecksums(hashes []string) []sbom.Checksum {
 		}
 		alg := strings.ToUpper(strings.TrimSpace(h[:i]))
 		val := strings.TrimSpace(h[i+1:])
-		if alg == "" || val == "" || seen[alg] {
+		if alg == "" || val == "" {
 			continue
 		}
-		seen[alg] = true
+		if i, ok := seen[alg]; ok {
+			out[i].Value = min(out[i].Value, val)
+			continue
+		}
+		seen[alg] = len(out)
 		out = append(out, sbom.Checksum{Algorithm: alg, Value: val})
 	}
 	return out

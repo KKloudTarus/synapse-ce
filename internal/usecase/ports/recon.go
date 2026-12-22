@@ -116,6 +116,15 @@ type ReconTool interface {
 	Parse(stdout []byte) ([]recon.Result, error)          // tool output -> discovered assets
 }
 
+// SourceQueryTool is implemented by a recon tool that never contacts the target: it asks
+// third-party sources about it (subfinder asks public passive-DNS and certificate services). An
+// empty result from such a tool means "no names" only when a source answered. SourcesAnswered reads
+// the tool's stdout and reports whether at least one source answered; when none did, reason says
+// what the output shows instead.
+type SourceQueryTool interface {
+	SourcesAnswered(stdout []byte) (answered bool, reason string)
+}
+
 // ReconRunStore persists recon-run records (upserted as the run progresses) so the
 // UI can list history and resume after a reload.
 type ReconRunStore interface {
