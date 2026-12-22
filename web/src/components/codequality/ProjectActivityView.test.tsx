@@ -72,13 +72,21 @@ describe('ProjectActivityView', () => {
 
   it.each([
     ['Line coverage', 'No executable lines were recorded'],
-    ['Duplication density', 'No analyzed lines were recorded'],
+    ['Duplication density', 'no duplication report was supplied'],
   ])('explains when no analysis measured %s', (metric, reason) => {
     render(<ProjectActivityView analyses={[{ ...analysis, coverage: { coveredLines: 0, totalLines: 0 } }]} />)
     fireEvent.click(screen.getByRole('combobox', { name: 'Trend metric' }))
     fireEvent.click(screen.getByRole('option', { name: metric }))
     expect(screen.queryByLabelText(`${metric} trend`)).not.toBeInTheDocument()
     expect(screen.getByText(reason, { exact: false })).toBeInTheDocument()
+  })
+
+  it('shows a duplication report with no eligible lines as a measured zero', () => {
+    render(<ProjectActivityView analyses={[{ ...analysis, duplicationAvailable: true, measures: { duplication_density: 0 } }]} />)
+    fireEvent.click(screen.getByRole('combobox', { name: 'Trend metric' }))
+    fireEvent.click(screen.getByRole('option', { name: 'Duplication density' }))
+    expect(within(screen.getByLabelText('Duplication density trend')).getByText('0.0%')).toBeInTheDocument()
+    expect(screen.queryByText(/Duplication density is unavailable/)).not.toBeInTheDocument()
   })
 
   it('switches to scoped New Code metrics with an accessible toggle', () => {

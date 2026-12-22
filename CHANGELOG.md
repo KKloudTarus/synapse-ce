@@ -321,6 +321,22 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `kubernetes-no-readiness-probe` could not be fixed there. Both rules still read app containers and sidecars,
   which are init containers with `restartPolicy: Always`. Every other rule still reads all init containers.
 
+- **Missing duplication is also told apart from zero in older analyses, Activity and pull request comments.**
+  An older analysis imported without a duplication report recorded a density of 0, and Overview and the
+  analysis detail card showed it as a measured 0%; they now show it as unavailable, as Measures does. The
+  stored gate decision does not change. Activity shows 0% instead of unavailable when a duplication report
+  had no eligible lines, and the pull request comment shows "Duplication n/a" instead of 0.0% when there
+  was no report.
+
+- **More gem platform builds get the advisories of their gem version.** Builds for `armv6l`, `armv7l` and
+  `universal.x86_64`, such as `libv8 3.16.14.19-armv7l-linux`, were still compared as pre-releases. A
+  platform is now read the way RubyGems reads it: any CPU name followed by a known operating system, or a
+  known operating system alone. A `-` suffix that starts with a pre-release marker (`1.0.0-rc1`) or names
+  no operating system is still not a platform. An advisory that lists a version for one platform, such as
+  `1.16.4-java`, no longer matches builds for other platforms. It still matches the plain version, because
+  an installed gem in an image is listed without its platform. With the local advisory store, a listed
+  platform build is no longer suggested as the fix for that platform.
+
 - **A Java query built from a lambda parameter is reported again when a string constant has the same
   name.** `(table, id) -> stmt.executeQuery("SELECT name FROM " + table)` beside
   `private static final String table = "users"` was read as the constant and dropped, because only a
