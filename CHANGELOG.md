@@ -9,6 +9,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **Running the native worker on Ubuntu 24.04 is documented.** Ubuntu 24.04 restricts unprivileged
+  user namespaces through AppArmor, and the worker refused to start with
+  `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted` and advice to install bubblewrap.
+  The troubleshooting guide now names the cause, gives an AppArmor profile that grants user
+  namespaces to `bwrap` alone, and states what that profile opens. The deployment prerequisites
+  table lists the profile.
+
 - **`scan` discloses findings without a severity that `--fail-on` leaves out.** A finding whose
   advisory carries no severity ranks below every threshold, `info` included, so a scan with such
   findings used to exit 0 with no word that they were not judged. Stderr now prints how many were
@@ -314,6 +321,140 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   finding for most lines of its public and private halves next to the `putty-private-key` finding.
   Lists of tokens and wrapped base64 data can show more findings that need verification than before.
 
+- **More gem platform builds get the advisories of their gem version.** Builds for `armv6l`, `armv7l` and
+  `universal.x86_64`, such as `libv8 3.16.14.19-armv7l-linux`, were still compared as pre-releases. A
+  platform is now read the way RubyGems reads it: any CPU name followed by a known operating system, or a
+  known operating system alone. A `-` suffix that starts with a pre-release marker (`1.0.0-rc1`) or names
+  no operating system is still not a platform. An advisory that lists a version for one platform, such as
+  `1.16.4-java`, no longer matches builds for other platforms. It still matches the plain version, because
+  an installed gem in an image is listed without its platform. With the local advisory store, a listed
+  platform build is no longer suggested as the fix for that platform.
+
+- **A Java query built from a lambda parameter is reported again when a string constant has the same
+  name.** `(table, id) -> stmt.executeQuery("SELECT name FROM " + table)` beside
+  `private static final String table = "users"` was read as the constant and dropped, because only a
+  last or single lambda parameter counted as shadowing it. Every parameter in the list now counts,
+  typed or untyped, on one line or across several. So does a name declared by an `instanceof` or `case`
+  pattern. Queries built only from literals and constant fields stay unreported, including beside a
+  switch rule whose label or guard names the constant (`case TABLE -> 1`,
+  `case Name n when eq(table, n) -> 1`). A file that writes ASCII characters as unicode escapes, such as
+  `\u002a`, is not checked for constants, so its queries built from a constant are reported.
+
+- **The egress broker accepts every held sandbox child.** Approved, in-scope recon and DAST runs failed at
+  random with `unauthorized sandbox process`, more often on a loaded host. The broker also looked at
+  bubblewrap's status descriptor, which the child closes early and whose number it then reuses for sockets
+  and directories. The broker no longer looks at it. It still requires the open block pipe, which shows that
+  the tool has not started, and every other check of the process. A DAST verification run that the broker
+  refuses now fails with `egress_refused` instead of `run_failed`.
+
+- **License notices in Go module subfolders no longer hide gaps.** A shipped notice whose text matches no
+  known license, or that is larger than 1 MiB, used to disappear while the module counted as covered. It
+  is now listed as `LicenseRef-unrecognized` with its path; the module needs review, has reason
+  `license_file_unrecognized` and does not count toward coverage. The same reason replaces
+  `license_only_in_subfolder` when the module's root license file is the unrecognized one. A scan reads at
+  most 16 MiB of subfolder notices and stops when it is cancelled or times out, and notices it did not
+  read are listed the same way, so a denied license in one of them creates no finding. A subfolder notice that repeats the module's own license no longer sends
+  the module to review. As before, a denied license such as GPL-3.0 in a shipped subfolder creates a
+  "Denied license" finding.
+
+- **License exports hold only valid SPDX identifiers and expressions.** A Composer choice such as
+  `["proprietary","MIT"]` was exported as the CycloneDX expression `proprietary OR MIT`, which is not
+  valid. It is now `LicenseRef-proprietary OR MIT`, in SPDX 2.3 and 3.0.1 too, and SPDX 2.3 documents
+  define each `LicenseRef-` they use. All three formats now decide what is an SPDX identifier from the SPDX
+  License List 3.29.0: `SSPL-1.0` and other listed licenses keep their identifier, and `BSD` or a custom
+  name never gets one. Two different names never share a `LicenseRef-`; `acme` and `LicenseRef-acme` are
+  the same name. License policy now judges every part of `MIT/GPL-3.0-only`, in any ecosystem, instead of
+  allowing it because of the first one, so `--fail-on medium` or lower can fail on it. The exports keep
+  that value as recorded.
+
+- **Each Gemfile.lock platform build keeps its own dependencies.** The edge parser kept one version per
+  gem name, so the last build listed received the dependencies of every build: on the public RubyGems
+  Guides lockfile, 48 of 105 declared edges were missing from the export and 3 were invented, such as
+  `nokogiri` for `x86_64-linux-musl` depending on `mini_portile2`. Builds are now separate nodes, and a
+  dependency on a gem with several builds links to the build for the same platform, then the generic
+  build, then the only build, then every build when the gem has at most 64 builds, and otherwise the
+  first build in version order. The bound keeps the graph linear in the lockfile size: without it, a
+  444 KB lockfile with 6,000 builds of a gem depending on a gem with 6,000 builds made 36 million edges.
+  All 105 edges of the Guides lockfile are exported and none is invented, the result no longer depends on
+  entry order, and lockfiles without platform builds keep their edges. When a dependency links to the
+  first of several builds, the scan warns and reports partial inventory coverage. One scan adds at most
+  100,000 edges by linking to every build. The rule is in the scan coverage guide.
+- **The packaged worker runs tools on Ubuntu 24.04.** `ProtectKernelTunables=true` in
+  `synapse-worker.service` and `synapse-worker-sandbox-check.service` made the kernel refuse the
+  `/proc` that bubblewrap mounts for every tool run, so the strict sandbox suite failed and the worker
+  never started. Both units drop that setting and keep the rest of their hardening; the worker user
+  still gets `Permission denied` writing `/proc/sys` and `/sys`. The sandbox startup probe now mounts
+  `/proc` and `/dev` the way a run does, so a host that refuses the mount fails when the runner is built
+  instead of on each run.
+- **The sandbox reports a refused isolation probe at once.** A refused bubblewrap probe, a missing
+  bwrap or an unbuildable seccomp filter cannot clear by waiting, yet the worker and
+  `synapse-sandbox-check` retried them until the readiness window closed and then failed with
+  `cgroup limits are required but unavailable`. They now fail on the first attempt under their own
+  name, for example `bubblewrap isolation self-check failed: ... Can't mount proc on /newroot/proc`.
+  A probe that times out, and a runner that cannot yet enforce resource limits, are still retried.
+- **Equal code gets the same cognitive complexity in every language.** An `else if` chain scored 6 in
+  JavaScript, TypeScript, and Rust, 5 in Swift, and 3 in Python, and a plain `else` added nothing in
+  Java, Go, C, C++, C#, Scala, and Kotlin. Every grammar now adds 1 for each `else if` and for the final
+  `else`, and keeps the branch bodies at the nesting depth of the leading `if`. Python `elif` bodies no
+  longer nest one level too deep. Python `match` counts once rather than once per `case`. Ruby `if`,
+  `while`, `when`, `rescue`, and similar keywords are no longer counted twice, in cognitive and in
+  cyclomatic complexity. C# `foreach` loops and `switch` expressions, Scala `&&` / `||`, Ruby and PHP `and` / `or`, and Ruby statement modifiers now
+  count. Remaining language differences are listed in the code quality guide. The first analysis after
+  upgrading shows the change as a cognitive delta on unchanged code; that delta is the correction.
+- **A subfinder search that reached no source no longer reads as an empty result.** Subfinder asks
+  public passive sources and never contacts the target, so under a scope-derived egress policy or a
+  network-isolated sandbox every source fails and the tool still exits 0 with no names. The run used
+  to end `succeeded` with `resultCount` 0. Subfinder now runs with `-stats`, and a run with no names
+  in which no source finished without an error ends `failed` at stage `no-source-answered`, with the
+  failing sources in its error and no observed count. Its results read as `available: false` with
+  reason `not_observed`. A run whose sources answered with no names still reads as an empty result.
+  The troubleshooting guide states the egress subfinder needs.
+- **A worker on another host can analyse an uploaded Project archive.** The archive stayed in the API's
+  `SYNAPSE_PROJECT_UPLOAD_DIR` and only its path reached the worker, so a worker with its own
+  `/var/lib/synapse` failed with `archive target is not readable` every time. With `SYNAPSE_BLOB_ENDPOINT`
+  set, the API now copies each upload to the object store under a tenant-scoped key, and a worker that lacks
+  the file fetches the copy for the job's tenant, analyses it, and deletes it. Without an object store, the
+  error names `SYNAPSE_PROJECT_UPLOAD_DIR` and `SYNAPSE_BLOB_ENDPOINT`, and the deployment guide and
+  `packaging/worker.env.example` say the directory must be shared. Deleting a Project now also deletes its
+  uploaded archive.
+- **A verifier probe now needs someone other than its proposer to approve it.** The DAST decide route
+  refused a proposer's own approval only for an active scan, so one account holding both the operate
+  and review rights could propose, approve and run a runtime verification probe and end up as the
+  judgment's verifier. A probe proposal now records its proposer. The decide route answers `403` to
+  the proposer's approval, on every retry, and records nothing; the proposer may still deny. The run
+  refuses an approval its proposer decided, or one without a recorded proposer, before the probe is
+  admitted, so no packet leaves. The DAST guide and the console walkthrough describe the same rule.
+  Upgrade note: a probe proposed before this release names no proposer and must be proposed again.
+- **A dispatch-only API accepts `naabu` and leaves the sandbox decision to the worker.** The API refused
+  every `naabu` run with 403 unless its own process had a sandbox, which a dispatch-only API never
+  builds, so a deployment with a confined worker could only run `naabu` through the development override
+  `SYNAPSE_RECON_ALLOW_CAPABILITY_SENSITIVE`. When runs go to the durable queue, the API now checks scope
+  and live recon and queues the run; the worker refuses it at the authorize stage when its own sandbox
+  cannot enforce scoped egress. An API that runs tools itself without that sandbox still refuses. Each
+  refusal names the settings that fix it for that process: `SYNAPSE_TOOL_EXECUTION_MODE=dispatch-only`
+  or a sandbox with `CAP_NET_ADMIN` and `CAP_SYS_ADMIN` on the API, and `SYNAPSE_EGRESS_BROKER_SOCKET`
+  with the egress grant authority on the worker.
+- **The engagement guide and the console now state the authorization window's two-minute tolerance.** The
+  execution guard accepts a run from 2 minutes before the start until 2 minutes after the end to allow for clock
+  differences, but nothing said so, and the Settings note only read "±2 min skew". The Governed assessments guide,
+  the create form and the Settings window editor now say when traffic really stops, and a docs test keeps the
+  stated number equal to `engagement.AuthorizationClockSkew`.
+- **The C rule `c:null-pointer-dereference` no longer reports writing zero through a pointer.** It
+  searched the function text for `p = 0`, which also matched `*p = 0`, `s->p = 0` and `gap = 0` when the
+  dereferenced pointer was `p`, so `void reset(int *flag) { *flag = 0; }` was a high-severity finding that
+  failed the managed gate. The rule now reads the syntax tree and counts only an assignment or
+  declaration that sets that exact variable to `0`, `NULL`, `nullptr` or a cast of one. `int *p = 0;
+  return *p;` and the `NULL` form are still reported.
+
+- **Joining the lockfiles that pin one package version no longer slows down with their number, and the kept
+  checksum no longer depends on folder order.** Each further lockfile copied and sorted the whole list of
+  paths: 4,000 `Gemfile.lock` files with the same 100 gems took over two minutes and now take seconds. When
+  two lockfiles record different digests for one version, a third one that repeats either digest no longer
+  brings it back. Two Python lockfiles (`Pipfile.lock`, `poetry.lock`) that list the same hashes in another
+  order keep a checksum: the smallest of the recorded hashes. A pnpm workspace member that two lockfiles cover
+  lists its `package.json` once. The producer version is now `ownsbom/0.38.0`, so SBOMs cached under an earlier
+  version are regenerated.
+
 - **PDF reports state when they cannot draw Chinese, Japanese or Korean text.** The embedded
   Liberation Sans fonts have no glyphs for these scripts, so such characters appear as empty boxes
   while the text layer still extracts correctly. The security report and the document artifact PDF
@@ -386,7 +527,7 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   its lockfile is one of those locations. The package and its vulnerabilities are still counted once.
   npm, pnpm, Yarn and Bun are covered. A checksum one lockfile records is kept whichever lockfile is
   read first, and dropped when two locks record different digests. The producer version is now
-  `ownsbom/0.36.0`, so SBOMs cached under an earlier version are regenerated.
+  `ownsbom/0.37.0`, so SBOMs cached under an earlier version are regenerated.
 - **A gem platform build gets the advisories of its gem version.** `Gemfile.lock` records a platform
   build as `nokogiri (1.16.5-x86_64-linux)`, and the RubyGems comparator read the platform as a
   pre-release, so the build sorted below 1.16.5: an advisory fixed in 1.16.5 was reported on it, one
