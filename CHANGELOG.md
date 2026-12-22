@@ -293,6 +293,17 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Equal code gets the same cognitive complexity in every language.** An `else if` chain scored 6 in
+  JavaScript, TypeScript, and Rust, 5 in Swift, and 3 in Python, and a plain `else` added nothing in
+  Java, Go, C, C++, C#, Scala, and Kotlin. Every grammar now adds 1 for each `else if` and for the final
+  `else`, and keeps the branch bodies at the nesting depth of the leading `if`. Python `elif` bodies no
+  longer nest one level too deep. Python `match` counts once rather than once per `case`. Ruby `if`,
+  `while`, `when`, `rescue`, and similar keywords are no longer counted twice, in cognitive and in
+  cyclomatic complexity. C# `foreach` loops and
+  `switch` expressions, Scala `&&` / `||`, Ruby and PHP `and` / `or`, and Ruby statement modifiers now
+  count. Remaining language differences are listed in the code quality guide. The first analysis after
+  upgrading shows the change as a cognitive delta on unchanged code; that delta is the correction.
+
 - **The SBOM scan cache no longer reports one source tree's packages for another.** The cache key was file
   metadata (relative path, size, modification time) plus the producer version, so two trees whose files
   shared that metadata, as reproducible archives make them, got whichever inventory was stored first: a
