@@ -296,6 +296,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 - **SPDX 2.3 exports retain recorded package dependency relationships.** Required, optional,
   development, test, and provided edges between unambiguously identified packages keep their
   recorded endpoints and relationship types.
+- **Confirming a DAST judgment reviews its sealed proof first (#2022).** A proposed DAST judgment whose
+  sealed passive proof contradicts itself, cannot be read or is missing is refused with an explicit
+  reason instead of being confirmed and emitted as a finding. The worker applies the same review and
+  records the refused verification run as failed. Re-verifying an already-confirmed judgment is also
+  reviewed. Refuting verdicts, consistent passive proofs and active proofs are unchanged, and the
+  stored judgment and sealed proof bytes stay untouched.
 
 - **C/C++ aliases and typedefs resolve only in the scope that declares them.** The C/C++ reference scanner
   applied every namespace alias, using-declaration, alias declaration and typedef file-wide, so two classes
@@ -583,6 +589,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   packages "are scanned on the same sync", but the scan is a separate job that may wait for a worker.
   The guidance now says the host appears after its first inventory and that package results follow
   from that scan, so a new host can show a queued scan first.
+
+- **The offline CVSS database builder reports output failures (#2338).** It prints success only after
+  writing, finalizing optional gzip compression, and closing the output file.
 
 - **`synapse-cli scan --sbom` names a failed required step on stderr.** A truncated lockfile and an empty
   project exported the same metadata-only CycloneDX document with nothing on stderr, so a CI job saving the
