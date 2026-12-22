@@ -232,7 +232,9 @@ it also ingests CSAF and OVAL advisory feeds and uses KEV plus EPSS for prioriti
 VEX export (`GET /api/v1/engagements/{id}/export/csaf`) describes the same publishable findings
 as OpenVEX; it is not a general-purpose CSAF advisory publisher.
 Import a client-supplied CycloneDX SBOM as the engagement inventory. Export the retained SBOM
-as CycloneDX 1.6 or SPDX 2.3 / 3.0 through the engagement API or dashboard export button.
+as CycloneDX 1.6 JSON, SPDX 3.0.1 JSON-LD, or SPDX 2.3 JSON from the engagement export menu.
+The API defaults to SPDX 3.0.1. Use `GET /api/v1/engagements/{id}/export/spdx?version=2.3`
+for SPDX 2.3.
 SPDX is export-only; it is not an accepted SBOM import format.
 
 ## Bounded AI analysis (optional)
