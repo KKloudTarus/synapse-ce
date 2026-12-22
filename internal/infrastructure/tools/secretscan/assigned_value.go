@@ -100,6 +100,13 @@ func assignedValues(key *regexp.Regexp) func(rel, text string, decoded bool) [][
 			if start < end {
 				out = append(out, assignedSpan{start, end, assignment && plain})
 			}
+			if assignment && !plain {
+				// The allow-list may drop the literal for a part that is not the credential, as in
+				// password=...,host=db.example.com. The plain value at its start is reported then.
+				if start, end = run.valueAt(text, m[1]); start < end {
+					out = append(out, assignedSpan{start, end, false})
+				}
+			}
 		}
 		return assignmentsFirst(text, out, decoded)
 	}

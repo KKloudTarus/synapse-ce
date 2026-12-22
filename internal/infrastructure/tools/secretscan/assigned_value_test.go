@@ -170,6 +170,26 @@ func TestGenericSecretInsideLongerLiteral(t *testing.T) {
 	}
 }
 
+// The allow-list may drop a literal because of the setting that follows the password. The password still counts, and a
+// literal that stays is reported once, as a whole.
+func TestGenericSecretBeforeAnotherSetting(t *testing.T) {
+	password := synthBody("setting", 20, alnum)
+	for _, tc := range []struct{ file, format, rule string }{
+		{"deploy.sh", "helm install app --set password=%s,host=db.example.com", "generic-secret"},
+		{"app.env", "DB_PASSWORD=%s;host=db.example.com", "generic-secret"},
+		{"app.env", `DB_PASSWORD="%s;host=db.example.com"`, "generic-secret"},
+		{"values.yaml", "password: %s,mode=dummy", "generic-secret"},
+		{"app.env", "# DB_PASSWORD=%s;host=db.example.com", "commented-credential"},
+	} {
+		got := scanText(t, tc.file, fmt.Sprintf(tc.format, password)+"\n")
+		if len(got) != 1 || got[0].RuleID != tc.rule || got[0].Fingerprint != secretFingerprint(password) {
+			t.Errorf("%s: want the password once as %s, got %s", tc.format, tc.rule, findingKeys(got))
+		}
+	}
+	whole := password + ";x9=B4!k2"
+	requireWholeValue(t, scanText(t, "app.env", "DB_PASSWORD="+whole+"\n"), "generic-secret", whole, 1)
+}
+
 func TestGenericSecretSymbolValueNegatives(t *testing.T) {
 	hex := syntheticHex(64)
 	symbols := synthBody("lookup", 50, djangoAlphabet) // reported under a key and separator that count
