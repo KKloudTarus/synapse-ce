@@ -1,0 +1,68 @@
+package ownadvisory
+
+import (
+	"context"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/KKloudTarus/synapse-ce/internal/domain/advisory"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
+)
+
+// gemPlatformAdvisories are the report's three synthetic RubyGems advisories for nokogiri: one fixed in
+// 1.16.5, one introduced in 1.16.5, and one that lists 1.16.4 by name.
+func gemPlatformAdvisories() []advisory.Advisory {
+	affected := func(ranges []advisory.Range, versions []string, fixed string) []advisory.AffectedPackage {
+		return []advisory.AffectedPackage{{Ecosystem: "RubyGems", Package: "nokogiri", Ranges: ranges, Versions: versions, FixedVersion: fixed}}
+	}
+	return []advisory.Advisory{
+		{ID: "GHSA-gem-fixed", Summary: "fixed in 1.16.5", CVSSScore: 7.5, Affected: affected(
+			[]advisory.Range{{Type: "ECOSYSTEM", Events: []advisory.Event{{Introduced: "0"}, {Fixed: "1.16.5"}}}}, nil, "1.16.5")},
+		{ID: "GHSA-gem-intro", Summary: "introduced in 1.16.5", CVSSScore: 7.5, Affected: affected(
+			[]advisory.Range{{Type: "ECOSYSTEM", Events: []advisory.Event{{Introduced: "1.16.5"}}}}, nil, "")},
+		{ID: "GHSA-gem-listed", Summary: "lists 1.16.4", CVSSScore: 7.5, Affected: affected(nil, []string{"1.16.4"}, "")},
+	}
+}
+
+// TestGemPlatformBuildsGetThePlainVersionAdvisories scans each Gemfile.lock platform build the way the
+// owned SBOM producer inventories it (pkg:gem/<name>@<version>-<platform>), and requires every build to get
+// the same advisories and the same fix as its plain version. The build stays its own component.
+func TestGemPlatformBuildsGetThePlainVersionAdvisories(t *testing.T) {
+	store := memStore{byKey: map[string][]advisory.Advisory{"RubyGems|nokogiri": gemPlatformAdvisories()}}
+	platforms := []string{"", "x86_64-linux", "aarch64-linux", "x86_64-linux-musl", "arm64-darwin", "x86_64-darwin", "x64-mingw-ucrt", "x64-mingw32", "java"}
+	want := map[string]struct {
+		ids   string
+		fixed string
+	}{
+		"1.16.5": {ids: "GHSA-gem-intro", fixed: ""},
+		"1.16.4": {ids: "GHSA-gem-fixed,GHSA-gem-listed", fixed: "1.16.5"},
+	}
+	for base, expected := range want {
+		for _, platform := range platforms {
+			version := base
+			if platform != "" {
+				version += "-" + platform
+			}
+			doc := &sbom.SBOM{Components: []sbom.Component{{Name: "nokogiri", Version: version, PURL: "pkg:gem/nokogiri@" + version}}}
+			raws, err := New(store).Scan(context.Background(), doc)
+			if err != nil {
+				t.Fatalf("scan %s: %v", version, err)
+			}
+			var ids []string
+			for _, r := range raws {
+				ids = append(ids, r.AdvisoryID)
+				if r.Version != version {
+					t.Errorf("%s: finding version = %q, want the build's own version", version, r.Version)
+				}
+				if r.AdvisoryID == "GHSA-gem-fixed" && r.FixedVersion != expected.fixed {
+					t.Errorf("%s: fixed version = %q, want %q", version, r.FixedVersion, expected.fixed)
+				}
+			}
+			sort.Strings(ids)
+			if got := strings.Join(ids, ","); got != expected.ids {
+				t.Errorf("nokogiri %s: advisories %q, want %q (the plain %s)", version, got, expected.ids, base)
+			}
+		}
+	}
+}

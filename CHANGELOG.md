@@ -286,6 +286,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A gem platform build gets the advisories of its gem version.** `Gemfile.lock` records a platform
+  build as `nokogiri (1.16.5-x86_64-linux)`, and the RubyGems comparator read the platform as a
+  pre-release, so the build sorted below 1.16.5: an advisory fixed in 1.16.5 was reported on it, one
+  introduced in 1.16.5 was missed, and a version listed by name (1.16.4) did not match its builds.
+  The comparator now orders a Bundler platform build (Linux, musl, macOS, Windows and Java names) as
+  its release, so ranges, listed versions and suggested fixes match the plain version, and the OSV
+  source is queried with the release version. A `-` suffix that is not a platform, such as
+  `1.0.0-rc1`, stays a pre-release, and each platform build stays its own component in the inventory.
+
 - **`packaging/scripts/build-worker-package.sh` stops before it deletes earlier output when `nfpm` is
   missing.** The message names the tool. The packaging and AWS staging checks no longer pipe into
   `grep -q`, which could fail at random or hide a forbidden setting.
