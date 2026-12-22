@@ -300,6 +300,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A signal at the wrong moment no longer fails a sandbox run or a response action.** Very rarely, the
+  egress broker refused an approved, in-scope run although its sandbox was fine, and the host agent recorded
+  a process stop or restart as unknown. Both read an interrupted `poll` call as a failed check of the process.
+  They now repeat the call, and still refuse on every other error.
+
 - **Plain init containers are not asked for health probes (#2386).** Kubernetes rejects a liveness or
   readiness probe on an init container that is not a sidecar, so `kubernetes-no-liveness-probe` and
   `kubernetes-no-readiness-probe` no longer report one. Sidecar init containers (`restartPolicy: Always`)

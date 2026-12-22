@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -64,6 +65,59 @@ func TestSandboxProcessAliveUsesPidfdReadiness(t *testing.T) {
 	if err := process.Alive(); err == nil || !strings.Contains(err.Error(), "exited") {
 		t.Fatalf("exited process result = %v, want exited error", err)
 	}
+}
+
+// whileInterrupted keeps signalling the calling thread and calls check in turn with a poll of its own, until
+// that poll was interrupted twenty times. A check that gives up on an interrupted poll then fails almost surely.
+func whileInterrupted(t *testing.T, check func()) {
+	t.Helper()
+	control, err := unix.PidfdOpen(os.Getpid(), 0)
+	if err != nil {
+		t.Fatalf("open pidfd: %v", err)
+	}
+	defer func() { _ = unix.Close(control) }()
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	pid, thread := os.Getpid(), unix.Gettid()
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				_ = unix.Tgkill(pid, thread, unix.SIGURG)
+				time.Sleep(time.Microsecond) // lets the thread reach its next poll
+			}
+		}
+	}()
+	defer func() { close(stop); <-stopped }()
+	calls, deadline := 0, time.Now().Add(time.Minute)
+	for interrupted := 0; interrupted < 20; calls++ {
+		if time.Now().After(deadline) {
+			t.Fatalf("only %d of %d polls were interrupted in a minute, too few to test the retry", interrupted, calls)
+		}
+		check()
+		if _, err := unix.Poll([]unix.PollFd{{Fd: int32(control), Events: unix.POLLIN}}, 0); errors.Is(err, unix.EINTR) {
+			interrupted++
+		}
+	}
+	t.Logf("20 of %d control polls were interrupted", calls)
+}
+
+func TestSandboxProcessAliveIgnoresInterruptedPolls(t *testing.T) {
+	pidfd, err := unix.PidfdOpen(startSleep(t), 0)
+	if err != nil {
+		t.Fatalf("open pidfd: %v", err)
+	}
+	process := &sandboxProcess{pidfd: pidfd, netnsFD: -1}
+	defer func() { _ = process.Close() }()
+	whileInterrupted(t, func() {
+		if err := process.Alive(); err != nil {
+			t.Fatalf("live process refused: %v", err)
+		}
+	})
 }
 
 func TestSandboxProcessAliveRejectsClosedIdentity(t *testing.T) {
