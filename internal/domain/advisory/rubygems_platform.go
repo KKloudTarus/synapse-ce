@@ -1,6 +1,9 @@
 package advisory
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
 
 // Bundler writes a platform build in Gemfile.lock as `name (version-platform)`, for example
 // `nokogiri (1.16.5-x86_64-linux)` or `nokogiri (1.16.5-java)`. Bundler's lockfile grammar splits the
@@ -8,35 +11,19 @@ import "strings"
 // platform. Advisories name gem versions without a platform, so a platform build must be compared by
 // its gem version: `1.16.5-x86_64-linux` is release 1.16.5, not a pre-release below it.
 //
-// A '-' is not always a platform separator. Gem::Version reads "1.0.0-rc1" as a pre-release, so the
-// suffix is treated as a platform only when it has the shape of a Gem::Platform string: a bare platform
-// name (`java`, `mswin64`, ...) or a known CPU followed by a known operating system, with an optional
-// trailing version or ABI (`x86_64-linux`, `arm64-darwin-23`, `x64-mingw-ucrt`, `x86_64-linux-musl`).
-
-// gemBarePlatforms are platform strings that carry no CPU part.
-var gemBarePlatforms = map[string]bool{
-	"java": true, "jruby": true, "dalvik": true, "dotnet": true,
-	"mswin32": true, "mswin64": true, "mingw32": true, "mingw": true,
-}
-
-// gemPlatformCPUs are the CPU names Gem::Platform recognises, plus the spellings Bundler writes for
-// common hosts.
-var gemPlatformCPUs = map[string]bool{
-	"x86": true, "x86_64": true, "x64": true, "i386": true, "i486": true, "i586": true, "i686": true,
-	"amd64": true, "arm": true, "armv5": true, "armv6": true, "armv7": true, "armv8": true, "arm64": true,
-	"aarch64": true, "universal": true, "powerpc": true, "powerpc64": true, "powerpc64le": true, "ppc": true,
-	"ppc64": true, "ppc64le": true, "s390": true, "s390x": true, "sparc": true, "sparcv9": true, "mips": true,
-	"mipsel": true, "mips64": true, "mips64el": true, "riscv64": true, "loongarch64": true, "wasm32": true,
-	"ia64": true, "hppa": true,
-}
-
-// gemPlatformOSes are the operating-system names Gem::Platform recognises. An OS token may carry a
-// version glued to it (`darwin19`, `freebsd13`), so a token matches when it starts with one of these
-// and the rest is digits.
-var gemPlatformOSes = []string{
-	"linux", "darwin", "mingw32", "mingw", "mswin32", "mswin64", "mswin", "cygwin", "freebsd", "openbsd",
-	"netbsdelf", "netbsd", "bitrig", "solaris", "aix", "hpux", "java", "dalvik", "dotnet", "wasi", "macruby",
-}
+// Gem::Platform reads a platform as [cpu-]os[-version]. It accepts any CPU name and recognises the
+// platform by its operating system, so new CPU spellings (`armv7l`, `universal.x86_64`) need no list
+// here. The version is an OS release or, for Linux and MinGW, the C library: `java`, `x86_64-linux`,
+// `arm64-darwin-23`, `x64-mingw-ucrt`, `x86_64-linux-musl`.
+//
+// A '-' is not always a platform separator. Gem::Version reads "1.0.0-rc1" as a pre-release, so a suffix
+// without a known operating system, or with a pre-release marker in place of the CPU, is not a platform.
+var (
+	gemPlatformRE = regexp.MustCompile(`(?i)^(?:([a-z]\w*(?:\.\w+)?)-)?(?:(linux|mingw)(?:-(\w+))?|(mswin\d*)(?:[-_](\d+))?|` +
+		`(aix|bitrig|cygwin|dalvik|darwin|dotnet|freebsd|hpux|java|jruby|linux|macruby|mingw32|netbsd|netbsdelf|openbsd|solaris|wasi)(?:-?(\d+(?:\.\d+)*))?)$`)
+	gemPrereleaseRE = regexp.MustCompile(`(?i)^(?:a|alpha|b|beta|c|canary|dev|edge|hotfix|next|nightly|patch|post|pre|prerelease|preview|rc|snapshot|test)(?:[\d.].*)?$`)
+	gemX86RE        = regexp.MustCompile(`^i\d86$`)
+)
 
 // splitGemPlatform separates a Bundler platform suffix from a gem version. It returns the gem version
 // and the platform, or the input unchanged and "" when the suffix is not a platform.
@@ -61,26 +48,49 @@ func RubyGemsReleaseVersion(v string) string {
 }
 
 func isGemPlatform(s string) bool {
-	s = strings.ToLower(s)
-	if gemBarePlatforms[s] {
-		return true
-	}
-	parts := strings.Split(s, "-")
-	if len(parts) < 2 || !gemPlatformCPUs[parts[0]] {
-		return false
-	}
-	return gemPlatformOS(parts[1])
+	m := gemPlatformRE.FindStringSubmatch(s)
+	return m != nil && !gemPrereleaseRE.MatchString(m[1])
 }
 
-func gemPlatformOS(token string) bool {
-	for _, os := range gemPlatformOSes {
-		if !strings.HasPrefix(token, os) {
-			continue
-		}
-		rest := token[len(os):]
-		if rest == "" || isNumericStr(rest) {
-			return true
-		}
+// canonicalGemPlatform folds the spellings Gem::Platform treats as one platform: i686 is x86, jruby is
+// java, darwin19 is darwin-19, and mswin32 without a CPU is x86-mswin32.
+func canonicalGemPlatform(s string) string {
+	m := gemPlatformRE.FindStringSubmatch(strings.ToLower(s))
+	if m == nil {
+		return ""
 	}
-	return false
+	cpu, os, version := gemX86RE.ReplaceAllString(m[1], "x86"), m[2]+m[4]+m[6], m[3]+m[5]+m[7]
+	if os == "jruby" {
+		os = "java"
+	}
+	if cpu == "" && os == "mswin32" {
+		cpu = "x86"
+	}
+	return cpu + "-" + os + "-" + version
+}
+
+// gemEntryCovers reports whether a version an advisory lists can apply to an inventoried build. An entry
+// without a platform covers every build of its version; "1.16.4-java" does not cover another platform's
+// build. A plain version is covered too: an installed gem or an imported SBOM records no platform, so it
+// may be the listed build.
+func gemEntryCovers(entry, version string) bool {
+	_, listed := splitGemPlatform(entry)
+	if listed == "" {
+		return true
+	}
+	_, locked := splitGemPlatform(version)
+	return locked == "" || canonicalGemPlatform(listed) == canonicalGemPlatform(locked)
+}
+
+// SameGemBuild returns candidate for the platform of the locked version, so an upgrade from
+// "1.16.4-java" to 1.16.5 is judged as "1.16.5-java". Other ecosystems return candidate unchanged.
+func SameGemBuild(ecosystem, locked, candidate string) string {
+	if ecosystem != "RubyGems" {
+		return candidate
+	}
+	_, platform := splitGemPlatform(locked)
+	if _, own := splitGemPlatform(candidate); platform == "" || own != "" {
+		return candidate
+	}
+	return candidate + "-" + platform
 }

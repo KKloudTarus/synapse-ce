@@ -1284,7 +1284,7 @@ Cloud posture findings; an unknown-state resource stays NotAssessed.
 
 `/engagements/{id}/dast`
 
-Dynamic testing. A scan or probe is proposed and a distinct reviewer approves it.
+Dynamic testing. A verifier probe or an active scan is proposed, and someone other than the proposer approves it; the server refuses the proposer's own approval. A passive authenticated scan needs an approval from any reviewer.
 
 1. **Runtime verification** turns a finding into a probe: press **Propose probe**, fill in the URL, method, expected status and optional expected body.
 2. A proposal is a claim, not an action. Press **Approve** or **Deny**, with a reason; only an approved probe can run.

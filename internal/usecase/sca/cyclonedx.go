@@ -104,7 +104,7 @@ func (s *Service) CycloneDX(ctx context.Context, engagementID shared.ID) ([]byte
 	if err := json.Unmarshal(data, &res); err != nil {
 		return nil, fmt.Errorf("decode scan result: %w", err)
 	}
-	doc := buildCycloneDXWithImage(res.SBOM, res.Target, res.scanTime(), res.Image)
+	doc := buildCycloneDXWithImage(res.SBOM, res.exportTarget(), res.scanTime(), res.Image)
 	out, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return nil, fmt.Errorf("marshal cyclonedx: %w", err)
@@ -152,10 +152,9 @@ func buildCycloneDXWithImage(doc *sbom.SBOM, target string, created time.Time, i
 			Type: tool.Type, BOMRef: ref, Group: tool.Group, Name: tool.Name, Version: tool.Version, PURL: tool.PURL,
 		})
 	}
-	comps := make([]sbom.Component, len(doc.Components), len(doc.Components)+1)
-	copy(comps, doc.Components)
-	if doc.DeclaredSubject != nil {
-		comps = append(comps, *doc.DeclaredSubject)
+	comps, subject := exportInventory(doc)
+	if subject != nil {
+		comps = append(comps, *subject)
 	}
 	sort.SliceStable(comps, func(i, j int) bool {
 		if comps[i].Name != comps[j].Name {
@@ -421,22 +420,21 @@ func cdxLicenses(c sbom.Component) []cdxOutLicense {
 		if len(c.Licenses) == 1 {
 			for _, e := range c.LicenseEvidence {
 				if e.Expression != "" && (e.Expression == l.RawValue || e.Expression == l.SPDXID) && e.Scope == "" && !e.Ambiguous {
-					return []cdxOutLicense{{Expression: e.Expression}}
+					// A value that only looks compound has no operator left and is exported by name below.
+					if expression := spdxExpression(e.Expression, nil); strings.Contains(expression, " ") {
+						return []cdxOutLicense{{Expression: expression}}
+					}
 				}
 			}
 		}
-		// A CycloneDX license id must be an SPDX identifier. A value policy could not resolve, or one it
-		// files as proprietary ("proprietary", a LicenseRef), is exported by name so it is never read as a
-		// known license.
-		if l.SPDXID != "" && (strings.ContainsAny(l.SPDXID, " ()") || l.Category == sbom.LicenseProprietary || l.Category == sbom.LicenseUnknown) {
-			out = append(out, cdxOutLicense{License: &cdxOutLicenseID{Name: l.SPDXID}})
-			continue
-		}
-		switch {
-		case l.SPDXID != "":
-			out = append(out, cdxOutLicense{License: &cdxOutLicenseID{ID: l.SPDXID}})
-		case l.Name != "":
-			out = append(out, cdxOutLicense{License: &cdxOutLicenseID{Name: l.Name}})
+	}
+	for _, value := range recordedLicenses(c) {
+		// A CycloneDX license id must be a listed SPDX identifier. Any other value ("proprietary", a
+		// LicenseRef, "MIT/Custom") is exported by name so it is never read as a known license.
+		if id, listed := spdxLicenseIDs[strings.ToLower(value)]; listed {
+			out = append(out, cdxOutLicense{License: &cdxOutLicenseID{ID: id}})
+		} else {
+			out = append(out, cdxOutLicense{License: &cdxOutLicenseID{Name: value}})
 		}
 	}
 	return out

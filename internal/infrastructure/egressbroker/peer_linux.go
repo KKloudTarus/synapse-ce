@@ -50,6 +50,20 @@ func peerIdentityFromConn(conn net.Conn) (peerIdentity, error) {
 	return peerIdentity{pid: int(cred.Pid), uid: int(cred.Uid)}, nil
 }
 
+// authorizeSandboxProcess proves that pid is a bubblewrap child which the peer started and which has not
+// run its tool yet. Every fact comes from the kernel or from /proc, never from the request:
+//
+//   - credentials: the peer and every process between it and pid run as the worker user, so another
+//     local user can neither ask for egress nor have its process attached.
+//   - ancestry: pid descends from the peer, so one service cannot name the sandbox of another.
+//   - executable and arguments: pid runs the configured bubblewrap with the required isolation flags, so
+//     a plain child of the worker, or a tool running inside a sandbox, is refused.
+//   - block descriptor: bubblewrap keeps it open until it is released and only then starts the tool, so
+//     an open pipe there means that no tool code has run in this namespace.
+//   - namespaces: pid shares no network, user, PID or mount namespace with the peer, so rules never
+//     land on the worker's own network, and the outer bubblewrap process is refused.
+//   - pidfd and pinned network namespace: a PID reused after these checks is noticed, and setup acts on
+//     the namespace that was checked.
 func authorizeSandboxProcess(peer peerIdentity, pid int, workerUID int, bwrapPath string) (*sandboxProcess, error) {
 	if peer.uid != workerUID {
 		return nil, fmt.Errorf("peer uid %d is not the configured worker uid", peer.uid)
@@ -235,32 +249,19 @@ func requireBubblewrapProcess(pid int, expectedPath string) error {
 	if blockFD == statusFD {
 		return errors.New("bubblewrap block and status descriptors must be distinct")
 	}
-	return requireBubblewrapPipes(pid, blockFD, statusFD)
+	return requireBlockPipe(pid, blockFD)
 }
 
-// requireBubblewrapPipes proves that the reported child is still paused on the inherited
-// synchronization pipe. Bubblewrap closes --json-status-fd immediately after publishing
-// child-pid, so that descriptor may legitimately be absent by the time the broker receives
-// the request. If it remains open, it must still identify a pipe; all other inspection errors
-// fail closed.
-func requireBubblewrapPipes(pid, blockFD, statusFD int) error {
+// requireBlockPipe proves that the reported child is still held on the inherited synchronization pipe.
+// The status descriptor is not inspected: the child closes it before the pause and reuses its number for
+// sockets and directories while it sets up the sandbox, so what it refers to says nothing about the pause.
+func requireBlockPipe(pid, blockFD int) error {
 	blockTarget, err := os.Readlink(filepath.Join("/proc", strconv.Itoa(pid), "fd", strconv.Itoa(blockFD)))
 	if err != nil {
 		return fmt.Errorf("inspect bubblewrap block fd %d: %w", blockFD, err)
 	}
 	if !strings.HasPrefix(blockTarget, "pipe:[") {
 		return fmt.Errorf("bubblewrap block fd %d is not a pipe", blockFD)
-	}
-
-	statusTarget, err := os.Readlink(filepath.Join("/proc", strconv.Itoa(pid), "fd", strconv.Itoa(statusFD)))
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return fmt.Errorf("inspect bubblewrap status fd %d: %w", statusFD, err)
-	}
-	if !strings.HasPrefix(statusTarget, "pipe:[") {
-		return fmt.Errorf("bubblewrap status fd %d is not a pipe", statusFD)
 	}
 	return nil
 }

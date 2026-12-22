@@ -12,7 +12,10 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"regexp"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/recon"
@@ -25,6 +28,8 @@ var (
 	_ ports.ReconTool = Subfinder{}
 	_ ports.ReconTool = HTTPX{}
 	_ ports.ReconTool = Naabu{}
+
+	_ ports.SourceQueryTool = Subfinder{}
 )
 
 // Registry returns the built-in recon tools, keyed by name.
@@ -52,7 +57,58 @@ func (Subfinder) BuildArgs(t engagement.Target) (ports.ToolSpec, error) {
 	if err != nil {
 		return ports.ToolSpec{}, err
 	}
-	return ports.ToolSpec{Name: "subfinder", Args: []string{"-silent", "-json", "-d", host}}, nil
+	// -stats makes subfinder print a per-source table (results and errors) after the JSON lines, on
+	// stdout even with -silent. SourcesAnswered reads it to tell "no names" from "no source answered".
+	return ports.ToolSpec{Name: "subfinder", Args: []string{"-silent", "-json", "-stats", "-d", host}}, nil
+}
+
+// subfinderSourceName bounds what a statistics row may name, so tool output cannot put an arbitrary
+// string into the run error.
+var subfinderSourceName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,40}$`)
+
+// subfinderReasonSources caps how many failed sources the reason lists by name.
+const subfinderReasonSources = 5
+
+// SourcesAnswered reads the -stats table subfinder writes after its results: one row per queried
+// source, " <source> <duration> <results> <errors>". A source answered when it returned a result or
+// finished without an error. Sources subfinder skipped (no API key) have no row and never count. No
+// row at all means the output does not show that any source answered.
+func (Subfinder) SourcesAnswered(stdout []byte) (bool, string) {
+	var failed []string
+	rows := 0
+	sc := bufio.NewScanner(bytes.NewReader(stdout))
+	sc.Buffer(make([]byte, 0, 64*1024), 4<<20)
+	for sc.Scan() {
+		f := strings.Fields(sc.Text())
+		if len(f) != 4 || !subfinderSourceName.MatchString(f[0]) {
+			continue
+		}
+		if _, err := time.ParseDuration(f[1]); err != nil {
+			continue
+		}
+		results, rerr := strconv.Atoi(f[2])
+		errs, eerr := strconv.Atoi(f[3])
+		if rerr != nil || eerr != nil || results < 0 || errs < 0 {
+			continue
+		}
+		rows++
+		if results > 0 || errs == 0 {
+			return true, ""
+		}
+		failed = append(failed, f[0])
+	}
+	if rows == 0 {
+		return false, "subfinder reported no source statistics, so no passive source is known to have answered"
+	}
+	named := failed
+	if len(named) > subfinderReasonSources {
+		named = named[:subfinderReasonSources]
+	}
+	list := strings.Join(named, ", ")
+	if len(failed) > len(named) {
+		list += fmt.Sprintf(" and %d more", len(failed)-len(named))
+	}
+	return false, fmt.Sprintf("none of the %d passive source(s) subfinder queried answered; each ended in an error (%s)", rows, list)
 }
 
 func (Subfinder) Parse(stdout []byte) ([]recon.Result, error) {

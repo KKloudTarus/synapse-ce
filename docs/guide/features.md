@@ -77,8 +77,8 @@ runs owned catalogers over it, so a shipped artifact is inventoried even without
 - **Installed binaries.** Go build information embedded in ELF, PE, and Mach-O binaries, and
   Python dist-info and egg-info metadata, become `pkg:golang` and `pkg:pypi` components. The Go
   version a binary was built with becomes a `pkg:golang/stdlib` component at that release, matched
-  against Go standard library advisories; a development, custom or missing Go version is disclosed
-  as not assessed and leaves vulnerability coverage partial.
+  against Go standard library advisories; a development, custom (vendor-patched
+  included) or missing Go version is disclosed as not assessed and leaves vulnerability coverage partial.
 - **Image config hardening.** An owned check over the image config and build history flags a
   container that runs as root (no `USER`, or an explicit root/uid-0), a credential baked into an
   environment variable, and a sensitive build command (a remote script piped to a shell, or an
@@ -204,6 +204,15 @@ WITH. A curated category and risk model classifies each license. Coordinate reco
 identifies shaded or metadata-less JARs by their hash, so their licenses and vulnerabilities
 are attributed correctly rather than lost.
 
+For vendored Go modules, a license file in a subfolder is listed with its path and the folder it
+covers. A different license there, such as GPL-3.0, is judged by the same policy and can create a
+"Denied license" finding; notices in test data and example folders are listed only. A module does not
+count as covered (`license_file_unrecognized`) when one of its license files matches no known license,
+is larger than 1 MiB, or was not read because the scan ended early or passed its 16 MiB limit for
+subfolder notices. Files such as `LICENSE` and `COPYING` are read before notices for a named part. A
+license that was not read cannot be judged by the policy, so check the listed path. Source and template
+files such as `license.go` or `LICENSE.tmpl` count only when they were not read or hold a license text.
+
 ## Findings and evidence
 
 One finding per issue, de-duplicated and updated in place across re-scans. Every artifact is
@@ -240,16 +249,25 @@ The API defaults to SPDX 3.0.1. Use `GET /api/v1/engagements/{id}/export/spdx?ve
 for SPDX 2.3. The SPDX 2.3 document describes one package for the scanned project. The project
 `CONTAINS` every inventoried package and `DEPENDS_ON` the packages its manifests declare (a
 development or test declaration becomes `DEV_DEPENDENCY_OF` or `TEST_DEPENDENCY_OF` the project), so a
-direct dependency differs from a transitive one. When the stored graph records no project-level
-dependency, as with an imported document that has no dependency row for its subject,
-`creationInfo.comment` says so. An empty inventory exports the project alone, with `packages` and
-`relationships` as arrays. `creationInfo.creators` names Synapse plus the tool that produced the
-stored inventory: Syft when the scan used it, or the generator an imported document declares.
-The SPDX 3.0.1 export carries the same package dependency edges as SPDX 2.3, with development
-and test edges as lifecycle-scoped relationships, and one declared license expression per package that
-has a recorded license. A license value that is not a resolved SPDX identifier is written as a
-`LicenseRef-`. The export asserts no concluded license, gives no license relationship to a package
-without a recorded license, and leaves out an edge whose endpoint does not identify one exported
+direct dependency differs from a transitive one. The owned producer records those declarations for
+`package-lock.json`, `pnpm-lock.yaml` and `pubspec.lock` only, and an imported document can carry
+them for its subject. When packages come from any other source, such as a `Gemfile.lock`, a
+`go.mod` or a `yarn.lock`, `creationInfo.comment` names their package types, because the document
+cannot tell which of them are direct. The SPDX exports show a scanned folder, or the local path an
+imported document names as its subject, by its last element only. Every SBOM export redacts the
+credentials of a URL that names the project or a component. An empty inventory exports the
+project alone, with `packages` and `relationships` as arrays. `creationInfo.creators` names
+Synapse plus the tool that produced the stored inventory: Syft when the scan used it, or the
+generator an imported document declares.
+The SPDX 3.0.1 export describes the same project package and carries the same dependency edges as
+SPDX 2.3, those of the project included, with development and test edges as lifecycle-scoped
+relationships. Its document `comment` holds the same note on package types without recorded direct
+dependencies. The export has one declared license expression per package that
+has a recorded license. In both SPDX versions a license value that is not on the SPDX License List is
+written as a `LicenseRef-`, also inside an expression (`LicenseRef-proprietary OR MIT`), and SPDX 2.3
+defines each one in `hasExtractedLicensingInfos`. CycloneDX uses the same expression, or the license
+name for a single value. The SPDX 3.0.1 export asserts no concluded license, gives no license
+relationship to a package without a recorded license, and leaves out an edge whose endpoint does not identify one exported
 package; the document `comment` counts those omissions.
 SPDX is export-only; it is not an accepted SBOM import format.
 

@@ -121,6 +121,11 @@ type SBOM struct {
 	// Warnings it belongs to one generation and is never persisted or cached (json:"-").
 	BunArchiveOmissions int `json:"-"`
 
+	// UnkeyedInput records that the producer opened a file that its cache identity does not cover, in THIS
+	// generation, such as a workspace member behind a symlink or below vendor. Another tree with the same
+	// identity can hold a different file there, so the document must not be cached.
+	UnkeyedInput bool `json:"-"`
+
 	Audit shared.Audit
 }
 
@@ -478,6 +483,9 @@ const (
 	ReasonLocalComponent      = "local_component"    // no PURL (local dir / CI action)
 	// ReasonLicenseOnlyInSubfolder: a notice covers only a subfolder; the rest of the package has none.
 	ReasonLicenseOnlyInSubfolder = "license_only_in_subfolder"
+	// ReasonLicenseFileUnrecognized: a license file of the package matched no known license, was too large
+	// or was not read. It also applies to a package that has other, recognized licenses.
+	ReasonLicenseFileUnrecognized = "license_file_unrecognized"
 )
 
 // LicenseCoverage summarizes how much of the SBOM has a resolved license.
@@ -486,6 +494,11 @@ type LicenseCoverage struct {
 	Detected int     `json:"detected"`
 	Unknown  int     `json:"unknown"`
 	Pct      float64 `json:"pct"`
+}
+
+// LicenseResolved reports whether every license file seen for the component is accounted for by a license.
+func (c Component) LicenseResolved() bool {
+	return len(c.Licenses) > 0 && c.UnknownReason != ReasonLicenseFileUnrecognized
 }
 
 // ComputeLicenseCoverage tallies resolved vs unknown licenses across THIRD-PARTY
@@ -498,7 +511,7 @@ func ComputeLicenseCoverage(comps []Component) LicenseCoverage {
 			continue
 		}
 		c.Total++
-		if len(comp.Licenses) > 0 {
+		if comp.LicenseResolved() {
 			c.Detected++
 		} else {
 			c.Unknown++
