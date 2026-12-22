@@ -466,8 +466,9 @@ func TestVerifierRejectsTamperedProofs(t *testing.T) {
 			return rehash(p)
 		},
 		"excerpt longer than the body": func() ports.DASTActiveProof {
-			p := copyEx(byCheck[dastcheck.ActiveSQLiError])
-			p.Exchanges[1].BodyBytes = minBodyBytes(p.Exchanges[1].Excerpt) - 1
+			p := copyEx(byCheck[dastcheck.ActiveXSSReflected])
+			p.Exchanges[0].Excerpt = xssPayload(p.Marker)
+			p.Exchanges[0].BodyBytes = len(p.Exchanges[0].Excerpt) - 1
 			return rehash(p)
 		},
 		"excerpt from a 204 response": func() ports.DASTActiveProof {
