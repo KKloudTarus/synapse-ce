@@ -558,7 +558,7 @@ func TestCoverageGapClassification(t *testing.T) {
 		"cancelled":       {err: context.Canceled, want: "unreachable_account"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got := coverageGap("scope", "account", tc.err)
+			got := coverageGap(context.Background(), "scope", "account", tc.err)
 			if got.Code != tc.want {
 				t.Fatalf("code = %q, want %q", got.Code, tc.want)
 			}

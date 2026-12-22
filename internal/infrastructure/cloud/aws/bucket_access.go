@@ -138,7 +138,7 @@ func bucketPublicAccess(ctx context.Context, client *s3.Client, bucket string, l
 	if policy == cloudposture.StateDisabled && acl == cloudposture.StateDisabled {
 		return cloudposture.StateDisabled, nil
 	}
-	gap := coverageGap("arn:aws:s3:::"+bucket, "storage", cause)
+	gap := coverageGap(ctx, "arn:aws:s3:::"+bucket, "storage", cause)
 	gap.Detail = "public access is unknown, could not read: " + strings.Join(unread, ", ")
 	return cloudposture.StateUnknown, gap
 }

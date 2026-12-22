@@ -128,7 +128,7 @@ func (c *Connector) Enumerate(ctx context.Context, scope ports.CloudScope) (clou
 	}
 	organization, err := org.DescribeOrganization(ctx, &organizations.DescribeOrganizationInput{})
 	if err != nil {
-		return inventory, []cloudposture.CoverageIssue{*coverageGap(scope.Root, "accounts", err)}, nil
+		return inventory, []cloudposture.CoverageIssue{*coverageGap(ctx, scope.Root, "accounts", err)}, nil
 	}
 	if organization.Organization == nil || awssdk.ToString(organization.Organization.Id) != scope.Root {
 		return inventory, nil, fmt.Errorf("%w: AWS credential organization does not match approved root", shared.ErrForbidden)
@@ -223,7 +223,7 @@ func (c *Connector) accounts(ctx context.Context, client *organizations.Client, 
 	for pager.HasMorePages() {
 		page, err := pager.NextPage(ctx)
 		if err != nil {
-			return nil, coverageGap(root, "accounts", err)
+			return nil, coverageGap(ctx, root, "accounts", err)
 		}
 		for _, item := range page.Accounts {
 			if item.Id == nil || item.Arn == nil {
@@ -239,16 +239,13 @@ func (c *Connector) accounts(ctx context.Context, client *organizations.Client, 
 }
 
 func (c *Connector) accountConfig(ctx context.Context, base awssdk.Config, credential vaultCredential, account account, root string) (awssdk.Config, *cloudposture.CoverageIssue) {
-	if err := stopped(ctx); err != nil {
-		return awssdk.Config{}, coverageGap(account.id, "account", err)
-	}
 	roleARN := strings.ReplaceAll(credential.RoleARNTemplate, "{account_id}", account.id)
 	result, err := sts.NewFromConfig(base).AssumeRole(ctx, &sts.AssumeRoleInput{RoleArn: awssdk.String(roleARN), RoleSessionName: awssdk.String("synapse-cspm")})
 	if err != nil || result.Credentials == nil {
 		if err == nil {
 			err = errors.New("AssumeRole returned no credentials")
 		}
-		return awssdk.Config{}, coverageGap(account.id, "account", err)
+		return awssdk.Config{}, coverageGap(ctx, account.id, "account", err)
 	}
 	config := base.Copy()
 	config.Credentials = credentials.NewStaticCredentialsProvider(awssdk.ToString(result.Credentials.AccessKeyId), awssdk.ToString(result.Credentials.SecretAccessKey), awssdk.ToString(result.Credentials.SessionToken))
@@ -266,12 +263,12 @@ func (c *Connector) instances(ctx context.Context, client *ec2.Client, account a
 	count := 0
 	for pager.HasMorePages() && count < c.opts.MaxResourcesPerCategory {
 		if err := limiter.wait(ctx); err != nil {
-			*gaps = append(*gaps, *coverageGap(account.id, "compute", err))
+			*gaps = append(*gaps, *coverageGap(ctx, account.id, "compute", err))
 			return
 		}
 		page, err := pager.NextPage(ctx)
 		if err != nil {
-			*gaps = append(*gaps, *coverageGap(account.id, "compute", err))
+			*gaps = append(*gaps, *coverageGap(ctx, account.id, "compute", err))
 			return
 		}
 		for _, reservation := range page.Reservations {
@@ -304,12 +301,12 @@ func (c *Connector) buckets(ctx context.Context, cfg awssdk.Config, account acco
 	count := 0
 	for count < c.opts.MaxResourcesPerCategory {
 		if err := limiter.wait(ctx); err != nil {
-			*gaps = append(*gaps, *coverageGap(account.id, "storage", err))
+			*gaps = append(*gaps, *coverageGap(ctx, account.id, "storage", err))
 			return
 		}
 		result, err := client.ListBuckets(ctx, &s3.ListBucketsInput{ContinuationToken: token, MaxBuckets: awssdk.Int32(int32(c.opts.MaxResourcesPerCategory))})
 		if err != nil {
-			*gaps = append(*gaps, *coverageGap(account.id, "storage", err))
+			*gaps = append(*gaps, *coverageGap(ctx, account.id, "storage", err))
 			return
 		}
 		for _, bucket := range result.Buckets {
@@ -328,7 +325,7 @@ func (c *Connector) buckets(ctx context.Context, cfg awssdk.Config, account acco
 				}
 			}
 			if err := limiter.wait(ctx); err != nil {
-				*gaps = append(*gaps, *coverageGap(account.id, "storage", err))
+				*gaps = append(*gaps, *coverageGap(ctx, account.id, "storage", err))
 			} else {
 				encryption, encryptionErr := client.GetBucketEncryption(ctx, &s3.GetBucketEncryptionInput{Bucket: awssdk.String(name)})
 				switch {
@@ -338,7 +335,7 @@ func (c *Connector) buckets(ctx context.Context, cfg awssdk.Config, account acco
 					// finding; a coverage gap here silently suppressed that finding.
 					resource.Encrypted = cloudposture.StateDisabled
 				case encryptionErr != nil:
-					*gaps = append(*gaps, *coverageGap(account.id, "storage", encryptionErr))
+					*gaps = append(*gaps, *coverageGap(ctx, account.id, "storage", encryptionErr))
 				case encryption.ServerSideEncryptionConfiguration != nil:
 					resource.Encrypted = cloudposture.StateEnabled
 				default:
@@ -366,12 +363,12 @@ func (c *Connector) securityGroups(ctx context.Context, client *ec2.Client, acco
 	count := 0
 	for pager.HasMorePages() && count < c.opts.MaxResourcesPerCategory {
 		if err := limiter.wait(ctx); err != nil {
-			*gaps = append(*gaps, *coverageGap(account.id, "network", err))
+			*gaps = append(*gaps, *coverageGap(ctx, account.id, "network", err))
 			return
 		}
 		page, err := pager.NextPage(ctx)
 		if err != nil {
-			*gaps = append(*gaps, *coverageGap(account.id, "network", err))
+			*gaps = append(*gaps, *coverageGap(ctx, account.id, "network", err))
 			return
 		}
 		for _, group := range page.SecurityGroups {
@@ -401,12 +398,12 @@ func (c *Connector) users(ctx context.Context, client *iam.Client, account accou
 	count := 0
 	for pager.HasMorePages() && count < c.opts.MaxResourcesPerCategory {
 		if err := limiter.wait(ctx); err != nil {
-			*gaps = append(*gaps, *coverageGap(account.id, "identity", err))
+			*gaps = append(*gaps, *coverageGap(ctx, account.id, "identity", err))
 			return
 		}
 		page, err := pager.NextPage(ctx)
 		if err != nil {
-			*gaps = append(*gaps, *coverageGap(account.id, "identity", err))
+			*gaps = append(*gaps, *coverageGap(ctx, account.id, "identity", err))
 			return
 		}
 		for _, user := range page.Users {
@@ -497,11 +494,12 @@ func isAbsentConfig(err error, code string) bool {
 	return errors.As(err, &apiErr) && apiErr.ErrorCode() == code
 }
 
-func coverageGap(scope, category string, err error) *cloudposture.CoverageIssue {
+func coverageGap(ctx context.Context, scope, category string, err error) *cloudposture.CoverageIssue {
 	code := "unreachable_account"
 	var apiErr smithy.APIError
 	var responseErr *smithyhttp.ResponseError
-	if errors.Is(err, errTimeLimit) {
+	// The run is out of time only when its own context is. A single request can also time out.
+	if errors.Is(err, context.DeadlineExceeded) && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return &cloudposture.CoverageIssue{Provider: cloudposture.ProviderAWS, Scope: scope, Category: category, Code: "time_limit_reached", Detail: "not read before the run reached its time limit"}
 	}
 	if errors.As(err, &responseErr) && responseErr.HTTPStatusCode() == http.StatusForbidden {
@@ -540,24 +538,10 @@ func newLimiter(rate int) *limiter {
 	return &limiter{ticker: time.NewTicker(time.Second / time.Duration(rate))}
 }
 
-// errTimeLimit marks a read that never started because the run had used its time. It is separate from
-// context.DeadlineExceeded, which network timeouts also match.
-var errTimeLimit = errors.New("run reached its time limit")
-
-func stopped(ctx context.Context) error {
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return errTimeLimit
-	}
-	return ctx.Err()
-}
-
 func (l *limiter) wait(ctx context.Context) error {
-	if err := stopped(ctx); err != nil {
-		return err
-	}
 	select {
 	case <-ctx.Done():
-		return stopped(ctx)
+		return ctx.Err()
 	case <-l.ticker.C:
 		return nil
 	}

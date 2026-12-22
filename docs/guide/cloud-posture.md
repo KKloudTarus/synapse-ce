@@ -99,7 +99,7 @@ Canonical scope identities are `aws:organizations/o-*`, `azure:subscriptions/*`,
 
 Each scope has `SYNAPSE_RECON_TIMEOUT` to finish, 3 minutes by default. The same setting limits recon runs. All scopes of a run share 15 minutes, or less if the authorization window ends sooner, so a higher value than that has no effect. A run whose scopes together need more than that can still fail; scopes that it already stored are kept.
 
-Synapse stops reading 15 seconds before the limit of the scope, or after 90% of a limit shorter than 150 seconds. It then stores what it has. The run is `partial`, and a `time_limit_reached` coverage gap names the scope. Values that were not read stay `unknown`:
+Synapse stops reading 15 seconds before the limit of the scope, or after 90% of a limit shorter than 150 seconds. If the 15 minutes or the authorization window end first, it stops up to 1 minute before that. It then stores what it has. The run is `partial`, and a `time_limit_reached` coverage gap names the scope. Values that were not read stay `unknown`, and findings that depend on them stay open and keep their attack-path links:
 
 - **AWS:** instances, security groups and users of every account are read before any bucket. Buckets that were already listed stay in the inventory with unknown values. Accounts whose buckets were not listed have a gap.
 - **Google Cloud:** projects are read one after another, so later projects can be missing or incomplete.

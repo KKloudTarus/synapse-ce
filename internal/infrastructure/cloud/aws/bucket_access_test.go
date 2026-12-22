@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/asset"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/cloudposture"
@@ -313,9 +314,13 @@ func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) 
 func TestAccountPublicAccessBlockHost(t *testing.T) {
 	emulator := &bucketEmulator{buckets: 1, account: noBlock, block: noBlock, policy: noPolicy, acl: privateACL, calls: map[string]int{}}
 	var host string
+	var remaining time.Duration
 	client := &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
 		if request.URL.Path == accountBlockPath {
 			host = request.URL.Scheme + "://" + request.URL.Host
+			if deadline, ok := request.Context().Deadline(); ok {
+				remaining = time.Until(deadline)
+			}
 		}
 		if request.Body == nil {
 			request.Body = http.NoBody
@@ -336,6 +341,10 @@ func TestAccountPublicAccessBlockHost(t *testing.T) {
 	}
 	if host != "https://111111111111.s3-control.us-east-1.amazonaws.com" {
 		t.Errorf("host = %q", host)
+	}
+	// The sandbox drops traffic to a host that is not allowlisted, so each such account costs this long.
+	if remaining <= 0 || remaining > 5*time.Second {
+		t.Errorf("time left for the request = %s, want at most 5s", remaining)
 	}
 }
 
@@ -393,6 +402,7 @@ func TestEnumerateKeepsWhatItReadBeforeTheTimeLimit(t *testing.T) {
 		onCall: func(operation string, count int) {
 			if operation == "GetPublicAccessBlock" && count == 2 {
 				ctx.expire()
+				time.Sleep(50 * time.Millisecond) // the request in flight fails before it is answered
 			}
 		}}
 	inventory, gaps := emulator.enumerateWithin(ctx, t)
@@ -425,7 +435,7 @@ func TestEnumerateKeepsWhatItReadBeforeTheTimeLimit(t *testing.T) {
 			limited[gap.Scope] = true
 		}
 	}
-	for _, scope := range []string{"arn:aws:s3:::bucket-2", "111111111111", "222222222222"} {
+	for _, scope := range []string{"arn:aws:s3:::bucket-1", "arn:aws:s3:::bucket-2", "111111111111", "222222222222"} {
 		if !limited[scope] {
 			t.Errorf("no time limit gap for %s: %#v", scope, gaps)
 		}
@@ -446,4 +456,18 @@ func TestEnumerateReportsAccountsThatTheTimeLimitSkipped(t *testing.T) {
 		}
 	}
 	t.Errorf("no time limit gap for the skipped account: %#v", gaps)
+}
+
+func TestEnumerateDisclosesWhatItNeverReads(t *testing.T) {
+	_, gaps := (&bucketEmulator{}).enumerate(t)
+	var got []string
+	for _, gap := range gaps {
+		if gap.Code == "unsupported" && gap.Scope == testScope().Root {
+			got = append(got, gap.Category)
+		}
+	}
+	sort.Strings(got)
+	if want := "identity-last-use identity-policy network-reachability regions storage-access-points storage-object-acls"; strings.Join(got, " ") != want {
+		t.Errorf("unsupported categories = %v, want %s", got, want)
+	}
 }

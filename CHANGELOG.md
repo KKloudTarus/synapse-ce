@@ -297,7 +297,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   could change the answer cannot be read, public access is unknown and a coverage gap names the bucket. The
   AWS inventory role needs four more read permissions, and the egress allowlist needs one more host per
   account. Runs send more requests per bucket, and a run that reaches its time limit now keeps what it
-  read and reports a gap instead of failing. See `docs/guide/cloud-posture.md`.
+  read and reports a gap instead of failing. A finding whose cause could not be read again keeps its
+  attack-path link. See `docs/guide/cloud-posture.md`.
 
 - **`packaging/scripts/build-worker-package.sh` stops before it deletes earlier output when `nfpm` is
   missing.** The message names the tool. The packaging and AWS staging checks no longer pipe into
