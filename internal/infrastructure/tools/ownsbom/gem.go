@@ -25,8 +25,8 @@ func (Gem) Ecosystem() string { return "gem" }
 func (Gem) Markers() []string { return []string{"Gemfile.lock"} }
 
 // Parse extracts the resolved gems from the GEM section's `specs:` block. A spec is `name (version)` at the
-// spec indent; its deeper-indented lines are dependency constraints (edges) and are skipped. Only
-// the GEM section is read (a GIT/PATH section's specs are not rubygems.org packages).
+// spec indent; its deeper-indented lines are dependency constraints (edges) and are skipped. The specs of a
+// GIT, PATH or PLUGIN SOURCE section are not rubygems.org packages, so lockSources reports them instead.
 func (Gem) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.Dependency, error) {
 	if err := ctx.Err(); err != nil { // honor cancellation before the companion read (Parse does I/O)
 		return nil, nil, err
@@ -35,7 +35,8 @@ func (Gem) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.D
 	baseScope := in.PathScope()
 
 	set := newComponentSet()
-	inGEM, inSpecs, inChecksums := false, false, false
+	sources := newLockSources(ctx, in, "Gemfile.lock")
+	section, remote, inSpecs := "", "", false
 	checksums := map[string]string{}
 	specIndent := -1
 	sc := bufio.NewScanner(bytes.NewReader(in.Content))
@@ -46,10 +47,9 @@ func (Gem) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.D
 		indent := len(raw) - len(strings.TrimLeft(raw, " "))
 		switch {
 		case indent == 0: // a top-level section header (GEM, GIT, PATH, PLATFORMS, DEPENDENCIES, BUNDLED WITH…)
-			inGEM = trimmed == "GEM"
-			inChecksums = trimmed == "CHECKSUMS"
+			section, remote = trimmed, ""
 			inSpecs, specIndent = false, -1
-		case inChecksums:
+		case section == "CHECKSUMS":
 			ref, digests := gemLockChecksums(trimmed)
 			for _, digest := range digests {
 				if previous, present := checksums[ref]; present && digest != previous {
@@ -58,13 +58,25 @@ func (Gem) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.D
 					checksums[ref] = digest
 				}
 			}
-		case inGEM && trimmed == "specs:":
+		case trimmed == "specs:":
 			inSpecs, specIndent = true, -1
+		case !inSpecs && strings.HasPrefix(trimmed, "remote:"):
+			remote = strings.TrimSpace(strings.TrimPrefix(trimmed, "remote:"))
 		case inSpecs && trimmed != "":
 			if specIndent == -1 {
 				specIndent = indent // the first spec line sets the spec indent; deeper lines are deps
 			}
-			if indent == specIndent {
+			if indent == specIndent && section != "GEM" {
+				name, _, _ := strings.Cut(trimmed, " (")
+				switch section {
+				case "GIT":
+					sources.missing(name, "a git source")
+				case "PATH":
+					sources.path(name, remote)
+				default:
+					sources.missing(name, "a source other than a gem server")
+				}
+			} else if indent == specIndent {
 				if name, version, ok := parseGemSpec(trimmed); ok {
 					scope := baseScope
 					if dev[name] {
@@ -78,6 +90,7 @@ func (Gem) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.D
 	if err := sc.Err(); err != nil {
 		return nil, nil, fmt.Errorf("scan Gemfile.lock: %w", err)
 	}
+	sources.done()
 	components := set.components()
 	for i := range components {
 		if digest := checksums[components[i].PURL]; digest != "" {
