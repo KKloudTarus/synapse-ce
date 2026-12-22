@@ -293,6 +293,20 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **EC2 instances are recorded as public when any network interface has a public address.** Cloud posture
+  runs read only the main public IPv4 address, so an address on a second interface or a secondary private
+  address, and global IPv6 addresses, were missed. The value still does not say whether the instance can be
+  reached.
+
+- **S3 buckets with a public ACL are no longer recorded as private.** Cloud posture runs now combine the
+  bucket policy, ACL, object ownership and the bucket and account public access block settings. A bucket
+  whose public policy is restricted by those settings is no longer reported as public. If a setting that
+  could change the answer cannot be read, public access is unknown and a coverage gap names the bucket. The
+  AWS inventory role needs four more read permissions, and the egress allowlist needs one more host per
+  account. Runs send more requests per bucket, and a run that reaches its time limit now keeps what it
+  read and reports a gap instead of failing. A finding whose cause could not be read again keeps its
+  attack-path link. See `docs/guide/cloud-posture.md`.
+
 - **Every Project page now shows missing and zero duplication the same way.** Without a duplication report,
   the analysis detail card showed "Duplication 0%" while its gate card read "no data", and a report with no
   eligible code lines showed as unavailable on Overview although the gate recorded a measured 0. Overview
