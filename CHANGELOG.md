@@ -286,6 +286,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **PDF finding titles keep a 2 mm gap before the status column.** A title line that filled its
+  column used to end 0.27 pt from the status, so a row read as `ssti-arithmeticopen`. Titles now wrap
+  inside the column minus the gap, and an unbroken identifier is split to the same narrower width,
+  so no characters are lost and the first row still stays with the table header.
 - **`packaging/scripts/build-worker-package.sh` stops before it deletes earlier output when `nfpm` is
   missing.** The message names the tool. The packaging and AWS staging checks no longer pipe into
   `grep -q`, which could fail at random or hide a forbidden setting.
