@@ -301,6 +301,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `/proc` and `/dev` the way a run does, so a host that refuses the mount fails when the runner is built
   instead of on each run.
 
+- **A scan discloses advisory records the catalog withheld.** An import that could not merge a record,
+  such as one joining two CVE identities, printed it once on stderr and dropped it. A later offline scan
+  of a package that record covers reported complete coverage with the finding missing. The import now
+  keeps the record by source and record id. A scan of a package version it names lists it in
+  `withheld_advisories` with a source warning. When the record's ranges include the version or cannot
+  be evaluated for it, the `sca` engine is partial with `advisory_withheld` and `--require-complete`
+  exits 1. Scans of other packages are unchanged, and a later import that merges the record clears the
+  notice. Migration `0294` adds the `advisory_withheld_records` and `advisory_withheld_packages` tables.
+
 - **Private Python builds get the fix their lineage publishes.** A PyPI fix such as `1.0+abc.10` is now
   ordered against the installed build with the same local-version rules that match the range, so
   `1.0+abc.2` reports `FIX_AVAILABLE` instead of `ADVISORY_DATA_INVALID`. When the order cannot be decided,

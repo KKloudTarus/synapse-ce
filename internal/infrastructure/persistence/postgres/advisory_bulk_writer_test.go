@@ -20,6 +20,7 @@ func cleanupBulkAdvisory(t *testing.T, pool *pgxpool.Pool, suffix string) {
 	ctx := context.Background()
 	for _, stmt := range []string{
 		`DELETE FROM advisories WHERE id LIKE '%' || $1`,
+		`DELETE FROM advisory_withheld_records WHERE source_id LIKE '%' || $1`,
 		`DELETE FROM advisory_observations WHERE source_id LIKE '%' || $1`,
 		`DELETE FROM vulnerability_sources WHERE id LIKE '%' || $1`,
 	} {
