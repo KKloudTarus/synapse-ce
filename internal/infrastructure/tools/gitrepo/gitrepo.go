@@ -105,6 +105,10 @@ func open(ctx context.Context, dir string, operator, reflogs bool) (_ *Repositor
 	if err != nil {
 		return nil, err
 	}
+	// The path becomes a line in the private list of object folders. A second line would name another folder.
+	if strings.Contains(found.objects, "\n") {
+		return nil, fmt.Errorf("%w: its path contains a line break", ErrForeign)
+	}
 	if !operator {
 		if err := checkObjects(ctx, found.objects); err != nil {
 			return nil, err

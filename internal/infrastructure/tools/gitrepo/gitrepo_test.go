@@ -259,6 +259,16 @@ func TestForeignDataIsRefused(t *testing.T) {
 			}
 			return r.Dir
 		},
+		"line break in the path": func(t *testing.T) string {
+			dir := filepath.Join(t.TempDir(), "a\n", victim.Dir)
+			if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+				t.Skip("line breaks in names are not available")
+			}
+			if err := os.Rename(gitrepotest.New(t).Dir, dir); err != nil {
+				t.Fatal(err)
+			}
+			return dir
+		},
 		"alternates": func(t *testing.T) string {
 			r := gitrepotest.New(t)
 			r.Write(".git/objects/info/alternates", victim.Dir+"/.git/objects\n")
