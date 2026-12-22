@@ -64,10 +64,15 @@ func TestIdenticalEmptyObservationsFromTwoAgentsGetDistinctReports(t *testing.T)
 type conflictingTransport struct {
 	taken map[shared.ID]bool
 	sent  []fleetagent.SensorStateReport
+	saved *testStateStore // when set, records reports sent before they were saved
+	early []shared.ID
 }
 
 func (t *conflictingTransport) ShipSensorState(_ context.Context, _ string, report fleetagent.SensorStateReport) (ACK, error) {
 	t.sent = append(t.sent, report)
+	if t.saved != nil && (t.saved.state.Pending == nil || t.saved.state.Pending.Report.ReportID != report.ReportID) {
+		t.early = append(t.early, report.ReportID)
+	}
 	if t.taken[report.ReportID] {
 		return ACK{}, ErrReportConflict
 	}
@@ -88,7 +93,7 @@ func TestLegacyPendingReportStuckOnConflictIsReissuedUnderAgentID(t *testing.T) 
 	spool := &queueSpool{records: []ports.SpoolRecord{record}}
 	state := &testStateStore{state: ports.SensorStateDeliveryState{Version: ports.SensorStateDeliveryStateVersion,
 		Pending: &ports.PendingSensorStateReport{Epoch: record.Position.Epoch, WALThrough: record.Position.Sequence, Report: legacy}}}
-	transport := &conflictingTransport{taken: map[shared.ID]bool{record.EventID: true}}
+	transport := &conflictingTransport{taken: map[shared.ID]bool{record.EventID: true}, saved: state}
 	service := newTestService(t, spool, transport, state, signer)
 
 	delivered, err := service.DeliverOnce(context.Background())
@@ -97,6 +102,10 @@ func TestLegacyPendingReportStuckOnConflictIsReissuedUnderAgentID(t *testing.T) 
 	}
 	if len(transport.sent) != 2 || transport.sent[0].ReportID != record.EventID {
 		t.Fatalf("sent = %+v, want the saved legacy report first", transport.sent)
+	}
+	// A crash after the send must resend the scoped report, so it has to be on disk first.
+	if len(transport.early) != 0 {
+		t.Fatalf("sent before being saved: %v", transport.early)
 	}
 	reissued := transport.sent[1]
 	if reissued.ReportID != AgentReportID(agent, record.EventID) {
