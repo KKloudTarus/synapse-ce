@@ -293,6 +293,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A global audit append links to the global chain, not to a newer tenant row.** On a connection
+  that bypasses row-level security, `Record` and `RecordOnce` read the chain head as the newest hashed
+  `audit_log` row of any chain. When that row belonged to a tenant chain (`hash_version = 2`), the new
+  global row linked to it, and `synapse-verify-restore` then reported the global chain broken. Both
+  paths now read the newest `hash_version = 1` row, and a database with only tenant rows starts the
+  global chain with an empty previous hash. Existing rows are not rewritten.
 - **A PHP license scan uses the licenses `composer.lock` records.** Each package now carries the license
   its lock entry lists, with the lock as the source, in the JSON report and the CycloneDX export. Before,
   every Composer package read as having no license, so an offline scan warned `No license metadata
@@ -375,7 +381,6 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 - **A DAST finding whose stored proof fails review is no longer shown as runtime-confirmed.** The
   console lists, new tickets, PDF, HTML, DOCX, SARIF and the agent tools now title it `Proof not valid:`
   or `Proof not available:` and say why. The stored finding, judgment and proof are unchanged.
-
 - **`packaging/scripts/build-worker-package.sh` stops before it deletes earlier output when `nfpm` is
   missing.** The message names the tool. The packaging and AWS staging checks no longer pipe into
   `grep -q`, which could fail at random or hide a forbidden setting.
