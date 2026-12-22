@@ -155,7 +155,7 @@ newly enabled checks; triage those findings through the issue statuses above. Wh
 baseline completed different checks, for example because a project mixes server scans with pushes from a
 runner without `synapse-ast`, the analysis lists them in `new_code.added_checks` (their existing problems
 count as new) and `new_code.dropped_checks` (their issues are missing, not fixed). The Project overview API,
-the CLI and the pull request comment repeat this.
+the CLI and the pull request comment repeat this; the console does not show it yet.
 
 A metric is reported as unavailable rather than guessed when its analyzer could not run. Complexity and
 structural metrics need the `synapse-ast` sidecar; without it they degrade to Go-only counts instead of
