@@ -587,6 +587,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   The guidance now says the host appears after its first inventory and that package results follow
   from that scan, so a new host can show a queued scan first.
 
+- **The offline CVSS database builder reports output failures (#2338).** It prints success only after
+  writing, finalizing optional gzip compression, and closing the output file.
+
 - **`synapse-cli scan --sbom` names a failed required step on stderr.** A truncated lockfile and an empty
   project exported the same metadata-only CycloneDX document with nothing on stderr, so a CI job saving the
   document could not tell a failed inventory from a project with no dependencies. When a required engine did
