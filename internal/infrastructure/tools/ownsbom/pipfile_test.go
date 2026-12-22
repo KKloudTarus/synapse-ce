@@ -2,10 +2,49 @@ package ownsbom
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 )
+
+func TestPipfileIncludesCustomCategories(t *testing.T) {
+	const metadata = `"_meta": {"version": {"version": "==0.0.1"}}`
+	const defaults = `"default": {"Shared_Name": {"version": "==1.0.0"}}`
+	const develop = `"develop": {"lint": {"version": "==2.0.0"}}`
+	const docs = `"docs": {"shared-name": {"version": "==1.0.0"}, "Docs_Tool": {"version": "==3.0.0"}}`
+	const deploy = `"deploy": {"docs-tool": {"version": "==3.0.0", "hashes": ["sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]}, "lint": {"version": "==2.0.0"}, "deploy-tool": {"version": "==4.0.0"}, "unpinned": {"version": "*"}}`
+	parse := func(parts string) []sbom.Component {
+		t.Helper()
+		items, deps, err := (Pipfile{}).Parse(t.Context(), ParseInput{Path: "Pipfile.lock", Content: []byte("{" + parts + "}")})
+		if err != nil || len(deps) != 0 {
+			t.Fatalf("parse returned dependencies %v or error %v", deps, err)
+		}
+		return items
+	}
+	items := parse(metadata + "," + defaults + "," + develop + "," + docs + "," + deploy)
+	if len(items) != 4 {
+		t.Fatalf("got %d components, want 4: %+v", len(items), items)
+	}
+	want := map[string]string{
+		"pkg:pypi/shared-name@1.0.0": sbom.ScopeProduction,
+		"pkg:pypi/lint@2.0.0":        sbom.ScopeDevelopment,
+		"pkg:pypi/docs-tool@3.0.0":   sbom.ScopeUnknown,
+		"pkg:pypi/deploy-tool@4.0.0": sbom.ScopeUnknown,
+	}
+	for _, c := range items {
+		if want[c.PURL] == "" || c.Scope != want[c.PURL] {
+			t.Errorf("%s scope = %q, want %q", c.PURL, c.Scope, want[c.PURL])
+		}
+		if c.Name == "docs-tool" && len(c.Checksums) != 1 {
+			t.Errorf("docs-tool hashed artifact missing: %+v", c.Checksums)
+		}
+	}
+	reordered := parse(deploy + "," + docs + "," + develop + "," + defaults + "," + metadata)
+	if !reflect.DeepEqual(items, reordered) {
+		t.Errorf("category order changed the resulting inventory")
+	}
+}
 
 const pipfileLockFixture = `{
   "_meta": {"hash": {"sha256": "abc"}},

@@ -58,7 +58,8 @@ const (
 	// 0.30.0: a bun.lock workspace's required HTTP(S) archive requests are counted on the document
 	// (BunArchiveOmissions) and disclosed as a source warning. A document cached under 0.29.0 carries no
 	// count, so a tree whose lock requires an archive could still read as fully resolved.
-	ownsbomVersion = "ownsbom/0.30.0"
+	// 0.31.0: Pipfile.lock includes packages pinned in custom categories.
+	ownsbomVersion = "ownsbom/0.31.0"
 	// maxManifestBytes caps a single manifest read so a hostile/corrupt repo cannot OOM the scan with an
 	// absurd file. Real manifests are KB–low-MB; exceeding this is malicious or wrong, so it fails loud.
 	maxManifestBytes = 64 << 20
