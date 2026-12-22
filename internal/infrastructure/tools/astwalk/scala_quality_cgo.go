@@ -12,7 +12,7 @@ const (
 // scalaFindings emits the Scala AST-only rules. Pattern-detectable Scala rules live in the
 // generated SAST language pack; cognitive complexity stays here because approximating nested
 // control flow with line regular expressions would be noisy and structurally incorrect.
-func scalaFindings(root *sitter.Node, rel string) []QualityFinding {
+func scalaFindings(root *sitter.Node, src []byte, rel string) []QualityFinding {
 	sp, ok := specs["Scala"]
 	if !ok || root == nil {
 		return nil
@@ -20,7 +20,7 @@ func scalaFindings(root *sitter.Node, rel string) []QualityFinding {
 
 	out := make([]QualityFinding, 0)
 	for _, fn := range collectFunctions(root, sp) {
-		_, cognitive := complexity(fn, sp)
+		_, cognitive := complexity(fn, sp, src)
 		if cognitive <= scalaCognitiveComplexityThreshold {
 			continue
 		}
