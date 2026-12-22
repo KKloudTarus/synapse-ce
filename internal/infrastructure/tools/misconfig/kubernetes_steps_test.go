@@ -67,7 +67,7 @@ func TestNodeStepsForDecoding(t *testing.T) {
 	}{
 		"an alias costs what it names": {"[&a [1, 2, 3], *a, *a]", 14, 14},
 		"a long scalar":                {long, 1_000, 1_010},
-		"a wide mapping":               {wide, 10_000, 14_000},
+		"a wide mapping":               {wide, 40_000, 50_000},
 		"a mapping that names itself":  {"&a {k: *a}", 1_000, 3 * maxLocatorDepth},
 	} {
 		if got := cost(tc.body); got < tc.at || got > tc.most {

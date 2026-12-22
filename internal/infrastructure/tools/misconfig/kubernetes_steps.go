@@ -55,7 +55,7 @@ func (s *nodeSteps) takeDecodeDepth(node *yaml.Node, depth int) bool {
 	}
 	cost := 1 + len(node.Value)/8
 	if node.Kind == yaml.MappingNode {
-		cost += len(node.Content) * len(node.Content) / 256 // a comparison is far cheaper than a step
+		cost += len(node.Content) * len(node.Content) / 64 // eight comparisons for a step
 	}
 	if !s.take(cost) {
 		return false
