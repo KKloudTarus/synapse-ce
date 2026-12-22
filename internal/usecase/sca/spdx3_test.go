@@ -2,6 +2,7 @@ package sca
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -45,12 +46,13 @@ func checkSPDX3Creator(t *testing.T, components []sbom.Component) []byte {
 			CreationInfo string   `json:"creationInfo"`
 			CreatedBy    []string `json:"createdBy"`
 			Element      []string `json:"element"`
+			RootElement  []string `json:"rootElement"`
 		} `json:"@graph"`
 	}
 	if err := json.Unmarshal(exported, &document); err != nil {
 		t.Fatal(err)
 	}
-	var creatorRefs, elements []string
+	var creatorRefs, elements, roots []string
 	var creationInfoID string
 	agents := map[string]string{}
 	for _, node := range document.Graph {
@@ -59,7 +61,7 @@ func checkSPDX3Creator(t *testing.T, components []sbom.Component) []byte {
 			creatorRefs = node.CreatedBy
 			creationInfoID = node.ID
 		case "SpdxDocument":
-			elements = node.Element
+			elements, roots = node.Element, node.RootElement
 		case "SoftwareAgent":
 			if node.Name != "Synapse" {
 				t.Fatalf("unexpected software agent: %+v", node)
@@ -70,13 +72,16 @@ func checkSPDX3Creator(t *testing.T, components []sbom.Component) []byte {
 	if len(creatorRefs) != 1 || creationInfoID == "" || agents[creatorRefs[0]] != creationInfoID {
 		t.Fatalf("creation info %q has unresolved creators %v (agents %v)", creationInfoID, creatorRefs, agents)
 	}
-	for _, id := range elements {
-		if id == creatorRefs[0] {
-			return exported
-		}
+	if creatorRefs[0] != "urn:synapse:spdx:agent:synapse" {
+		t.Errorf("creator IRI changed to %q", creatorRefs[0])
 	}
-	t.Fatalf("creator %q is missing from document elements %v", creatorRefs[0], elements)
-	return nil
+	if !slices.Contains(elements, creatorRefs[0]) {
+		t.Errorf("creator %q is missing from document elements %v", creatorRefs[0], elements)
+	}
+	if len(roots) != 1 || !slices.Contains(elements, roots[0]) || (roots[0] == creatorRefs[0]) != (len(components) == 0) {
+		t.Errorf("document roots %v do not match %d packages and elements %v", roots, len(components), elements)
+	}
+	return exported
 }
 
 func TestBuildSPDX3DeterministicAndValid(t *testing.T) {

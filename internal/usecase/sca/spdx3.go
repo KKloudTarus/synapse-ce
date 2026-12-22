@@ -74,7 +74,7 @@ type spdx3Document struct {
 	CreationInfo       string   `json:"creationInfo"`
 	Name               string   `json:"name"`
 	ProfileConformance []string `json:"profileConformance"`
-	RootElement        []string `json:"rootElement,omitempty"`
+	RootElement        []string `json:"rootElement"`
 	Element            []string `json:"element"`
 }
 
@@ -204,13 +204,17 @@ func buildSPDX3(doc *sbom.SBOM, target string, created time.Time) spdx3Doc {
 		}
 	}
 
+	rootIDs := pkgIDs
+	if len(rootIDs) == 0 {
+		rootIDs = []string{creatorID} // a collection with elements needs at least one root
+	}
 	graph = append(graph, spdx3Document{
 		Type:               "SpdxDocument",
 		SpdxID:             docID,
 		CreationInfo:       ciID,
 		Name:               name,
 		ProfileConformance: []string{"core", "software"},
-		RootElement:        pkgIDs,
+		RootElement:        rootIDs,
 		Element:            append(append([]string(nil), pkgIDs...), agentIDs...),
 	})
 	graph = append(graph, pkgs...)

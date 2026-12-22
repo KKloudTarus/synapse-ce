@@ -381,8 +381,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 - Offline Go metadata no longer fails or changes with the caller's Go settings. The `go list` and `go mod graph` calls behind dependency edges now pin `GOEXPERIMENT` and `GO111MODULE` and clear `GOFIPS140` and the architecture levels, so an ambient `GOEXPERIMENT=bogus` or `GOFIPS140=bogus` (exit 2) or `GO111MODULE=off` (exit 1) no longer drops the graph to manifest-only. The full-scope cost runner strips the same settings, plus `GOFLAGS`, `GOWORK`, `GOTOOLCHAIN` and `GOENV`, from the measured child. Each session records `GOROOT`, `GOPATH` and `GOMODCACHE` as set and as the `go` executable resolves them, plus that executable's path and digest.
 
 - **SPDX 3.0.1 exports define the Synapse creator agent.** Readers can resolve the document's
-  `createdBy` reference to a software agent in the same export. An export without packages omits
-  `rootElement` instead of writing `null`.
+  `createdBy` reference to a software agent in the same export. An export without packages
+  names that agent as its `rootElement` instead of writing `null`.
 
 - **The imported SBOM upgrade note keeps submitters paused for the whole reconciliation.** Step 1 said
   to stop submitters before the upgrade but nothing said to keep them stopped. A CI job that pushes an
