@@ -2012,9 +2012,11 @@ func run(path string, failOn shared.Severity, mode, priority, minConfidence, bas
 		JavaScript: cfg.JsTaintEnabled,
 		Java:       cfg.JavaTaintEnabled,
 	})
-	if selected := selectedSemanticEngines(cfg); len(selected) > 0 {
-		fmt.Fprintf(os.Stderr, "synapse-cli: %s selected but NOT run here - semantic taint mints gated judgments and runs in synapse-api/synapse-worker; this scan reports those engines as not applicable\n",
-			strings.Join(selected, ", "))
+	if modeMatchesVulnerabilities(mode) {
+		if selected := selectedSemanticEngines(cfg); len(selected) > 0 {
+			fmt.Fprintf(os.Stderr, "synapse-cli: %s selected but NOT run here - semantic taint mints gated judgments and runs in synapse-api/synapse-worker; this scan reports those engines as not applicable\n",
+				strings.Join(selected, ", "))
+		}
 	}
 	if cfg.SASTEnabled && !image {
 		analyzer, err := sastAnalyzer(cfg)
@@ -2022,7 +2024,7 @@ func run(path string, failOn shared.Severity, mode, priority, minConfidence, bas
 			return err
 		}
 		sca.SetSASTAnalyzer(analyzer) // deterministic pattern-SAST (CI-friendly)
-	} else if cfg.SASTEnabled && image {
+	} else if modeMatchesVulnerabilities(mode) && cfg.SASTEnabled && image {
 		// Source SAST over an assembled image rootfs is low-value (compiled artifacts, vendored trees)
 		// and scans the whole filesystem, which times out on large images. Scan SAST at the SOURCE repo.
 		fmt.Fprintln(os.Stderr, "synapse-cli: image mode – source SAST skipped (run SAST at source; image scan covers SCA/OS-CVE + secret + misconfig)")

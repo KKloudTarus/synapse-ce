@@ -629,6 +629,30 @@ virtual clock, so a protocol always replays the same way. Those replays check th
 delivery measurement needs a live arrangement with independently enrolled peers, each running
 `DriveClient` in its own process, behind a dedicated and a shared ingress.
 
+`test/livedelivery` is that arrangement on one host. `TestLiveDeliveryStudy` starts one `synapse-api`
+process per peer (the dedicated arm) and one more (the shared arm), all against the same database, so only
+the ingress differs between arms. Each peer is its own process: it enrols with its own token, reports its
+host, registers its telemetry key, and for every trial runs `DriveClient` against the ingress the arm
+assigns, shipping one signed telemetry batch per send and resending a refused batch unchanged. After each
+drain deadline the coordinator reads the stored event identities with the commit time of the batch that
+stored them, builds the trial from `TrialSkeleton`, and finally runs `Summarize`. The study is opt-in:
+
+```bash
+go build -o /tmp/synapse-api ./cmd/synapse-api
+SYNAPSE_LIVE_DELIVERY_MODE=study \
+SYNAPSE_LIVE_DELIVERY_API_BIN=/tmp/synapse-api \
+SYNAPSE_LIVE_DELIVERY_API_ENV=/path/to/api.env \
+SYNAPSE_LIVE_DELIVERY_OWNER_DSN='postgres://synapse:...@localhost:5432/trials?sslmode=disable' \
+SYNAPSE_LIVE_DELIVERY_OUT=/tmp/study.json \
+go test -run '^TestLiveDeliveryStudy$' -v -timeout 95m ./test/livedelivery
+```
+
+The API env file is the usual runtime configuration (runtime, migration and halt-writer DSNs,
+`SYNAPSE_API_TOKEN`) with `SYNAPSE_FLEET_ENABLED`, `SYNAPSE_FLEET_ASSETS_ENABLED`,
+`SYNAPSE_FLEET_HOST_INGEST_ENABLED`, `SYNAPSE_FLEET_TELEMETRY_INGEST_ENABLED` and
+`SYNAPSE_FLEET_KEY_REGISTRATION_ENABLED` set to `true`. The output file holds the record, every reduced
+trial, the comparison and the verdicts.
+
 ## Purple coverage
 
 Emulation expectations are compared against observed detections, so a missing detection is reported as a
