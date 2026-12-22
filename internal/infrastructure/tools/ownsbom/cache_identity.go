@@ -6,6 +6,7 @@ import (
 	"hash"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -22,6 +23,32 @@ func companionInput(name string) bool {
 	return false
 }
 
+// readMemberManifest reads the package.json of a workspace member that a lockfile in in.Dir names, and records
+// when the cache identity does not cover it. The identity walk skips dependency-cache directories and never
+// follows a symlink, but a lockfile can name a member behind either. Such a scan must not be cached.
+func (in ParseInput) readMemberManifest(root *os.Root, manifest string) []byte {
+	if in.unkeyedInput != nil && !walkReaches(in.Dir, filepath.Dir(manifest)) {
+		*in.unkeyedInput = true
+	}
+	return readWorkspaceManifest(root, manifest)
+}
+
+// walkReaches reports whether the walk that reached dir also reaches its subdirectory member. A member that
+// does not exist is not reached, because a symlink that appears there later would not change the identity.
+// Names are compared without case: on a case-insensitive filesystem "Vendor" opens a skipped "vendor".
+func walkReaches(dir, member string) bool {
+	for _, name := range strings.Split(filepath.ToSlash(member), "/") {
+		if SkipDir(strings.ToLower(name)) {
+			return false
+		}
+		dir = filepath.Join(dir, name)
+		if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+			return false
+		}
+	}
+	return true
+}
+
 // inputDigest folds the inputs the registry reads into one SHA-256: for each file, a kind tag, its path
 // relative to the scan root and the SHA-256 of its bytes, in the walk's deterministic lexical order. The root
 // itself is not part of it, so the same tree checked out in another directory keeps its identity.
@@ -33,7 +60,8 @@ type inputDigest struct {
 
 func newInputDigest(root string) *inputDigest {
 	d := &inputDigest{root: root, sum: sha256.New()}
-	d.sum.Write([]byte("synapse-ownsbom-inputs-v1\x00"))
+	// v2: an entry stored under v1 can hold a workspace member that the key did not cover.
+	d.sum.Write([]byte("synapse-ownsbom-inputs-v2\x00"))
 	return d
 }
 

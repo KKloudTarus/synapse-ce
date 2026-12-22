@@ -121,6 +121,11 @@ type SBOM struct {
 	// Warnings it belongs to one generation and is never persisted or cached (json:"-").
 	BunArchiveOmissions int `json:"-"`
 
+	// UnkeyedInput records that the producer opened a file that its cache identity does not cover, in THIS
+	// generation, such as a workspace member behind a symlink or below vendor. Another tree with the same
+	// identity can hold a different file there, so the document must not be cached.
+	UnkeyedInput bool `json:"-"`
+
 	Audit shared.Audit
 }
 

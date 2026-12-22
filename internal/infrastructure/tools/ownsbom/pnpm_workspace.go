@@ -1,7 +1,6 @@
 package ownsbom
 
 import (
-	"io"
 	"io/fs"
 	"net/url"
 	"os"
@@ -12,7 +11,6 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
-	"github.com/KKloudTarus/synapse-ce/internal/platform/fssecurity"
 )
 
 type pnpmWorkspaceOwner struct {
@@ -36,7 +34,7 @@ func pnpmWorkspaceOwners(in ParseInput, importers *yaml.Node, scope string) map[
 			continue
 		}
 		manifest := filepath.FromSlash(path.Join(dir, "package.json"))
-		content := pnpmReadWorkspaceManifest(root, manifest)
+		content := in.readMemberManifest(root, manifest)
 		name, version := pnpmManifestIdentity(content)
 		if name == "" || version == "" {
 			continue
@@ -56,23 +54,6 @@ func pnpmWorkspaceOwners(in ParseInput, importers *yaml.Node, scope string) map[
 		}
 	}
 	return owners
-}
-
-func pnpmReadWorkspaceManifest(root *os.Root, manifest string) []byte {
-	info, err := root.Lstat(manifest)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > maxManifestBytes {
-		return nil
-	}
-	file, err := fssecurity.OpenWalkFile(root, manifest, info)
-	if err != nil {
-		return nil
-	}
-	defer func() { _ = file.Close() }()
-	content, err := io.ReadAll(io.LimitReader(file, maxManifestBytes+1))
-	if err != nil || len(content) > maxManifestBytes {
-		return nil
-	}
-	return decodeManifestText(content)
 }
 
 func pnpmWorkspaceTarget(dir, target string, owners map[string]pnpmWorkspaceOwner) string {

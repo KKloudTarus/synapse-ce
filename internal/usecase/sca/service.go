@@ -491,11 +491,16 @@ func (s *Service) loadOrGenerateSBOM(ctx context.Context, dir string) (*sbom.SBO
 	// A document that flags an unresolved required selection is likewise never cached,
 	// even when it raised no warning text: the flag is per-generation, so a cached copy
 	// would lose it and be served as complete. The same applies to required archive
-	// omissions, whose count belongs to this generation.
-	if cacheEligible && doc.UnreadableTotal == 0 && len(doc.Warnings) == 0 && !doc.UnresolvedRequiredSelection && doc.BunArchiveOmissions == 0 {
+	// omissions, whose count belongs to this generation. A document built from a file that
+	// the identity does not cover is not cached, because the key would match other trees.
+	if cacheEligible && !doc.UnkeyedInput && doc.UnreadableTotal == 0 && len(doc.Warnings) == 0 && !doc.UnresolvedRequiredSelection && doc.BunArchiveOmissions == 0 {
 		// Store re-fingerprints dir; this assumes the generator did NOT mutate the workspace (Syft +
 		// the owned parsers read only), so the stored key matches the next clean scan's Load key.
-		_ = s.sbomCache.Store(ctx, dir, producerVer, sbomForCache(doc, dir)) // best-effort; a store error never fails the scan
+		// An input replaced since the lookup would put its inventory under the key of the old input, so the
+		// identity is computed again and has to match.
+		if now, ok := s.sbomProducerIdentity(ctx, dir); ok && now == producerVer {
+			_ = s.sbomCache.Store(ctx, dir, producerVer, sbomForCache(doc, dir)) // best-effort; a store error never fails the scan
+		}
 	}
 	return doc, false, nil
 }

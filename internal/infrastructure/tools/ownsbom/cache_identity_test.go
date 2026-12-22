@@ -74,6 +74,9 @@ func TestProducerIdentityFollowsInputContent(t *testing.T) {
 		{"same content in another directory", map[string]string{"go.mod": goModA}, map[string]string{"go.mod": goModA}, true},
 		{"companion go.sum differs", map[string]string{"go.mod": goModA, "go.sum": sumA}, map[string]string{"go.mod": goModA, "go.sum": sumB}, false},
 		{"workspace package.json differs", map[string]string{"package-lock.json": lock, "pkg/package.json": `{"name":"a"}`}, map[string]string{"package-lock.json": lock, "pkg/package.json": `{"name":"b"}`}, false},
+		{"companion Gemfile differs", map[string]string{"Gemfile.lock": "GEM\n", "Gemfile": "gem 'a'\n"}, map[string]string{"Gemfile.lock": "GEM\n", "Gemfile": "gem 'b'\n"}, false},
+		{"companion Cargo.toml differs", map[string]string{"Cargo.lock": "version = 3\n", "Cargo.toml": "[a]\n"}, map[string]string{"Cargo.lock": "version = 3\n", "Cargo.toml": "[b]\n"}, false},
+		{"companion pubspec.yaml differs", map[string]string{"pubspec.lock": "packages: {}\n", "pubspec.yaml": "name: a\n"}, map[string]string{"pubspec.lock": "packages: {}\n", "pubspec.yaml": "name: b\n"}, false},
 		{"non-input file differs", map[string]string{"go.mod": goModA, "README.md": "first"}, map[string]string{"go.mod": goModA, "README.md": "other"}, true},
 		{"manifest inside a skipped directory differs", map[string]string{"go.mod": goModA, "vendor/x/go.mod": goModA}, map[string]string{"go.mod": goModA, "vendor/x/go.mod": goModB}, true},
 	}
@@ -126,6 +129,31 @@ func TestProducerIdentityRefusesAnUnreadableInput(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(filepath.Join(dir, "go.sum"), 0o644) })
 	if _, cacheable, _ := registry.SBOMProducerIdentity(context.Background(), dir); cacheable {
 		t.Fatal("a tree with an unreadable companion must not be cacheable")
+	}
+}
+
+// A parser cannot read a companion file that the identity does not cover.
+func TestReadManifestFileRefusesAFileOutsideTheIdentity(t *testing.T) {
+	dir := t.TempDir()
+	writeStamped(t, dir, map[string]string{"go.sum": "x\n", "other.toml": "x\n"})
+	if _, ok := readManifestFile(filepath.Join(dir, "go.sum")); !ok {
+		t.Fatal("go.sum was refused")
+	}
+	if _, ok := readManifestFile(filepath.Join(dir, "other.toml")); ok {
+		t.Fatal("other.toml was read, but no identity covers it")
+	}
+}
+
+// A member folder is covered only when every folder on the way to it is one that the walk enters.
+func TestWalkReaches(t *testing.T) {
+	dir := t.TempDir()
+	writeStamped(t, dir, map[string]string{"packages/lib/package.json": "{}", "packages/vendor/lib/package.json": "{}", "Vendor/lib/package.json": "{}"})
+	for member, want := range map[string]bool{
+		"packages/lib": true, "packages/vendor/lib": false, "Vendor/lib": false, "packages/missing": false, "packages/lib/package.json": false,
+	} {
+		if got := walkReaches(dir, member); got != want {
+			t.Errorf("walkReaches(%q) = %v, want %v", member, got, want)
+		}
 	}
 }
 
