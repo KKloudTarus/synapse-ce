@@ -31,7 +31,7 @@ func projectPush(t *testing.T, root, baseRef string, baseExplicit bool, respond 
 	}))
 	defer srv.Close()
 	_, stderr, err := captureOutput(t, func() error {
-		return run(root, shared.SeverityCritical, scauc.ScanModeFull, "", "", baseRef, baseExplicit, false, false, "", ports.ImagePin{}, true, true, false, "", false, false, false, false,
+		return run(root, shared.SeverityCritical, scauc.ScanModeFull, "", "", baseRef, baseExplicit, false, false, "", ports.ImagePin{}, true, true, false, "", false, false, false, false, false,
 			pushTarget{server: srv.URL, token: "test-token", project: "demo"})
 	})
 	if err != nil {
