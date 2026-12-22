@@ -2629,6 +2629,7 @@ func main() {
 		judgmentSvc, promotionRunner = promotionGraph.Judgments, promotionGraph.Runner
 		// The judgment list re-verifies the sealed passive proof behind each confirmed DAST judgment,
 		// so a confirmation stored before a verifier check existed is presented against that check.
+		// Confirming a DAST judgment runs the same review and fails without it.
 		dastProofReviewer, rerr := dastworkflowuc.NewProofReviewer(evidenceService, dastchecks.NewEvaluator())
 		if rerr != nil {
 			log.Error("dast proof reviewer init failed", "err", rerr)

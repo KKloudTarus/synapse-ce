@@ -12,6 +12,7 @@ for script in packaging/scripts/worker-preinstall.sh packaging/scripts/worker-pr
 done
 sh packaging/tests/worker-removal.sh
 sh packaging/tests/worker-upgrade.sh
+bash packaging/tests/worker-build.sh
 grep -Fq 'install -d -o root -g root -m 0755 /run/netns' packaging/scripts/worker-preinstall.sh
 
 grep -Fq 'User=synapse-worker' packaging/systemd/synapse-worker.service
