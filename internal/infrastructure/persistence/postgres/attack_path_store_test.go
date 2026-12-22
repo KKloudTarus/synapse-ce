@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -164,7 +165,7 @@ func TestAttackPathStoreReplaceBindingsSerializesProducer(t *testing.T) {
 	store := NewAttackPathStore(pool)
 	firstDone := make(chan error, 1)
 	go func() { firstDone <- store.ReplaceBindings(ctx, tenant, engagementID, "producer", bindings(0)) }()
-	waitForAdvisoryLock(`DELETE FROM attack_path_edges WHERE tenant_id=$1 AND engagement_id=$2 AND producer=$3`)
+	waitForAdvisoryLock(`DELETE FROM attack_path_edges WHERE tenant_id=$1 AND engagement_id=$2 AND producer=$3 AND to_id <> ALL($4)`)
 	secondDone := make(chan error, 1)
 	go func() { secondDone <- store.ReplaceBindings(ctx, tenant, engagementID, "producer", bindings(2)) }()
 	waitForAdvisoryLock(`SELECT pg_advisory_xact_lock($1)`)
@@ -184,6 +185,48 @@ func TestAttackPathStoreReplaceBindingsSerializesProducer(t *testing.T) {
 	want := bindings(2)
 	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
 		t.Fatalf("serialized replacement = %#v, want %#v", got, want)
+	}
+}
+
+func TestAttackPathStoreReplaceBindingsKeepsNamedFindings(t *testing.T) {
+	dsn := os.Getenv("SYNAPSE_TEST_DB_DSN")
+	if dsn == "" {
+		t.Skip("set SYNAPSE_TEST_DB_DSN to run the postgres integration test")
+	}
+	ctx := context.Background()
+	if err := MigrateLocked(ctx, dsn); err != nil {
+		t.Fatal(err)
+	}
+	pool, err := Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	id := randHex(t)
+	tenant, engagementID := shared.ID("attack-"+id), shared.ID("eng-"+id)
+	assets := []shared.ID{"asset-a-" + shared.ID(id), "asset-b-" + shared.ID(id), "asset-c-" + shared.ID(id)}
+	findings := []shared.ID{"finding-a-" + shared.ID(id), "finding-b-" + shared.ID(id), "finding-c-" + shared.ID(id)}
+	seedAttackPathTargets(t, pool, tenant, engagementID, assets, findings, id, false)
+	bind := func(i int, provenance shared.ID) attackpath.Binding {
+		return attackpath.Binding{TenantID: tenant, EngagementID: engagementID, AssetID: assets[0], FindingID: findings[i], TargetKind: attackpath.TargetCanonical, Producer: "producer", Provenance: provenance, Confidence: asset.EdgeObserved}
+	}
+	store := NewAttackPathStore(pool)
+	for _, step := range []struct {
+		bindings []attackpath.Binding
+		keep     []shared.ID
+		want     []attackpath.Binding
+	}{
+		{bindings: []attackpath.Binding{bind(0, "run-1"), bind(1, "run-1")}, want: []attackpath.Binding{bind(0, "run-1"), bind(1, "run-1")}},
+		{bindings: []attackpath.Binding{bind(2, "run-2")}, keep: []shared.ID{findings[0]}, want: []attackpath.Binding{bind(0, "run-1"), bind(2, "run-2")}},
+		{},
+	} {
+		if err := store.ReplaceBindings(ctx, tenant, engagementID, "producer", step.bindings, step.keep...); err != nil {
+			t.Fatal(err)
+		}
+		got, err := store.ListBindings(ctx, tenant)
+		if err != nil || !slices.Equal(got, step.want) {
+			t.Fatalf("bindings = %#v, %v, want %#v", got, err, step.want)
+		}
 	}
 }
 
