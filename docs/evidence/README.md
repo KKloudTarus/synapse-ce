@@ -15,6 +15,7 @@ for dates, revisions and results. For current operator tasks, use the
 | Was a ticket created or synchronized? | [Jira creation](jira/README.md), [Jira sync](jira-sync-report-publishing/README.md#current-jira-evidence) and [other ticket providers](remaining-providers/live/README.md) | Separate native destination results from simulated recovery and preview states. |
 | Did the report arrive? | [Confluence and email](jira-sync-report-publishing/README.md#current-confluence-and-schedule-evidence), [Drive](remaining-providers/live/README.md#drive-native-sharing-settings), [S3](s3-document-destination/README.md) and [Notion](../guide/assets/ui/notion-publication/README.md) | Each run checks a particular destination and sharing contract. Notion supports manual snapshots only. |
 | Did a report notification arrive? | [Event payloads](report-generated/README.md) and [delivery receipts](report-generated/live-acceptance.md) | Publishing a document and delivering the notification are independent outcomes. |
+| Do both SBOM exports match the pnpm lockfile? | [pnpm direct requests](pnpm-direct-requests/README.md) and its [offline checker](pnpm-direct-requests/checker.go) | Two pinned `web/` files only. CycloneDX carries endpoints and pairs, not requests. |
 
 ## Reproduce a preview
 
