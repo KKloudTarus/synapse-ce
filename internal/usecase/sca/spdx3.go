@@ -210,6 +210,9 @@ func buildSPDX3(doc *sbom.SBOM, target string, created time.Time) spdx3Doc {
 				PackageURL:     c.PURL,
 				CopyrightText:  "NOASSERTION",
 			}
+			if c.MetadataSubject {
+				pkg.Name = spdxProjectName(c.Name)
+			}
 			if sup := sbom.SupplierOr(c.Supplier, c.PURL); sup != "" {
 				pkg.SuppliedBy = agentByName[sup]
 			}
@@ -218,17 +221,18 @@ func buildSPDX3(doc *sbom.SBOM, target string, created time.Time) spdx3Doc {
 		}
 	}
 
-	// The project is the same package the SPDX 2.3 export describes.
+	// The project is the same package the SPDX 2.3 export describes. Its ID is global, so it covers the whole
+	// target: two directories with one base name are two projects.
 	project := spdx3Package{
 		Type:          "software_Package",
-		SpdxID:        spdx3IRIBase + "pkg:project-" + hash12(name),
+		SpdxID:        spdx3IRIBase + "pkg:project-" + hash12(target),
 		CreationInfo:  ciID,
 		Name:          name,
 		CopyrightText: "NOASSERTION",
 	}
 	if subject != nil {
 		if subject.Name != "" {
-			project.Name = subject.Name
+			project.Name = spdxProjectName(subject.Name)
 		}
 		project.PackageVersion, project.PackageURL = subject.Version, subject.PURL
 	}
@@ -239,9 +243,9 @@ func buildSPDX3(doc *sbom.SBOM, target string, created time.Time) spdx3Doc {
 	var licenseIDs []string
 	stats := spdx3Coverage{}
 	if doc != nil {
-		var direct map[string]bool
-		relationships, direct, stats.droppedEdges = spdx3DependencyRelationships(doc.Dependencies, refs, rootID, ciID)
-		stats.directGaps = spdxDirectDependencyGaps(comps, pkgIDs, direct, rootID)
+		var depth map[string]int
+		relationships, depth, stats.droppedEdges = spdx3DependencyRelationships(doc.Dependencies, refs, rootID, ciID)
+		stats.directGaps = spdxDirectDependencyGaps(comps, pkgIDs, depth, rootID)
 		licenseByExpr := map[string]string{}
 		var exprs []string
 		for i, expr := range pkgLicense {
@@ -363,8 +367,8 @@ func (c spdx3Coverage) comment() string {
 // spdx3DependencyRelationships converts the SPDX 2.3 dependency relationships into SPDX 3.0.1 ones, so both
 // exports carry the same edges. The 2.3 *_OF types run from the dependency to its dependent; their 3.0.1
 // forms run from the dependent, and development and test scopes become LifecycleScopedRelationship scopes.
-func spdx3DependencyRelationships(dependencies []sbom.Dependency, refs map[string]string, root, ciID string) (out []spdx3Relationship, direct map[string]bool, dropped int) {
-	relations, direct, dropped := spdxDependencyRelationships(dependencies, refs, root)
+func spdx3DependencyRelationships(dependencies []sbom.Dependency, refs map[string]string, root, ciID string) (out []spdx3Relationship, depth map[string]int, dropped int) {
+	relations, depth, dropped := spdxDependencyRelationships(dependencies, refs, root)
 	for _, r := range relations {
 		rel := spdx3Relationship{Type: "Relationship", CreationInfo: ciID}
 		switch r.RelationshipType {
@@ -387,7 +391,7 @@ func spdx3DependencyRelationships(dependencies []sbom.Dependency, refs map[strin
 		rel.SpdxID = spdx3IRIBase + "rel:" + hash12(rel.Type+"|"+rel.RelationshipType+"|"+rel.Scope+"|"+rel.From+"|"+rel.To[0])
 		out = append(out, rel)
 	}
-	return out, direct, dropped
+	return out, depth, dropped
 }
 
 // spdx3License renders a component's recorded licenses as one SPDX license expression, or "" when none is

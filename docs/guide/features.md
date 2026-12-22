@@ -244,8 +244,9 @@ direct dependency differs from a transitive one. The owned producer records thos
 `package-lock.json`, `pnpm-lock.yaml` and `pubspec.lock` only, and an imported document can carry
 them for its subject. When packages come from any other source, such as a `Gemfile.lock`, a
 `go.mod` or a `yarn.lock`, `creationInfo.comment` names their package types, because the document
-cannot tell which of them are direct. A local scan target appears by its last path element, and
-credentials in a repository URL are removed from every SBOM export. An empty inventory exports the
+cannot tell which of them are direct. The SPDX exports show a scanned folder, or the local path an
+imported document names as its subject, by its last element only. Every SBOM export redacts the
+credentials of a URL that names the project. An empty inventory exports the
 project alone, with `packages` and `relationships` as arrays. `creationInfo.creators` names
 Synapse plus the tool that produced the stored inventory: Syft when the scan used it, or the
 generator an imported document declares.

@@ -411,7 +411,8 @@ func TestSPDX3StatesWhatItLeavesOut(t *testing.T) {
 	}
 	for _, want := range []string{
 		"same edges as the SPDX 2.3 export",
-		"direct dependencies of the project: (no purl), maven. ",
+		// The maven package is a dependency of lib, so it is known to be transitive.
+		"direct dependencies of the project: (no purl). ",
 		"no concluded license is asserted",
 		"LicenseRef- identifier stands for a recorded value",
 		// The edge to the shared dependency ID cannot be exported.
@@ -537,4 +538,18 @@ func TestSPDX3MarksTheDirectDependenciesOfTheProject(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The project package carries the version and package URL of an imported subject, as in SPDX 2.3.
+func TestSPDX3ProjectKeepsTheVersionAndPURLOfItsSubject(t *testing.T) {
+	doc := &sbom.SBOM{DeclaredSubject: &sbom.Component{Name: "portal", Version: "9.0.0", PURL: "pkg:generic/portal@9.0.0"}}
+	for _, n := range buildSPDX3(doc, "app", time.Unix(0, 0).UTC()).Graph {
+		if pkg, ok := n.(spdx3Package); ok && pkg.Name == "portal" {
+			if pkg.PackageVersion != "9.0.0" || pkg.PackageURL != "pkg:generic/portal@9.0.0" {
+				t.Fatalf("project version %q, package URL %q", pkg.PackageVersion, pkg.PackageURL)
+			}
+			return
+		}
+	}
+	t.Fatal("the export has no project package")
 }

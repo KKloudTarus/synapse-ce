@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/privacy"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 )
@@ -193,6 +194,7 @@ func buildCycloneDXWithImage(doc *sbom.SBOM, target string, created time.Time, i
 		if c.MetadataSubject {
 			defaultRoot = false
 			cc.BOMRef = out.Metadata.Component.BOMRef
+			cc.Name = privacy.ScrubURLCredentials(cc.Name)
 			out.Metadata.Component = new(cc)
 		} else {
 			out.Components = append(out.Components, cc)

@@ -19,7 +19,6 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/memory"
-	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
 const spdxSchemaSHA256 = "4126dc29f15e92feec92e9622f4939131ad58b125d6f578aa93e980a6e6f3212"
@@ -309,6 +308,42 @@ func spdxCommentGaps(comment string) string {
 	return types
 }
 
+// Packages that the project reaches only through another package type are known to be transitive.
+func TestSPDXCommentCountsPackagesReachedFromTheProject(t *testing.T) {
+	const app, lib, tool, sys, orphan = "pkg:npm/app@1.0.0", "pkg:npm/lib@1.0.0", "pkg:golang/example.com/tool@v1.0.0", "pkg:golang/example.com/sys@v1.0.0", "pkg:golang/example.com/orphan@v1.0.0"
+	doc := func(extra ...sbom.Component) *sbom.SBOM {
+		return &sbom.SBOM{
+			Source: "imported-cyclonedx",
+			Components: append([]sbom.Component{
+				{Name: "app", Version: "1.0.0", PURL: app, MetadataSubject: true},
+				{Name: "lib", Version: "1.0.0", PURL: lib},
+				{Name: "example.com/tool", Version: "v1.0.0", PURL: tool},
+				{Name: "example.com/sys", Version: "v1.0.0", PURL: sys},
+			}, extra...),
+			Dependencies: []sbom.Dependency{
+				{Ref: app, ProjectRoot: true, DependsOn: []string{lib}},
+				{Ref: lib, DependsOn: []string{tool}},
+				{Ref: tool, DependsOn: []string{sys}},
+				{Ref: sys, DependsOn: []string{tool, app}},
+			},
+		}
+	}
+	for want, d := range map[string]*sbom.SBOM{
+		"":       doc(),
+		"golang": doc(sbom.Component{Name: "example.com/orphan", Version: "v1.0.0", PURL: orphan}),
+	} {
+		at := time.Unix(0, 0).UTC()
+		if gaps := spdxCommentGaps(buildSPDX(d, "app", at).CreationInfo.Comment); gaps != want {
+			t.Errorf("spdx 2.3 comment names %q, want %q", gaps, want)
+		}
+		for _, n := range spdx3Nodes(t, marshalSPDX3(t, d)) {
+			if gaps := spdxCommentGaps(n.Comment); n.Type == "SpdxDocument" && gaps != want {
+				t.Errorf("spdx 3 comment names %q, want %q", gaps, want)
+			}
+		}
+	}
+}
+
 func TestSPDXCommentNamesPackageTypesWithoutProjectEdges(t *testing.T) {
 	npm := sbom.Component{Name: "react", Version: "18.0.0", PURL: "pkg:npm/react@18.0.0", Location: "/w/web/package-lock.json"}
 	npmChild := sbom.Component{Name: "loose-envify", Version: "1.4.0", PURL: "pkg:npm/loose-envify@1.4.0", Location: "/w/web/package-lock.json"}
@@ -341,12 +376,11 @@ func TestSPDXCommentNamesPackageTypesWithoutProjectEdges(t *testing.T) {
 	}
 }
 
-// A git scan accepts a URL with credentials and a local scan stores an absolute path, so both reach the
-// exports through the stored result.
-func TestSBOMExportsDoNotRepeatCredentialsOrLocalPaths(t *testing.T) {
-	const target = "https://robot:hunter2@git.example/org/app"
-	svc := newSvc(&fakeEngRepo{eng: engagementWithScope(t, target)}, fakeClock{t: time.Unix(0, 0).UTC()}, &fakeAcquirer{dir: t.TempDir()}, &fakeAudit{}, &fakeDetector{})
-	result, err := svc.Scan(t.Context(), "operator", "e1", ports.AcquireRequest{Kind: ports.TargetGit, Value: target})
+// exportImported imports a CycloneDX document whose subject is component and returns its three SBOM exports.
+func exportImported(t *testing.T, component string) map[string][]byte {
+	t.Helper()
+	svc := newSvc(&fakeEngRepo{eng: engagementWithScope(t, "app")}, fakeClock{t: time.Unix(0, 0).UTC()}, &fakeAcquirer{dir: t.TempDir()}, &fakeAudit{}, &fakeDetector{})
+	result, err := svc.importSBOM(t.Context(), "operator", "t1", "e1", "sbom.json", []byte(`{"bomFormat":"CycloneDX","specVersion":"1.6","metadata":{"component":`+component+`},"components":[{"type":"library","name":"lib","version":"1.0.0","purl":"pkg:npm/lib@1.0.0"}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -354,47 +388,88 @@ func TestSBOMExportsDoNotRepeatCredentialsOrLocalPaths(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(stored, []byte("hunter2")) {
-		t.Fatal("the stored target holds no credential, so this test proves nothing")
-	}
 	exporter := &Service{results: staticScanResultStore{data: stored}}
+	out := map[string][]byte{}
 	for name, export := range map[string]func(context.Context, shared.ID) ([]byte, error){
 		"spdx 2.3": exporter.SPDX, "spdx 3": exporter.SPDX3, "cyclonedx": exporter.CycloneDX,
 	} {
-		out, err := export(t.Context(), "e1")
-		if err != nil {
+		if out[name], err = export(t.Context(), "e1"); err != nil {
 			t.Fatal(err)
 		}
+	}
+	return out
+}
+
+// An imported document can name its subject by any text. A version makes the subject an inventoried package,
+// and without one it is only the project.
+func TestSBOMExportsOfAnImportHideCredentialsAndLocalPaths(t *testing.T) {
+	// A library subject is not the project, but its name is still the stored target.
+	for name, out := range exportImported(t, `{"type":"library","name":"https://robot:hunter2@git.example/org/app"}`) {
 		if bytes.Contains(out, []byte("hunter2")) || !bytes.Contains(out, []byte("https://***@git.example/org/app")) {
 			t.Errorf("%s target is not redacted:\n%s", name, out)
 		}
 	}
-
-	dir := filepath.Join(t.TempDir(), "client-app")
-	var doc spdxDoc
-	raw := exportStoredSPDX(t, ScanResult{SBOM: &sbom.SBOM{}, Target: dir})
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		t.Fatal(err)
-	}
-	if doc.Name != "client-app" || doc.Packages[0].Name != "client-app" {
-		t.Errorf("document %q, project %q, want the directory name", doc.Name, doc.Packages[0].Name)
-	}
-	if raw := marshalSPDX3Target(t, dir); bytes.Contains(raw, []byte(filepath.Dir(dir))) || !bytes.Contains(raw, []byte(`"client-app"`)) {
-		t.Errorf("spdx 3 repeats the local path:\n%s", raw)
-	}
-	other := buildSPDX(nil, filepath.Join(t.TempDir(), "client-app"), time.Unix(0, 0).UTC())
-	if other.DocumentNamespace == doc.DocumentNamespace {
-		t.Error("two directories with one base name share a document namespace")
+	for _, version := range []string{"", `,"version":"1.0.0"`} {
+		for name, out := range exportImported(t, `{"type":"application","name":"https://robot:hunter2@git.example/org/app"`+version+`}`) {
+			if bytes.Contains(out, []byte("hunter2")) || !bytes.Contains(out, []byte("https://***@git.example/org/app")) {
+				t.Errorf("%s subject%s is not redacted:\n%s", name, version, out)
+			}
+		}
+		for name, out := range exportImported(t, `{"type":"application","name":"/home/bob/client/app"`+version+`}`) {
+			if name != "cyclonedx" && (bytes.Contains(out, []byte("bob")) || !bytes.Contains(out, []byte(`"name": "app"`))) {
+				t.Errorf("%s subject%s repeats the local path:\n%s", name, version, out)
+			}
+		}
 	}
 }
 
-func marshalSPDX3Target(t *testing.T, target string) []byte {
-	t.Helper()
-	out, err := json.Marshal(buildSPDX3(&sbom.SBOM{}, target, time.Unix(0, 0).UTC()))
-	if err != nil {
-		t.Fatal(err)
+func TestSPDXProjectName(t *testing.T) {
+	for in, want := range map[string]string{
+		"/home/bob/client/app":              "app",
+		"/home/bob/client/app/":             "app",
+		`C:\Users\bob\client-app`:           "client-app",
+		"D:/work/client-app":                "client-app",
+		`\\files\bob\client-app`:            "client-app",
+		"file:///home/bob/my%20app":         "my app",
+		"FILE:///C:/Users/bob/app":          "app",
+		`file://C:\Users\bob\app`:           "app",
+		"https://u:p@git.example/org/app":   "https://***@git.example/org/app",
+		"https://git.example/org/app":       "https://git.example/org/app",
+		"registry.example:5000/org/app:1.0": "registry.example:5000/org/app:1.0",
+		"@scope/app":                        "@scope/app",
+		"synapse-sbom":                      "synapse-sbom",
+	} {
+		if got := spdxProjectName(in); got != want {
+			t.Errorf("spdxProjectName(%q) = %q, want %q", in, got, want)
+		}
 	}
-	return out
+}
+
+// Two directories with one base name are two projects, and no identifier shows the path.
+func TestSPDXIdentifiersCoverTheWholeLocalTarget(t *testing.T) {
+	at := time.Unix(0, 0).UTC()
+	if one, two := buildSPDX(nil, "/w/one/app", at), buildSPDX(nil, "/w/two/app", at); one.Name != "app" || two.Name != "app" || one.DocumentNamespace == two.DocumentNamespace {
+		t.Errorf("spdx 2.3 documents %q %s and %q %s, want one name and two namespaces", one.Name, one.DocumentNamespace, two.Name, two.DocumentNamespace)
+	}
+	project := func(target string) string {
+		out, err := json.Marshal(buildSPDX3(&sbom.SBOM{}, target, at))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(out, []byte("/w/")) || bytes.Contains(out, []byte("w-")) {
+			t.Errorf("spdx 3 repeats the local path:\n%s", out)
+		}
+		for _, n := range spdx3Nodes(t, out) {
+			if n.Type == "software_Package" && n.Name == "app" {
+				return n.SpdxID
+			}
+		}
+		t.Fatalf("no project package in\n%s", out)
+		return ""
+	}
+	if one, two := project("/w/one/app"), project("/w/two/app"); one == two {
+		t.Errorf("both directories share the project ID %s", one)
+	}
 }
 
 func packageName(doc spdxDoc, id string) string {

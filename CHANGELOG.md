@@ -302,12 +302,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 - **The SPDX exports show which dependencies are direct and say when they cannot.** The SPDX 3.0.1 export
   dropped every edge from the project, so no dependency was marked as direct; it now describes the project
-  and carries the same edges as SPDX 2.3. In SPDX 2.3, one npm lockfile
-  used to hide the note for the whole document, so a gem declared in a `Gemfile.lock` beside it read as
-  transitive. The comment in both formats now names each package type whose direct dependencies the inventory
+  and carries the same edges as SPDX 2.3. In SPDX 2.3, one npm lockfile used to hide the note for the whole
+  document, so a gem declared in a `Gemfile.lock` beside it read as transitive. The comment in both formats now names each package type whose direct dependencies the inventory
   does not record. An imported generator with a scoped name keeps it (`@cyclonedx/cyclonedx-npm-1.19.3`),
-  a local scan target appears by its last path element instead of its full path, and the CycloneDX and
-  SPDX exports no longer repeat credentials from a repository URL.
+  and the SPDX exports show only the last element of a scanned folder's path, also for an imported
+  document. When the subject of an imported document is a URL with credentials, the CycloneDX and SPDX
+  exports redact them.
 - **The packaged worker runs tools on Ubuntu 24.04.** `ProtectKernelTunables=true` in
   `synapse-worker.service` and `synapse-worker-sandbox-check.service` made the kernel refuse the
   `/proc` that bubblewrap mounts for every tool run, so the strict sandbox suite failed and the worker

@@ -6,7 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/url"
+	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -102,8 +105,8 @@ func (r ScanResult) scanTime() time.Time {
 	return time.Unix(0, 0).UTC()
 }
 
-// exportTarget is the scan target without the credentials a repository URL can carry. An export leaves the
-// deployment, and it names and hashes the target.
+// exportTarget is the scan target without URL credentials. An export leaves the deployment, and it names and
+// hashes the target. A git scan refuses such a URL, but an imported document can name any text as its subject.
 func (r ScanResult) exportTarget() string { return privacy.ScrubURLCredentials(r.Target) }
 
 // spdxDocumentName returns the name both SPDX exports give the document and its project, and the suffix that
@@ -115,11 +118,28 @@ func spdxDocumentName(target string, created time.Time) (name, suffix string) {
 		name = "synapse-sbom"
 	}
 	suffix = "-" + hash12(name+created.Format(time.RFC3339))
-	if filepath.IsAbs(name) {
-		name = filepath.Base(name) // a local path describes the scanning host, not the project
-	}
-	return name, suffix
+	return spdxProjectName(name), suffix
 }
+
+// spdxProjectName is the name of a project without URL credentials and, for a local path, only its last
+// element: the rest describes the host that ran the scan. An imported document can come from any system, so
+// Unix paths, Windows paths and file URLs are recognized on every host.
+func spdxProjectName(name string) string {
+	name = privacy.ScrubURLCredentials(name)
+	local := name
+	if len(name) >= len("file:") && strings.EqualFold(name[:len("file:")], "file:") {
+		local = name[len("file:"):]
+		if decoded, err := url.PathUnescape(local); err == nil {
+			local = decoded
+		}
+	} else if !localPath.MatchString(name) {
+		return name
+	}
+	return path.Base(strings.ReplaceAll(local, `\`, "/"))
+}
+
+// localPath matches an absolute Unix path, a Windows drive path and a Windows network path.
+var localPath = regexp.MustCompile(`^(/|\\\\|[A-Za-z]:[\\/])`)
 
 func buildSPDX(doc *sbom.SBOM, target string, created time.Time) spdxDoc {
 	name, suffix := spdxDocumentName(target, created)
@@ -178,9 +198,9 @@ func buildSPDX(doc *sbom.SBOM, target string, created time.Time) spdxDoc {
 			RelatedSPDXElement: pkg.SPDXID,
 		})
 	}
-	edges, direct, _ := spdxDependencyRelationships(dependencies, refs, rootID)
+	edges, depth, _ := spdxDependencyRelationships(dependencies, refs, rootID)
 	out.Relationships = append(out.Relationships, edges...)
-	out.CreationInfo.Comment = spdxDirectDependencyGaps(comps, ids, direct, rootID)
+	out.CreationInfo.Comment = spdxDirectDependencyGaps(comps, ids, depth, rootID)
 	return out
 }
 
@@ -214,21 +234,25 @@ func spdxGraphRefs(comps []sbom.Component, ids []string, subject *sbom.Component
 	return refs, projectID
 }
 
-// spdxDirectDependencyGaps names the package types for which the graph has no project-level edge, or returns
-// "" when there is none. Only some lockfile parsers record those edges, so packages are grouped by type and
-// manifest file name: a package-lock.json does not answer for a Gemfile.lock or a yarn.lock beside it.
-func spdxDirectDependencyGaps(comps []sbom.Component, ids []string, direct map[string]bool, root string) string {
+// spdxDirectDependencyGaps names the package types whose direct dependencies the graph does not record, or
+// returns "" when there is none. Only some lockfile parsers record project-level edges, so packages are grouped
+// by type and manifest file name: a package-lock.json does not answer for a Gemfile.lock or a yarn.lock beside
+// it. A group is recorded when the project declares one of its packages, or when every package in it is a
+// dependency of a declared one. depth is that of spdxDependencyRelationships.
+func spdxDirectDependencyGaps(comps []sbom.Component, ids []string, depth map[string]int, root string) string {
 	type source struct{ ecosystem, manifest string }
-	recorded := map[source]bool{}
+	type links struct{ direct, unlinked bool }
+	recorded := map[source]links{}
 	for i, c := range comps {
 		if ids[i] != root {
 			key := source{ecosystemFromPURL(c.PURL), filepath.Base(c.Location)}
-			recorded[key] = recorded[key] || direct[ids[i]]
+			l := recorded[key]
+			recorded[key] = links{direct: l.direct || depth[ids[i]] == 1, unlinked: l.unlinked || depth[ids[i]] == 0}
 		}
 	}
 	gaps := map[string]bool{}
-	for key, ok := range recorded {
-		if !ok {
+	for key, l := range recorded {
+		if l.unlinked && !l.direct {
 			gaps[key.ecosystem] = true
 		}
 	}
@@ -250,6 +274,9 @@ func spdxPackageOf(c sbom.Component, id string) spdxPackage {
 		DownloadLocation: "NOASSERTION",
 		LicenseDeclared:  lic,
 		LicenseConcluded: lic,
+	}
+	if c.MetadataSubject {
+		pkg.Name = spdxProjectName(c.Name)
 	}
 	// Resolve via SupplierOr (not the raw field) so the export derives the supplier from the PURL namespace
 	// for producers/merge paths that leave Supplier empty (e.g. the JVM resolver tree) – matching the scorer.
@@ -279,7 +306,7 @@ func spdxProjectPackage(name string, subject *sbom.Component) spdxPackage {
 	}
 	if subject != nil {
 		if subject.Name != "" {
-			root.Name = subject.Name
+			root.Name = spdxProjectName(subject.Name)
 		}
 		root.VersionInfo = subject.Version
 		if subject.PURL != "" {
@@ -335,10 +362,10 @@ func spdxToolText(s string) string {
 
 // spdxDependencyRelationships translates only recorded edges whose endpoints each identify one exported
 // package. A manifest's synthetic project row starts at root. An edge that is both optional and scoped
-// carries one relationship per classification. direct holds the packages an edge links to root,
-// and dropped counts the edges left out because an endpoint does not identify one exported package.
-func spdxDependencyRelationships(dependencies []sbom.Dependency, refs map[string]string, root string) (relationships []spdxRelation, direct map[string]bool, dropped int) {
-	direct = make(map[string]bool)
+// carries one relationship per classification. depth holds the packages linked to root, with 1 for
+// a direct dependency, and dropped counts the edges left out because an endpoint does not identify one exported package.
+func spdxDependencyRelationships(dependencies []sbom.Dependency, refs map[string]string, root string) (relationships []spdxRelation, depth map[string]int, dropped int) {
+	children := make(map[string][]string)
 	seen := make(map[spdxRelation]bool)
 	add := func(from, relationshipType, to string) {
 		relation := spdxRelation{SPDXElementID: from, RelationshipType: relationshipType, RelatedSPDXElement: to}
@@ -372,14 +399,21 @@ func spdxDependencyRelationships(dependencies []sbom.Dependency, refs map[string
 			if parent == "" || child == "" || child == parent {
 				continue
 			}
-			if parent == root {
-				direct[child] = true
-			}
+			children[parent] = append(children[parent], child)
 			if len(classified) == 0 {
 				add(parent, "DEPENDS_ON", child)
 			}
 			for _, relationshipType := range classified {
 				add(child, relationshipType, parent) // the *_OF types run from the dependency to its dependent
+			}
+		}
+	}
+	depth = make(map[string]int)
+	for queue := []string{root}; len(queue) > 0; queue = queue[1:] {
+		for _, child := range children[queue[0]] {
+			if child != root && depth[child] == 0 {
+				depth[child] = depth[queue[0]] + 1
+				queue = append(queue, child)
 			}
 		}
 	}
@@ -393,7 +427,7 @@ func spdxDependencyRelationships(dependencies []sbom.Dependency, refs map[string
 		}
 		return a.RelationshipType < b.RelationshipType
 	})
-	return relationships, direct, dropped
+	return relationships, depth, dropped
 }
 
 // spdxChecksums renders a component's integrity digests as SPDX 2.3 checksums: the legacy SHA1 field plus any
