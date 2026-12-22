@@ -11,6 +11,7 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -79,7 +80,9 @@ const (
 	// 0.38.0: two lockfiles that disagree about a checksum drop it whatever the folder order, a Python package
 	// keeps the smallest of its recorded hashes, and a pnpm member that two lockfiles cover lists its manifest
 	// once. An SBOM cached under 0.37.0 can differ in all three.
-	ownsbomVersion = "ownsbom/0.38.0"
+	// 0.39.0: a package version whose lockfiles record different digests is named in a source warning. An
+	// SBOM cached under 0.38.0 has no warning to replay, and a document with one is not cached.
+	ownsbomVersion = "ownsbom/0.39.0"
 	// maxManifestBytes caps a single manifest read so a hostile/corrupt repo cannot OOM the scan with an
 	// absurd file. Real manifests are KB–low-MB; exceeding this is malicious or wrong, so it fails loud.
 	maxManifestBytes = 64 << 20
@@ -387,8 +390,12 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 	if walkErr != nil {
 		return nil, walkErr
 	}
-	for i, p := range pins {
-		p.apply(&comps[i])
+	// In component order, so the notes do not depend on map order.
+	for _, i := range slices.Sorted(maps.Keys(pins)) {
+		if disputed := pins[i].apply(&comps[i]); len(disputed) > 0 {
+			notes.add("lockfiles record different " + strings.Join(disputed, " and ") + " digests for " +
+				sbom.ComponentID(comps[i].Name, comps[i].Version, comps[i].PURL) + "; the inventory lists none of them")
+		}
 	}
 	// A nested manifest can describe an installed workspace. Resolve owners
 	// after the walk so a parent lock sorted later can identify that workspace.
