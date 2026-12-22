@@ -162,6 +162,19 @@ func TestSARIFSecretHistoryLegacyPre0293(t *testing.T) {
 		t.Error("a history key without a revision must not invent one")
 	}
 
+	// A row stored without a rule key falls back to the rule id embedded in the dedup key.
+	noRuleKey := legacy("legacy-no-rule-key", syntheticSnippetA, "secret:synthetic-token-rule:config.py:1:history:"+syntheticHistoryRevB)
+	noRuleKey.RuleKey = ""
+	unkeyed := buildSARIF([]finding.Finding{noRuleKey}, "v9", SARIFOptions{}).Runs[0].Results[0]
+	if unkeyed.RuleID != "synthetic-token-rule" || len(unkeyed.Locations) != 1 || unkeyed.Locations[0].PhysicalLocation == nil ||
+		unkeyed.Locations[0].PhysicalLocation.ArtifactLocation.URI != "config.py" ||
+		unkeyed.Locations[0].PhysicalLocation.Region == nil || unkeyed.Locations[0].PhysicalLocation.Region.StartLine != 1 {
+		t.Errorf("legacy row without a rule key: ruleId %q, locations %+v, want synthetic-token-rule at config.py:1", unkeyed.RuleID, unkeyed.Locations)
+	}
+	if got, _ := unkeyed.Properties["synapse.historyRevision"].(string); got != syntheticHistoryRevB {
+		t.Errorf("legacy row without a rule key: revision = %q, want %q", got, syntheticHistoryRevB)
+	}
+
 	for _, key := range []string{
 		"secret:synthetic-token-rule:../outside.py:1:history:" + syntheticHistoryRevA,
 		"secret:synthetic-token-rule:config.py:1:history:" + syntheticHistoryRevA + ":extra",
