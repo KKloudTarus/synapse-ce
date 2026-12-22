@@ -286,6 +286,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Every document of a `pnpm-lock.yaml` is read.** pnpm 11 and 12 can write a first YAML document for pnpm
+  itself and for `configDependencies`. Only that document was read, so the project's own dependencies were
+  missing while coverage read complete. The project's packages are now listed as in a lock with one document,
+  and the packages of the first document are listed as development dependencies. A lock with an unknown
+  layout or `lockfileVersion` reports partial dependency coverage.
+
 - **A pnpm lock that requires a remote tarball or git package reports partial dependency coverage.** The
   package was missing from the inventory while coverage read complete, or was listed with its URL as the
   package name, credentials included. A warning now names the dependency without its URL, dependency

@@ -493,6 +493,14 @@ replaces with a registry version, and the archive is never fetched. Because requ
 incomplete, `--require-complete` exits `1`; with `--sbom` the coverage summary and warning go to
 stderr. The default exit code is unchanged.
 
+pnpm 11 and later can write two YAML documents to `pnpm-lock.yaml`: one for pnpm itself and
+`configDependencies`, then one for the project. The project's packages, edges and scopes come from the last
+document. The packages of the first document are installed too, so the inventory lists them as development
+dependencies, without edges. A lock that cannot be read to its end fails the inventory. A lock with another
+document layout, without the project's document, or with a `lockfileVersion` other than 5, 6, 9 or 12 is
+reported as `partial` with `dependency_unresolved` and a warning. This includes the experimental version 13
+format of pnpm 12.
+
 A `pnpm-lock.yaml` that requires a remote tarball or a git-hosted package is reported the same way, for a
 direct or transitive dependency of any importer, development dependencies included. `source_warnings`
 carries `pnpm-lock.yaml requires NAME from a remote tarball or git source, which the inventory does not
