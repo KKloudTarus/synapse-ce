@@ -1568,6 +1568,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   did before. A batch that commits while a pass runs waits for the rest of it and for the next one, up to
   two passes where it used to wait for one.
 
+- **Worker package builds check prerequisites before clearing staging output (#2329).** An unsupported
+  native Go target or an unusable required tool file leaves the previous staging directory intact.
+
 - **A versioned Go `replace` carries the replacement's recorded content checksum and effective source (#2175).**
   A Go SBOM now records `GoModule.ContentModule` for a module supplied by a versioned `replace` from another
   path or version, and a CycloneDX SBOM exports `synapse:go:module-content-h1:module` beside the recorded
