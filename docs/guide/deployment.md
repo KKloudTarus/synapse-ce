@@ -1024,6 +1024,7 @@ unprotected. Provision these before deploying, not after a scan blames the targe
 | Requirement | Why | Check |
 | --- | --- | --- |
 | `bubblewrap`, and permission to create a mount namespace | every tool runs confined; a host that cannot create the namespace runs nothing | `synapse-sandbox-check -mode full` |
+| on Ubuntu 24.04, an AppArmor profile that grants `userns` to `bwrap` | the default `kernel.apparmor_restrict_unprivileged_userns=1` denies bubblewrap the capabilities it needs inside its namespace, and the worker refuses to start with `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted` | `sudo aa-status \| grep synapse-bwrap`; profile in [troubleshooting](troubleshooting.md#the-worker-refuses-to-start-on-ubuntu-2404-bwrap-loopback-failed-rtm_newaddr-operation-not-permitted) |
 | `net.ipv4.ip_forward = 1` | the egress namespace routes through a veth pair; with forwarding off the kernel drops every packet crossing it, so an allowed destination is as unreachable as a denied one, and the broker refuses to start | `cat /proc/sys/net/ipv4/ip_forward`; the worker package sets it in `/usr/lib/sysctl.d/90-synapse-worker.conf` |
 | `CAP_NET_ADMIN` and `CAP_SYS_ADMIN` on the broker | building the namespace, the veth pair and the filter rules needs them; only the root broker holds them, never the worker | `getpcaps` on the broker process |
 | a delegated cgroup v2 subtree | the per-run memory and pid limits are applied through it; without one they have nothing to act on | run the tier as a systemd unit, or under `systemd-run --user` |
