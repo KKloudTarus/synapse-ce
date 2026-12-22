@@ -309,6 +309,22 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `a->reset()` is recorded as unresolved), and an out-of-line definition such as `Foo::Foo() : a_(1) {}`
   is no longer reported as a call to itself.
 
+- **SAST result accounting honors the configured finding budget and scope (#1994).** A custom finding
+  cap was still reported as 500, so an exact-limit scan read as within the limit and a larger budget read
+  as reached; the report now carries the configured limit. Out-of-scope context files are no longer
+  counted as retained-but-unevaluated inputs, so a complete scoped scan stays complete. A license-only
+  rescan that merges a stored full scan now keeps its `result_accounting` rows and any matching
+  incomplete-scan warning.
+
+- **An active DAST phase stopped by a rejected certificate records the certificate category.** A
+  connection whose TLS certificate the client rejected was counted like a transport failure, so a
+  phase with fewer than five rejected probes completed with no reason and a stopped phase stored
+  `request_failed`. The active phase now stops on the first rejected certificate and records
+  `certificate_expired`, `certificate_not_yet_valid`, `certificate_mismatched` or
+  `certificate_untrusted`, and reports keep those codes after reload instead of printing
+  `unrecognized`. No certificate field, host name or verifier text is stored, and verification
+  policy is unchanged.
+
 - **A version-3 DAST source-map proof recording a `HEAD` response no longer verifies as a published
   artifact.** `VerifyProof` checked only for a 2xx status and a non-empty body digest, so a hash-valid
   `sensitive-public-artifact` proof claiming a body that its recorded `HEAD` response cannot carry
@@ -318,6 +334,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 - **Packages pinned in custom Pipenv categories appear in the inventory.** Packages found only
   in a custom `Pipfile.lock` category carry unknown deployment scope.
+
+- **A license-only scan no longer warns about vulnerability feeds it did not use (#1969).** A stale or
+  unreadable vulnerability-DB marker from a detection source no longer produces a freshness warning in
+  `--mode licenses` or after a failed SBOM producer, while full and vulnerability scans keep the warning.
+  The CLI also omits the semantic-taint "selected but NOT run here" and image-mode SAST-skipped notices
+  in license mode, where those stages are recorded as `not_selected` rather than attempted.
 
 - **The Swift `regex-from-input` compliant example uses a plain string literal.** The rule catalog
   showed `#"^[A-Z]+$"#`, a raw string. The bundled Swift grammar parses raw strings unreliably in some
