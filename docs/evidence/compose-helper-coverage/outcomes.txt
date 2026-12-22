@@ -1,0 +1,26 @@
+helm-benign|kubernetes-default-service-account|Deployment/synapse-scan-web|Workload uses the default ServiceAccount
+helm-benign|kubernetes-image-no-digest|Deployment/synapse-scan-web container=synapse-scan-web|Container image not pinned by digest
+helm-benign|kubernetes-namespace-no-network-policy|Deployment/synapse-scan-web|Namespace has no NetworkPolicy
+kustomize-benign|kubernetes-default-service-account|Deployment/web|Workload uses the default ServiceAccount
+kustomize-benign|kubernetes-image-no-digest|Deployment/web container=web|Container image not pinned by digest
+kustomize-benign|kubernetes-namespace-no-network-policy|Deployment/web|Namespace has no NetworkPolicy
+kustomize-capadd|kubernetes-dangerous-capability|Deployment/web container=web|Dangerous Linux capability added
+kustomize-capadd|kubernetes-default-service-account|Deployment/web|Workload uses the default ServiceAccount
+kustomize-capadd|kubernetes-image-no-digest|Deployment/web container=web|Container image not pinned by digest
+kustomize-capadd|kubernetes-namespace-no-network-policy|Deployment/web|Namespace has no NetworkPolicy
+kustomize-hostnetwork|kubernetes-default-service-account|Deployment/web|Workload uses the default ServiceAccount
+kustomize-hostnetwork|kubernetes-host-network|Deployment/web|Pod shares the host network namespace
+kustomize-hostnetwork|kubernetes-image-no-digest|Deployment/web container=web|Container image not pinned by digest
+kustomize-hostnetwork|kubernetes-namespace-no-network-policy|Deployment/web|Namespace has no NetworkPolicy
+kustomize-hostpath|kubernetes-default-service-account|Deployment/web|Workload uses the default ServiceAccount
+kustomize-hostpath|kubernetes-host-path|Deployment/web|Volume mounts a host path
+kustomize-hostpath|kubernetes-image-no-digest|Deployment/web container=web|Container image not pinned by digest
+kustomize-hostpath|kubernetes-namespace-no-network-policy|Deployment/web|Namespace has no NetworkPolicy
+kustomize-privileged|kubernetes-default-service-account|Deployment/web|Workload uses the default ServiceAccount
+kustomize-privileged|kubernetes-image-no-digest|Deployment/web container=web|Container image not pinned by digest
+kustomize-privileged|kubernetes-namespace-no-network-policy|Deployment/web|Namespace has no NetworkPolicy
+kustomize-privileged|kubernetes-privileged|Deployment/web container=web|Privileged container
+kustomize-rootuser|kubernetes-default-service-account|Deployment/web|Workload uses the default ServiceAccount
+kustomize-rootuser|kubernetes-image-no-digest|Deployment/web container=web|Container image not pinned by digest
+kustomize-rootuser|kubernetes-namespace-no-network-policy|Deployment/web|Namespace has no NetworkPolicy
+kustomize-rootuser|kubernetes-run-as-root|Deployment/web container=web|Container runs as root
