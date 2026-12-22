@@ -15,6 +15,7 @@ export const REPORT_SECTIONS: { key: string; label: string }[] = [
   { key: 'top', label: 'Top findings' },
   { key: 'findings', label: 'Findings overview (table)' },
   { key: 'details', label: 'Finding details' },
+  { key: 'compliance', label: 'Compliance control mapping' },
   { key: 'scan', label: 'Scan & SBOM insight' },
   { key: 'evidence', label: 'Evidence & chain of custody' },
   { key: 'exhibits', label: 'Evidence exhibits (screenshots)' },
@@ -27,7 +28,7 @@ export const REPORT_TYPES: { key: ReportType; label: string }[] = [
   { key: 'retest', label: 'Retest' },
 ]
 
-export const ASSESSMENT_SECTIONS = ['engagement', 'scope', 'methodology', 'summary', 'risk', 'top', 'findings', 'details', 'evidence', 'exhibits']
+export const ASSESSMENT_SECTIONS = ['engagement', 'scope', 'methodology', 'summary', 'risk', 'top', 'findings', 'details', 'compliance', 'evidence', 'exhibits']
 
 export const TYPE_DEFAULT_SECTIONS: Record<ReportType, string[]> = {
   sca: REPORT_SECTIONS.filter((s) => s.key !== 'remediation').map((s) => s.key),

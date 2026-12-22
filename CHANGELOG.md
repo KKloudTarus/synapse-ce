@@ -296,6 +296,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   evaluates: a measured value, including 0, is shown, and the changed-line reason is kept only when the
   analysis did not measure it (no added line ranges, or no line coverage or duplication report).
 
+- **The Project Analysis New Code summary shows changed-line measurements.** Coverage and
+  duplication use the stored New Code values and distinguish a measured zero from missing data.
+
 - **SPDX 2.3 exports retain recorded package dependency relationships.** Required, optional,
   development, test, and provided edges between unambiguously identified packages keep their
   recorded endpoints and relationship types.
@@ -382,6 +385,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   showed `#"^[A-Z]+$"#`, a raw string. The bundled Swift grammar parses raw strings unreliably in some
   CGO builds, so the example intermittently failed the catalog's own syntax check. The example is now
   `"^[A-Z]+$"`, which does not depend on raw-string parsing and still passes a literal pattern.
+
+- **HTML and DOCX report builders expose the compliance control mapping.** The SCA, External
+  assessment, and Internal assessment profiles select it by default. Retest can opt in.
+
 - **The pinned linter runs on Go 1.27 again (#2290).** CI pinned golangci-lint v2.13.2, which cannot
   read Go 1.27 export data and stopped at the first package with a typecheck error, so no lint result was
   possible after the move to Go 1.27. CI and `make lint` now name v2.16.0, and main is clean under it. The
@@ -405,6 +412,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   the next word, so `git clone -q <quoted>` is not reported.
 - Offline Go metadata no longer fails or changes with the caller's Go settings. The `go list` and `go mod graph` calls behind dependency edges now pin `GOEXPERIMENT` and `GO111MODULE` and clear `GOFIPS140` and the architecture levels, so an ambient `GOEXPERIMENT=bogus` or `GOFIPS140=bogus` (exit 2) or `GO111MODULE=off` (exit 1) no longer drops the graph to manifest-only. The full-scope cost runner strips the same settings, plus `GOFLAGS`, `GOWORK`, `GOTOOLCHAIN` and `GOENV`, from the measured child. Each session records `GOROOT`, `GOPATH` and `GOMODCACHE` as set and as the `go` executable resolves them, plus that executable's path and digest.
 
+- **Engagement exports offer both supported SPDX versions.** The dashboard lists SPDX 3.0.1
+  and legacy SPDX 2.3 separately and identifies CycloneDX as a JSON export.
+
 - **SPDX 3.0.1 exports define the Synapse creator agent.** Readers can resolve the document's
   `createdBy` reference to a software agent in the same export. An export without packages
   names that agent as its `rootElement` instead of writing `null`.
@@ -415,11 +425,19 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   the resubmitted job is admitted against a different document and no interface shows it afterwards.
   The note now keeps every submitter, CI SBOM pushes included, paused until each recorded job is
   reconciled, and a new "Resume submitters" step says when to restart them. A docs test checks both.
+
+- **Project Activity leaves unmeasured coverage and duplication out of trend charts.**
+  Measured zero still appears, and the chart explains when no measurements exist.
+
 - **SAST data-flow evidence is the same on every run.** When a sink, assignment or guard line used two
   or more tainted variables, the analyzer picked whichever one Go's randomized map order visited first,
   so the reported variable, source line, propagation steps and guard text could change between two scans
   of the same file. The variable that occurs first on the line is now reported, ties broken by name, and
   the guard closest to the sink wins. Taint semantics and confidence thresholds are unchanged.
+
+- **Project Comparison labels a change unavailable when either branch lacks a measurement.**
+  Two measured zero values still compare as equal.
+
 - **Ownership follows every installed copy of a split package.** When a Bun package version is installed
   as copies that reach different packages, each copy is its own graph node. A vulnerability in such a
   package was routed only to the lockfile's owners, because the ownership lookup asked the graph for the
@@ -435,6 +453,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   1; `--sbom` prints the stderr coverage summary. Optional, peer, workspace, git and registry requests
   do not count, nor does an archive that a root `overrides` or `resolutions` entry replaces with a
   registry version. The producer is now `ownsbom/0.30.0`, so an SBOM cached under 0.29.0 is regenerated.
+
+- **Project Activity shows incomplete quality gates as incomplete.** The timeline row and its
+  expanded gate evidence now show the same status.
 
 - **C/C++ reachability keeps member calls and aliased names it can tie to a declared type.** The source
   scanner reported only `ns::f(` and `new ns::T`, so `ns::T obj; obj.method()`, `ptr->method()` after
