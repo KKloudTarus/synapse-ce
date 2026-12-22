@@ -1144,6 +1144,9 @@ synapse-cli quality <path> [--fail-on SEV] [--min-complexity N] [--include-test-
 synapse-cli rating <path> [--json] [--fail-below GRADE]
 ```
 
+Run `synapse-cli help` for top-level usage, or add `--help` or `-h` to a command. A bare
+`help` in a path position is a path, as in `synapse-cli inventory help`.
+
 | Command | Reports | Gate flag |
 | --- | --- | --- |
 | `inventory` | Languages, files, and lines of code | none |

@@ -1595,6 +1595,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   there the import is reported as ambiguous, where it used to resolve to the wrong version without any
   signal.
 
+- **`synapse-cli inventory help` inventories a directory named `help` (#2344).** The top-level `help`
+  command and explicit `-h` and `--help` flags still print usage.
+
 ### Security
 
 - **`synapse-cli publish-source` keeps the project key and analysis id in one path segment (#2290).**

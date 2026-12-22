@@ -104,9 +104,9 @@ func main() {
 	}
 	// --help anywhere prints the usage and exits 0. Without this, `synapse-cli scan --help` took --help as
 	// the path to scan and failed with a confusing lstat error, and there was no way to ask the binary what
-	// flags it supports.
-	for _, arg := range os.Args[1:] {
-		if arg == "--help" || arg == "-h" || arg == "help" {
+	// flags it supports. The bare help command is only special in command position.
+	for i, arg := range os.Args[1:] {
+		if arg == "--help" || arg == "-h" || (i == 0 && arg == "help") {
 			usageTo(os.Stdout)
 			os.Exit(0)
 		}
