@@ -305,6 +305,20 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   a process stop or restart as unknown. Both read an interrupted `poll` call as a failed check of the process.
   They now repeat the call, and still refuse on every other error.
 
+- **A judgment that a separate worker confirms now has its DAST finding.** `synapse-worker` confirmed
+  judgments through runtime probes but recorded no finding, so the findings list and every report left
+  out the confirmed endpoint. The worker now records it. The promotion reconciliation, which runs when
+  the API starts and every `SYNAPSE_PROMOTION_RECONCILE_INTERVAL`, records the finding when the worker
+  stopped before it could, and for judgments confirmed before this release. It accepts a code judgment
+  only when the sealed probe result named by its verdict confirms that judgment, and writes no second
+  finding. A finding that cannot be recorded, also because no recorder is configured, leaves one
+  `dast_finding.emit_failed` audit entry with the reason. A probe that refutes an already confirmed
+  judgment no longer creates a finding, and a proven endpoint without a known fleet asset now gets one.
+  Upgrade note: the first pass can add findings of severity `unknown` to existing engagements, archived
+  ones included, and, with notifications on, sends one finding created event for each, without a limit.
+  An older confirmation whose probe was approved by its own proposer gets no finding when the records
+  show it.
+
 - **Plain init containers are not asked for health probes (#2386).** Kubernetes rejects a liveness or
   readiness probe on an init container that is not a sidecar, so `kubernetes-no-liveness-probe` and
   `kubernetes-no-readiness-probe` no longer report one. Sidecar init containers (`restartPolicy: Always`)
