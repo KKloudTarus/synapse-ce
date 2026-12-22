@@ -36,10 +36,8 @@ export PATH="$tmp/bin:$PATH" CALLS="$tmp/calls"
 export SYNAPSE_VERSION=0.0.1 SYNAPSE_ARCH=amd64 SYNAPSE_PACKAGE_TYPE=rpm
 export SYNAPSE_SYFT_BIN="$tmp/tool input" SYNAPSE_GRYPE_BIN="$tmp/tool input"
 export SYNAPSE_SUBFINDER_BIN="$tmp/tool input" SYNAPSE_HTTPX_BIN="$tmp/tool input" SYNAPSE_NAABU_BIN="$tmp/tool input"
-: >"$tmp/tool input"
+printf '%s\n' 'tool' >"$tmp/tool input"
 printf '%s\n' 'existing output' >"$tmp/dist/worker/sentinel"
-ln -s "$tmp/tool input" "$tmp/dist/worker/link"
-ln -s "$tmp/dist/worker/sentinel" "$tmp/link into stage"
 printf '%s\n' 'existing hashes' >"$tmp/dist/worker-tool-hashes"
 
 build() {
@@ -62,21 +60,28 @@ expect_early_failure() {
 wrong_platform() { SYNAPSE_ARCH=arm64 build; }
 unset_input() { (unset SYNAPSE_SYFT_BIN && build); }
 empty_input() { SYNAPSE_SYFT_BIN='' build; }
-bad_input() { SYNAPSE_NAABU_BIN="$tmp/missing" build; }
-staged_input() { SYNAPSE_NAABU_BIN=dist/worker/sentinel build; }
-staged_link() { SYNAPSE_NAABU_BIN=dist/worker/link build; }
-link_into_stage() { SYNAPSE_NAABU_BIN="$tmp/link into stage" build; }
+bad_input() { (export "$1=$2" && build); }
 
 expect_early_failure 'synapse-ast requires a native Linux arm64 package build' wrong_platform
 expect_early_failure 'set SYNAPSE_SYFT_BIN' unset_input
 expect_early_failure 'set SYNAPSE_SYFT_BIN' empty_input
-expect_early_failure 'SYNAPSE_NAABU_BIN must point to a readable file' bad_input
-expect_early_failure 'SYNAPSE_NAABU_BIN must be outside dist/worker' staged_input
-expect_early_failure 'SYNAPSE_NAABU_BIN must be outside dist/worker' staged_link
-expect_early_failure 'SYNAPSE_NAABU_BIN must be outside dist/worker' link_into_stage
+for input in SYNAPSE_SYFT_BIN SYNAPSE_GRYPE_BIN SYNAPSE_SUBFINDER_BIN SYNAPSE_HTTPX_BIN SYNAPSE_NAABU_BIN; do
+    expect_early_failure "$input must point to a readable file" bad_input "$input" "$tmp/missing"
+    expect_early_failure "$input must point to a readable file" bad_input "$input" "$tmp/bin"
+done
 
-: >"$tmp/-tool"
-SYNAPSE_GRYPE_BIN=-tool build
+# Each of these paths stops resolving once the build clears dist/worker.
+ln -s "$tmp/tool input" "$tmp/dist/worker/link"
+ln -s dist/worker/link "$tmp/link through stage"
+ln -s "$tmp" "$tmp/dist/worker/dir"
+printf '%s\n' 'tool' >"$tmp/-tool"
+SYNAPSE_SYFT_BIN=dist/worker/sentinel SYNAPSE_GRYPE_BIN=-tool SYNAPSE_SUBFINDER_BIN="$tmp/link through stage" \
+    SYNAPSE_HTTPX_BIN="dist/worker/dir/tool input" SYNAPSE_NAABU_BIN=dist/worker/link build
+grep -Fxq 'existing output' "$tmp/dist/worker/syft"
+for tool in grype subfinder httpx naabu; do
+    grep -Fxq 'tool' "$tmp/dist/worker/$tool"
+    test -x "$tmp/dist/worker/$tool"
+done
 test ! -e "$tmp/dist/worker/sentinel"
 test "$(wc -l <"$CALLS")" -eq 8
 grep -Fxq 'dist/worker/synapse-ast' "$CALLS"

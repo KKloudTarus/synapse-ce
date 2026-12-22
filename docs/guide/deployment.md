@@ -504,8 +504,7 @@ route claims to an image that fails this check. The worker service has no sudo o
 root broker has the narrowly bounded namespace/firewall capabilities required by its typed protocol.
 
 `packaging/scripts/build-worker-package.sh` checks the requested native Linux Go target and the
-required tool files before it clears `dist/worker` or starts building. The tool files must be outside
-`dist/worker`.
+required tool files before it clears `dist/worker` or starts building.
 
 Before a rollout:
 
