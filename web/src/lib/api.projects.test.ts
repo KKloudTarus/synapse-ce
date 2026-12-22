@@ -7,6 +7,17 @@ describe('Projects API', () => {
 
   beforeEach(() => { fetchSpy = vi.spyOn(globalThis, 'fetch') })
 
+  it.each([
+    { name: 'server flag false', body: { duplication_available: false, measures: { duplication_density: 0 } }, want: false },
+    { name: 'server flag true for a measured zero', body: { duplication_available: true, measures: { duplication_density: 0 } }, want: true },
+    { name: 'older server with the gate measure', body: { measures: { duplication_density: 0 } }, want: true },
+    { name: 'older server without the gate measure', body: { measures: {} }, want: false },
+  ])('maps duplication availability: $name', async ({ body, want }) => {
+    fetchSpy.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ items: [{ id: 'a1', duplication: { duplicated_lines: 0, total_lines: 0, files: 0 }, ...body }], next: null }) } as Response)
+    const page = await api.projectAnalyses('synapse')
+    expect(page.items[0].duplicationAvailable).toBe(want)
+  })
+
   it('maps project fields and portfolio summaries', async () => {
     fetchSpy.mockResolvedValueOnce({ ok: true, status: 200, json: async () => [{ id: 'p1', name: 'Synapse', key: 'synapse', source_binding: { kind: 'git', value: 'https://example.com/repo.git', ref: 'main' }, default_profile_by_lang: { go: 'default' }, gate_id: 'gate', created_at: '2026-07-15T00:00:00Z', latest_analysis: { id: 'a1', gate: { passed: false, results: [] }, gate_info: { key: 'release', name: 'Release', source: 'managed' } }, latest_job: { id: 'j1', status: 'succeeded' } }] } as Response)
     const projects = await api.listProjects()
