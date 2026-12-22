@@ -154,6 +154,9 @@ func (r *AdvisoryMaterializer) Materialize(ctx context.Context, records []adviso
 	if err := insertAdvisoryRevisionSyncRunLinks(ctx, tx, tenantID, links); err != nil {
 		return advisory.MaterializationResult{}, err
 	}
+	if err := clearWithheldRecords(ctx, tx, normalized); err != nil {
+		return advisory.MaterializationResult{}, err
+	}
 
 	if err := tx.Commit(ctx); err != nil {
 		return advisory.MaterializationResult{}, fmt.Errorf("commit advisory materialization: %w", err)
@@ -953,6 +956,9 @@ func (r *AdvisoryMaterializer) materializeSnapshotChunk(ctx context.Context, tx 
 	}
 
 	if err := upsertSnapshotObservations(ctx, tx, prepared); err != nil {
+		return nil, nil, err
+	}
+	if err := clearWithheldRecords(ctx, tx, chunk); err != nil {
 		return nil, nil, err
 	}
 	aliasOwners, err := bulkLoadSnapshotAliases(ctx, tx, aliasIDs)

@@ -111,6 +111,7 @@ func TestCompareRejectsChangedWork(t *testing.T) {
 			o["execution"] = "skipped"
 			o["coverage"] = "none"
 		}, DimensionStatus, "engine_outcomes", KindAdded},
+		{"gate decision", func(d map[string]any) { object(d["gate"])["background_exempt"] = 1 }, DimensionStatus, "gate.background_exempt", KindChanged},
 		{"truncation", func(d map[string]any) {
 			a := object(list(d, "result_accounting")[0])
 			a["result_limit_reached"] = true
