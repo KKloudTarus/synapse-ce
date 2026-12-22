@@ -418,6 +418,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   the resubmitted job is admitted against a different document and no interface shows it afterwards.
   The note now keeps every submitter, CI SBOM pushes included, paused until each recorded job is
   reconciled, and a new "Resume submitters" step says when to restart them. A docs test checks both.
+
+- **Project Activity leaves unmeasured coverage and duplication out of trend charts.**
+  Measured zero still appears, and the chart explains when no measurements exist.
+
 - **SAST data-flow evidence is the same on every run.** When a sink, assignment or guard line used two
   or more tainted variables, the analyzer picked whichever one Go's randomized map order visited first,
   so the reported variable, source line, propagation steps and guard text could change between two scans
