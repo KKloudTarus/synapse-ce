@@ -19,3 +19,5 @@ fake (`FAKEKEY...`) and were set in the provider configuration file. Standard ou
 | `keyed-offline` | none reachable; keys for builtwith, shodan, bevigil, c99, virustotal and hunter |
 | `keyed-empty` | only virustotal answers, with no names; key for virustotal |
 | `keyed-verbose` | builtwith answers 403, the rest are unreachable; keys for builtwith and shodan; `-v` added, so that the source errors with their request URLs are printed |
+
+Trailing spaces of the banner and empty lines at the end were removed after recording.
