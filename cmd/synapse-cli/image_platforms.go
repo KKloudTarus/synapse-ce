@@ -15,9 +15,10 @@ import (
 // target, and its value is os/arch[/variant] or "all". "all" runs one scan per platform, each with
 // its own human report and gate, so it cannot share stdout with one --json, --sarif or --sbom
 // document, and one --sarif-out file would be overwritten by every platform after the first.
-// The caller branches on the exact flag value, so a padded value is rejected here instead of being
-// trimmed: " all " must not pass validation and then miss the all-platform branch.
-func validatePlatformFlag(platform string, image, jsonOut, sarifOut, sbomOut bool) error {
+// An engagement keeps one active imported SBOM, so --push-sbom would overwrite each platform's
+// SBOM with the next. The caller branches on the exact flag value, so a padded value is rejected
+// here instead of being trimmed: " all " must not pass validation and then miss the all-platform branch.
+func validatePlatformFlag(platform string, image, jsonOut, sarifOut, sbomOut, pushSBOM bool) error {
 	if platform != strings.TrimSpace(platform) {
 		return errors.New("--platform must not have leading or trailing spaces")
 	}
@@ -30,6 +31,9 @@ func validatePlatformFlag(platform string, image, jsonOut, sarifOut, sbomOut boo
 	if platform == acquire.ImagePlatformAll {
 		if jsonOut || sarifOut || sbomOut {
 			return errors.New("--platform all writes one report per platform; --json, --sarif, --sarif-out and --sbom produce a single document, so scan one --platform at a time for them")
+		}
+		if pushSBOM {
+			return errors.New("--platform all cannot be combined with --push-sbom: an engagement keeps one active imported SBOM, so scan one --platform at a time for --push-sbom")
 		}
 		return nil
 	}
