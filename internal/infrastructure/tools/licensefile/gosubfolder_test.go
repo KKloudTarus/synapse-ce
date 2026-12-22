@@ -1,6 +1,7 @@
 package licensefile
 
 import (
+	"cmp"
 	"context"
 	"os"
 	"slices"
@@ -168,7 +169,13 @@ func TestGoSubfolderUnrecognizedNoticeIsAGap(t *testing.T) {
 		{"source file", "internal/w/license.go", "package w\n", false, false},
 		{"other source file", "internal/w/copying.go", "package w\n", false, false},
 		{"generated source file", "internal/w/license.pb.go", "package w\n", false, false},
-		{"lower-case data file", "internal/w/license.proto", "syntax = \"proto3\";\n", false, false},
+		{"schema file", "internal/w/license.proto", "syntax = \"proto3\";\n", false, false},
+		{"upper-case source file", "internal/w/LICENSE.go", "package w\n", false, false},
+		{"mixed-case source file", "internal/w/License.java", "class License {}\n", false, false},
+		{"template", "internal/w/LICENSE.tmpl", "{{ .Year }}\n", false, false},
+		{"lower-case notice", "internal/w/license-acme.txt", proprietaryText, true, true},
+		{"lower-case notice over the size limit", "internal/w/license-acme.txt", strings.Repeat(mitText, maxLicenseBytes/len(mitText)+1), true, true},
+		{"source file over the size limit", "internal/w/license.go", strings.Repeat("// x\n", maxLicenseBytes/5+1), true, true},
 	} {
 		t.Run(tc.title, func(t *testing.T) {
 			dir := t.TempDir()
@@ -262,7 +269,29 @@ func TestGoSubfolderNoticeOfAnAmbiguousNestedModule(t *testing.T) {
 	}
 }
 
-// subfolderFixture returns a licensed module and its subfolder notices, all MIT and in path order.
+// The same file name rules hold in the module root.
+func TestGoRootNoticeNames(t *testing.T) {
+	const name = "example.org/team/lib"
+	for file, tc := range map[string]struct {
+		body   string
+		listed bool
+	}{
+		"license-acme.txt": {proprietaryText, true},
+		"LICENSE.tmpl":     {"{{ .Year }}\n", false},
+		"license.go":       {strings.Repeat("// x\n", maxLicenseBytes/5+1), true},
+	} {
+		dir := t.TempDir()
+		writeFile(t, dir, "vendor/"+name+"/"+file, tc.body)
+		cs := []sbom.Component{goModule(name, "v1.0.0")}
+		New().Resolve(context.Background(), dir, cs)
+		if _, ok := evidenceAt(cs[0], "vendor/"+name+"/"+file); ok != tc.listed || (cs[0].UnknownReason == sbom.ReasonLicenseFileUnrecognized) != tc.listed {
+			t.Errorf("%s: component %+v, want listed %v", file, cs[0], tc.listed)
+		}
+	}
+}
+
+// subfolderFixture returns a licensed module and its subfolder notices, all MIT and in path order. A
+// path without a file name gets a LICENSE.
 func subfolderFixture(t *testing.T, subs ...string) (*os.Root, []sbom.Component, []goSubfolderNotice) {
 	t.Helper()
 	dir := t.TempDir()
@@ -273,7 +302,8 @@ func subfolderFixture(t *testing.T, subs ...string) (*os.Root, []sbom.Component,
 	t.Cleanup(func() { _ = root.Close() })
 	var notices []goSubfolderNotice
 	for _, sub := range subs {
-		rel := "vendor/example.org/m/" + sub + "/LICENSE"
+		sub, file, _ := strings.Cut(sub, "/")
+		rel := "vendor/example.org/m/" + sub + "/" + cmp.Or(file, "LICENSE")
 		writeFile(t, dir, rel, mitText)
 		info, err := root.Lstat(rel)
 		if err != nil {
@@ -311,6 +341,28 @@ func TestGoSubfolderNoticesStayWithinTheByteBudget(t *testing.T) {
 	}
 }
 
+// A license file that covers a whole package is read before notices for a named part, and a part or
+// source file that was not read is listed even if its name is in lower case.
+func TestGoSubfolderBudgetGoesToLikelyLicensesFirst(t *testing.T) {
+	root, cs, notices := subfolderFixture(t, "a/license-acme.txt", "b/license.go", "z")
+	recordGoSubfolderNotices(context.Background(), root, cs, notices, int64(len(mitText)))
+	if got, want := evidenceValues(cs[0]), []string{"z=MIT", "a=" + unrecognizedLicense, "b=" + unrecognizedLicense}; !slices.Equal(got, want) || cs[0].LicenseResolved() {
+		t.Fatalf("evidence %q resolved %v, want %q and a gap", got, cs[0].LicenseResolved(), want)
+	}
+}
+
+// A source file that could not be opened may hold a license, so it is listed.
+func TestGoSubfolderUnreadableSourceFileIsListed(t *testing.T) {
+	root, cs, notices := subfolderFixture(t, "x/license.go")
+	if err := root.Remove(notices[0].rel); err != nil {
+		t.Fatal(err)
+	}
+	recordGoSubfolderNotices(context.Background(), root, cs, notices, maxSubfolderBytes)
+	if got, want := evidenceValues(cs[0]), []string{"x=" + unrecognizedLicense}; !slices.Equal(got, want) || cs[0].LicenseResolved() {
+		t.Fatalf("evidence %q resolved %v, want %q and a gap", got, cs[0].LicenseResolved(), want)
+	}
+}
+
 // A cancelled scan reads nothing more and says which notices it left out.
 func TestGoSubfolderNoticesHonorCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -322,7 +374,8 @@ func TestGoSubfolderNoticesHonorCancellation(t *testing.T) {
 	}
 
 	// Scanning 1 MiB takes far longer than the deadline, so only an interrupted wait leaves it out.
-	root, cs, notices = subfolderFixture(t, "x")
+	// A source file is listed too: only a finished read shows that it holds no license.
+	root, cs, notices = subfolderFixture(t, "x/license.go")
 	if err := root.WriteFile(notices[0].rel, []byte(strings.Repeat(mitText, maxLicenseBytes/len(mitText))), 0o600); err != nil {
 		t.Fatal(err)
 	}

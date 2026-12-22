@@ -299,7 +299,7 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `license_file_unrecognized` and does not count toward coverage. The same reason replaces
   `license_only_in_subfolder` when the module's root license file is the unrecognized one. A scan reads at
   most 16 MiB of subfolder notices and stops when it is cancelled or times out, and notices it did not
-  read are listed the same way. A subfolder notice that repeats the module's own license no longer sends
+  read are listed the same way, so a denied license in one of them creates no finding. A subfolder notice that repeats the module's own license no longer sends
   the module to review. As before, a denied license such as GPL-3.0 in a shipped subfolder creates a
   "Denied license" finding.
 

@@ -209,7 +209,9 @@ covers. A different license there, such as GPL-3.0, is judged by the same policy
 "Denied license" finding; notices in test data and example folders are listed only. A module does not
 count as covered (`license_file_unrecognized`) when one of its license files matches no known license,
 is larger than 1 MiB, or was not read because the scan ended early or passed its 16 MiB limit for
-subfolder notices.
+subfolder notices. Files such as `LICENSE` and `COPYING` are read before notices for a named part. A
+license that was not read cannot be judged by the policy, so check the listed path. Source and template
+files such as `license.go` or `LICENSE.tmpl` count only when they were not read or hold a license text.
 
 ## Findings and evidence
 

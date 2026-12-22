@@ -1,6 +1,7 @@
 package licensefile
 
 import (
+	"cmp"
 	"context"
 	"io/fs"
 	"os"
@@ -58,16 +59,34 @@ func nonShippingFolder(sub string) bool {
 // unrecognizedLicense stands for a notice whose text matched no known license or was not read.
 const unrecognizedLicense = "LicenseRef-unrecognized"
 
-// unclassifiedNotice decides what to do with a file that yielded no license. listed is false for a
-// lower-case name such as license.go or license.proto, which is source, not a notice. code is false
-// for a documentation or third-party aggregate notice, which does not license the package's code.
-func unclassifiedNotice(rel string) (listed, code bool) {
-	base := path.Base(rel)
-	_, scope, code := licensetext.NoticeName(base)
-	if scope != "" && base[0] >= 'a' {
-		return false, false
+// sourceExt are the extensions of source and template files, such as license.go or LICENSE.tmpl.
+var sourceExt = map[string]bool{
+	".go": true, ".s": true, ".c": true, ".h": true, ".cc": true, ".cpp": true, ".hpp": true, ".rs": true,
+	".java": true, ".kt": true, ".scala": true, ".cs": true, ".swift": true, ".js": true, ".jsx": true,
+	".mjs": true, ".cjs": true, ".ts": true, ".tsx": true, ".vue": true, ".css": true, ".scss": true,
+	".py": true, ".rb": true, ".php": true, ".pl": true, ".lua": true, ".sh": true, ".ps1": true,
+	".sql": true, ".proto": true, ".tmpl": true, ".tpl": true, ".gotmpl": true, ".j2": true,
+}
+
+// unclassifiedNotice decides what to do with a file that yielded no license. listed is false only for a
+// source or template file whose text was read; an unread file may hold any license, so it is always
+// listed. code is false for a documentation or third-party aggregate notice, which does not license the
+// package's code.
+func unclassifiedNotice(rel string, read bool) (listed, code bool) {
+	_, _, code = licensetext.NoticeName(rel)
+	return !read || !sourceExt[strings.ToLower(path.Ext(rel))], code
+}
+
+// noticeRank orders the reads, so a byte limit drops the least likely licenses first: files that cover a
+// whole package, such as LICENSE or COPYING, then notices for a named part, then test data and examples.
+func noticeRank(n goSubfolderNotice) int {
+	if nonShippingFolder(n.sub) {
+		return 2
 	}
-	return true, code
+	if _, part, code := licensetext.NoticeName(n.rel); part != "" || !code {
+		return 1
+	}
+	return 0
 }
 
 // markLicenseGap keeps a module out of license coverage: one of its notices is not accounted for.
@@ -96,17 +115,11 @@ func classifyNotice(ctx context.Context, data []byte) []licensetext.Grant {
 // folder when the module already has a license; otherwise it stays evidence and the module
 // stays unknown, because the rest of its files carry no license. A notice that repeats a
 // license the module already has is evidence only. Notices in test data and example folders
-// are always evidence only. At most budget bytes are read, shipped code first; a notice that is
+// are always evidence only. At most budget bytes are read, in the order of noticeRank; a notice that is
 // not read or not recognized is listed as such and keeps its module out of license coverage.
 func recordGoSubfolderNotices(ctx context.Context, root *os.Root, comps []sbom.Component, notices []goSubfolderNotice, budget int64) {
 	slices.SortFunc(notices, func(a, b goSubfolderNotice) int {
-		if x, y := nonShippingFolder(a.sub), nonShippingFolder(b.sub); x != y {
-			if x {
-				return 1
-			}
-			return -1
-		}
-		return strings.Compare(a.rel, b.rel)
+		return cmp.Or(noticeRank(a)-noticeRank(b), strings.Compare(a.rel, b.rel))
 	})
 	hadLicense := make(map[int]bool, len(notices))
 	for _, n := range notices {
@@ -119,12 +132,15 @@ func recordGoSubfolderNotices(ctx context.Context, root *os.Root, comps []sbom.C
 		c := &comps[n.index]
 		shipped := !nonShippingFolder(n.sub)
 		var grants []licensetext.Grant
+		read := false
 		if size := n.info.Size(); ctx.Err() == nil && size <= maxLicenseBytes && size <= budget {
 			budget -= size
-			grants = classifyNotice(ctx, readCapped(root, n.rel, n.info))
+			data := readCapped(root, n.rel, n.info)
+			grants = classifyNotice(ctx, data)
+			read = data != nil && ctx.Err() == nil
 		}
 		if len(grants) == 0 {
-			listed, code := unclassifiedNotice(n.rel)
+			listed, code := unclassifiedNotice(n.rel, read)
 			if !listed {
 				continue
 			}

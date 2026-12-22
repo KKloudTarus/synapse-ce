@@ -208,7 +208,8 @@ func (r *Resolver) Resolve(ctx context.Context, wsDir string, comps []sbom.Compo
 		if err != nil || !info.Mode().IsRegular() {
 			return nil
 		}
-		grants := classifyNotice(ctx, readCapped(root, rel, info))
+		data := readCapped(root, rel, info)
+		grants := classifyNotice(ctx, data)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -222,7 +223,7 @@ func (r *Resolver) Resolve(ctx context.Context, wsDir string, comps []sbom.Compo
 				g.Record(c, rel)
 			}
 			if goRoot && len(grants) == 0 {
-				if listed, code := unclassifiedNotice(rel); listed {
+				if listed, code := unclassifiedNotice(rel, data != nil); listed {
 					c.LicenseEvidence = append(c.LicenseEvidence, sbom.LicenseEvidence{Value: unrecognizedLicense, Source: sbom.LicenseSourceLicenseFile, Path: rel})
 					if code && len(c.Licenses) == 0 {
 						markLicenseGap(c)
