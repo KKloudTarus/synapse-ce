@@ -328,8 +328,8 @@ export const EngagementsPage: FC = () => {
               className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-high/30 bg-high/10 px-4 py-3 text-sm text-hightext"
             >
               <span className="min-w-0 flex-1 wrap-anywhere">
-                Could not refresh engagements: {error}. The list below is from the last successful load and may be
-                out of date.
+                The list below is from the last successful load and may be out of date. Could not refresh
+                engagements: {error}
               </span>
               <Button color="secondary" size="sm" onPress={refetch} isDisabled={loading}>
                 Retry

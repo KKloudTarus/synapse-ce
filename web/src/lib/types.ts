@@ -1924,6 +1924,8 @@ export interface ProjectAnalysis {
   measures: Record<string, number>
   coverage: { coveredLines: number; totalLines: number } | null
   duplication?: DuplicationSummary | null
+  /** False when no duplication report was supplied; true when it was, including a measured 0 from a report with no eligible lines. */
+  duplicationAvailable?: boolean
   rating: CodeRating
 }
 

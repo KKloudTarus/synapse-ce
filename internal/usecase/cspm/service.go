@@ -31,7 +31,8 @@ const (
 
 var readOnlyAWSOperations = map[string]struct{}{
 	"DescribeInstances": {}, "DescribeOrganization": {}, "DescribeSecurityGroups": {},
-	"GetBucketEncryption": {}, "GetBucketPolicyStatus": {}, "ListAccounts": {},
+	"GetAccountPublicAccessBlock": {}, "GetBucketAcl": {}, "GetBucketEncryption": {},
+	"GetBucketOwnershipControls": {}, "GetBucketPolicyStatus": {}, "GetPublicAccessBlock": {}, "ListAccounts": {},
 	"ListBuckets": {}, "ListUsers": {}, "AssumeRole": {},
 }
 
@@ -625,6 +626,15 @@ func (s *Service) Run(ctx context.Context, in RunInput) (result RunResult, runEr
 			}
 		}
 		if s.attributor != nil {
+			// Findings stay open when their cause was not read again, so their links stay as well.
+			undecided, err := cloudposture.Undecided(inventory)
+			if err != nil {
+				return result, err
+			}
+			keep := make(map[string][]shared.ID, len(assets))
+			for index, open := range buildFindings(in.EngagementID, scope.Provider, scope.ScopeKey, undecided, evidenceID, s.clock.Now()) {
+				keep[undecided[index].ResourceID] = append(keep[undecided[index].ResourceID], open.ID)
+			}
 			for resourceID, cloudAsset := range assets {
 				producer := shared.ID("cspm:" + scopeDigest(scope.ScopeKey) + ":" + scopeDigest(resourceID))
 				var targets []attackpath.FindingTarget
@@ -633,7 +643,7 @@ func (s *Service) Run(ctx context.Context, in RunInput) (result RunResult, runEr
 						targets = append(targets, attackpath.FindingTarget{ID: standard[index].ID, Kind: attackpath.TargetCanonical})
 					}
 				}
-				if err := s.attributor.RecordTargets(runCtx, in.EngagementID, cloudAsset.ID, producer, evidenceIDOrProducer(evidenceID, producer), asset.EdgeObserved, targets); err != nil {
+				if err := s.attributor.RecordTargets(runCtx, in.EngagementID, cloudAsset.ID, producer, evidenceIDOrProducer(evidenceID, producer), asset.EdgeObserved, targets, keep[resourceID]...); err != nil {
 					return result, err
 				}
 			}
