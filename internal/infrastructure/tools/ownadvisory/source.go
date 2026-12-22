@@ -371,7 +371,7 @@ func ownedFixedVersions(value advisory.Advisory, identity sbom.ComponentIdentity
 	for candidate := range pending {
 		stillAffected := false
 		for _, versions := range versionSets {
-			if advisory.AffectedVersionList(identity.Ecosystem, candidate, versions) {
+			if advisory.AffectedVersionList(identity.Ecosystem, advisory.SameGemBuild(identity.Ecosystem, identity.Version, candidate), versions) {
 				stillAffected = true
 				break
 			}

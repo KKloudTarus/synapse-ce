@@ -300,6 +300,25 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **More gem platform builds get the advisories of their gem version.** Builds for `armv6l`, `armv7l` and
+  `universal.x86_64`, such as `libv8 3.16.14.19-armv7l-linux`, were still compared as pre-releases. A
+  platform is now read the way RubyGems reads it: any CPU name followed by a known operating system, or a
+  known operating system alone. A `-` suffix that starts with a pre-release marker (`1.0.0-rc1`) or names
+  no operating system is still not a platform. An advisory that lists a version for one platform, such as
+  `1.16.4-java`, no longer matches builds for other platforms. It still matches the plain version, because
+  an installed gem in an image is listed without its platform. With the local advisory store, a listed
+  platform build is no longer suggested as the fix for that platform.
+
+- **A Java query built from a lambda parameter is reported again when a string constant has the same
+  name.** `(table, id) -> stmt.executeQuery("SELECT name FROM " + table)` beside
+  `private static final String table = "users"` was read as the constant and dropped, because only a
+  last or single lambda parameter counted as shadowing it. Every parameter in the list now counts,
+  typed or untyped, on one line or across several. So does a name declared by an `instanceof` or `case`
+  pattern. Queries built only from literals and constant fields stay unreported, including beside a
+  switch rule whose label or guard names the constant (`case TABLE -> 1`,
+  `case Name n when eq(table, n) -> 1`). A file that writes ASCII characters as unicode escapes, such as
+  `\u002a`, is not checked for constants, so its queries built from a constant are reported.
+
 - **The egress broker accepts every held sandbox child.** Approved, in-scope recon and DAST runs failed at
   random with `unauthorized sandbox process`, more often on a loaded host. The broker also looked at
   bubblewrap's status descriptor, which the child closes early and whose number it then reuses for sockets
