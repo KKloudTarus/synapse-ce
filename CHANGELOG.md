@@ -286,6 +286,17 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Every lockfile that pins a package version is listed on its component.** When two services each
+  locked the same version (for example `svc-a/package-lock.json` and `svc-b/package-lock.json` both
+  pinning `minimist` 1.2.5), the owned producer kept only the lockfile it walked first, so the owners
+  of the other service were never told. The component now lists every such lockfile in a sorted
+  `Locations`, the CycloneDX export carries each one as an occurrence, and ownership routing uses all
+  of them; a project root that introduces the package no longer marks the routing incomplete, because
+  its lockfile is one of those locations. The package and its vulnerabilities are still counted once.
+  npm, pnpm, Yarn and Bun are covered. A checksum one lockfile records is kept whichever lockfile is
+  read first, and dropped when two locks record different digests. The producer version is now
+  `ownsbom/0.36.0`, so SBOMs cached under an earlier version are regenerated.
+
 - **`packaging/scripts/build-worker-package.sh` stops before it deletes earlier output when `nfpm` is
   missing.** The message names the tool. The packaging and AWS staging checks no longer pipe into
   `grep -q`, which could fail at random or hide a forbidden setting.

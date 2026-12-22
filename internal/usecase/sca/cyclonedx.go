@@ -348,11 +348,19 @@ func cdxEvidence(c sbom.Component) *cdxOutEvidence {
 		}
 		return ev
 	}
-	loc := strings.TrimSpace(c.Location)
-	if loc == "" {
+	// A version several lockfiles pin carries each of them in Locations, Location included; each is an
+	// occurrence, so the owners of every lockfile see it. Otherwise Location alone is the occurrence.
+	locations := []string{strings.TrimSpace(c.Location)}
+	if len(c.Locations) > 1 {
+		locations = uniqueStrings(c.Locations)
+	}
+	if len(locations) == 0 || locations[0] == "" {
 		return nil
 	}
-	ev := &cdxOutEvidence{Occurrences: []cdxOccurrence{{Location: loc}}}
+	ev := &cdxOutEvidence{}
+	for _, loc := range locations {
+		ev.Occurrences = append(ev.Occurrences, cdxOccurrence{Location: loc})
+	}
 	if c.PURL != "" && c.LayerID == "" {
 		ev.Identity = []sbom.IdentityEvidence{{
 			Field:   "purl",
