@@ -2,6 +2,7 @@ package misconfig
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -67,8 +68,9 @@ type k8sPatchLayer struct {
 	lineOffset int  // added to node lines when the patch is inline text inside the kustomization file
 	entryLine  int  // the kustomization line that holds an inline patch whose own lines are not recoverable
 	lineless   bool // an inline patch in a folded scalar: the file is known, the line inside it is not
-	// editsMetadata marks a patch that may change labels or annotations, which later targets can select on.
-	editsMetadata bool
+	// editsMetadata marks a patch that may change labels or annotations, and editsIdentity one that may change the
+	// name or namespace. Later targets can select on them.
+	editsMetadata, editsIdentity bool
 }
 
 type k8sJSONOp struct {
@@ -85,6 +87,7 @@ type k8sAttrResource struct {
 	patches  []k8sPatchLayer
 	unpinned []k8sPatchLayer // patches that reach it, or may, and that cannot be pinned to one resource
 	dup      bool            // two files declare the same key: neither is a trustworthy origin
+	unsure   bool            // a patch or component was not read, or something may have renamed or moved it out of reach of later targets
 
 	// What a patch target can select on besides kind and the current name and namespace in key.
 	apiVersion                      string
@@ -113,16 +116,16 @@ type attrKustomization struct {
 	NameSuffix            string            `yaml:"nameSuffix"`
 
 	// Only the presence of these is read. They add resources no file declares, or change labels and annotations.
-	ConfigMapGenerator          []yaml.Node `yaml:"configMapGenerator"`
-	SecretGenerator             []yaml.Node `yaml:"secretGenerator"`
-	HelmCharts                  []yaml.Node `yaml:"helmCharts"`
-	HelmChartInflationGenerator []yaml.Node `yaml:"helmChartInflationGenerator"`
-	Generators                  []yaml.Node `yaml:"generators"`
-	Labels                      []yaml.Node `yaml:"labels"`
-	CommonLabels                yaml.Node   `yaml:"commonLabels"`
-	CommonAnnotations           yaml.Node   `yaml:"commonAnnotations"`
-	Transformers                []yaml.Node `yaml:"transformers"`
-	Replacements                []yaml.Node `yaml:"replacements"`
+	ConfigMapGenerator          []yaml.Node       `yaml:"configMapGenerator"`
+	SecretGenerator             []yaml.Node       `yaml:"secretGenerator"`
+	HelmCharts                  []yaml.Node       `yaml:"helmCharts"`
+	HelmChartInflationGenerator []yaml.Node       `yaml:"helmChartInflationGenerator"`
+	Generators                  []yaml.Node       `yaml:"generators"`
+	Labels                      []yaml.Node       `yaml:"labels"`
+	CommonLabels                yaml.Node         `yaml:"commonLabels"`
+	CommonAnnotations           yaml.Node         `yaml:"commonAnnotations"`
+	Transformers                []yaml.Node       `yaml:"transformers"`
+	Replacements                []attrReplacement `yaml:"replacements"`
 }
 
 // changesMetadata reports whether this level may change the labels or annotations of its resources.
@@ -131,10 +134,34 @@ func (kd attrKustomization) changesMetadata() bool {
 		len(kd.Transformers) != 0 || len(kd.Replacements) != 0
 }
 
+// changesIdentity reports whether this level may change a name or namespace in a way this reader does not follow.
+func (kd attrKustomization) changesIdentity() bool {
+	for _, replacement := range kd.Replacements {
+		if replacement.Path != "" {
+			return true
+		}
+		for _, target := range replacement.Targets {
+			if len(target.FieldPaths) == 0 || slices.ContainsFunc(target.FieldPaths, func(p string) bool { return strings.HasPrefix(p, "metadata.name") }) {
+				return true // without a field path the name is replaced
+			}
+		}
+	}
+	return len(kd.Transformers) != 0
+}
+
+type attrReplacement struct {
+	Path    string `yaml:"path"`
+	Targets []struct {
+		FieldPaths []string `yaml:"fieldPaths"`
+	} `yaml:"targets"`
+}
+
 type attrPatchTarget struct {
 	Path   string        `yaml:"path"`
 	Patch  string        `yaml:"patch"`
 	Target *attrSelector `yaml:"target"`
+	// Options can let a merge patch change the name or kind of what it patches.
+	Options map[string]bool `yaml:"options"`
 }
 
 type attrSelector struct {
@@ -149,9 +176,9 @@ type attrSelector struct {
 
 // buildKustomizeAttribution reads the kustomization in dir and everything it references under root. It
 // returns nil when the kustomization cannot be read, so the caller keeps its previous behaviour.
-func buildKustomizeAttribution(root, dir string) *kustomizeAttribution {
+func buildKustomizeAttribution(ctx context.Context, root, dir string) *kustomizeAttribution {
 	a := &kustomizeAttribution{byKey: map[string]*k8sAttrResource{}}
-	resources, _, ok := a.collect(root, dir, 0, map[string]bool{}, nil, nil)
+	resources, _, ok := a.collect(ctx, root, dir, 0, map[string]bool{}, nil, nil)
 	if !ok {
 		return nil
 	}
@@ -181,7 +208,7 @@ func readKustomizationFile(dir string) (string, []byte, bool) {
 // collect adds one level to the resources in out, applies its patches and name changes to all of them, and returns
 // them. hidden lists the kinds of the resources that no file read here declares, with "" for an unknown kind. A
 // component starts from the resources of the kustomization that includes it, any other level from none.
-func (a *kustomizeAttribution) collect(root, dir string, depth int, visiting map[string]bool, out []*k8sAttrResource, hidden []string) (_ []*k8sAttrResource, _ []string, ok bool) {
+func (a *kustomizeAttribution) collect(ctx context.Context, root, dir string, depth int, visiting map[string]bool, out []*k8sAttrResource, hidden []string) (_ []*k8sAttrResource, _ []string, ok bool) {
 	if depth > maxAttributionDepth || visiting[dir] {
 		return nil, nil, false
 	}
@@ -194,7 +221,7 @@ func (a *kustomizeAttribution) collect(root, dir string, depth int, visiting map
 	}
 	var kd attrKustomization
 	var knode yaml.Node
-	if yaml.Unmarshal(data, &knode) != nil || knode.Decode(&kd) != nil {
+	if yaml.Unmarshal(data, &knode) != nil || !newNodeSteps(ctx, len(data)).takeDecode(&knode) || knode.Decode(&kd) != nil {
 		return nil, nil, false
 	}
 	krel, err := filepath.Rel(root, kpath)
@@ -216,14 +243,14 @@ func (a *kustomizeAttribution) collect(root, dir string, depth int, visiting map
 			continue
 		}
 		if info.IsDir() {
-			sub, subHidden, subOK := a.collect(root, abs, depth+1, visiting, nil, nil)
+			sub, subHidden, subOK := a.collect(ctx, root, abs, depth+1, visiting, nil, nil)
 			if !subOK {
 				subHidden = []string{""}
 			}
 			out, hidden = append(out, sub...), append(hidden, subHidden...)
 			continue
 		}
-		declared, complete := declarationsIn(root, abs)
+		declared, complete := declarationsIn(ctx, root, abs)
 		if !complete {
 			hidden = append(hidden, "")
 		}
@@ -240,20 +267,26 @@ func (a *kustomizeAttribution) collect(root, dir string, depth int, visiting map
 	}
 	for _, ref := range kd.Components {
 		if abs, inside := resolveRef(root, dir, ref); inside {
-			if with, withHidden, read := a.collect(root, abs, depth+1, visiting, out, hidden); read {
+			if with, withHidden, read := a.collect(ctx, root, abs, depth+1, visiting, out, hidden); read {
 				out, hidden = with, withHidden
 				continue
 			}
 		}
 		hidden = append(hidden, "")
 		for _, r := range out {
-			r.metadataChanged = true // by a component that was not read
+			r.metadataChanged, r.unsure = true, true // by a component that was not read
 		}
 	}
 
+	unread := func() { // a patch that was not read may have changed any resource of this level
+		for _, r := range out {
+			r.unsure = true
+		}
+	}
 	attach := func(layer k8sPatchLayer, reached []*k8sAttrResource, pinned bool) {
 		for _, r := range reached {
 			r.metadataChanged = r.metadataChanged || layer.editsMetadata
+			r.unsure = r.unsure || layer.editsIdentity
 			if pinned {
 				r.patches = append(r.patches, layer)
 			} else {
@@ -295,44 +328,50 @@ func (a *kustomizeAttribution) collect(root, dir string, depth int, visiting map
 	}
 
 	for _, p := range kd.PatchesStrategicMerge {
-		abs, inside := resolveRef(root, dir, p)
-		if !inside {
-			continue
-		}
-		for _, layer := range patchLayersInFile(root, abs) {
-			apply(nil, layer.layer, layer.smpTarget)
+		if !a.addPatch(ctx, root, dir, krelSlash, nil, attrPatchTarget{Path: p}, apply) {
+			unread()
 		}
 	}
 	for i, p := range kd.Patches {
-		a.addPatch(root, dir, krelSlash, inlinePatchValueNode(&knode, "patches", i), p, apply)
+		if !a.addPatch(ctx, root, dir, krelSlash, inlinePatchValueNode(&knode, "patches", i), p, apply) {
+			unread()
+		}
 	}
 
 	for _, r := range out {
 		r.rename(kd.Namespace, kd.NamePrefix, kd.NameSuffix)
 		r.metadataChanged = r.metadataChanged || kd.changesMetadata()
+		r.unsure = r.unsure || kd.changesIdentity()
 	}
 	// kustomize applies patchesJson6902 last, to the names the level has just given its resources.
 	for i, p := range kd.PatchesJSON6902 {
-		a.addPatch(root, dir, krelSlash, inlinePatchValueNode(&knode, "patchesJson6902", i), p, apply)
+		if !a.addPatch(ctx, root, dir, krelSlash, inlinePatchValueNode(&knode, "patchesJson6902", i), p, apply) {
+			unread()
+		}
 	}
 	return out, hidden, true
 }
 
-func (a *kustomizeAttribution) addPatch(root, dir, krel string, entry *yaml.Node, p attrPatchTarget, apply func(*attrSelector, k8sPatchLayer, *k8sDoc)) {
+// addPatch applies one patch entry and reports whether all of it was read.
+func (a *kustomizeAttribution) addPatch(ctx context.Context, root, dir, krel string, entry *yaml.Node, p attrPatchTarget, apply func(*attrSelector, k8sPatchLayer, *k8sDoc)) bool {
 	switch {
 	case p.Path != "":
 		abs, inside := resolveRef(root, dir, p.Path)
 		if !inside {
-			return
+			return false
 		}
-		for _, layer := range patchLayersInFile(root, abs) {
+		layers, complete := patchLayersInFile(ctx, root, abs)
+		for _, layer := range layers {
+			layer.layer.editsIdentity = layer.layer.editsIdentity || p.Options["allowNameChange"]
 			apply(p.Target, layer.layer, layer.smpTarget)
 		}
+		return complete
 	case p.Patch != "":
-		layer, target, ok := parsePatchBody([]byte(p.Patch), krel)
+		layer, target, ok := parsePatchBody(ctx, []byte(p.Patch), krel)
 		if !ok {
-			return
+			return false
 		}
+		layer.editsIdentity = layer.editsIdentity || p.Options["allowNameChange"]
 		if entry != nil && entry.Style == yaml.LiteralStyle {
 			layer.lineOffset = entry.Line // a literal block starts on the line after its indicator
 		} else {
@@ -343,6 +382,7 @@ func (a *kustomizeAttribution) addPatch(root, dir, krel string, entry *yaml.Node
 		}
 		apply(p.Target, layer, target)
 	}
+	return true
 }
 
 // inlinePatchValueNode returns the `patch:` scalar of entry index under the kustomization's top-level key,
@@ -380,32 +420,36 @@ type parsedPatch struct {
 	smpTarget *k8sDoc
 }
 
-func patchLayersInFile(root, abs string) []parsedPatch {
+// patchLayersInFile reads every patch document of a file. complete is false when one could not be read.
+func patchLayersInFile(ctx context.Context, root, abs string) (out []parsedPatch, complete bool) {
 	body, err := os.ReadFile(abs)
 	if err != nil || len(body) == 0 || int64(len(body)) > maxFileBytes || isBinary(body) || tooDeepYAML(body) {
-		return nil
+		return nil, false
 	}
 	rel, err := filepath.Rel(root, abs)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	relSlash := filepath.ToSlash(rel)
-	var out []parsedPatch
+	complete = true
+	steps := newNodeSteps(ctx, len(body))
 	dec := yaml.NewDecoder(bytes.NewReader(body))
-	for {
+	for ctx.Err() == nil {
 		var node yaml.Node
-		if dec.Decode(&node) != nil {
-			break
+		if err := dec.Decode(&node); err != nil {
+			return out, complete && errors.Is(err, io.EOF)
 		}
-		layer, target, ok := patchFromNode(&node, relSlash)
+		layer, target, ok := patchFromNode(steps, &node, relSlash)
 		if ok {
 			out = append(out, parsedPatch{layer: layer, smpTarget: target})
+		} else if root := node.Content; len(root) != 1 || !isNullNode(root[0]) {
+			complete = false // not a document that holds only comments
 		}
 	}
-	return out
+	return out, false
 }
 
-func parsePatchBody(body []byte, file string) (k8sPatchLayer, *k8sDoc, bool) {
+func parsePatchBody(ctx context.Context, body []byte, file string) (k8sPatchLayer, *k8sDoc, bool) {
 	if len(body) == 0 || int64(len(body)) > maxFileBytes || tooDeepYAML(body) {
 		return k8sPatchLayer{}, nil, false
 	}
@@ -413,11 +457,11 @@ func parsePatchBody(body []byte, file string) (k8sPatchLayer, *k8sDoc, bool) {
 	if yaml.Unmarshal(body, &node) != nil {
 		return k8sPatchLayer{}, nil, false
 	}
-	return patchFromNode(&node, file)
+	return patchFromNode(newNodeSteps(ctx, len(body)), &node, file)
 }
 
 // patchFromNode reads one patch document: a JSON 6902 operation list or a strategic-merge mapping.
-func patchFromNode(node *yaml.Node, file string) (k8sPatchLayer, *k8sDoc, bool) {
+func patchFromNode(steps *nodeSteps, node *yaml.Node, file string) (k8sPatchLayer, *k8sDoc, bool) {
 	root := node
 	if root.Kind == yaml.DocumentNode && len(root.Content) == 1 {
 		root = root.Content[0]
@@ -425,7 +469,11 @@ func patchFromNode(node *yaml.Node, file string) (k8sPatchLayer, *k8sDoc, bool) 
 	switch root.Kind {
 	case yaml.SequenceNode:
 		var ops []k8sJSONOp
-		editsMetadata := false
+		editsMetadata, editsIdentity := false, false
+		edits := func(path []string) {
+			editsMetadata = editsMetadata || len(path) == 0 || path[0] == "metadata"
+			editsIdentity = editsIdentity || len(path) == 0 || path[0] == "metadata" && (len(path) == 1 || path[1] == "name" || path[1] == "namespace")
+		}
 		for _, item := range root.Content {
 			if item.Kind != yaml.MappingNode {
 				continue
@@ -438,10 +486,9 @@ func patchFromNode(node *yaml.Node, file string) (k8sPatchLayer, *k8sDoc, bool) 
 					verb = item.Content[i+1].Value
 				case "path":
 					op.path = splitPointer(item.Content[i+1].Value)
-					editsMetadata = editsMetadata || len(op.path) == 0 || op.path[0] == "metadata"
+					edits(op.path)
 				case "from":
-					from := splitPointer(item.Content[i+1].Value)
-					editsMetadata = editsMetadata || len(from) == 0 || from[0] == "metadata"
+					edits(splitPointer(item.Content[i+1].Value))
 				case "value":
 					op.value = item.Content[i+1]
 				}
@@ -450,33 +497,39 @@ func patchFromNode(node *yaml.Node, file string) (k8sPatchLayer, *k8sDoc, bool) 
 				ops = append(ops, op)
 			}
 		}
-		return k8sPatchLayer{file: file, ops: ops, editsMetadata: editsMetadata}, nil, true
+		return k8sPatchLayer{file: file, ops: ops, editsMetadata: editsMetadata, editsIdentity: editsIdentity}, nil, true
 	case yaml.MappingNode:
-		var doc k8sDoc
-		if root.Decode(&doc) != nil {
+		// Only the identity is decoded, so a patch whose spec does not fit the rules' shape is still applied.
+		var id struct {
+			Kind     string
+			Metadata struct{ Name, Namespace string }
+		}
+		if !steps.takeDecode(root) || root.Decode(&id) != nil {
 			return k8sPatchLayer{}, nil, false
 		}
-		return k8sPatchLayer{file: file, smp: root, editsMetadata: mergeEditsMetadata(root)}, &doc, true
+		doc := k8sDoc{Kind: id.Kind}
+		doc.Metadata.Name, doc.Metadata.Namespace = id.Metadata.Name, id.Metadata.Namespace
+		return k8sPatchLayer{file: file, smp: root, editsMetadata: mergeEditsMetadata(steps, root)}, &doc, true
 	}
 	return k8sPatchLayer{}, nil, false
 }
 
 // mergeEditsMetadata reports whether a strategic-merge patch carries more metadata than the name and namespace
-// it is matched by, or a directive that replaces or deletes instead of merging.
-func mergeEditsMetadata(root *yaml.Node) bool {
-	if mappingValue(root, "$patch") != nil {
+// it is matched by, or a directive that replaces or deletes instead of merging. It says so too when the steps ran out.
+func mergeEditsMetadata(steps *nodeSteps, root *yaml.Node) bool {
+	if mappingValue(steps, root, "$patch") != nil {
 		return true
 	}
-	metadata := resolveAlias(mappingValue(root, "metadata"))
+	metadata := resolveAlias(mappingValue(steps, root, "metadata"))
 	if metadata == nil || metadata.Kind != yaml.MappingNode {
-		return false
+		return steps.spent()
 	}
 	for i := 0; i+1 < len(metadata.Content); i += 2 {
 		if key := metadata.Content[i].Value; key != "name" && key != "namespace" {
 			return true
 		}
 	}
-	return false
+	return steps.spent()
 }
 
 func splitPointer(p string) []string {
@@ -518,7 +571,7 @@ func resolveRef(root, dir, ref string) (string, bool) {
 
 // declarationsIn decodes every manifest document in one resource file. complete is false when the file may
 // declare a resource that is not returned.
-func declarationsIn(root, abs string) (out []*k8sAttrResource, complete bool) {
+func declarationsIn(ctx context.Context, root, abs string) (out []*k8sAttrResource, complete bool) {
 	body, err := os.ReadFile(abs)
 	if err != nil || len(body) == 0 || int64(len(body)) > maxFileBytes || isBinary(body) || tooDeepYAML(body) {
 		return nil, false // an unreadable file contributes no origin, never a wrong one
@@ -529,14 +582,18 @@ func declarationsIn(root, abs string) (out []*k8sAttrResource, complete bool) {
 	}
 	relSlash := filepath.ToSlash(rel)
 	complete = true
+	steps := newNodeSteps(ctx, len(body))
 	dec := yaml.NewDecoder(bytes.NewReader(body))
 	for {
+		if ctx.Err() != nil || steps.spent() {
+			return out, false
+		}
 		var node yaml.Node
 		if err := dec.Decode(&node); err != nil {
 			return out, complete && errors.Is(err, io.EOF)
 		}
 		// kustomize replaces a List with its items, so each item is a resource of its own.
-		objects, _, readAll := k8sObjectNodes(&node)
+		objects, _, readAll := k8sObjectNodes(steps, &node)
 		complete = complete && readAll
 		for _, object := range objects {
 			rootMap := object
@@ -565,7 +622,7 @@ func declarationsIn(root, abs string) (out []*k8sAttrResource, complete bool) {
 			namespace := k8sNamespace(id.Metadata.Namespace)
 			out = append(out, &k8sAttrResource{
 				key: id.Kind + "\x00" + namespace + "\x00" + id.Metadata.Name, kind: id.Kind,
-				decl:       k8sDecl{file: relSlash, node: rootMap, kindLine: max(firstKeyLine(object, "kind"), 1)},
+				decl:       k8sDecl{file: relSlash, node: rootMap, kindLine: max(firstKeyLine(steps, object, "kind"), 1)},
 				apiVersion: id.APIVersion, declaredName: id.Metadata.Name, declaredNamespace: namespace,
 				labels: id.Metadata.Labels, annotations: id.Metadata.Annotations,
 			})
@@ -625,7 +682,7 @@ func (a *kustomizeAttribution) resolveField(aggRel string) k8sFieldOrigin {
 	// Findings of one document arrive together, so the re-run results are kept for the current document only.
 	var runsDoc *yaml.Node
 	var runs map[string]map[string]bool
-	firedWithBase := func(docNode, rootMap *yaml.Node, block []pathSeg, baseBlock *yaml.Node) (map[string]bool, bool) {
+	firedWithBase := func(steps *nodeSteps, docNode, rootMap *yaml.Node, block []pathSeg, baseBlock *yaml.Node) (map[string]bool, bool) {
 		if runsDoc != docNode {
 			runsDoc, runs = docNode, map[string]map[string]bool{}
 		}
@@ -637,11 +694,11 @@ func (a *kustomizeAttribution) resolveField(aggRel string) k8sFieldOrigin {
 			return nil, false
 		}
 		a.reRuns++
-		fired, _ := firedWithBlock(rootMap, block, baseBlock)
+		fired, _ := firedWithBlock(steps, rootMap, block, baseBlock)
 		runs[key] = fired // nil when the copy failed, so it is not retried
 		return fired, fired != nil
 	}
-	return func(doc k8sDoc, docNode *yaml.Node, renderLine int, rule, resourceName string) (string, int, string) {
+	return func(steps *nodeSteps, doc k8sDoc, docNode *yaml.Node, renderLine int, rule, resourceName string) (string, int, string) {
 		r := a.byKey[k8sDocKey(doc)]
 		if r == nil {
 			return aggRel, 1, ports.MisconfigLocationRender
@@ -651,19 +708,28 @@ func (a *kustomizeAttribution) resolveField(aggRel string) k8sFieldOrigin {
 		if rootMap != nil && rootMap.Kind == yaml.DocumentNode && len(rootMap.Content) == 1 {
 			rootMap = rootMap.Content[0]
 		}
-		path, leaf, found := pathAtLine(rootMap, renderLine, itemKeyRules[rule])
+		path, leaf, found := pathAtLine(steps, rootMap, renderLine, itemKeyRules[rule])
 		if !found || len(path) == 0 || (len(path) == 1 && !path[0].item && (path[0].key == "kind" || path[0].key == "apiVersion")) {
 			return resource()
 		}
-		if r.dup {
+		if r.dup || r.unsure {
 			return resource()
 		}
 		for _, p := range r.unpinned {
-			if _, _, touches := p.locate(path); touches {
+			if _, _, touches := p.locate(steps, path); touches {
 				return resource()
 			}
 		}
-		baseLine, baseVal, inBase := locatePath(r.decl.node, path, 0)
+		baseLine, baseVal, inBase := locatePath(steps, r.decl.node, path, 0)
+		if len(path) == 1 && !path[0].item && path[0].key == "metadata" {
+			// Only the rule about a missing namespace reports metadata as a whole. A merge patch repeats metadata to
+			// name what it changes and cannot set the namespace, so the finding is the declaration's or it comes
+			// from a kustomization.
+			if inBase && r.declaredNamespace == "default" {
+				return r.decl.file, baseLine, ports.MisconfigLocationField
+			}
+			return resource()
+		}
 		// A mapping or list the base declared can also receive keys or items from a patch. The base keeps the
 		// finding when the rule still fires with the block as the base wrote it: a rule about a key the block
 		// lacks, or a value the base set. Otherwise the one patch that wrote into the block caused it.
@@ -672,8 +738,8 @@ func (a *kustomizeAttribution) resolveField(aggRel string) k8sFieldOrigin {
 			// The rule reports env, but a Secret reaches the environment through env or envFrom.
 			block, sources = c, [][]pathSeg{childPath(c, "env"), childPath(c, "envFrom")}
 		}
-		blockLine, baseBlock, blockInBase := locatePath(r.decl.node, block, 0)
-		if _, rendered, ok := locatePath(rootMap, block, 0); ok && blockInBase && rendered.Kind != yaml.ScalarNode {
+		blockLine, baseBlock, blockInBase := locatePath(steps, r.decl.node, block, 0)
+		if _, rendered, ok := locatePath(steps, rootMap, block, 0); ok && blockInBase && rendered.Kind != yaml.ScalarNode {
 			if !inBase {
 				baseLine = blockLine
 			}
@@ -681,7 +747,7 @@ func (a *kustomizeAttribution) resolveField(aggRel string) k8sFieldOrigin {
 			var lines []int
 			for _, p := range r.patches {
 				for _, src := range sources {
-					if line, ok := p.touch(src); ok {
+					if line, ok := p.touch(steps, src); ok {
 						writers, lines = append(writers, p), append(lines, line)
 						break
 					}
@@ -690,7 +756,7 @@ func (a *kustomizeAttribution) resolveField(aggRel string) k8sFieldOrigin {
 			unpinned := false
 			for _, p := range r.unpinned {
 				for _, src := range sources {
-					if _, ok := p.touch(src); ok {
+					if _, ok := p.touch(steps, src); ok {
 						unpinned = true
 					}
 				}
@@ -698,7 +764,7 @@ func (a *kustomizeAttribution) resolveField(aggRel string) k8sFieldOrigin {
 			if len(writers) == 0 && !unpinned {
 				return r.decl.file, baseLine, ports.MisconfigLocationField
 			}
-			fired, ok := firedWithBase(docNode, rootMap, block, baseBlock)
+			fired, ok := firedWithBase(steps, docNode, rootMap, block, baseBlock)
 			if !ok {
 				return resource()
 			}
@@ -721,7 +787,7 @@ func (a *kustomizeAttribution) resolveField(aggRel string) k8sFieldOrigin {
 		}
 		for i := len(r.patches) - 1; i >= 0; i-- {
 			p := r.patches[i]
-			line, val, ok := p.locate(path)
+			line, val, ok := p.locate(steps, path)
 			if !ok {
 				continue
 			}
@@ -772,12 +838,15 @@ func sameScalar(a, b *yaml.Node) bool {
 
 // touch reports whether a patch layer writes at path or anywhere beneath it, and the line that does. A JSON
 // 6902 operation that adds into a block touches the block even though its pointer is longer.
-func (p k8sPatchLayer) touch(path []pathSeg) (int, bool) {
-	if line, _, ok := p.locate(path); ok {
+func (p k8sPatchLayer) touch(steps *nodeSteps, path []pathSeg) (int, bool) {
+	if line, _, ok := p.locate(steps, path); ok {
 		return line, true
 	}
 	for i := len(p.ops) - 1; i >= 0; i-- {
 		op := p.ops[i]
+		if !steps.take(1) {
+			return 0, false
+		}
 		if len(op.path) <= len(path) {
 			continue
 		}
@@ -798,7 +867,7 @@ func (p k8sPatchLayer) touch(path []pathSeg) (int, bool) {
 // firedWithBlock returns the rule and resource pairs ("rule\x00resource") that fire on the rendered document when
 // the block at path holds value, the block as the base declared it. It works on a copy of the document and
 // reports false when the copy cannot be made or decoded.
-func firedWithBlock(root *yaml.Node, path []pathSeg, value *yaml.Node) (map[string]bool, bool) {
+func firedWithBlock(steps *nodeSteps, root *yaml.Node, path []pathSeg, value *yaml.Node) (map[string]bool, bool) {
 	body, err := yaml.Marshal(root)
 	if err != nil {
 		return nil, false
@@ -807,17 +876,17 @@ func firedWithBlock(root *yaml.Node, path []pathSeg, value *yaml.Node) (map[stri
 	if yaml.Unmarshal(body, &cp) != nil || len(cp.Content) != 1 {
 		return nil, false
 	}
-	_, at, ok := locatePath(cp.Content[0], path, 0)
+	_, at, ok := locatePath(steps, cp.Content[0], path, 0)
 	if !ok || at == nil {
 		return nil, false
 	}
 	*at = *value
 	var doc k8sDoc
-	if cp.Decode(&doc) != nil {
+	if !steps.takeDecode(&cp) || cp.Decode(&doc) != nil {
 		return nil, false
 	}
 	fired := map[string]bool{}
-	for _, f := range checkK8sDoc("", doc, &cp) {
+	for _, f := range checkK8sDoc(steps, "", doc, &cp) {
 		fired[f.RuleID+"\x00"+f.Resource] = true
 	}
 	return fired, true
@@ -838,12 +907,15 @@ func childPath(p []pathSeg, key string) []pathSeg {
 }
 
 // locate finds the path inside one patch layer and returns the line of the key or item that sets it.
-func (p k8sPatchLayer) locate(path []pathSeg) (int, *yaml.Node, bool) {
+func (p k8sPatchLayer) locate(steps *nodeSteps, path []pathSeg) (int, *yaml.Node, bool) {
 	if p.smp != nil {
-		return locatePath(p.smp, path, 0)
+		return locatePath(steps, p.smp, path, 0)
 	}
 	for i := len(p.ops) - 1; i >= 0; i-- {
 		op := p.ops[i]
+		if !steps.take(1) {
+			return 0, nil, false
+		}
 		if len(op.path) > len(path) {
 			continue
 		}
@@ -864,7 +936,7 @@ func (p k8sPatchLayer) locate(path []pathSeg) (int, *yaml.Node, bool) {
 		if len(rest) == 0 {
 			return op.value.Line, op.value, true
 		}
-		if line, val, ok := locatePath(op.value, rest, 0); ok {
+		if line, val, ok := locatePath(steps, op.value, rest, 0); ok {
 			return line, val, true
 		}
 		return op.value.Line, nil, true // the operation wrote this subtree; the exact child is not in its value
@@ -901,8 +973,8 @@ func scalarChild(m *yaml.Node, key string) string {
 }
 
 // locatePath walks a mapping along path and returns the line of the final key (or item) and its value.
-func locatePath(n *yaml.Node, path []pathSeg, depth int) (int, *yaml.Node, bool) {
-	if n == nil || depth > maxLocatorDepth {
+func locatePath(steps *nodeSteps, n *yaml.Node, path []pathSeg, depth int) (int, *yaml.Node, bool) {
+	if n == nil || depth > maxLocatorDepth || !steps.take(1) {
 		return 0, nil, false
 	}
 	if len(path) == 0 {
@@ -916,6 +988,9 @@ func locatePath(n *yaml.Node, path []pathSeg, depth int) (int, *yaml.Node, bool)
 		var item *yaml.Node
 		if seg.name != "" {
 			for _, c := range n.Content {
+				if !steps.take(1 + len(c.Content)) {
+					return 0, nil, false
+				}
 				if scalarChild(c, "name") == seg.name {
 					item = c
 					break
@@ -930,19 +1005,22 @@ func locatePath(n *yaml.Node, path []pathSeg, depth int) (int, *yaml.Node, bool)
 		if len(path) == 1 {
 			return item.Line, item, true
 		}
-		return locatePath(item, path[1:], depth+1)
+		return locatePath(steps, item, path[1:], depth+1)
 	}
 	if n.Kind != yaml.MappingNode {
 		return 0, nil, false
 	}
 	for i := 0; i+1 < len(n.Content); i += 2 {
+		if !steps.take(1) {
+			return 0, nil, false
+		}
 		if n.Content[i].Value != seg.key {
 			continue
 		}
 		if len(path) == 1 {
 			return n.Content[i].Line, n.Content[i+1], true
 		}
-		return locatePath(n.Content[i+1], path[1:], depth+1)
+		return locatePath(steps, n.Content[i+1], path[1:], depth+1)
 	}
 	return 0, nil, false
 }
@@ -963,10 +1041,11 @@ var itemKeyRules = map[string][]string{
 // value at that path. Block-style output puts one key per line, so the line identifies one path, except the
 // line that opens a list entry: it holds the entry and its first key. That line is the entry unless
 // itemKeys names the first key.
-func pathAtLine(n *yaml.Node, line int, itemKeys []string) ([]pathSeg, *yaml.Node, bool) {
+func pathAtLine(steps *nodeSteps, n *yaml.Node, line int, itemKeys []string) ([]pathSeg, *yaml.Node, bool) {
 	var walk func(n *yaml.Node, prefix []pathSeg, depth int) ([]pathSeg, *yaml.Node, bool)
 	walk = func(n *yaml.Node, prefix []pathSeg, depth int) ([]pathSeg, *yaml.Node, bool) {
-		if n == nil || depth > maxLocatorDepth {
+		// Each node copies the path that leads to it.
+		if n == nil || depth > maxLocatorDepth || !steps.take(1+len(prefix)) {
 			return nil, nil, false
 		}
 		switch n.Kind {
@@ -977,15 +1056,24 @@ func pathAtLine(n *yaml.Node, line int, itemKeys []string) ([]pathSeg, *yaml.Nod
 				if k.Line == line {
 					return p, v, true
 				}
+				if i+2 < len(n.Content) && n.Content[i+2].Line < line {
+					continue // the next key is above the line too, so nothing under this one is on it
+				}
 				if got, val, ok := walk(v, p, depth+1); ok {
 					return got, val, true
 				}
 			}
 		case yaml.SequenceNode:
 			for idx, c := range n.Content {
+				if !steps.take(1 + len(c.Content)) {
+					return nil, nil, false
+				}
 				p := append(append([]pathSeg(nil), prefix...), pathSeg{item: true, index: idx, name: scalarChild(c, "name")})
 				if c.Line == line && (c.Kind != yaml.MappingNode || len(c.Content) == 0 || !slices.Contains(itemKeys, c.Content[0].Value)) {
 					return p, c, true
+				}
+				if idx+1 < len(n.Content) && n.Content[idx+1].Line < line {
+					continue
 				}
 				if got, val, ok := walk(c, p, depth+1); ok {
 					return got, val, true

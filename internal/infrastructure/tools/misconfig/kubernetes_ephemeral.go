@@ -48,13 +48,13 @@ type k8sContainerRef struct {
 
 // k8sContainerRefs lists every container the document declares: app, init and ephemeral containers of the
 // pod spec, plus the containers of a legacy EphemeralContainers update object.
-func k8sContainerRefs(doc k8sDoc, spec k8sSpec, node *yaml.Node, docLine int) []k8sContainerRef {
+func k8sContainerRefs(steps *nodeSteps, doc k8sDoc, spec k8sSpec, node *yaml.Node, docLine int) []k8sContainerRef {
 	refs := make([]k8sContainerRef, 0, len(spec.Containers)+len(spec.InitContainers)+len(spec.EphemeralContainers))
 	for _, list := range []struct {
 		key        string
 		containers []k8sContainer
 	}{{"containers", spec.Containers}, {"initContainers", spec.InitContainers}} {
-		for i, loc := range k8sContainerLocs(node, list.key, len(list.containers), docLine) {
+		for i, loc := range k8sContainerLocs(steps, node, list.key, len(list.containers), docLine) {
 			c := list.containers[i]
 			scope := k8sContainerScope{plainInit: list.key == "initContainers" && c.RestartPolicy != "Always"}
 			refs = append(refs, k8sContainerRef{class: "container", container: c, node: loc.node, fallback: loc.fallback, pod: spec.SecurityContext, scope: scope})
@@ -66,12 +66,12 @@ func k8sContainerRefs(doc k8sDoc, spec k8sSpec, node *yaml.Node, docLine int) []
 		// The legacy EphemeralContainers update object (the ephemeralcontainers subresource body before
 		// Kubernetes 1.23) carries its list at the top level and no pod spec. It is read only for that kind.
 		var list ephemeralList
-		if l := ephemeralContainerList(node, true); l != nil {
+		if l := ephemeralContainerList(steps, node, true); l != nil {
 			_ = l.Decode(&list) // never fails: a malformed list decodes as empty
 		}
 		ephemeral, pod, scope = list, nil, k8sContainerScope{ephemeral: true, podUnknown: true}
 	}
-	for i, loc := range ephemeralContainerLocs(node, legacy, len(ephemeral), docLine) {
+	for i, loc := range ephemeralContainerLocs(steps, node, legacy, len(ephemeral), docLine) {
 		refs = append(refs, k8sContainerRef{class: "ephemeralContainer", container: ephemeral[i], node: loc.node, fallback: loc.fallback, pod: pod, scope: scope})
 	}
 	return refs
@@ -83,28 +83,28 @@ func k8sContainerRefs(doc k8sDoc, spec k8sSpec, node *yaml.Node, docLine int) []
 // does. A same-named key elsewhere (an annotation, a ConfigMap entry) is never matched. Null items are
 // dropped first, as the decoder drops them, so entry i always pairs with decoded container i. A container
 // without a pairable entry gets no key lookup, so its findings never land on a sibling's key.
-func ephemeralContainerLocs(node *yaml.Node, legacy bool, n int, docLine int) []k8sContainerLoc {
+func ephemeralContainerLocs(steps *nodeSteps, node *yaml.Node, legacy bool, n int, docLine int) []k8sContainerLoc {
 	if !legacy {
-		return k8sContainerLocs(node, "ephemeralContainers", n, docLine)
+		return k8sContainerLocs(steps, node, "ephemeralContainers", n, docLine)
 	}
-	return pairContainerLocs(ephemeralContainerList(node, true), n, docLine)
+	return pairContainerLocs(steps, ephemeralContainerList(steps, node, true), n, docLine)
 }
 
 // ephemeralContainerNodes returns the items of the ephemeralContainers list the decoder read, in declaration
 // order, or nil when the list is not at that path.
-func ephemeralContainerNodes(node *yaml.Node, legacy bool) []*yaml.Node {
-	return sequenceItems(ephemeralContainerList(node, legacy))
+func ephemeralContainerNodes(steps *nodeSteps, node *yaml.Node, legacy bool) []*yaml.Node {
+	return sequenceItems(ephemeralContainerList(steps, node, legacy))
 }
 
 // ephemeralContainerList returns the ephemeralContainers list node the decoder read, or nil when there is
 // none at that path.
-func ephemeralContainerList(node *yaml.Node, legacy bool) *yaml.Node {
+func ephemeralContainerList(steps *nodeSteps, node *yaml.Node, legacy bool) *yaml.Node {
 	if !legacy {
-		return mappingValue(podSpecNode(node), "ephemeralContainers")
+		return mappingValue(steps, podSpecNode(steps, node), "ephemeralContainers")
 	}
 	root := node
 	if root != nil && root.Kind == yaml.DocumentNode && len(root.Content) == 1 {
 		root = root.Content[0]
 	}
-	return mappingValue(root, "ephemeralContainers")
+	return mappingValue(steps, root, "ephemeralContainers")
 }

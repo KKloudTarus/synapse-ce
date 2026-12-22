@@ -391,6 +391,9 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 	if n := len(kubernetes.partialLists); n > 0 {
 		noteUnassessed(n, "a Kubernetes List holds items that could not be read, so those items were not evaluated: "+tfNameSites(kubernetes.partialLists))
 	}
+	if n := len(kubernetes.unfinished); n > 0 {
+		noteUnassessed(n, "a Kubernetes manifest takes too much work to read, usually because its aliases repeat, so the rest of it was not evaluated: "+tfNameSites(kubernetes.unfinished))
+	}
 	out = append(out, kubernetes.findings...)
 	out = append(out, networkPolicyFindings(kubernetes)...)
 	out = append(out, secretReaderFindings(kubernetes)...)

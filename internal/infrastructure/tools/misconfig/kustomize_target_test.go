@@ -1,6 +1,7 @@
 package misconfig
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -31,6 +32,7 @@ func targetCases() []targetCase {
 	two := with(one, "b.yaml", targetPod("web", "prod", "app: web"))
 	deployment := "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: api\n  namespace: prod\nspec:\n  template:\n    spec:\n      containers:\n        - name: c\n          image: c:1.0\n"
 	otherGroup := strings.Replace(targetPod("web", "prod", ""), "apiVersion: v1", "apiVersion: example.com/v2", 1)
+	plain := strings.Replace(targetPod("api", "", ""), "  namespace: \n", "", 1)
 	const change = "pid.yaml:3 field"
 	return []targetCase{
 		{name: "kind alone", files: with(one, "kustomization.yaml", patchedBy("a.yaml", "kind: Pod")), want: map[string]string{"api": change}},
@@ -124,11 +126,71 @@ func targetCases() []targetCase {
 				"resources: [a.yaml]\npatches:\n  - path: pid.yaml\n    target: {kind: Pod}\n"),
 			want: map[string]string{"api": change},
 		},
+		{
+			name: "a namespace that a patch changed",
+			files: with(one, "last.yaml", targetPatch, "move.yaml", "- op: replace\n  path: /metadata/namespace\n  value: stage\n", "kustomization.yaml", "namespace: prod\nresources: [a.yaml]\npatches:\n"+
+				"  - path: pid.yaml\n    target: {kind: Pod}\n  - path: move.yaml\n    target: {kind: Pod}\n  - path: last.yaml\n    target: {namespace: stage}\n"),
+			want: map[string]string{"api": "a.yaml:2 resource"},
+		},
+		{
+			name: "a name that merge patches changed and changed back",
+			files: with(one, "last.yaml", targetPatch, "web.yaml", renamePatch("web"), "api.yaml", renamePatch("api"), "kustomization.yaml", "resources: [a.yaml]\npatches:\n"+
+				"  - path: pid.yaml\n    target: {kind: Pod}\n  - path: web.yaml\n    target: {kind: Pod}\n    options: {allowNameChange: true}\n"+
+				"  - path: last.yaml\n    target: {name: web}\n  - path: api.yaml\n    target: {name: web}\n    options: {allowNameChange: true}\n"),
+			want: map[string]string{"api": "a.yaml:2 resource"},
+		},
+		{
+			name: "a namespace that an inner replacement changed",
+			files: with(inner("replacements:\n  - source: {kind: Pod, fieldPath: metadata.labels.app}\n    targets:\n      - select: {kind: Pod}\n        fieldPaths: [metadata.namespace]\n"),
+				"last.yaml", targetPatch, "kustomization.yaml", "namespace: prod\nresources: [base]\npatches:\n  - path: last.yaml\n    target: {namespace: api}\n"),
+			want: map[string]string{"api": "base/a.yaml:2 resource"},
+		},
+		{
+			name: "a namespace that an inner transformer changed",
+			files: with(inner("transformers: [move.yaml]\n"), "base/move.yaml", "apiVersion: builtin\nkind: NamespaceTransformer\nmetadata: {name: move, namespace: stage}\nfieldSpecs:\n  - {path: metadata/namespace, create: true}\n",
+				"last.yaml", targetPatch, "kustomization.yaml", "namespace: prod\nresources: [base]\npatches:\n  - path: last.yaml\n    target: {namespace: stage}\n"),
+			want: map[string]string{"api": "base/a.yaml:2 resource"},
+		},
+		{
+			name:  "a replacement that leaves the name alone",
+			files: inner("replacements:\n  - source: {kind: Pod, fieldPath: metadata.name}\n    targets:\n      - select: {kind: Pod}\n        fieldPaths: [metadata.labels.app]\n"),
+			want:  map[string]string{"api": "base/pid.yaml:3 field"},
+		},
+		{
+			name: "a missing namespace behind a prefix", rule: noNamespace,
+			files: map[string]string{"a.yaml": plain, "labels.yaml": relabel("other"), "kustomization.yaml": "namePrefix: dev-\nresources: [a.yaml]\npatches:\n  - path: labels.yaml\n    target: {kind: Pod}\n"},
+			want:  map[string]string{"dev-api": "a.yaml:3 field"},
+		},
+		{
+			name: "a missing namespace behind a suffix and a named target", rule: noNamespace,
+			files: map[string]string{"a.yaml": plain, "labels.yaml": relabel("api"), "kustomization.yaml": "nameSuffix: -dev\nresources: [a.yaml]\npatches:\n  - path: labels.yaml\n    target: {kind: Pod, name: api}\n"},
+			want:  map[string]string{"api-dev": "a.yaml:3 field"},
+		},
+		{
+			name: "a default namespace set by the kustomization", rule: noNamespace,
+			files: map[string]string{"a.yaml": targetPod("api", "prod", ""), "labels.yaml": relabel("api"), "kustomization.yaml": "namespace: default\nresources: [a.yaml]\npatches:\n  - path: labels.yaml\n    target: {kind: Pod}\n"},
+			want:  map[string]string{"api": "a.yaml:2 resource"},
+		},
 	}
+}
+
+const noNamespace = "kubernetes-default-namespace"
+
+func renamePatch(name string) string {
+	return "apiVersion: v1\nkind: Pod\nmetadata:\n  name: " + name + "\n"
+}
+
+func relabel(name string) string { return renamePatch(name) + "  labels: {tier: front}\n" }
+
+// inner is a base that turns hostPID on by a patch, with more of its kustomization, and a root that only includes it.
+func inner(more string) map[string]string {
+	return map[string]string{"base/a.yaml": targetPod("api", "prod", "app: api"), "base/pid.yaml": targetPatch,
+		"base/kustomization.yaml": more + patchedBy("a.yaml", "kind: Pod"), "kustomization.yaml": "resources: [base]\n"}
 }
 
 type targetCase struct {
 	name  string
+	rule  string // the rule looked at, hostPID when empty
 	files map[string]string
 	want  map[string]string // "file:line location" by pod name
 }
@@ -164,7 +226,7 @@ func TestKustomizeTargetSelection(t *testing.T) {
 				t.Fatal(err)
 			}
 			where := map[string]string{}
-			for _, f := range countRule(got, "kubernetes-host-pid") {
+			for _, f := range countRule(got, cmp.Or(tc.rule, "kubernetes-host-pid")) {
 				name := strings.TrimPrefix(f.Resource, "Pod/")
 				if where[name] != "" {
 					where[name] += ", "

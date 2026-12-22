@@ -323,25 +323,27 @@ func TestKubernetesAliasesDoNotMultiplyTheWork(t *testing.T) {
 	}
 	top := "<<: [" + strings.TrimSuffix(strings.Repeat("*a8, ", 30), ", ") + "]"
 	const list = "apiVersion: v1\nkind: List\n"
-	keys := make([]string, 200_000)
+	keys := make([]string, 50_000)
 	for i := range keys {
 		keys[i] = fmt.Sprintf("k%d: 1", i)
 	}
-	for name, tc := range map[string]struct {
-		body string
-		gap  int
-	}{
-		"merge keys in a document":     {"apiVersion: v1\n" + chain + top + "\n# kind: Pod\n", 0},
-		"merge keys in a List item":    {list + chain + "items:\n  - {" + top + "}\n", 1},
-		"one sequence for many lists":  {list + "x: &a [0" + strings.Repeat(",0", 500_000) + "]\nitems:\n" + strings.Repeat("  - {kind: List, items: *a}\n", 50_000), 1},
-		"one mapping under many items": {list + "x: &a {" + strings.Join(keys, ", ") + "}\nitems:\n" + strings.Repeat("  - {<<: *a}\n", 150_000), 1},
+	for name, body := range map[string]string{
+		"merge keys in a document":             "apiVersion: v1\n" + chain + top + "\n# kind: Pod\n",
+		"merge keys in a List item":            list + chain + "items:\n  - {" + top + "}\n",
+		"one sequence for many lists":          list + "x: &a [0" + strings.Repeat(",0", 200_000) + "]\nitems:\n" + strings.Repeat("  - {kind: List, items: *a}\n", 50_000),
+		"one merged sequence under many items": list + "m: &m {a: 1}\nx: &s [*m" + strings.Repeat(", *m", 20_000) + "]\nitems:\n" + strings.Repeat("  - {<<: *s}\n", 10_000),
+		"one Pod spec under many items":        list + "x: &s {containers: [{name: c}" + strings.Repeat(", {name: c}", 1_000) + "]}\nitems:\n" + strings.Repeat("  - {kind: Pod, spec: *s}\n", 20_000),
+		"many short containers in one Pod":     "apiVersion: v1\nkind: Pod\nspec:\n  containers:\n" + strings.Repeat("    - {}\n", 30_000),
+		"many volumes far down one Pod":        "apiVersion: v1\nkind: Pod\nx: [0" + strings.Repeat(",0", 200_000) + "]\nspec:\n  volumes:\n" + strings.Repeat("    - {hostPath: {path: /}}\n", 20_000),
+		"one wide mapping under a few items":   list + "x: &a {" + strings.Join(keys[:10_000], ", ") + "}\nitems:\n" + strings.Repeat("  - {kind: Pod, metadata: {<<: *a, annotations: {"+strings.Join(keys[:300], ", ")+"}}}\n", 12),
+		"one mapping under many items":         list + "x: &a {" + strings.Join(keys, ", ") + "}\nitems:\n" + strings.Repeat("  - {<<: *a}\n", 50_000),
 	} {
 		t.Run(name, func(t *testing.T) {
-			if len(tc.body) > maxFileBytes {
-				t.Fatalf("the scanner would skip a file of %d bytes", len(tc.body))
+			if len(body) > maxFileBytes {
+				t.Fatalf("the scanner would skip a file of %d bytes", len(body))
 			}
 			root := t.TempDir()
-			writeTree(t, root, map[string]string{"bad.yaml": tc.body, "pod.yaml": workloadObject("v1", "Pod", "a")})
+			writeTree(t, root, map[string]string{"bad.yaml": body, "pod.yaml": workloadObject("v1", "Pod", "a")})
 			done := make(chan ports.MisconfigScanReport, 1)
 			go func() {
 				report, err := New().ScanConfigsReport(context.Background(), root)
@@ -355,8 +357,13 @@ func TestKubernetesAliasesDoNotMultiplyTheWork(t *testing.T) {
 				if len(countRule(report.Findings, "kubernetes-privileged")) != 1 {
 					t.Errorf("the other file lost its findings: %v", rulesOf(report.Findings))
 				}
-				if report.UnassessedInputs != tc.gap {
-					t.Errorf("%d unassessed inputs %v, want %d", report.UnassessedInputs, report.UnassessedReasons, tc.gap)
+				if report.UnassessedInputs != 1 {
+					t.Errorf("%d unassessed inputs %v, want 1", report.UnassessedInputs, report.UnassessedReasons)
+				}
+				for _, reason := range report.UnassessedReasons {
+					if !strings.HasSuffix(reason, ": bad.yaml") {
+						t.Errorf("the reason %q does not name the file", reason)
+					}
 				}
 			case <-time.After(2 * time.Minute):
 				t.Fatal("the scan did not finish")

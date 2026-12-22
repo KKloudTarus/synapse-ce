@@ -17,20 +17,24 @@ type k8sContainerLoc struct {
 // the second container points at that container rather than at the first container using the same key.
 // The list is read the way the decoder reads it: through merge keys (<<) and aliases, with null items
 // dropped.
-func k8sContainerLocs(node *yaml.Node, list string, n int, docLine int) []k8sContainerLoc {
-	return pairContainerLocs(mappingValue(podSpecNode(node), list), n, docLine)
+func k8sContainerLocs(steps *nodeSteps, node *yaml.Node, list string, n int, docLine int) []k8sContainerLoc {
+	return pairContainerLocs(steps, mappingValue(steps, podSpecNode(steps, node), list), n, docLine)
 }
 
 // pairContainerLocs pairs n decoded containers with the items of the YAML list node seq. Entry i is the i-th
 // item the decoder keeps, with an alias followed to the mapping it names, so both the key lookup and the
 // missing-key line stay inside the decoded entry. A container left without a mapping entry gets no key
 // lookup and falls back to the list's line, or to docLine when the list itself cannot be resolved.
-func pairContainerLocs(seq *yaml.Node, n int, docLine int) []k8sContainerLoc {
+func pairContainerLocs(steps *nodeSteps, seq *yaml.Node, n int, docLine int) []k8sContainerLoc {
 	unpaired := docLine
 	if list := resolveAlias(seq); list != nil && list.Kind == yaml.SequenceNode && list.Line > 0 {
 		unpaired = list.Line
 	}
-	items := decodedItems(sequenceItems(seq))
+	items := sequenceItems(seq)
+	if !steps.take(len(items)) {
+		items = nil
+	}
+	items = decodedItems(items)
 	locs := make([]k8sContainerLoc, n)
 	for i := range locs {
 		locs[i] = k8sContainerLoc{fallback: unpaired}
@@ -46,19 +50,19 @@ func pairContainerLocs(seq *yaml.Node, n int, docLine int) []k8sContainerLoc {
 
 // podSpecNode returns the mapping node of the pod spec, following the same path k8sSpec.podSpec decodes:
 // spec.jobTemplate.spec.template.spec (CronJob), spec.template.spec (workload controllers), or spec (Pod).
-func podSpecNode(node *yaml.Node) *yaml.Node {
+func podSpecNode(steps *nodeSteps, node *yaml.Node) *yaml.Node {
 	if node != nil && node.Kind == yaml.DocumentNode && len(node.Content) == 1 {
 		node = node.Content[0]
 	}
-	spec := mappingValue(node, "spec")
+	spec := mappingValue(steps, node, "spec")
 	for depth := 0; spec != nil && depth < 4; depth++ {
 		// A null jobTemplate or template decodes to a nil pointer, which podSpec treats as absent.
-		if jt := mappingValue(spec, "jobTemplate"); !isNullNode(jt) {
-			spec = mappingValue(jt, "spec")
+		if jt := mappingValue(steps, spec, "jobTemplate"); !isNullNode(jt) {
+			spec = mappingValue(steps, jt, "spec")
 			continue
 		}
-		if tpl := mappingValue(spec, "template"); !isNullNode(tpl) {
-			return mappingValue(tpl, "spec")
+		if tpl := mappingValue(steps, spec, "template"); !isNullNode(tpl) {
+			return mappingValue(steps, tpl, "spec")
 		}
 		return spec
 	}
@@ -68,26 +72,24 @@ func podSpecNode(node *yaml.Node) *yaml.Node {
 // mappingValue returns the value of key in a mapping node as the decoder sees it. An alias is followed and a
 // literal key wins. Otherwise the merge key (<<) is searched: yaml.v3 applies only the last << of a mapping,
 // and among the mappings of a merged sequence the first one that has key supplies it. It returns nil when
-// node is not a mapping or lacks key.
-func mappingValue(node *yaml.Node, key string) *yaml.Node {
-	return mappingValueDepth(node, key, 0)
+// node is not a mapping or lacks key, or when the steps ran out.
+func mappingValue(steps *nodeSteps, node *yaml.Node, key string) *yaml.Node {
+	return mappingValueDepth(steps, node, key, 0)
 }
 
-func mappingValueDepth(node *yaml.Node, key string, depth int) *yaml.Node {
+func mappingValueDepth(steps *nodeSteps, node *yaml.Node, key string, depth int) *yaml.Node {
 	if depth > maxAliasHops {
 		return nil
 	}
-	return searchMapping(node, key, func(source *yaml.Node) *yaml.Node { return mappingValueDepth(source, key, depth+1) })
-}
-
-// searchMapping is one level of mappingValue. inherited looks the key up in a mapping named by a merge key.
-func searchMapping(node *yaml.Node, key string, inherited func(source *yaml.Node) *yaml.Node) *yaml.Node {
 	node = resolveAlias(node)
 	if node == nil || node.Kind != yaml.MappingNode {
 		return nil
 	}
 	var merge *yaml.Node
 	for i := 0; i+1 < len(node.Content); i += 2 {
+		if !steps.take(1) {
+			return nil
+		}
 		k := node.Content[i]
 		if isMergeKey(k) {
 			merge = node.Content[i+1]
@@ -106,7 +108,10 @@ func searchMapping(node *yaml.Node, key string, inherited func(source *yaml.Node
 		sources = merge.Content
 	}
 	for _, source := range sources {
-		if v := inherited(source); v != nil {
+		if !steps.take(1) {
+			return nil
+		}
+		if v := mappingValueDepth(steps, source, key, depth+1); v != nil {
 			return v
 		}
 	}

@@ -23,8 +23,8 @@ type k8sObject struct {
 // k8sObjects returns the objects a document declares: the document itself, or the items when it is a List
 // (kind: List, or a typed list such as DeploymentList). complete is false when a List holds something that
 // could not be read, so the caller can say the file was not fully evaluated.
-func k8sObjects(node *yaml.Node) (objects []k8sObject, complete bool) {
-	nodes, isList, complete := k8sObjectNodes(node)
+func k8sObjects(steps *nodeSteps, node *yaml.Node) (objects []k8sObject, complete bool) {
+	nodes, isList, complete := k8sObjectNodes(steps, node)
 	for i, n := range nodes {
 		var doc k8sDoc
 		if err := n.Decode(&doc); err != nil || doc.Kind == "" {
@@ -46,14 +46,18 @@ func k8sObjects(node *yaml.Node) (objects []k8sObject, complete bool) {
 	return objects, complete
 }
 
-// k8sObjectNodes is k8sObjects before decoding: the node of each object in declaration order.
-func k8sObjectNodes(node *yaml.Node) (nodes []*yaml.Node, isList, complete bool) {
+// k8sObjectNodes is k8sObjects before decoding: the node of each object in declaration order. It spends the steps
+// that decoding them takes, and returns none when they ran out.
+func k8sObjectNodes(steps *nodeSteps, node *yaml.Node) (nodes []*yaml.Node, isList, complete bool) {
 	root := node
 	if root.Kind == yaml.DocumentNode && len(root.Content) == 1 {
 		root = root.Content[0]
 	}
-	w := k8sListWalk{seen: map[*yaml.Node]bool{}, walked: map[*yaml.Node]string{}, found: map[k8sLookup]*yaml.Node{}, complete: true}
+	w := k8sListWalk{steps: steps, seen: map[*yaml.Node]bool{}, walked: map[*yaml.Node]string{}, complete: true}
 	if !w.isList(root) {
+		if !steps.takeDecode(root) {
+			return nil, false, false
+		}
 		return []*yaml.Node{node}, false, true
 	}
 	w.add(root, 0)
@@ -62,29 +66,26 @@ func k8sObjectNodes(node *yaml.Node) (nodes []*yaml.Node, isList, complete bool)
 	var all []k8sDoc
 	var mismatch *yaml.TypeError
 	list := yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Content: w.items}
+	if !steps.takeDecode(&list) {
+		return nil, true, false
+	}
 	if err := list.Decode(&all); err != nil && !errors.As(err, &mismatch) {
 		return nil, true, false
 	}
 	return w.items, true, w.complete
 }
 
-// k8sListWalk collects the items of a List. It runs before the decoder's guard against alias expansion, so it
-// visits each mapping and each items sequence of the file once, however often aliases repeat them.
+// k8sListWalk collects the items of a List, each once however often aliases repeat it.
 type k8sListWalk struct {
+	steps    *nodeSteps
 	items    []*yaml.Node
 	seen     map[*yaml.Node]bool
 	walked   map[*yaml.Node]string // items sequence -> the kind its list gives to items without one
-	found    map[k8sLookup]*yaml.Node
 	complete bool
 }
 
-type k8sLookup struct {
-	node *yaml.Node
-	key  string
-}
-
 func (w *k8sListWalk) add(list *yaml.Node, depth int) {
-	items := w.value(list, "items")
+	items := mappingValue(w.steps, list, "items")
 	if isNullNode(items) {
 		return // an empty List
 	}
@@ -100,6 +101,10 @@ func (w *k8sListWalk) add(list *yaml.Node, depth int) {
 	}
 	w.walked[items] = itemKind
 	for _, entry := range items.Content {
+		if !w.steps.take(1) {
+			w.complete = false
+			return
+		}
 		if isNullNode(entry) {
 			continue
 		}
@@ -138,33 +143,13 @@ func (w *k8sListWalk) add(list *yaml.Node, depth int) {
 // isList reports whether a mapping is a collection of objects. A kind that only ends in List and has no
 // items is an ordinary object.
 func (w *k8sListWalk) isList(node *yaml.Node) bool {
-	return strings.HasSuffix(w.kind(node), "List") && w.value(node, "items") != nil
+	return strings.HasSuffix(w.kind(node), "List") && mappingValue(w.steps, node, "items") != nil
 }
 
 func (w *k8sListWalk) kind(node *yaml.Node) string {
-	kind := resolveAlias(w.value(node, "kind"))
+	kind := resolveAlias(mappingValue(w.steps, node, "kind"))
 	if kind == nil || kind.Kind != yaml.ScalarNode || isNullNode(kind) {
 		return ""
 	}
 	return kind.Value
-}
-
-// value is mappingValue with one search per anchored mapping and key. Only an anchor lets a mapping be reached
-// again, through an alias or a merge key.
-func (w *k8sListWalk) value(node *yaml.Node, key string) *yaml.Node {
-	node = resolveAlias(node)
-	if node == nil {
-		return nil
-	}
-	inherited := func(source *yaml.Node) *yaml.Node { return w.value(source, key) }
-	if node.Anchor == "" {
-		return searchMapping(node, key, inherited)
-	}
-	at := k8sLookup{node, key}
-	if value, done := w.found[at]; done {
-		return value
-	}
-	w.found[at] = nil // a mapping that merges itself adds nothing
-	w.found[at] = searchMapping(node, key, inherited)
-	return w.found[at]
 }

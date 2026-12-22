@@ -131,9 +131,10 @@ separately from whether the engine executed. A Helm chart that was not rendered 
 reported as `unrendered_charts`; a Kustomize overlay that was not rendered is reported as
 `analysis_incomplete` with the unassessed input count. Both cases carry a reason naming
 what to enable, and the raw manifests behind them are still scanned, so the findings that
-were available remain. A file whose Kubernetes `List` holds an item that could not be read is
-also counted as `analysis_incomplete`, with a reason that names the file. Execution completing
-never implies that every input was assessed.
+were available remain. A file whose Kubernetes `List` holds an item that could not be read, or a
+Kubernetes manifest that takes more work to read than its size allows, is also counted as
+`analysis_incomplete`, with a reason that names the file. Execution completing never implies that
+every input was assessed.
 
 The stored result lists up to 200 unprocessed charts and overlays in `iac_unprocessed_inputs`.
 Each entry gives the directory relative to the scan root, the kind (`helm_chart` or

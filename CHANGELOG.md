@@ -305,6 +305,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   its own line. An item that cannot be read makes the `iac` coverage partial, and the warning names the file.
   Exported manifests can show new findings on the next scan.
 
+- **A Kubernetes manifest that repeats itself through YAML aliases no longer holds up a scan.** The work on one
+  file is limited in proportion to its size. A file that passes the limit keeps the findings read so far, makes the
+  `iac` coverage partial and is named in the warning. Other files keep their findings.
+
 - **Plain init containers are no longer asked for health probes.** Kubernetes rejects a liveness or readiness
   probe on an init container that runs to completion, so `kubernetes-no-liveness-probe` and
   `kubernetes-no-readiness-probe` could not be fixed there. Both rules still read app containers and sidecars,

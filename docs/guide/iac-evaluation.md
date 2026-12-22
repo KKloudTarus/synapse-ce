@@ -290,6 +290,12 @@ unexpected type, is not evaluated. The scan then reports an unassessed input tha
 The same applies to lists nested more than 16 levels deep and to a list whose YAML aliases expand
 past the parser's limit.
 
+The work on one Kubernetes manifest is limited in proportion to its size, because YAML aliases and merge
+keys let a small file repeat a large part of itself many times. The limit is far above what ordinary
+manifests need. Past it the scanner stops reading that file, keeps the findings it already has, and
+reports an unassessed input that names the file. When the output of a Kustomize overlay passes the
+limit, its manifests are scanned as written, without the patches, and the overlay is reported too.
+
 App, init and ephemeral containers are all read. The liveness and readiness probe rules skip a
 container that Kubernetes does not let declare one: an ephemeral container, and an init container
 without `restartPolicy: Always`. An init container with that setting is a sidecar and is checked.
@@ -306,7 +312,9 @@ that names one kind and one name is followed to that resource. Any other target 
 when it can reach exactly one resource. It is not followed when it can reach several, when a remote,
 generated or unreadable resource could match too, or when an earlier layer may have changed the
 labels or annotations it selects on. A finding stays on the resource declaration when such a patch
-may reach that resource and sets the same field. The patches of a component are read in the same
+may reach that resource and sets the same field. It also stays there when a patch was not read, or when
+a patch, a replacement or a transformer may have changed the resource's name or namespace, because later
+targets select on them. The patches of a component are read in the same
 way and also reach the resources of the overlay that includes it.
 
 An input left unrendered is reported, never returned as a clean result:
@@ -316,6 +324,7 @@ An input left unrendered is reported, never returned as a clean result:
 | Helm rendering disabled, binary absent, or the render failed | an unrendered chart, with the reason |
 | Kustomize rendering disabled, binary absent, the render failed, or the render budget was reached | an unassessed input, with the reason |
 | A Kubernetes `List` holds an item that could not be read | an unassessed input that names the file |
+| A Kubernetes manifest takes more work to read than its size allows | an unassessed input that names the file |
 
 Each makes the `iac` engine's coverage partial, so `--require-complete` rejects the run.
 The manifests behind an unrendered input are still scanned raw, so this is a coverage gap

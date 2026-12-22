@@ -442,7 +442,7 @@ func TestKustomizeBlockReRunsAreSharedAndBounded(t *testing.T) {
 			"ports.yaml":         patch,
 			"kustomization.yaml": "resources:\n  - pod.yaml\npatches:\n  - path: ports.yaml\n",
 		})
-		attr := buildKustomizeAttribution(root, root)
+		attr := buildKustomizeAttribution(t.Context(), root, root)
 		if attr == nil {
 			t.Fatal("attribution index not built")
 		}
@@ -453,9 +453,9 @@ func TestKustomizeBlockReRunsAreSharedAndBounded(t *testing.T) {
 
 	t.Run("one re-run per block", func(t *testing.T) {
 		attr, got := scan(t, 3)
-		// One per container entry, shared by its dozen missing-key rules, and one for metadata.
-		if attr.reRuns != 4 {
-			t.Errorf("re-runs = %d, want 4", attr.reRuns)
+		// One per container entry, shared by its dozen missing-key rules.
+		if attr.reRuns != 3 {
+			t.Errorf("re-runs = %d, want 3", attr.reRuns)
 		}
 		f, ok := findAttributed(got, rule, "Pod/p container=c2")
 		if !ok || f.File != "pod.yaml" || f.Line != 11 || f.Location != ports.MisconfigLocationField {
@@ -599,7 +599,7 @@ func TestPathAtLineSplitsAListEntryFromItsFirstKey(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			path, _, ok := pathAtLine(root, tc.line, tc.itemKey)
+			path, _, ok := pathAtLine(testSteps(), root, tc.line, tc.itemKey)
 			if !ok {
 				t.Fatalf("line %d resolved to nothing", tc.line)
 			}

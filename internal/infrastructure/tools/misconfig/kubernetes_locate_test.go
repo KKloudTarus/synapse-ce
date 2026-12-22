@@ -301,21 +301,21 @@ spec:
 // and never a key inside a sibling's entry.
 func TestKubernetesUnpairedContainerUsesTheListLine(t *testing.T) {
 	node := mustYAML(t, "spec:\n  containers:\n    - name: a\n      securityContext:\n        privileged: true\n")
-	seq := mappingValue(podSpecNode(node), "containers")
+	seq := mappingValue(testSteps(), podSpecNode(testSteps(), node), "containers")
 	if seq == nil {
 		t.Fatal("containers list not found")
 	}
-	locs := pairContainerLocs(seq, 2, 1)
+	locs := pairContainerLocs(testSteps(), seq, 2, 1)
 	if len(locs) != 2 {
 		t.Fatalf("%d locations, want 2", len(locs))
 	}
-	if locs[0].node == nil || firstKeyLine(locs[0].node, "privileged") != 5 {
-		t.Errorf("paired container: privileged at line %d, want 5", firstKeyLine(locs[0].node, "privileged"))
+	if locs[0].node == nil || firstKeyLine(testSteps(), locs[0].node, "privileged") != 5 {
+		t.Errorf("paired container: privileged at line %d, want 5", firstKeyLine(testSteps(), locs[0].node, "privileged"))
 	}
 	if locs[1].node != nil {
 		t.Errorf("unpaired container searches a node starting on line %d, want none", locs[1].node.Line)
 	}
-	if firstKeyLine(locs[1].node, "privileged") != 0 {
+	if firstKeyLine(testSteps(), locs[1].node, "privileged") != 0 {
 		t.Error("unpaired container found the sibling's privileged key")
 	}
 	if locs[1].fallback != seq.Line {
@@ -340,11 +340,11 @@ func TestKubernetesPodSpecNode(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			node := mustYAML(t, tc.manifest)
-			ps := podSpecNode(node)
-			if got := len(sequenceItems(mappingValue(ps, "containers"))); got != tc.wantContainers {
+			ps := podSpecNode(testSteps(), node)
+			if got := len(sequenceItems(mappingValue(testSteps(), ps, "containers"))); got != tc.wantContainers {
 				t.Errorf("containers: %d items, want %d", got, tc.wantContainers)
 			}
-			if got := len(sequenceItems(mappingValue(ps, "initContainers"))); got != tc.wantInit {
+			if got := len(sequenceItems(mappingValue(testSteps(), ps, "initContainers"))); got != tc.wantInit {
 				t.Errorf("initContainers: %d items, want %d", got, tc.wantInit)
 			}
 		})

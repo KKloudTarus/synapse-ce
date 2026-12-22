@@ -2751,7 +2751,8 @@ type MisconfigScanReport struct {
 	// UnassessedInputs counts the inputs a rendering or parsing capability could not evaluate at all: a
 	// Kustomize overlay left unrendered because the capability is off, absent, or failed. The raw manifests
 	// behind such an input are still scanned, so this is a coverage gap rather than a lost scan.
-	// It also counts each file whose Kubernetes List held an item that could not be read.
+	// It also counts each file whose Kubernetes List held an item that could not be read, and each Kubernetes
+	// manifest that took too much work to read to the end.
 	UnassessedInputs int
 	// UnassessedReasons holds up to a few distinct reasons for UnassessedInputs, so a reader learns what to
 	// enable rather than only that something was skipped.

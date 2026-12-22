@@ -25,6 +25,19 @@ a component that declares one of the resources it reaches: |
       - image: c:1.0
         name: c
       hostPID: true
+a default namespace set by the kustomization: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      labels:
+        tier: front
+      name: api
+      namespace: default
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: false
 a kind pattern reaching two: |
     apiVersion: v1
     kind: Pod
@@ -218,6 +231,30 @@ a merge patch that uses an earlier name: |
       - image: c:1.0
         name: c
       hostPID: true
+a missing namespace behind a prefix: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      labels:
+        tier: front
+      name: dev-api
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: false
+a missing namespace behind a suffix and a named target: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      labels:
+        tier: front
+      name: api-dev
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: false
 a name pattern reaching one of two: |
     apiVersion: v1
     kind: Pod
@@ -275,6 +312,66 @@ a name that a component changes to the name of another resource: |
       - image: c:1.0
         name: c
       hostPID: true
+a name that merge patches changed and changed back: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a namespace that a patch changed: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a namespace that an inner replacement changed: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a namespace that an inner transformer changed: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
 a patch that reaches nothing: |
     apiVersion: v1
     kind: Pod
@@ -326,6 +423,21 @@ a patch that reaches two others: |
       labels:
         app: web
       name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a replacement that leaves the name alone: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
       namespace: prod
     spec:
       containers:
