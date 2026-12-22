@@ -99,11 +99,13 @@ perl -0777 -ne 'exit !(/data\s+"aws_iam_policy_document"\s+"worker_health"\s*\{\
   fail "worker health policy must allow only SetInstanceHealth on the worker group"
 perl -0777 -ne 'exit !(/data\s+"aws_iam_policy_document"\s+"worker_lifecycle"\s*\{\s*statement\s*\{(?:(?!\n  \}).)*?actions\s*=\s*\["autoscaling:CompleteLifecycleAction"\](?:(?!\n  \}).)*?resources\s*=\s*\[local\.worker_asg_arn\]/s)' worker-iam.tf ||
   fail "worker lifecycle policy must allow only CompleteLifecycleAction on the worker group"
-if grep -n 'autoscaling:' ./*.tf | grep -v 'autoscaling:SetInstanceHealth' | grep -v 'autoscaling:CompleteLifecycleAction' |
-  grep -v 'autoscaling:EC2_INSTANCE_' | grep -Fv "worker_asg_arn = \"${worker_asg_arn}\"" | grep -Fqv 'autoscaling.amazonaws.com'; then
+# grep -q reads a process substitution, not a pipe: under pipefail its early exit could hide a match.
+if grep -Fqv 'autoscaling.amazonaws.com' <(grep -n 'autoscaling:' ./*.tf | grep -v 'autoscaling:SetInstanceHealth' |
+  grep -v 'autoscaling:CompleteLifecycleAction' | grep -v 'autoscaling:EC2_INSTANCE_' |
+  grep -Fv "worker_asg_arn = \"${worker_asg_arn}\""); then
   fail "no autoscaling action other than SetInstanceHealth and CompleteLifecycleAction may be granted"
 fi
-if grep -hEv '^\s*#' ./*.tf | grep -Eq 'autoscaling:\*|"autoscaling:(Set|Complete|Record)[A-Za-z]*\*"|RecordLifecycleActionHeartbeat'; then
+if grep -Eq 'autoscaling:\*|"autoscaling:(Set|Complete|Record)[A-Za-z]*\*"|RecordLifecycleActionHeartbeat' <(grep -hEv '^\s*#' ./*.tf); then
   fail "autoscaling actions must not be wildcarded, and the worker must not heartbeat a lifecycle hook"
 fi
 grep -Fq 'SYNAPSE_HOST_HEALTH_REPORT=asg' worker.tf || fail "worker user data must enable the ASG health report"
