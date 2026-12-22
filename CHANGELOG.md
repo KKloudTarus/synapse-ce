@@ -286,6 +286,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **`Gemfile.lock` and `Pipfile.lock` packages from git, a URL or a local path are disclosed.** They were
+  missing without a warning while coverage read complete, and a `Pipfile.lock` entry with both a source and a
+  version was listed as the PyPI package with that name. A warning now names each package without its URL or
+  path, dependency resolution is partial, and `--require-complete` exits 1. The project's own entry, such as
+  `PATH remote: .`, does not count. A package from another folder of the scanned project is named without
+  changing coverage.
+
 - **A required pnpm package that is missing from its lock makes dependency coverage partial at any depth.** Only
   a direct dependency of the lock's own project did. A package that another package or another workspace
   member requires now counts too, and `--require-complete` exits 1. Missing optional packages do not count.

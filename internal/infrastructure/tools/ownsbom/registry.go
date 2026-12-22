@@ -69,7 +69,8 @@ const (
 	// fully resolved, or carry that URL.
 	// 0.35.0: a pnpm lock with two YAML documents is read to its end. An SBOM cached under 0.34.0 can hold
 	// only the packages of pnpm's own document. A required pnpm package without a snapshot makes resolution
-	// partial at any depth.
+	// partial at any depth. A package that Gemfile.lock or Pipfile.lock takes from git, a URL or a path is
+	// disclosed, and never listed as the registry package with the same name.
 	ownsbomVersion = "ownsbom/0.35.0"
 	// maxManifestBytes caps a single manifest read so a hostile/corrupt repo cannot OOM the scan with an
 	// absurd file. Real manifests are KB–low-MB; exceeding this is malicious or wrong, so it fails loud.

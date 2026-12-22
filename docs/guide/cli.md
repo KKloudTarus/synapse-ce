@@ -511,6 +511,19 @@ carries `pnpm-lock.yaml requires NAME from a remote tarball or git source, which
 list`, with the declared name and never the URL. A package reached only through optional dependencies does
 not count, nor do `link:`, `workspace:` and `file:` references.
 
+A `Gemfile.lock` or `Pipfile.lock` package that does not come from the package registry is never listed as
+the registry package with the same name. Development packages count like the others.
+
+| Source | Report |
+| --- | --- |
+| Git or other version control, an archive URL, a Bundler plugin source | `source_warnings` names the package, and dependency resolution is `partial` with `dependency_unresolved` |
+| A path that the scan does not read: outside the scanned folder, not a folder, not there, or below a skipped folder such as `vendor` | The same |
+| Another folder of the scanned project | One warning per lock names the packages, and coverage does not change |
+| The folder of the lock itself, such as `PATH` with `remote: .` | Nothing, because it is the project |
+
+The warnings never carry the URL or path. The dependencies of these packages are in the lock too, so they are
+listed as usual.
+
 ### Engines the CLI does not run
 
 The CLI runs the deterministic engines: SCA, pattern SAST, secret scanning and IaC. The

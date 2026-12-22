@@ -662,8 +662,7 @@ func pnpmDiscloseMissing(ctx context.Context, root *yaml.Node, graph, rows map[s
 			if !validNPMName(name) {
 				name = "a package"
 			}
-			producerNotesFrom(ctx).markMissingRequiredSelection()
-			producerNotesFrom(ctx).add("pnpm-lock.yaml requires " + name + " from a remote tarball or git source, which the inventory does not list")
+			producerNotesFrom(ctx).missingPackage("pnpm-lock.yaml", name, "a remote tarball or git source")
 		}
 		if _, ok := graph[dep.key]; !ok && dep.key != "" {
 			producerNotesFrom(ctx).markMissingRequiredSelection()
