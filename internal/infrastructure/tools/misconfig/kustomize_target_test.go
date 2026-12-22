@@ -181,6 +181,12 @@ func targetCases() []targetCase {
 			want: map[string]string{"api": change},
 		},
 		{
+			name: "a name that a patch copies from an annotation",
+			files: with(one, "copy.yaml", "- op: copy\n  from: /metadata/annotations/app\n  path: /metadata/name\n", "kustomization.yaml",
+				"resources: [a.yaml]\npatches:\n  - path: copy.yaml\n    target: {kind: Pod}\n  - path: pid.yaml\n    target: {name: api}\n"),
+			want: map[string]string{"api": change},
+		},
+		{
 			name: "a name that replacements changed and changed back",
 			files: map[string]string{"pid.yaml": targetPatch, "base/a.yaml": strings.Replace(on, "labels: {app: api}", "labels: {app: web}", 1),
 				"base/kustomization.yaml": "resources: [a.yaml]\n" + replacePodName("metadata.labels.app", "api"),
@@ -354,6 +360,8 @@ func targetCases() []targetCase {
 		"a copied label":              {"- op: copy\n  from: /metadata/namespace\n  path: /metadata/labels/app\n", "labelSelector: app=api"},
 		"a label":                     {"- op: replace\n  path: /metadata/labels/app\n  value: web\n", "labelSelector: app=api"},
 		"an annotation":               {"- op: replace\n  path: /metadata/annotations/app\n  value: web\n", "annotationSelector: app=api"},
+		"a removal that has a value":  {"- op: remove\n  path: /metadata/labels/app\n  value: api\n", "labelSelector: app=api"},
+		"a moved label":               {"- op: move\n  from: /metadata/labels/app\n  path: /metadata/annotations/old\n", "labelSelector: app=api"},
 		"a removed label":             {renamePatch("api") + "  labels: {app: null}\n", "labelSelector: app=api"},
 		"a removed annotation":        {renamePatch("api") + "  annotations: {app: null}\n", "annotationSelector: app=api"},
 		"replaced labels":             {renamePatch("api") + "  labels: {$patch: replace, tier: front}\n", "labelSelector: app=api"},

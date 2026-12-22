@@ -387,6 +387,21 @@ a name that a component changes to the name of another resource: |
       - image: c:1.0
         name: c
       hostPID: true
+a name that a patch copies from an annotation: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
 a name that a patch sets again: |
     apiVersion: v1
     kind: Pod
@@ -1014,6 +1029,35 @@ a selector that no longer matches after a merged label: |
         app: api
       labels:
         app: web
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a selector that no longer matches after a moved label: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+        old: api
+      labels: {}
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a selector that no longer matches after a removal that has a value: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels: {}
       name: api
       namespace: prod
     spec:
