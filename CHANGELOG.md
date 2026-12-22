@@ -324,6 +324,38 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   finding for most lines of its public and private halves next to the `putty-private-key` finding.
   Lists of tokens and wrapped base64 data can show more findings that need verification than before.
 
+- **Findings on a Kustomize patch point at the patch when its target names no resource.** A patch whose target
+  gives only a kind, a pattern or a selector left its findings on the resource declaration, even when it could
+  reach one resource only. They now point at the patch line, also when the patch belongs to a component. A target
+  that can reach several resources, or whose match is uncertain, keeps the declaration as before. Findings that
+  move to the patch line are stored as new findings on the next scan, and the ones on the old line close.
+
+- **Kubernetes objects inside a `List` are checked.** A manifest of `kind: List`, which `kubectl get -o yaml`
+  writes for several objects, gave no findings and still counted as fully assessed. Each item of a `List`, a
+  typed list such as `DeploymentList` or a nested list now gives the findings it gives in its own document, on
+  its own line. An item that cannot be read makes the `iac` coverage partial, and the warning names the file.
+  Exported manifests can show new findings on the next scan.
+
+- **A Kubernetes manifest that repeats itself through YAML aliases no longer holds up a scan.** The work on
+  objects that use aliases is limited in proportion to the size of the file. An object that passes the limit is
+  not checked, makes the `iac` coverage partial, and its file is named in the warning. All other objects keep their
+  findings.
+
+- **License evidence from many lockfiles merges in linear time (#2474).** Each lockfile that lists a package
+  adds one evidence entry, and every merge searched all entries collected so far, so N lockfiles cost about
+  N²/2 comparisons. Merges now keep an index of the evidence a component already carries. With 4,000
+  generated `composer.lock` files of 100 packages each, an offline license scan went from about 11.2 s to
+  3.6 s, with the same output.
+- **Git reads scanned repositories with settings made by Synapse.** `--base`, secret history, git history metrics,
+  project comparison and ownership files no longer use the git configuration of the scanned repository. Missing
+  objects of a partial clone are not downloaded: `--base` asks you to fetch them first, and secret history reports
+  itself as incomplete. Clean filters such as Git LFS do not run, so a file that one rewrites can show as changed, and
+  with `--base` all lines of such a text file count as new. A link in place of a file such as `.git/index` is an error.
+- **Grype starts in an empty folder.** It no longer reads `.grype.yaml` from the current folder and never checks for a
+  new version, and with `--offline` it does not download a vulnerability database. Name your own file in
+  `GRYPE_CONFIG` or keep it in your home folder; a file inside the scanned folder is ignored.
+- **Syft follows the same configuration rules as Grype,** and works with a relative `TMPDIR`.
+
 - **The kill switch works on PostgreSQL.** `POST /api/v1/redteam/halt` answered 500 and left offensive work
   orders in flight. The signed halt command ends between two microseconds, PostgreSQL stores whole ones, and
   the check on every later read then refused the order. Orders stored by earlier releases are readable again

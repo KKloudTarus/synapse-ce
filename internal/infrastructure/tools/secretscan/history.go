@@ -7,11 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os/exec"
 	"sort"
 	"strconv"
 	"strings"
 
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/gitrepo"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
@@ -29,7 +29,6 @@ const (
 	maxHistoryCommits = 500_000 // commits walked by the introduction attribution log before it stops
 	maxHistoryPathLen = 1024    // clip a stored blob path (a real path fits; bounds pathByBlob memory)
 	maxGitStderr      = 4096    // cap captured git stderr so a noisy/hostile repo cannot exhaust memory
-	gitBinary         = "git"
 )
 
 var _ ports.SecretHistoryScanner = (*Scanner)(nil)
@@ -67,14 +66,26 @@ func (s *Scanner) ScanHistory(ctx context.Context, repoDir string) (ports.Secret
 	if strings.TrimSpace(repoDir) == "" {
 		return report, fmt.Errorf("secret history scan: empty repository path")
 	}
-	pathByBlob, err := gitBlobObjects(ctx, repoDir)
+	open := gitrepo.Open
+	if s.ownCheckout {
+		open = func(ctx context.Context, dir string) (*gitrepo.Repository, error) {
+			return gitrepo.OpenForOperator(ctx, dir, "")
+		}
+	}
+	repo, err := open(ctx, repoDir)
+	if err != nil {
+		return report, fmt.Errorf("secret history scan %q: %w", repoDir, err)
+	}
+	defer func() { _ = repo.Close() }()
+	pathByBlob, missing, err := gitBlobObjects(ctx, repo, repoDir)
 	if err != nil {
 		return report, err
 	}
+	report.Truncated = missing // the blobs that a partial clone lacks are not scanned
 	// Attribute each blob to the commit that first introduced it (first-introducing commit + author + date).
 	// Best-effort: a plain git-log failure yields no attribution (Commit/Author/FirstSeen stay empty, never
 	// fabricated) rather than failing the scan; a context cancellation IS fatal.
-	intro, ierr := gitBlobIntroductions(ctx, repoDir, pathByBlob)
+	intro, ierr := gitBlobIntroductions(ctx, repo, repoDir, pathByBlob)
 	if ierr != nil && ctx.Err() != nil {
 		return report, ierr
 	}
@@ -86,7 +97,7 @@ func (s *Scanner) ScanHistory(ctx context.Context, repoDir string) (ports.Secret
 	// same path:line is its own finding with its own commit. An unattributed blob has no commit to tell its
 	// finding apart downstream, so it keeps the plain (rule,path,line) key and cannot collide with another.
 	seen := map[string]bool{}
-	err = gitCatBlobs(ctx, repoDir, order, pathByBlob, func(sha, path string, data []byte) {
+	err = gitCatBlobs(ctx, repo, repoDir, order, pathByBlob, func(sha, path string, data []byte) {
 		if len(report.Findings) >= maxFindings {
 			report.Truncated = true
 			return
@@ -163,10 +174,10 @@ func introSeq(intro map[string]blobIntro, sha string) int {
 // that match cat-file. Only ids present in wanted (the capped set of blobs that will actually be scanned) are
 // recorded, so the map is bounded by len(wanted) and non-blob ids (gitlinks, trees) never enter it. The custom
 // format is NUL-prefixed so a header line is unambiguous against the ':'-prefixed raw diff lines. Read-only.
-func gitBlobIntroductions(ctx context.Context, repoDir string, wanted map[string]string) (map[string]blobIntro, error) {
+func gitBlobIntroductions(ctx context.Context, repo *gitrepo.Repository, repoDir string, wanted map[string]string) (map[string]blobIntro, error) {
 	cctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	cmd := exec.CommandContext(cctx, gitBinary, "-C", repoDir, "log", "--all", "--topo-order", "--reverse",
+	cmd := repo.Command(cctx, "log", "--all", "--topo-order", "--reverse",
 		"--no-renames", "--no-abbrev", "--format=%x00%H%x1f%an%x1f%aI", "--raw")
 	stderr := &cappedBuffer{cap: maxGitStderr}
 	cmd.Stderr = stderr
@@ -281,18 +292,22 @@ func isZeroSHA(s string) bool {
 // `git rev-list --objects --all`. rev-list prints "<sha>" for a commit and "<sha> <path>" for a tree or blob;
 // only the path-bearing entries are candidate blobs (trees are filtered out by cat-file's type). The first
 // path seen for a blob is kept (a blob can appear under several paths across history). The walk is capped.
-func gitBlobObjects(ctx context.Context, repoDir string) (map[string]string, error) {
+func gitBlobObjects(ctx context.Context, repo *gitrepo.Repository, repoDir string) (paths map[string]string, missing bool, err error) {
 	cctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	cmd := exec.CommandContext(cctx, gitBinary, "-C", repoDir, "rev-list", "--objects", "--all")
+	args := []string{"rev-list", "--objects", "--all"}
+	if repo.Partial {
+		args = append(args, "--missing=print")
+	}
+	cmd := repo.Command(cctx, args...)
 	stderr := &cappedBuffer{cap: maxGitStderr}
 	cmd.Stderr = stderr
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, fmt.Errorf("git rev-list stdout: %w", err)
+		return nil, false, fmt.Errorf("git rev-list stdout: %w", err)
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("start git rev-list %q: %w", repoDir, err)
+		return nil, false, fmt.Errorf("start git rev-list %q: %w", repoDir, err)
 	}
 	// Stream stdout line by line (never buffer the whole object list, which is unbounded on a hostile repo)
 	// and stop at the cap by cancelling the process.
@@ -307,6 +322,7 @@ func gitBlobObjects(ctx context.Context, repoDir string) (map[string]string, err
 			break
 		}
 		objects++
+		missing = missing || strings.HasPrefix(sc.Text(), "?")
 		sha, path, ok := strings.Cut(sc.Text(), " ")
 		if !ok || path == "" || !isHexSHA(sha) { // a bare sha is a commit, not a blob
 			continue
@@ -326,17 +342,17 @@ func gitBlobObjects(ctx context.Context, repoDir string) (map[string]string, err
 	_, _ = io.Copy(io.Discard, stdout)
 	waitErr := cmd.Wait()
 	if scanErr != nil {
-		return nil, fmt.Errorf("read git rev-list output: %w", scanErr)
+		return nil, false, fmt.Errorf("read git rev-list output: %w", scanErr)
 	}
 	if ctx.Err() != nil {
-		return nil, fmt.Errorf("secret history scan: %w", ctx.Err())
+		return nil, false, fmt.Errorf("secret history scan: %w", ctx.Err())
 	}
 	// A cap-triggered cancel makes git exit non-zero (killed); that is expected, so only a genuine failure
 	// (e.g. not a git repository) with output we did not truncate is surfaced.
 	if !capped && waitErr != nil {
-		return nil, fmt.Errorf("git rev-list %q: %w: %s", repoDir, waitErr, truncate(stderr.String(), 200))
+		return nil, false, fmt.Errorf("git rev-list %q: %w: %s", repoDir, waitErr, truncate(stderr.String(), 200))
 	}
-	return pathByBlob, nil
+	return pathByBlob, missing, nil
 }
 
 // gitCatBlobs streams the content of each object id through `git cat-file --batch` (one process, ids on
@@ -344,13 +360,13 @@ func gitBlobObjects(ctx context.Context, repoDir string) (map[string]string, err
 // (trees) and oversized blobs are skipped. The batch protocol is: for each id, a header line
 // "<sha> <type> <size>" followed by <size> raw bytes and a trailing newline; a missing id yields "<sha>
 // missing". Parsing is bounded and never blocks: stdin is closed after the id list is written.
-func gitCatBlobs(ctx context.Context, repoDir string, order []string, pathByBlob map[string]string, fn func(sha, path string, data []byte)) error {
+func gitCatBlobs(ctx context.Context, repo *gitrepo.Repository, repoDir string, order []string, pathByBlob map[string]string, fn func(sha, path string, data []byte)) error {
 	if len(order) == 0 {
 		return nil
 	}
 	cctx, cancel := context.WithCancel(ctx)
 	defer cancel() // on any return, kill cat-file so the stdin-writer goroutine cannot block forever
-	cmd := exec.CommandContext(cctx, gitBinary, "-C", repoDir, "cat-file", "--batch")
+	cmd := repo.Command(cctx, "cat-file", "--batch")
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return fmt.Errorf("git cat-file stdin: %w", err)
