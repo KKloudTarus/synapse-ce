@@ -60,8 +60,12 @@ func (s *Service) decorateProjectAnalysis(ctx context.Context, analysis projecta
 	if analysis.Coverage != nil {
 		coverage = fmt.Sprintf("%.1f%%", analysis.Coverage.Percent())
 	}
+	duplication := "n/a"
+	if density, measured := analysis.OverallDuplication(); measured {
+		duplication = fmt.Sprintf("%.1f%%", density)
+	}
 	scope := fmt.Sprintf("pull request #%s → %s", target.PullRequest, target.TargetBranch)
-	summary := qualitygate.RenderMarkdown(scope, analysis.Rating, analysis.Duplication.Density(), coverage, analysis.Gate)
+	summary := qualitygate.RenderMarkdown(scope, analysis.Rating, duplication, coverage, analysis.Gate)
 	annotations := append([]projectanalysis.Annotation(nil), analysis.Annotations...)
 	fileChanges := append([]projectanalysis.FileChange(nil), analysis.FileChanges...)
 	newIssues := analysis.NewCode.Counts.Total

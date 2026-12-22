@@ -1031,7 +1031,7 @@ func runGate(args []string) error {
 	if coverageMeasured {
 		covLabel = fmt.Sprintf("%.1f%%", snapCoverage)
 	}
-	summary := qualitygate.RenderMarkdownWithUnresolved(scopeLabel, rep, dupRep.Density(), covLabel, result, decision, verdict.conditionOpen)
+	summary := qualitygate.RenderMarkdownWithUnresolved(scopeLabel, rep, fmt.Sprintf("%.1f%%", dupRep.Density()), covLabel, result, decision, verdict.conditionOpen)
 	if sastReport.Truncated {
 		summary += "\n> **Incomplete:** " + cappedSASTNote + ".\n"
 	}
