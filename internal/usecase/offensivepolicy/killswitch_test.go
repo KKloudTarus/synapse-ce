@@ -318,10 +318,11 @@ func TestHaltDefaultsToTreatingEveryOrderAsOffensive(t *testing.T) {
 	}
 }
 
-// TestHaltLeavesItsOwnHaltOrdersInFlight: the response layer issues them moments earlier, and they are how
-// an agent learns of the halt.
-func TestHaltLeavesItsOwnHaltOrdersInFlight(t *testing.T) {
-	orders := newFakeOrders(workorder.StateIssued, workorder.StateRunning)
+// TestHaltLeavesHaltAndObservationOrdersInFlight: an agent learns of the halt through the first, and a
+// command dispatched before the halt is verified through the second.
+func TestHaltLeavesHaltAndObservationOrdersInFlight(t *testing.T) {
+	orders := newFakeOrders(workorder.StateIssued, workorder.StateRunning, workorder.StateRunning)
+	orders.orders["wo-02"].Capability = workorder.CapabilityResponseObserve
 	orders.orders["wo-00"].Capability = workorder.CapabilityResponseHalt
 	orders.orders["wo-01"].Capability = workorder.CapabilityResponseProcess
 	ks, _ := NewKillSwitch(orders, &fakeAudit{}, nil, nil)
@@ -331,6 +332,9 @@ func TestHaltLeavesItsOwnHaltOrdersInFlight(t *testing.T) {
 	}
 	if got := orders.state("wo-00"); got != workorder.StateIssued {
 		t.Errorf("halt order = %s, want issued", got)
+	}
+	if got := orders.state("wo-02"); got != workorder.StateRunning {
+		t.Errorf("observation order = %s, want running", got)
 	}
 	if len(result.Cancelled) != 1 || result.Cancelled[0] != "wo-01" {
 		t.Errorf("cancelled %v, want only the response command", result.Cancelled)
