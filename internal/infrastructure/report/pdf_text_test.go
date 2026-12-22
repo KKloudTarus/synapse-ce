@@ -133,6 +133,9 @@ func TestWhiteSpaceWithoutAGlyphIsDrawnAsASpace(t *testing.T) {
 	for _, field := range storedTextFields {
 		oddText[field], plainText[field] = odd, plain
 	}
+	// A title longer than its column must also wrap at that white space.
+	oddText["finding title"] = strings.Repeat(odd+"\u3000", 20)
+	plainText["finding title"] = strings.Repeat(plain+" ", 20)
 	if !bytes.Equal(renderStoredText(t, oddText), renderStoredText(t, plainText)) {
 		t.Error("the report draws white space without a glyph differently from a plain space")
 	}

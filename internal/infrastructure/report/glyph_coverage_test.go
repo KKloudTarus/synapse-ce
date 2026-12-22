@@ -142,6 +142,9 @@ func TestReportStatesTextItCannotDraw(t *testing.T) {
 			t.Fatalf("PDF text does not contain %q:\n%s", want, text)
 		}
 	}
+	if note := strings.Index(text, "Rendering note:"); note < strings.Index(text, "Generated ") || note > strings.Index(text, "Engagement summary") {
+		t.Fatalf("the note is not between the title block and the first section:\n%s", text)
+	}
 	if strings.Contains(text, "F-vi.") || strings.Contains(text, "F-vi,") {
 		t.Fatal("a Vietnamese title the font draws must not be listed as affected")
 	}
