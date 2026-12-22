@@ -293,6 +293,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Missing duplication is also told apart from zero in older analyses, Activity and pull request comments.**
+  An older analysis imported without a duplication report recorded a density of 0, and Overview and the
+  analysis detail card showed it as a measured 0%; they now show it as unavailable, as Measures does. The
+  stored gate decision does not change. Activity shows 0% instead of unavailable when a duplication report
+  had no eligible lines, and the pull request comment shows "Duplication n/a" instead of 0.0% when there
+  was no report.
+
 - **Joining the lockfiles that pin one package version no longer slows down with their number, and the kept
   checksum no longer depends on folder order.** Each further lockfile copied and sorted the whole list of
   paths: 4,000 `Gemfile.lock` files with the same 100 gems took over two minutes and now take seconds. When
