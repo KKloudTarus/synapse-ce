@@ -293,6 +293,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **The packaged worker runs tools on Ubuntu 24.04.** `ProtectKernelTunables=true` in
+  `synapse-worker.service` and `synapse-worker-sandbox-check.service` made the kernel refuse the
+  `/proc` that bubblewrap mounts for every tool run, so the strict sandbox suite failed and the worker
+  never started. Both units drop that setting and keep the rest of their hardening; the worker user
+  still gets `Permission denied` writing `/proc/sys` and `/sys`. The sandbox startup probe now mounts
+  `/proc` and `/dev` the way a run does, so a host that refuses the mount fails when the runner is built
+  instead of on each run.
+
 - **Private Python builds get the fix their lineage publishes.** A PyPI fix such as `1.0+abc.10` is now
   ordered against the installed build with the same local-version rules that match the range, so
   `1.0+abc.2` reports `FIX_AVAILABLE` instead of `ADVISORY_DATA_INVALID`. When the order cannot be decided,

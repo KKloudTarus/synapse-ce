@@ -392,20 +392,31 @@ func newRunnerReady(ctx context.Context, timeout time.Duration, maxOut int, memM
 	}
 }
 
+// probeBubblewrapArgs is the startup probe argv. It mounts a fresh /proc and a minimal /dev the
+// way every real run does. Some kernels refuse a new proc mount inside a user namespace while
+// part of the host /proc is overmounted (a read-only /proc/sys from a service manager or a
+// container runtime, for example); a probe that skipped --proc would pass on such a host and
+// leave every run to fail.
+func probeBubblewrapArgs() []string {
+	return []string{
+		"--unshare-all",
+		"--die-with-parent",
+		"--new-session",
+		"--ro-bind", "/", "/",
+		"--proc", "/proc",
+		"--dev", "/dev",
+		"--seccomp", "3",
+		"--", "/bin/true",
+	}
+}
+
 // probeBubblewrap verifies that this process can create the namespace, mount, and seccomp
 // boundary required by the runner. It executes only /bin/true in a read-only view of the host;
 // no user-controlled argv, environment, or filesystem content enters this startup check.
 func probeBubblewrap(bwrap string, filter *os.File) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, bwrap,
-		"--unshare-all",
-		"--die-with-parent",
-		"--new-session",
-		"--ro-bind", "/", "/",
-		"--seccomp", "3",
-		"--", "/bin/true",
-	)
+	cmd := exec.CommandContext(ctx, bwrap, probeBubblewrapArgs()...)
 	cmd.ExtraFiles = []*os.File{filter}
 	output, err := cmd.CombinedOutput()
 	if err == nil {
