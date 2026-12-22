@@ -724,6 +724,17 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   and the gate were correct. Stored analyses keep the inflated numbers, so the first analysis after the
   upgrade can show a drop that is a correction, not an improvement.
 
+- **SARIF findings and sealed scan evidence name the image platform they were found on (#1987).**
+  Image-scan SARIF sets `synapse.imagePlatform`, `synapse.imageDigest` and `synapse.imageIndexDigest` on the
+  run and each result, suffixes result messages with `" [<platform>]"`, and scopes the
+  `synapseFindingKey/v1` fingerprint with the platform so platforms of one image stay distinct on ingest.
+  The manifest digest stays out of the fingerprint and the message, so a rebuilt image keeps its
+  fingerprints and approvals. Sealed scan evidence carries an `image` block with reference, platform and
+  digests. Scans without image metadata keep byte-identical output, and an image scan whose platform is
+  unknown keeps the legacy fingerprint. **Action needed:** the first image scan pushed after the upgrade gets
+  new fingerprints, once. Decisions recorded on earlier image findings, such as approvals, do not apply to
+  the new ones, so record them again. An old decision is not marked as orphaned while the old finding is stored.
+
 - **Swift raw strings now parse consistently on musl.** Intermittent parse failures
   could cause diagnostics to change between runs on the same file.
 
