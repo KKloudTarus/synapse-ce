@@ -85,9 +85,11 @@ func appendModule(modules []sbom.Component, line, location, scope string) []sbom
 }
 
 // assignContentSums copies the module content checksum the companion go.sum records for each requirement's
-// exact path and version. The match is exact on purpose: the go.mod minimum is what this manifest declares,
-// and the graph resolver reassigns the checksum for the version the build actually selects. A replaced
-// module, a missing or unreadable go.sum, and a version with only a "/go.mod" line leave it empty.
+// exact path and version, plus the effective module coordinate when a versioned replace directive supplied
+// a different path or version. The match is exact on purpose: the go.mod minimum is what this manifest
+// declares, and the graph resolver reassigns both facts for the version the build actually selects. A local
+// or unresolved replacement, a missing or unreadable go.sum, and a version with only a "/go.mod" line leave
+// them empty. Component identity stays the declared requirement.
 func assignContentSums(modules []sbom.Component, in ParseInput) {
 	if len(modules) == 0 || in.Dir == "" {
 		return
@@ -99,6 +101,6 @@ func assignContentSums(modules []sbom.Component, in ParseInput) {
 	sums := gosum.ContentSums(data)
 	replaced := gosum.ParseReplacements(in.Content)
 	for i := range modules {
-		modules[i].GoModule.ContentH1 = gosum.Lookup(sums, replaced, modules[i].Name, modules[i].Version)
+		modules[i].GoModule.ContentH1, modules[i].GoModule.ContentModule = gosum.Lookup(sums, replaced, modules[i].Name, modules[i].Version)
 	}
 }

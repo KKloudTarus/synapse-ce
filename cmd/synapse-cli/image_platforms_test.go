@@ -13,10 +13,10 @@ import (
 
 func TestValidatePlatformFlag(t *testing.T) {
 	tests := []struct {
-		name                     string
-		platform                 string
-		image, json, sarif, sbom bool
-		wantErr                  string
+		name                               string
+		platform                           string
+		image, json, sarif, sbom, pushSBOM bool
+		wantErr                            string
 	}{
 		{name: "unset", platform: ""},
 		{name: "unset without image", platform: "", image: false},
@@ -31,6 +31,7 @@ func TestValidatePlatformFlag(t *testing.T) {
 		{name: "all with json", platform: "all", image: true, json: true, wantErr: "single document"},
 		{name: "all with sarif", platform: "all", image: true, sarif: true, wantErr: "single document"},
 		{name: "all with sbom", platform: "all", image: true, sbom: true, wantErr: "single document"},
+		{name: "all with push sbom", platform: "all", image: true, pushSBOM: true, wantErr: "one active imported SBOM"},
 		{name: "padded all", platform: " all ", image: true, wantErr: "leading or trailing spaces"},
 		{name: "trailing space all", platform: "all ", image: true, wantErr: "leading or trailing spaces"},
 		{name: "padded explicit", platform: " linux/arm64", image: true, wantErr: "leading or trailing spaces"},
@@ -40,7 +41,7 @@ func TestValidatePlatformFlag(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := validatePlatformFlag(tt.platform, tt.image, tt.json, tt.sarif, tt.sbom)
+			err := validatePlatformFlag(tt.platform, tt.image, tt.json, tt.sarif, tt.sbom, tt.pushSBOM)
 			if tt.wantErr == "" {
 				if err != nil {
 					t.Fatalf("validatePlatformFlag = %v, want nil", err)
