@@ -1,9 +1,12 @@
 package ownsbom
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -11,8 +14,8 @@ import (
 )
 
 // Pipfile is the owned Python-via-Pipenv parser: it reads Pipfile.lock – the resolved
-// dependency set – into pypi components (pkg:pypi/<name>@<version>). Pipfile.lock is JSON with two objects:
-// "default" (production) and "develop" (development), each {name: {version: "==x.y.z", …}}. The dev split is
+// dependency set – into pypi components (pkg:pypi/<name>@<version>). Pipfile.lock is JSON with category
+// objects, including "default" (production) and "develop" (development). The dev split is
 // INLINE in the lock (no companion needed). Pipenv pins exactly, so versions carry an "==" operator we strip;
 // an entry with no concrete version (a VCS/editable ref) is skipped (no resolvable version → no match). Names
 // are PEP 503-normalized (shared with the requirements/poetry parsers). Components only – edges are not
@@ -24,12 +27,6 @@ func (Pipfile) Ecosystem() string { return "pypi" }
 
 // Markers are the lockfile basenames Pipfile claims.
 func (Pipfile) Markers() []string { return []string{"Pipfile.lock"} }
-
-// pipfileLock is the subset of Pipfile.lock we parse: the two resolved-package objects.
-type pipfileLock struct {
-	Default map[string]pipfilePkg `json:"default"`
-	Develop map[string]pipfilePkg `json:"develop"`
-}
 
 type pipfilePkg struct {
 	Version string   `json:"version"`
@@ -59,21 +56,30 @@ func pyHashChecksums(hashes []string) []sbom.Checksum {
 	return out
 }
 
-// Parse extracts the resolved Python packages: "default" as production, "develop" as development. Each
-// version is a Pipenv exact pin like "==2.31.0" → the bare version. Production is added first so a package
-// in both objects keeps the safer production scope (componentSet dedups by PURL).
+// Parse extracts resolved Python packages. Default and develop keep their known
+// scopes. Custom category names carry no deployment scope.
 func (Pipfile) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.Dependency, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	var lock pipfileLock
+	var lock map[string]json.RawMessage
 	if err := json.Unmarshal(in.Content, &lock); err != nil {
 		return nil, nil, fmt.Errorf("parse Pipfile.lock: %w", err)
 	}
 	baseScope := in.PathScope()
 	set := newComponentSet()
-	add := func(pkgs map[string]pipfilePkg, scope string) {
-		for rawName, p := range pkgs {
+	add := func(category, scope string) error {
+		raw, ok := lock[category]
+		if !ok {
+			return nil
+		}
+		delete(lock, category)
+		var pkgs map[string]pipfilePkg
+		if err := json.Unmarshal(raw, &pkgs); err != nil {
+			return fmt.Errorf("parse Pipfile.lock category %q: %w", category, err)
+		}
+		for _, rawName := range slices.Sorted(maps.Keys(pkgs)) {
+			p := pkgs[rawName]
 			name := normalizePyPI(strings.TrimSpace(rawName))
 			// Pipenv pins exactly: "==2.31.0". Strip the operator; a non-"==" / empty version (VCS/editable
 			// ref, or a "*" left unresolved) is not a concrete pin → skip (componentSet drops empty anyway).
@@ -90,11 +96,23 @@ func (Pipfile) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sb
 				Checksums: pyHashChecksums(p.Hashes),
 			})
 		}
+		return nil
 	}
-	add(lock.Default, baseScope)
-	add(lock.Develop, sbom.ScopeDevelopment)
-	// Pipfile.lock's default/develop are JSON MAPS (unordered), so sort the output by PURL for a
-	// deterministic component list (mirrors the NuGet/Dart/Elixir/Swift map-source parsers).
+	delete(lock, "_meta")
+	if err := add("default", baseScope); err != nil {
+		return nil, nil, err
+	}
+	if err := add("develop", sbom.ScopeDevelopment); err != nil {
+		return nil, nil, err
+	}
+	for _, category := range slices.Sorted(maps.Keys(lock)) {
+		if !bytes.HasPrefix(lock[category], []byte("{")) {
+			continue // only an object can be a category
+		}
+		if err := add(category, sbom.ScopeUnknown); err != nil {
+			return nil, nil, err
+		}
+	}
 	comps := set.components()
 	sort.Slice(comps, func(i, j int) bool { return comps[i].PURL < comps[j].PURL })
 	return comps, nil, nil
