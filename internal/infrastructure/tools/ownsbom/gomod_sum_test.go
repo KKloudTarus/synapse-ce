@@ -19,11 +19,13 @@ require (
 	example.org/manifestonly v1.0.0 // indirect
 	example.org/local v1.0.0
 	example.org/forked v1.0.0
+	example.org/nosuffix v1.0.0
 	example.org/missing v1.0.0
 )
 
 replace example.org/local => ../local
 replace example.org/forked v1.0.0 => example.org/fork v1.0.1
+replace example.org/nosuffix v1.0.0 => example.org/absent v1.0.2
 `
 	sums := "example.org/pinned v1.0.0 " + goSumA + "\n" +
 		"example.org/pinned v1.0.0/go.mod " + goSumB + "\n" +
@@ -31,8 +33,15 @@ replace example.org/forked v1.0.0 => example.org/fork v1.0.1
 		"example.org/manifestonly v1.0.0/go.mod " + goSumA + "\n" +
 		"example.org/local v1.0.0 " + goSumA + "\n" +
 		"example.org/forked v1.0.0 " + goSumA + "\n" +
-		"example.org/fork v1.0.1 " + goSumB + "\n"
-	want := map[string]string{"example.org/pinned": goSumA}
+		"example.org/fork v1.0.1 " + goSumB + "\n" +
+		"example.org/nosuffix v1.0.0 " + goSumA + "\n" +
+		"example.org/absent v1.0.2/go.mod " + goSumB + "\n"
+	type content struct{ h1, module string }
+	want := map[string]content{
+		"example.org/pinned":   {h1: goSumA},
+		"example.org/forked":   {h1: goSumB, module: "example.org/fork@v1.0.1"},
+		"example.org/nosuffix": {},
+	}
 
 	for name, withSum := range map[string]bool{"with go.sum": true, "without go.sum": false} {
 		t.Run(name, func(t *testing.T) {
@@ -50,18 +59,24 @@ replace example.org/forked v1.0.0 => example.org/fork v1.0.1
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(comps) != 5 {
+			if len(comps) != 6 {
 				t.Fatalf("every requirement keeps its identity: got %d components", len(comps))
 			}
 			for _, c := range comps {
-				expected := ""
+				expected := content{}
 				if withSum {
 					expected = want[c.Name]
 				}
-				if c.GoModule == nil || c.GoModule.ContentH1 != expected {
-					t.Errorf("%s content checksum = %+v, want %q", c.Name, c.GoModule, expected)
+				if c.GoModule == nil || c.GoModule.ContentH1 != expected.h1 || c.GoModule.ContentModule != expected.module {
+					t.Errorf("%s content = %+v, want %+v", c.Name, c.GoModule, expected)
 				}
 			}
 		})
+	}
+}
+
+func TestOwnsbomVersionMovedPastGoReplacementCache(t *testing.T) {
+	if ownsbomVersion <= "ownsbom/0.30.0" {
+		t.Fatalf("ownsbomVersion = %q, want a version past ownsbom/0.30.0 so cached Go SBOMs regenerate", ownsbomVersion)
 	}
 }
