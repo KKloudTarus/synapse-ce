@@ -141,9 +141,11 @@ request of each request shape, and the repeated baseline of `sqli-boolean`, coun
 `max_requests` only. Each check stops on its first
 confirmation for a request shape, so a page with three vulnerable parameters yields one finding per
 check. The phase stops at 64 findings. A phase that stops early reports `incomplete` with a reason
-(`request_budget`, `request_not_authorized`, `request_failed`, `wall_clock`, `crawl_incomplete`) and
-keeps the proofs it already has. A crawl that stops at its page, request, or wall-clock budget is
-still probed, over the requests it reached. A crawl that lost its session or was refused is not, and
+(`request_budget`, `request_not_authorized`, `request_failed`, `wall_clock`, `crawl_incomplete`,
+`certificate_expired`, `certificate_not_yet_valid`, `certificate_mismatched`,
+`certificate_untrusted`) and keeps the proofs it already has. A crawl that stops at its page,
+request, or wall-clock budget is still probed, over the requests it reached. A crawl that lost its
+session or was refused is not, and
 the phase reports `crawl_incomplete`.
 
 Engagement reports (PDF, HTML and DOCX) list each recorded phase from the verified evidence chain:
