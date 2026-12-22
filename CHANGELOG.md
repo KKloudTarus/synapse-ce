@@ -293,6 +293,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A subfinder search that reached no source no longer reads as an empty result.** Subfinder asks
+  public passive sources and never contacts the target, so under a scope-derived egress policy or a
+  network-isolated sandbox every source fails and the tool still exits 0 with no names. The run used
+  to end `succeeded` with `resultCount` 0. Subfinder now runs with `-stats`, and a run with no names
+  in which no source finished without an error ends `failed` at stage `no-source-answered`, with the
+  failing sources in its error and no observed count. Its results read as `available: false` with
+  reason `not_observed`. A run whose sources answered with no names still reads as an empty result.
+  The troubleshooting guide states the egress subfinder needs.
+
 - **The SBOM scan cache no longer reports one source tree's packages for another.** The cache key was file
   metadata (relative path, size, modification time) plus the producer version, so two trees whose files
   shared that metadata, as reproducible archives make them, got whichever inventory was stored first: a

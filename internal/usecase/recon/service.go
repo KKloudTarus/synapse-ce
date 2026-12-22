@@ -47,6 +47,10 @@ const evidenceKindContainment = "containment_profile"
 // reached for, including out-of-scope attempts the kernel egress filter dropped.
 const evidenceKindConnectLog = "connect_log"
 
+// StageNoSourceAnswered is the stage of a failed run whose tool asks third-party sources and none of
+// them answered: the search was not observed, so its empty output is not an empty result.
+const StageNoSourceAnswered = "no-source-answered"
+
 // containmentProfile is the sealed record of a run's confinement.
 type containmentProfile struct {
 	Sandboxed          bool   `json:"sandboxed"`
@@ -687,6 +691,16 @@ func (s *Service) execute(ctx context.Context, actor string, runID shared.ID, to
 	if err != nil {
 		_ = s.finishFailed(ctx, &run, "parse", err.Error())
 		return
+	}
+	// A tool that asks third-party sources observed nothing when none of them answered. Its empty
+	// output must not read as "no assets", so the run ends failed with the reason and no observed count.
+	if len(results) == 0 {
+		if sq, ok := tool.(ports.SourceQueryTool); ok {
+			if answered, reason := sq.SourcesAnswered(res.Stdout); !answered {
+				_ = s.finishFailed(ctx, &run, StageNoSourceAnswered, "search not observed: "+reason)
+				return
+			}
+		}
 	}
 
 	// every discovered asset is re-validated against scope before it
