@@ -35,5 +35,6 @@
   "vuln_db_snapshot": "offline",
   "debug_events": [
     {"stage": "sast", "step": "walk", "status": "completed", "counts": {"files": 412}, "started_at": "2026-12-21T10:00:00Z", "finished_at": "2026-12-21T10:00:04Z", "duration_ms": 4012}
-  ]
+  ],
+  "gate": {"fail_on": "high", "fail_on_unknown": false, "at_or_above": 0, "unrated_judged": 0, "unrated_not_judged": 0, "background_exempt": 0, "ai_exempt": 0}
 }

@@ -76,7 +76,10 @@ const (
 	// 0.37.0: a package version pinned by several lockfiles lists every one of them, and keeps a checksum one
 	// of them recorded whatever the walk order (it is dropped only when two locks disagree). An SBOM cached
 	// under an earlier version names only the first lockfile walked.
-	ownsbomVersion = "ownsbom/0.37.0"
+	// 0.38.0: two lockfiles that disagree about a checksum drop it whatever the folder order, a Python package
+	// keeps the smallest of its recorded hashes, and a pnpm member that two lockfiles cover lists its manifest
+	// once. An SBOM cached under 0.37.0 can differ in all three.
+	ownsbomVersion = "ownsbom/0.38.0"
 	// maxManifestBytes caps a single manifest read so a hostile/corrupt repo cannot OOM the scan with an
 	// absurd file. Real manifests are KB–low-MB; exceeding this is malicious or wrong, so it fails loud.
 	maxManifestBytes = 64 << 20
@@ -304,7 +307,8 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 	var goGraph string
 	workspaces := make(map[npmWorkspace]bool)
 	nestedRoots := make(map[int]string)
-	index := map[string]int{} // component identity -> position in comps
+	index := map[string]int{}   // component identity -> position in comps
+	pins := map[int]*lockPins{} // position in comps -> what each lockfile records, for a version several pin
 	// Notes are per generation, so one scan's unresolved coordinates never reach another scan's report.
 	notes := &producerNotes{}
 	if r.mavenBuildWarning != "" {
@@ -347,10 +351,12 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 			id := c.DependencyID()
 			if i, dup := index[id]; dup {
 				comps[i].MergeLicenseData(c)
-				// Every lockfile that pins this version owns the finding, so all of them are kept, sorted, whichever
-				// directory the walk reached first.
-				comps[i].Locations = mergeLocations(comps[i], c)
-				comps[i].Checksums = mergeChecksums(comps[i].Checksums, c.Checksums)
+				// Every lockfile that pins this version owns the finding, so all of them are kept.
+				if pins[i] == nil {
+					pins[i] = &lockPins{checksums: map[string]sbom.Checksum{}}
+					pins[i].add(comps[i])
+				}
+				pins[i].add(c)
 				// A nested go.mod can sort before the root and declare the same
 				// release indirectly. The build list resolves the root requirement.
 				if c.GoModule != nil && path == filepath.Join(targetRef, "go.mod") {
@@ -380,6 +386,9 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 	})
 	if walkErr != nil {
 		return nil, walkErr
+	}
+	for i, p := range pins {
+		p.apply(&comps[i])
 	}
 	// A nested manifest can describe an installed workspace. Resolve owners
 	// after the walk so a parent lock sorted later can identify that workspace.

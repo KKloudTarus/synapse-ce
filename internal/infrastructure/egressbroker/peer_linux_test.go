@@ -3,11 +3,19 @@
 package egressbroker
 
 import (
+	"bufio"
+	"encoding/binary"
+	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -63,77 +71,239 @@ func TestSandboxProcessAliveRejectsClosedIdentity(t *testing.T) {
 	}
 }
 
-func TestRequireBubblewrapPipesAcceptsClosedStatusAfterChildPID(t *testing.T) {
+// fakeBubblewrapEnv makes this test binary act as a held bubblewrap child: the process keeps the inherited
+// descriptors, changes one number as told and waits, so /proc shows the state the broker inspects.
+const fakeBubblewrapEnv = "SYNAPSE_TEST_FAKE_BUBBLEWRAP"
+
+func TestMain(m *testing.M) {
+	if reuse := os.Getenv(fakeBubblewrapEnv); reuse != "" {
+		fakeBubblewrap(reuse)
+	}
+	os.Exit(m.Run())
+}
+
+const (
+	fakeBlockFD  = 4
+	fakeStatusFD = 5
+)
+
+func fakeBubblewrap(reuse string) {
+	place := func(fd int, open func() (int, error)) {
+		other, err := open()
+		if err == nil {
+			err = unix.Dup3(other, fd, 0)
+		}
+		if err != nil {
+			panic(err)
+		}
+	}
+	socket := func() (int, error) { return unix.Socket(unix.AF_UNIX, unix.SOCK_STREAM, 0) }
+	directory := func() (int, error) { return unix.Open("/", unix.O_RDONLY|unix.O_DIRECTORY, 0) }
+	switch reuse {
+	case "status-pipe":
+	case "status-closed":
+		_ = unix.Close(fakeStatusFD)
+	case "status-socket":
+		place(fakeStatusFD, socket)
+	case "status-directory":
+		place(fakeStatusFD, directory)
+	case "block-closed":
+		_ = unix.Close(fakeBlockFD)
+	case "block-socket":
+		place(fakeBlockFD, socket)
+	case "block-directory":
+		place(fakeBlockFD, directory)
+	default:
+		panic("unknown descriptor state " + reuse)
+	}
+	_, _ = os.Stdout.WriteString("ready\n")
+	_, _ = io.Copy(io.Discard, os.Stdin)
+	os.Exit(0)
+}
+
+func startFakeBubblewrap(t *testing.T, reuse string, args []string) int {
+	t.Helper()
+	cmd := exec.Command(os.Args[0], args...)
+	cmd.Env = append(os.Environ(), fakeBubblewrapEnv+"="+reuse)
+	filter, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer filter.Close()
 	blockReader, blockWriter, err := os.Pipe()
 	if err != nil {
-		t.Fatalf("create block pipe: %v", err)
+		t.Fatal(err)
 	}
 	defer blockReader.Close()
-	defer blockWriter.Close()
 	statusReader, statusWriter, err := os.Pipe()
 	if err != nil {
-		t.Fatalf("create status pipe: %v", err)
-	}
-	statusFD := int(statusReader.Fd())
-	if err := statusReader.Close(); err != nil {
-		t.Fatalf("close published status descriptor: %v", err)
+		t.Fatal(err)
 	}
 	defer statusWriter.Close()
+	cmd.ExtraFiles = []*os.File{filter, blockReader, statusWriter}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = stdin.Close()
+		_ = cmd.Wait()
+		_ = blockWriter.Close()
+		_ = statusReader.Close()
+	})
+	if _, err := bufio.NewReader(stdout).ReadString('\n'); err != nil {
+		t.Fatalf("fake bubblewrap did not start: %v", err)
+	}
+	return cmd.Process.Pid
+}
 
-	if err := requireBubblewrapPipes(os.Getpid(), int(blockReader.Fd()), statusFD); err != nil {
-		t.Fatalf("closed status descriptor rejected: %v", err)
+func TestRequireBubblewrapProcess(t *testing.T) {
+	held := []string{"--unshare-all", "--die-with-parent", "--new-session", "--seccomp", "3", "--block-fd", "4", "--json-status-fd", "5", "--", "tool"}
+	without := func(flag string) []string {
+		return slices.DeleteFunc(slices.Clone(held), func(arg string) bool { return arg == flag })
+	}
+	for _, tc := range []struct {
+		name    string
+		reuse   string
+		args    []string
+		refused string
+	}{
+		{"status descriptor still open", "status-pipe", held, ""},
+		{"status descriptor closed", "status-closed", held, ""},
+		{"status number reused for a socket", "status-socket", held, ""},
+		{"status number reused for a directory", "status-directory", held, ""},
+		{"block descriptor closed after release", "block-closed", held, "inspect bubblewrap block fd"},
+		{"block number reused for a socket", "block-socket", held, "not a pipe"},
+		{"block number reused for a directory", "block-directory", held, "not a pipe"},
+		{"never blocked", "status-pipe", without("--block-fd"), "missing required --block-fd"},
+		{"no syscall filter", "status-pipe", without("--seccomp"), "missing required --seccomp"},
+		{"shared host network", "status-pipe", append([]string{"--share-net"}, held...), "shares the host network"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pid := startFakeBubblewrap(t, tc.reuse, tc.args)
+			err := requireBubblewrapProcess(pid, os.Args[0])
+			if tc.refused == "" {
+				if err != nil {
+					t.Fatalf("held child refused: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.refused) {
+				t.Fatalf("error = %v, want %q", err, tc.refused)
+			}
+		})
+	}
+	t.Run("another executable", func(t *testing.T) {
+		pid := startFakeBubblewrap(t, "status-pipe", held)
+		other, err := exec.LookPath("sleep")
+		if err != nil {
+			t.Skip("no second executable to compare with")
+		}
+		if err := requireBubblewrapProcess(pid, other); err == nil || !strings.Contains(err.Error(), "not the configured bubblewrap") {
+			t.Fatalf("error = %v, want another executable refused", err)
+		}
+	})
+}
+
+// TestAuthorizeSandboxProcessWithBubblewrap starts real sandboxes one after the other. Each child must be
+// accepted at the moment its pid is published, whatever it does with its descriptors by then, and refused
+// once it is released.
+func TestAuthorizeSandboxProcessWithBubblewrap(t *testing.T) {
+	bwrap, err := exec.LookPath("bwrap")
+	if err != nil {
+		t.Skip("bubblewrap is not installed")
+	}
+	if out, err := exec.Command(bwrap, "--unshare-all", "--ro-bind", "/", "/", "--", "/bin/true").CombinedOutput(); err != nil {
+		t.Skipf("bubblewrap cannot create a sandbox here: %v: %s", err, out)
+	}
+	self := peerIdentity{pid: os.Getpid(), uid: os.Getuid()}
+	for run := range 40 {
+		filter, err := os.CreateTemp(t.TempDir(), "filter")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// One BPF instruction: return SECCOMP_RET_ALLOW.
+		if err := binary.Write(filter, binary.NativeEndian, unix.SockFilter{Code: unix.BPF_RET | unix.BPF_K, K: unix.SECCOMP_RET_ALLOW}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := filter.Seek(0, io.SeekStart); err != nil {
+			t.Fatal(err)
+		}
+		blockReader, blockWriter, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		statusReader, statusWriter, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(bwrap, "--unshare-all", "--die-with-parent", "--new-session", "--ro-bind", "/", "/", "--proc", "/proc",
+			"--seccomp", "3", "--block-fd", "4", "--json-status-fd", "5", "--", "/bin/sleep", "30")
+		cmd.ExtraFiles = []*os.File{filter, blockReader, statusWriter}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		_ = filter.Close()
+		_ = blockReader.Close()
+		_ = statusWriter.Close()
+		var status struct {
+			PID int `json:"child-pid"`
+		}
+		decodeErr := json.NewDecoder(statusReader).Decode(&status)
+		process, authErr := authorizeSandboxProcess(self, status.PID, self.uid, bwrap)
+		_ = process.Close()
+		_, outerErr := authorizeSandboxProcess(self, cmd.Process.Pid, self.uid, bwrap)
+		_, uidErr := authorizeSandboxProcess(peerIdentity{pid: self.pid, uid: self.uid + 1}, status.PID, self.uid, bwrap)
+
+		_, _ = blockWriter.Write([]byte{1})
+		_ = blockWriter.Close()
+		blockPath := filepath.Join("/proc", strconv.Itoa(status.PID), "fd", "4")
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+			if _, err := os.Readlink(blockPath); err != nil {
+				break
+			}
+		}
+		_, releasedErr := authorizeSandboxProcess(self, status.PID, self.uid, bwrap)
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		_ = statusReader.Close()
+
+		if decodeErr != nil {
+			t.Fatalf("run %d: read child pid: %v", run, decodeErr)
+		}
+		if authErr != nil {
+			t.Fatalf("run %d: held sandbox child refused: %v", run, authErr)
+		}
+		if outerErr == nil {
+			t.Fatalf("run %d: the outer bubblewrap process, which shares the host network, was accepted", run)
+		}
+		if uidErr == nil {
+			t.Fatalf("run %d: a peer that is not the worker user was accepted", run)
+		}
+		if releasedErr == nil || !strings.Contains(releasedErr.Error(), "block fd") {
+			t.Fatalf("run %d: released sandbox child: error = %v, want the block descriptor refused", run, releasedErr)
+		}
 	}
 }
 
-func TestRequireBubblewrapPipesAcceptsOpenStatusPipe(t *testing.T) {
-	blockReader, blockWriter, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("create block pipe: %v", err)
+func TestAuthorizeSandboxProcessRefusesPlainChild(t *testing.T) {
+	cmd := exec.Command("sleep", "30")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
 	}
-	defer blockReader.Close()
-	defer blockWriter.Close()
-	statusReader, statusWriter, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("create status pipe: %v", err)
-	}
-	defer statusReader.Close()
-	defer statusWriter.Close()
-
-	if err := requireBubblewrapPipes(os.Getpid(), int(blockReader.Fd()), int(statusReader.Fd())); err != nil {
-		t.Fatalf("open status pipe rejected: %v", err)
-	}
-}
-
-func TestRequireBubblewrapPipesRejectsMissingBlockPipe(t *testing.T) {
-	blockReader, blockWriter, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("create block pipe: %v", err)
-	}
-	blockFD := int(blockReader.Fd())
-	if err := blockReader.Close(); err != nil {
-		t.Fatalf("close block descriptor: %v", err)
-	}
-	defer blockWriter.Close()
-
-	if err := requireBubblewrapPipes(os.Getpid(), blockFD, blockFD+1024); err == nil || !strings.Contains(err.Error(), "block fd") {
-		t.Fatalf("missing block descriptor result = %v, want block fd error", err)
-	}
-}
-
-func TestRequireBubblewrapPipesRejectsNonPipeDescriptor(t *testing.T) {
-	file, err := os.CreateTemp(t.TempDir(), "not-a-pipe-")
-	if err != nil {
-		t.Fatalf("create regular file: %v", err)
-	}
-	defer file.Close()
-	statusReader, statusWriter, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("create status pipe: %v", err)
-	}
-	defer statusReader.Close()
-	defer statusWriter.Close()
-
-	if err := requireBubblewrapPipes(os.Getpid(), int(file.Fd()), int(statusReader.Fd())); err == nil || !strings.Contains(err.Error(), "not a pipe") {
-		t.Fatalf("regular block descriptor result = %v, want not-a-pipe error", err)
+	defer func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}()
+	self := peerIdentity{pid: os.Getpid(), uid: os.Getuid()}
+	if _, err := authorizeSandboxProcess(self, cmd.Process.Pid, self.uid, os.Args[0]); err == nil || !strings.Contains(err.Error(), "not the configured bubblewrap") {
+		t.Fatalf("error = %v, want a plain child refused", err)
 	}
 }

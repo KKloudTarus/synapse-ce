@@ -101,6 +101,42 @@ func TestClientFailsClosedWhenBrokerUnavailable(t *testing.T) {
 	}
 }
 
+// A refusal by the broker is told apart from a broker that cannot be reached: only the first says that the
+// broker looked at the run and did not open the network.
+func TestClientSetupNamesABrokerRefusal(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "broker.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go func() {
+		conn, acceptErr := listener.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = decodeRequest(conn)
+		_ = encodeResponse(conn, response{Version: protocolVersion, Error: "unauthorized sandbox process"})
+	}()
+	authority := GrantAuthorityFunc(func(context.Context, GrantRequest) (string, error) { return "payload.signature", nil })
+	ctx := shared.WithTenant(context.Background(), "tenant-test")
+	client, err := NewClient(socket, 5*time.Second, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Setup(ctx, "syn1", 1, 1234, "dast-verifier", "run-1", ports.EgressPolicy{}); !errors.Is(err, ports.ErrEgressRefused) || !strings.Contains(err.Error(), "unauthorized sandbox process") {
+		t.Fatalf("error = %v, want a named refusal", err)
+	}
+	missing, err := NewClient(socket+".missing", time.Second, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := missing.Setup(ctx, "syn1", 1, 1234, "dast-verifier", "run-1", ports.EgressPolicy{}); err == nil || errors.Is(err, ports.ErrEgressRefused) {
+		t.Fatalf("error = %v, want an unreachable broker not reported as a refusal", err)
+	}
+}
+
 func TestClientWaitReadyRetriesUntilBrokerListens(t *testing.T) {
 	socket := filepath.Join(t.TempDir(), "broker.sock")
 	serverErr := make(chan error, 1)

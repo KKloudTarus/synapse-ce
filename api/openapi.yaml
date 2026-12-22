@@ -11765,8 +11765,8 @@ components:
         available: {type: boolean, description: True when the sealed tool output was read and parsed}
         reason:
           type: string
-          enum: [no_sealed_output, evidence_missing, unexpected_kind, tool_unavailable]
-          description: Why no sealed output could be read; absent when available is true
+          enum: [no_sealed_output, evidence_missing, unexpected_kind, tool_unavailable, not_observed]
+          description: Why no sealed output could be read; absent when available is true. not_observed marks a run whose tool asks third-party sources (subfinder) and none of them answered, so the run failed at stage no-source-answered instead of reporting an empty result.
         results:
           type: array
           items: {$ref: '#/components/schemas/ReconResult'}
@@ -13318,7 +13318,7 @@ components:
         engine: {type: string, minLength: 1, maxLength: 64, pattern: "^[a-z][a-z0-9_-]*$"}
         execution: {type: string, enum: [completed, failed, timed_out, cancelled, not_run]}
         coverage: {type: string, enum: [complete, partial, unknown, not_applicable]}
-        reason: {type: string, enum: ["", not_selected, disabled, not_applicable, unavailable, legacy_reporter, deadline_exceeded, budget_exhausted, cancelled, engine_error, upstream_failure, truncated, source_budget, unrendered_charts, dependency_unresolved, analysis_incomplete]}
+        reason: {type: string, enum: ["", not_selected, disabled, not_applicable, unavailable, legacy_reporter, deadline_exceeded, budget_exhausted, cancelled, engine_error, upstream_failure, truncated, source_budget, unrendered_charts, dependency_unresolved, analysis_incomplete, advisory_withheld]}
         required: {type: boolean}
         counts:
           type: object
