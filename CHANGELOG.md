@@ -293,6 +293,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A SAST guard on one member of a request container no longer covers another member.**
+  `if (!validate(q.debug))` used to mark `fetch(q.url)` as `guarded`. A guard now counts for a sink
+  that reads members of a container only when it checks one of those members or the whole container
+  (`validate(q.url)`, `validate(q)`). Three related cases no longer produce `guarded` evidence: a
+  check on `req.query.url` before `url = req.query.other`, a check on `debug` when the sink reads
+  `config.debug`, and Python `validate(target=debug)`, whose keyword argument used to be tracked as an
+  assignment to `target`.
 - **SAST guard evidence counts only the checked expression.** A check on an unrelated variable used to
   mark a finding `guarded` when its line also named the sink variable in a trailing comment, a block
   comment or the statement it runs when it rejects the request (`if (!validate(debug)) return
