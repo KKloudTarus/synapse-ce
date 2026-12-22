@@ -9,6 +9,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **Paired delivery trials run against live ingress.** `test/livedelivery` starts real `synapse-api`
+  processes in front of one PostgreSQL database, one per peer for the dedicated arm and one for the
+  shared arm, and independently enrolled peer processes that each run `DriveClient` and ship signed
+  telemetry batches. The coordinator reads stored rows after each drain deadline and summarizes the
+  record under the frozen criteria. `deliverybench.TrialSkeleton`, `ClientEvents` and `OwnStored`
+  let a study whose peers run in their own processes build exactly the trials `Summarize` checks.
+
 - **The offline AI triage evaluation reports native decisions by class.** The report counted only
   verified false-positive consensus, so a run whose eight sound verdicts and one missing reply matched
   three of nine labels looked no different from always answering sound. A new `decisions` block replays
@@ -279,6 +286,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **The Project Overview New Code tiles show measured coverage and duplication.** The New Code lens
+  always reported Coverage and Duplications as "Changed-line metrics are not available", even when the
+  analysis measured `new_coverage` and `new_duplication`, so the same screen showed a measured 50% in the
+  failed gate card and "not available" in the tile below it. The lens now reads the stored measures the gate
+  evaluates: a measured value, including 0, is shown, and the changed-line reason is kept only when the
+  analysis did not measure it (no added line ranges, or no line coverage or duplication report).
+
 - **C/C++ aliases and typedefs resolve only in the scope that declares them.** The C/C++ reference scanner
   applied every namespace alias, using-declaration, alias declaration and typedef file-wide, so two classes
   that declared `using T = A;` and `using T = B;` borrowed each other's type, and a namespace alias declared
@@ -302,6 +316,41 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `synapse:image:digest` and `synapse:image:index_digest` properties. `--platform all` with `--push-sbom` is
   refused with exit 2 because an engagement holds one active imported SBOM, and the report under `--platform all`
   no longer tells the operator to pass `--platform`.
+
+- **SARIF export keeps two redacted secret observations at one path and line distinct (#1995).** A
+  secret finding now records its introducing revision in `properties["synapse.historyRevision"]`, and
+  findings stored before structured source locations recover `file:line` from their `:history` dedup key
+  instead of losing their location. A secret finding's own description no longer fills the shared rule's
+  full description, so redacted match text and author metadata stay out of the rule definition.
+
+- **SAST result accounting honors the configured finding budget and scope (#1994).** A custom finding
+  cap was still reported as 500, so an exact-limit scan read as within the limit and a larger budget read
+  as reached; the report now carries the configured limit. Out-of-scope context files are no longer
+  counted as retained-but-unevaluated inputs, so a complete scoped scan stays complete. A license-only
+  rescan that merges a stored full scan now keeps its `result_accounting` rows and any matching
+  incomplete-scan warning.
+
+- **An active DAST phase stopped by a rejected certificate records the certificate category.** A
+  connection whose TLS certificate the client rejected was counted like a transport failure, so a
+  phase with fewer than five rejected probes completed with no reason and a stopped phase stored
+  `request_failed`. The active phase now stops on the first rejected certificate and records
+  `certificate_expired`, `certificate_not_yet_valid`, `certificate_mismatched` or
+  `certificate_untrusted`, and reports keep those codes after reload instead of printing
+  `unrecognized`. No certificate field, host name or verifier text is stored, and verification
+  policy is unchanged.
+
+- **A version-3 DAST source-map proof recording a `HEAD` response no longer verifies as a published
+  artifact.** `VerifyProof` checked only for a 2xx status and a non-empty body digest, so a hash-valid
+  `sensitive-public-artifact` proof claiming a body that its recorded `HEAD` response cannot carry
+  passed verification while `Evaluate` withheld it. The version-3 check now uses the same
+  `bodyCarried` rule, rejecting the contradiction with `shared.ErrValidation`; the stored record is
+  unchanged, and the legacy v2 path-only-empty and v1 proofs still verify.
+
+- **A license-only scan no longer warns about vulnerability feeds it did not use (#1969).** A stale or
+  unreadable vulnerability-DB marker from a detection source no longer produces a freshness warning in
+  `--mode licenses` or after a failed SBOM producer, while full and vulnerability scans keep the warning.
+  The CLI also omits the semantic-taint "selected but NOT run here" and image-mode SAST-skipped notices
+  in license mode, where those stages are recorded as `not_selected` rather than attempted.
 
 - **The Swift `regex-from-input` compliant example uses a plain string literal.** The rule catalog
   showed `#"^[A-Z]+$"#`, a raw string. The bundled Swift grammar parses raw strings unreliably in some
