@@ -311,6 +311,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   scope from `production` to `unknown`. The production image has no `go`, so its inventory does not change.
 - **An offline Syft scan no longer checks for a new Syft version.** Each scan asked `toolbox-data.anchore.io`, also
   with `--offline`.
+
+- **A subfinder search that finds nothing no longer fails as not observed.** Subfinder ran with `-silent`,
+  which suppresses the source table of `-stats`, so every search without names ended `failed` at stage
+  `no-source-answered`. Subfinder now runs without `-silent`, and Synapse reads the table from standard
+  error. When at least one source answered, the run ends `succeeded` with an observed count of 0. When none
+  did, the error names the failing sources. Sources that print an empty row without an answer do not count.
+  Standard error of a recon tool is now sealed without URLs and without credentials in the usual forms, such
+  as `api_key=` or a bearer token, and subfinder no longer checks for updates.
+
 - **A short shortage on the host no longer keeps the worker down.** The sandbox self-check treated every
   failure except a timeout as a refusal, so one `Resource temporarily unavailable` stopped
   `synapse-sandbox-check` after a single attempt, and the check unit does not restart. A lack of processes,
