@@ -286,6 +286,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **One agent's empty sensor health report no longer blocks another agent's.** An empty coverage
+  observation names no agent, so two agents of one tenant that recorded one at the same instant derived
+  the same report ID; the control plane refused the second with 409 and that agent's P0 health queue
+  stopped while its heartbeats still succeeded. Sensor-state reports now go out under an ID scoped to
+  the sending agent (`sensorstateship.AgentReportID`), deterministic per agent and WAL record so a retry
+  is still stored once and a reused ID with different content is still refused. A report an older agent
+  saved under the bare WAL ID is re-issued under the scoped ID only when the control plane answers that
+  the bare ID holds other content, so an agent stuck on this conflict drains its queue after upgrading.
+
 - **`packaging/scripts/build-worker-package.sh` stops before it deletes earlier output when `nfpm` is
   missing.** The message names the tool. The packaging and AWS staging checks no longer pipe into
   `grep -q`, which could fail at random or hide a forbidden setting.
