@@ -4302,6 +4302,10 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	// inventoryWarnings carries the cataloging gaps found here into the run's source warnings, which are
 	// assembled further down.
 	var inventoryWarnings []string
+	// goStdlibUnassessed counts Go binaries in the image whose standard library could not be matched because
+	// their build information names no Go release; the vulnerability engine then reports partial coverage.
+	goStdlibUnassessed := 0
+	var goStdlibUnassessedPaths []string
 	var inventoryGaps []UnreadableCoverage
 	// A license-only rescan can retain findings from passes it did not run. A successful
 	// inventory replaces the workspace gap even on a cache hit: partial inventories are never cached.
@@ -4375,6 +4379,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 			inventoryPassIncomplete = true
 		default:
 			trace.succeed(step, "Installed-package cataloging completed", map[string]int{"packages_added": mergeComponents(doc, instReport.Components)})
+			goStdlibUnassessed, goStdlibUnassessedPaths = instReport.UnassessedGoStdlib, instReport.UnassessedGoStdlibPaths
 			// A catalog that stopped at a bound, or skipped entries it could not read, found real packages
 			// and did not look everywhere. The components stand; the claim of a complete inventory does not.
 			if instReport.Truncated || instReport.Unreadable > 0 {
@@ -4718,9 +4723,12 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 		if readyErr != nil {
 			return nil, readyErr
 		}
-		if len(srcWarnings) > 0 || detectionReadinessIncomplete || detectionProvenanceIncomplete {
+		switch {
+		case len(srcWarnings) > 0 || detectionReadinessIncomplete || detectionProvenanceIncomplete:
 			attempt.partialEngine("sca", scanrun.ReasonUnavailable, nil)
-		} else {
+		case goStdlibUnassessed > 0:
+			attempt.partialEngine("sca", scanrun.ReasonAnalysisIncomplete, nil)
+		default:
 			attempt.completeEngine("sca")
 		}
 		activeEngine = ""
@@ -4833,6 +4841,9 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	grypeDB := ""
 	var sourceWarnings []string
 	sourceWarnings = append(sourceWarnings, inventoryWarnings...)
+	if goStdlibUnassessed > 0 && opts.scansVulnerabilities() {
+		sourceWarnings = append(sourceWarnings, goStdlibUnassessedWarning(goStdlibUnassessed, goStdlibUnassessedPaths))
+	}
 	for _, gap := range inventoryGaps {
 		sourceWarnings = append(sourceWarnings, gap.warning())
 	}
@@ -4950,9 +4961,12 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 			result.completeEngine("dependency_resolution")
 		}
 		if opts.scansVulnerabilities() {
-			if len(detectionSourceWarnings) > 0 || detectionReadinessIncomplete || detectionProvenanceIncomplete {
+			switch {
+			case len(detectionSourceWarnings) > 0 || detectionReadinessIncomplete || detectionProvenanceIncomplete:
 				result.partialEngine("sca", scanrun.ReasonUnavailable, nil)
-			} else {
+			case goStdlibUnassessed > 0:
+				result.partialEngine("sca", scanrun.ReasonAnalysisIncomplete, nil)
+			default:
 				result.completeEngine("sca")
 			}
 		}

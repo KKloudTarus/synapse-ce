@@ -191,11 +191,16 @@ func literalHasNestedQuoting(s string) bool {
 	return false
 }
 
+// maxCollapsePasses bounds the rewriting of one line. Each pass at least halves a chain of joined
+// literals but removes only one level of parentheses, and a scanned line can nest them by the thousand.
+const maxCollapsePasses = 12
+
 // collapseCommandLiterals joins adjacent string literals and folds a `"...%s..." % <quoted operand>`
 // format into one literal, until the text stops changing, so a command built from literals and quoted
-// operands reads as a single literal command text.
+// operands reads as a single literal command text. Text that needs more passes than the limit is
+// returned as far as it got, so its line is reported.
 func collapseCommandLiterals(s string) string {
-	for {
+	for range maxCollapsePasses {
 		next := joinAdjacentLiterals(s)
 		next = parenthesizedLiteralRe.ReplaceAllString(next, "$1$2$3")
 		next = literalConcatRe.ReplaceAllStringFunc(next, func(m string) string {
@@ -224,6 +229,7 @@ func collapseCommandLiterals(s string) string {
 		}
 		s = next
 	}
+	return s
 }
 
 // joinAdjacentLiterals joins string literals written next to each other with no operator, which
@@ -277,8 +283,12 @@ func joinAdjacentLiterals(s string) string {
 // list are absent or constant. Constant means None, one string literal, the process's own
 // environment, or a dict literal whose keys and values are string literals (with `**os.environ` also
 // allowed). A quoted operand is not constant: quoting does not make a library path or a program safe.
+// Unpacked arguments (`*args`, `**options`) can carry either keyword, so they are not constant.
 func constantProcessKeywords(args string) bool {
 	for _, arg := range splitTopLevelArgs(args) {
+		if strings.HasPrefix(strings.TrimSpace(arg), "*") {
+			return false
+		}
 		name, value, ok := strings.Cut(arg, "=")
 		if !ok {
 			continue
@@ -523,7 +533,7 @@ func quoteCallOnly(expr string) bool {
 }
 
 // closingParen returns the index of the parenthesis that closes the one at open, skipping string
-// literals.
+// literals. A Python comment ends the search: a parenthesis in it closes nothing.
 func closingParen(s string, open int) (int, bool) {
 	depth := 0
 	var quote byte
@@ -542,6 +552,8 @@ func closingParen(s string, open int) (int, bool) {
 		switch c {
 		case '"', '\'':
 			quote = c
+		case '#':
+			return 0, false
 		case '(':
 			depth++
 		case ')':

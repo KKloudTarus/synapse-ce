@@ -1799,6 +1799,11 @@ type InstalledCatalogReport struct {
 	// Unreadable counts the rootfs entries the walk could not read. Each one is a package that may exist and
 	// was never examined.
 	Unreadable int
+	// UnassessedGoStdlib counts Go binaries whose build information names a development, custom or missing
+	// Go version, so the standard library compiled into them could not be matched against advisories.
+	UnassessedGoStdlib int
+	// UnassessedGoStdlibPaths holds a bounded, sorted prefix of those binaries' paths inside the image.
+	UnassessedGoStdlibPaths []string
 }
 
 // InstalledPackageCatalogReporter is the reporting form of InstalledPackageCataloger: the same components
