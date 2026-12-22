@@ -300,6 +300,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Plain init containers are not asked for health probes (#2386).** Kubernetes rejects a liveness or
+  readiness probe on an init container that is not a sidecar, so `kubernetes-no-liveness-probe` and
+  `kubernetes-no-readiness-probe` no longer report one. Sidecar init containers (`restartPolicy: Always`)
+  and app containers are still checked, and every other container rule still applies to init containers.
+
 - **A scanned folder can no longer steer Syft.** This concerns scans that use Syft. With `go` on `PATH`, Syft ran
   `go` in the scanned folder, which could contact a host named in an untrusted `go.mod`, even with `--offline`, and
   could rewrite `go.mod` and `go.sum`. Syft also loaded `.syft.yaml` from the current folder, so
