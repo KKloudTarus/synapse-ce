@@ -1,5 +1,7 @@
 package sbom
 
+import "strings"
+
 // Container-image layer attribution (Epic D). For an image scan, every package
 // lives in a specific filesystem layer; ImageInfo carries the image's ordered
 // layer stack (recovered from the OCI image config) so a vulnerability can be
@@ -62,12 +64,17 @@ type ImageInfo struct {
 // PlatformString returns the image platform as os/arch or os/arch/variant. It is
 // empty when the image or its OS/architecture is unknown.
 func (i *ImageInfo) PlatformString() string {
-	if i == nil || i.OS == "" || i.Architecture == "" {
+	if i == nil {
 		return ""
 	}
-	platform := i.OS + "/" + i.Architecture
-	if i.Variant != "" {
-		platform += "/" + i.Variant
+	osName := strings.TrimSpace(i.OS)
+	arch := strings.TrimSpace(i.Architecture)
+	if osName == "" || arch == "" {
+		return ""
+	}
+	platform := osName + "/" + arch
+	if variant := strings.TrimSpace(i.Variant); variant != "" {
+		platform += "/" + variant
 	}
 	return platform
 }

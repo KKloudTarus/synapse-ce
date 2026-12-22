@@ -104,7 +104,7 @@ func (s *Service) CycloneDX(ctx context.Context, engagementID shared.ID) ([]byte
 	if err := json.Unmarshal(data, &res); err != nil {
 		return nil, fmt.Errorf("decode scan result: %w", err)
 	}
-	doc := buildCycloneDXWithImage(res.SBOM, res.Target, res.scanTime(), res.Image)
+	doc := buildCycloneDXWithImage(res.SBOM, res.exportTarget(), res.scanTime(), res.Image)
 	out, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return nil, fmt.Errorf("marshal cyclonedx: %w", err)
@@ -152,10 +152,9 @@ func buildCycloneDXWithImage(doc *sbom.SBOM, target string, created time.Time, i
 			Type: tool.Type, BOMRef: ref, Group: tool.Group, Name: tool.Name, Version: tool.Version, PURL: tool.PURL,
 		})
 	}
-	comps := make([]sbom.Component, len(doc.Components), len(doc.Components)+1)
-	copy(comps, doc.Components)
-	if doc.DeclaredSubject != nil {
-		comps = append(comps, *doc.DeclaredSubject)
+	comps, subject := exportInventory(doc)
+	if subject != nil {
+		comps = append(comps, *subject)
 	}
 	sort.SliceStable(comps, func(i, j int) bool {
 		if comps[i].Name != comps[j].Name {

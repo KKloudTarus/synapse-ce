@@ -249,18 +249,25 @@ The API defaults to SPDX 3.0.1. Use `GET /api/v1/engagements/{id}/export/spdx?ve
 for SPDX 2.3. The SPDX 2.3 document describes one package for the scanned project. The project
 `CONTAINS` every inventoried package and `DEPENDS_ON` the packages its manifests declare (a
 development or test declaration becomes `DEV_DEPENDENCY_OF` or `TEST_DEPENDENCY_OF` the project), so a
-direct dependency differs from a transitive one. When the stored graph records no project-level
-dependency, as with an imported document that has no dependency row for its subject,
-`creationInfo.comment` says so. An empty inventory exports the project alone, with `packages` and
-`relationships` as arrays. `creationInfo.creators` names Synapse plus the tool that produced the
-stored inventory: Syft when the scan used it, or the generator an imported document declares.
-The SPDX 3.0.1 export carries the same package dependency edges as SPDX 2.3, with development
-and test edges as lifecycle-scoped relationships, and one declared license expression per package that
+direct dependency differs from a transitive one. The owned producer records those declarations for
+`package-lock.json`, `pnpm-lock.yaml` and `pubspec.lock` only, and an imported document can carry
+them for its subject. When packages come from any other source, such as a `Gemfile.lock`, a
+`go.mod` or a `yarn.lock`, `creationInfo.comment` names their package types, because the document
+cannot tell which of them are direct. The SPDX exports show a scanned folder, or the local path an
+imported document names as its subject, by its last element only. Every SBOM export redacts the
+credentials of a URL that names the project or a component. An empty inventory exports the
+project alone, with `packages` and `relationships` as arrays. `creationInfo.creators` names
+Synapse plus the tool that produced the stored inventory: Syft when the scan used it, or the
+generator an imported document declares.
+The SPDX 3.0.1 export describes the same project package and carries the same dependency edges as
+SPDX 2.3, those of the project included, with development and test edges as lifecycle-scoped
+relationships. Its document `comment` holds the same note on package types without recorded direct
+dependencies. The export has one declared license expression per package that
 has a recorded license. In both SPDX versions a license value that is not on the SPDX License List is
 written as a `LicenseRef-`, also inside an expression (`LicenseRef-proprietary OR MIT`), and SPDX 2.3
 defines each one in `hasExtractedLicensingInfos`. CycloneDX uses the same expression, or the license
-name for a single value. The SPDX 3.0.1 export asserts no concluded license, gives no license relationship to a package
-without a recorded license, and leaves out an edge whose endpoint does not identify one exported
+name for a single value. The SPDX 3.0.1 export asserts no concluded license, gives no license
+relationship to a package without a recorded license, and leaves out an edge whose endpoint does not identify one exported
 package; the document `comment` counts those omissions.
 SPDX is export-only; it is not an accepted SBOM import format.
 
@@ -352,6 +359,23 @@ verifier's runtime probe confirms the hypothesis, the confirmed judgment is proj
 `Kind=dast` finding, the dynamically-proven twin of the `Kind=sast` projection (a statically or
 LLM-confirmed hypothesis stays `Kind=sast`). A DAST finding records `reachability = reachable`,
 because the probe demonstrated the sink is actually reachable and exploitable.
+
+The process that runs the probe records the finding, in the name of the person who approved the probe.
+If it stops first, the promotion reconciliation records the finding on its next pass (every
+`SYNAPSE_PROMOTION_RECONCILE_INTERVAL`, and when the API starts). It does so only when the sealed probe
+result named by the verdict is unaltered and confirms that judgment. A finding that cannot be recorded
+leaves one `dast_finding.emit_failed` audit entry per judgment version and reason:
+`recorder_not_configured`, `record_failed` or `probe_self_approved`.
+
+Earlier releases let one person propose and approve a probe. Where the approvals and the audit log show
+that, the reconciliation records no finding and gives the reason `probe_self_approved`; a new probe that
+someone else approves records it. Where those records are missing, the finding is recorded, because the
+judgment is already shown as confirmed.
+
+The first pass after an upgrade covers every engagement that is not a project, archived ones included,
+and has no limit on the number of findings or finding created events. These findings start with severity
+`unknown`, so a rule or gate with a severity threshold may not count them.
+A finding whose fleet asset is not known is recorded without one and does not appear in attack paths.
 
 The runtime probe never runs unguarded. It executes only through the governed workflow, which
 requires, server-side: the target inside the engagement's authorization scope and window; the

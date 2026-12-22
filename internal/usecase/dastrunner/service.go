@@ -37,6 +37,8 @@ const (
 	ToolRunDASTVerifier = dastprobe.ToolRunDASTVerifier
 	ActionSafeHTTPProbe = dastprobe.ActionSafeHTTPProbe
 	evidenceKindResult  = ports.DASTResultEvidenceKind
+	// verdictEvidenceMarker precedes the sealed result id in a verdict rationale.
+	verdictEvidenceMarker = "; evidence_id="
 )
 
 type resultApplier interface {
@@ -195,7 +197,7 @@ func (s *Service) Execute(ctx context.Context, admitted safety.AdmittedAction, p
 	if rationale == "" {
 		rationale = "safe HTTP verifier probe completed"
 	}
-	rationale = fmt.Sprintf("%s; evidence_id=%s; status=%d", rationale, ev.ID, status)
+	rationale = fmt.Sprintf("%s%s%s; status=%d", rationale, verdictEvidenceMarker, ev.ID, status)
 	j, err := s.applier.Apply(ctx, action.EngagementID, dastverifier.Result{
 		JudgmentID:      probe.JudgmentID,
 		Verifier:        admitted.DecidedBy(),

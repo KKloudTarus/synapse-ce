@@ -491,11 +491,16 @@ func (s *Service) loadOrGenerateSBOM(ctx context.Context, dir string) (*sbom.SBO
 	// A document that flags an unresolved required selection is likewise never cached,
 	// even when it raised no warning text: the flag is per-generation, so a cached copy
 	// would lose it and be served as complete. The same applies to required archive
-	// omissions, whose count belongs to this generation.
-	if cacheEligible && doc.UnreadableTotal == 0 && len(doc.Warnings) == 0 && !doc.UnresolvedRequiredSelection && doc.BunArchiveOmissions == 0 {
+	// omissions, whose count belongs to this generation. A document built from a file that
+	// the identity does not cover is not cached, because the key would match other trees.
+	if cacheEligible && !doc.UnkeyedInput && doc.UnreadableTotal == 0 && len(doc.Warnings) == 0 && !doc.UnresolvedRequiredSelection && doc.BunArchiveOmissions == 0 {
 		// Store re-fingerprints dir; this assumes the generator did NOT mutate the workspace (Syft +
 		// the owned parsers read only), so the stored key matches the next clean scan's Load key.
-		_ = s.sbomCache.Store(ctx, dir, producerVer, sbomForCache(doc, dir)) // best-effort; a store error never fails the scan
+		// An input replaced since the lookup would put its inventory under the key of the old input, so the
+		// identity is computed again and has to match.
+		if now, ok := s.sbomProducerIdentity(ctx, dir); ok && now == producerVer {
+			_ = s.sbomCache.Store(ctx, dir, producerVer, sbomForCache(doc, dir)) // best-effort; a store error never fails the scan
+		}
 	}
 	return doc, false, nil
 }
@@ -7441,8 +7446,18 @@ type scanEvidencePayload struct {
 	ExecutionMode           string                   `json:"execution_mode,omitempty"`
 	IncludesPreviousResults bool                     `json:"includes_previous_results,omitempty"`
 	EngineOutcomes          []scanrun.EngineOutcome  `json:"engine_outcomes,omitempty"`
+	Image                   *scanEvidenceImage       `json:"image,omitempty"`
 	SealedAt                string                   `json:"sealed_at"`
 	Actor                   string                   `json:"actor"`
+}
+
+// scanEvidenceImage seals which image platform a scan actually ran against, so swapping a
+// multi-arch manifest's platform after the fact is detectable in the evidence chain.
+type scanEvidenceImage struct {
+	Reference   string `json:"reference,omitempty"`
+	Platform    string `json:"platform,omitempty"`
+	Digest      string `json:"digest,omitempty"`
+	IndexDigest string `json:"index_digest,omitempty"`
 }
 
 // scanEvidenceAIFinding seals every input the gate policy reads. Sealing a dedup key alone would not
@@ -7543,6 +7558,23 @@ func scanEvidenceContent(actor string, now time.Time, result *ScanResult) ([]byt
 	if len(aiTriage) > 0 {
 		policyVersion = aiTriagePolicyVersion
 	}
+	// Image metadata joins the sealed set only when a scan actually ran against an image, so
+	// non-image scans keep sealing byte-identical evidence and empty fields stay out (omitempty).
+	var image *scanEvidenceImage
+	if result.Image != nil {
+		reference := strings.TrimSpace(result.Image.Reference)
+		platform := strings.TrimSpace(result.Image.PlatformString())
+		digest := strings.TrimSpace(result.Image.Digest)
+		indexDigest := strings.TrimSpace(result.Image.IndexDigest)
+		if reference != "" || platform != "" || digest != "" || indexDigest != "" {
+			image = &scanEvidenceImage{
+				Reference:   reference,
+				Platform:    platform,
+				Digest:      digest,
+				IndexDigest: indexDigest,
+			}
+		}
+	}
 	return json.Marshal(scanEvidencePayload{
 		LicenseFactsSHA256:      result.licenseFactsSHA256,
 		SBOMSHA256:              result.Manifest.SBOMSHA256,
@@ -7558,6 +7590,7 @@ func scanEvidenceContent(actor string, now time.Time, result *ScanResult) ([]byt
 		ExecutionMode:           result.ExecutionMode,
 		IncludesPreviousResults: result.IncludesPreviousResults,
 		EngineOutcomes:          outcomes,
+		Image:                   image,
 		SealedAt:                now.UTC().Format(time.RFC3339),
 		Actor:                   actor,
 	})

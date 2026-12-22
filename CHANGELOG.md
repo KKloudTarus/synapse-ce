@@ -322,8 +322,7 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `--base`, the CLI now sends the full result with the changed lines and scopes only its local report, so
   whole-Project gate conditions apply to pull requests as well. While the target branch has no analysis, only
   findings on the changed lines and findings without a line count as new. The server cannot recognize a
-  changed-lines result from an older
-  CLI, so upgrade the CLI in pipelines that use `--base`.
+  changed-lines result from an older CLI, so upgrade the CLI in pipelines that use `--base`.
 
 - **A capped static analysis no longer passes the Project gate.** When static analysis stopped at a file,
   source-byte or finding limit, the Project analysis recorded the shortened findings as complete, so the
@@ -331,6 +330,63 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   analysis as incomplete, the gate reports incomplete instead of passed, and the overview says the counts are
   a lower bound. A condition the findings already fail still fails the gate. Server scans, worker scans and
   CLI pushes behave the same, and the CLI prints `INCOMPLETE` with the check that stopped.
+
+- **A judgment that a separate worker confirms now has its DAST finding.** `synapse-worker` confirmed
+  judgments through runtime probes but recorded no finding, so the findings list and every report left
+  out the confirmed endpoint. The worker now records it. The promotion reconciliation, which runs when
+  the API starts and every `SYNAPSE_PROMOTION_RECONCILE_INTERVAL`, records the finding when the worker
+  stopped before it could, and for judgments confirmed before this release. It accepts a code judgment
+  only when the sealed probe result named by its verdict confirms that judgment, and writes no second
+  finding. A finding that cannot be recorded, also because no recorder is configured, leaves one
+  `dast_finding.emit_failed` audit entry with the reason. A probe that refutes an already confirmed
+  judgment no longer creates a finding, and a proven endpoint without a known fleet asset now gets one.
+  Upgrade note: the first pass can add findings of severity `unknown` to existing engagements, archived
+  ones included, and, with notifications on, sends one finding created event for each, without a limit.
+  An older confirmation whose probe was approved by its own proposer gets no finding when the records
+  show it.
+
+- **Plain init containers are not asked for health probes (#2386).** Kubernetes rejects a liveness or
+  readiness probe on an init container that is not a sidecar, so `kubernetes-no-liveness-probe` and
+  `kubernetes-no-readiness-probe` no longer report one. Sidecar init containers (`restartPolicy: Always`)
+  and app containers are still checked, and every other container rule still applies to init containers.
+
+- **A scanned folder can no longer steer Syft.** This concerns scans that use Syft. With `go` on `PATH`, Syft ran
+  `go` in the scanned folder, which could contact a host named in an untrusted `go.mod`, even with `--offline`, and
+  could rewrite `go.mod` and `go.sum`. Syft also loaded `.syft.yaml` from the current folder, so
+  `cd repo && synapse-cli scan .` used the repository's own file, which could contact a host, write a file elsewhere
+  or hide packages. Synapse now turns the Go tooling off, also when `SYFT_GOLANG_USE_PACKAGES_LIB=true` is set, and
+  starts Syft in an empty folder. If you keep a `.syft.yaml` in the current folder, name it in `SYFT_CONFIG` or move
+  it to your home folder; a file inside the scanned folder is ignored. On machines with `go`, the Syft inventory no
+  longer lists the scanned Go module itself or licenses read from the local module cache, and a few packages change
+  scope from `production` to `unknown`. The production image has no `go`, so its inventory does not change.
+- **An offline Syft scan no longer checks for a new Syft version.** Each scan asked `toolbox-data.anchore.io`, also
+  with `--offline`.
+
+- **A subfinder search that finds nothing no longer fails as not observed.** Subfinder ran with `-silent`,
+  which suppresses the source table of `-stats`, so every search without names ended `failed` at stage
+  `no-source-answered`. Subfinder now runs without `-silent`, and Synapse reads the table from standard
+  error. When at least one source answered, the run ends `succeeded` with an observed count of 0. When none
+  did, the error names the failing sources. Sources that print an empty row without an answer do not count.
+  Standard error of a recon tool is now sealed without URLs and without credentials in the usual forms, such
+  as `api_key=` or a bearer token, and subfinder no longer checks for updates.
+
+- **A short shortage on the host no longer keeps the worker down.** The sandbox self-check treated every
+  failure except a timeout as a refusal, so one `Resource temporarily unavailable` stopped
+  `synapse-sandbox-check` after a single attempt, and the check unit does not restart. A lack of processes,
+  memory, file descriptors or disk space, and a killed probe, are now retried within the same readiness
+  window. A refusal is still reported at once.
+
+- **A refused agent recon run names the settings that fix it.** The worker's refusal of a
+  capability-sensitive tool such as `naabu` named them only for recon runs that a person started.
+
+- **The SPDX exports show which dependencies are direct and say when they cannot.** The SPDX 3.0.1 export
+  dropped every edge from the project, so no dependency was marked as direct; it now describes the project
+  and carries the same edges as SPDX 2.3. In SPDX 2.3, one npm lockfile used to hide the note for the whole
+  document, so a gem declared in a `Gemfile.lock` beside it read as transitive. The comment in both formats
+  now names each package type whose direct dependencies the inventory does not record. An imported generator with a scoped name keeps it (`@cyclonedx/cyclonedx-npm-1.19.3`),
+  and the SPDX exports show only the last element of a scanned folder's path, also for an imported
+  document. When an imported document names its subject or a component by a URL with credentials, the
+  CycloneDX and SPDX exports redact them.
 
 - **Missing duplication is also told apart from zero in older analyses, Activity and pull request comments.**
   An older analysis imported without a duplication report recorded a density of 0, and Overview and the
@@ -527,6 +583,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 - **PDF findings rows are separated when a title wraps.** Each finding row now keeps 1.5 mm
   below it, so a wrapped title's last line no longer sits one line pitch from the next finding.
   Before, every baseline in the table was 8 pt apart, inside a row and between rows alike.
+- **The SBOM scan cache covers workspace members that the scan does not walk.** A `pnpm-lock.yaml` or
+  `bun.lock` can name a member in a skipped folder such as `vendor/lib`, or behind a symlink. The cache key did
+  not cover that `package.json`, so a second tree with another version of the member got the first tree's
+  inventory. Such a scan is no longer cached, and entries that the owned producer stored before this change are
+  not used. An inventory is also not stored when one of its inputs changes during the scan.
+  `docs/guide/configuration.md` describes the key and its cost, also for the optional Syft producer.
 - **The SBOM scan cache no longer reports one source tree's packages for another.** The cache key was file
   metadata (relative path, size, modification time) plus the producer version, so two trees whose files
   shared that metadata, as reproducible archives make them, got whichever inventory was stored first: a
@@ -706,6 +768,17 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   code-quality report were counted twice in the issue counts and remediation effort, while the issue list
   and the gate were correct. Stored analyses keep the inflated numbers, so the first analysis after the
   upgrade can show a drop that is a correction, not an improvement.
+
+- **SARIF findings and sealed scan evidence name the image platform they were found on (#1987).**
+  Image-scan SARIF sets `synapse.imagePlatform`, `synapse.imageDigest` and `synapse.imageIndexDigest` on the
+  run and each result, suffixes result messages with `" [<platform>]"`, and scopes the
+  `synapseFindingKey/v1` fingerprint with the platform so platforms of one image stay distinct on ingest.
+  The manifest digest stays out of the fingerprint and the message, so a rebuilt image keeps its
+  fingerprints and approvals. Sealed scan evidence carries an `image` block with reference, platform and
+  digests. Scans without image metadata keep byte-identical output, and an image scan whose platform is
+  unknown keeps the legacy fingerprint. **Action needed:** the first image scan pushed after the upgrade gets
+  new fingerprints, once. Decisions recorded on earlier image findings, such as approvals, do not apply to
+  the new ones, so record them again. An old decision is not marked as orphaned while the old finding is stored.
 
 - **Swift raw strings now parse consistently on musl.** Intermittent parse failures
   could cause diagnostics to change between runs on the same file.

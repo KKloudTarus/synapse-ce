@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -66,5 +67,40 @@ func TestSyftInputDigestRefusesAnOversizedTree(t *testing.T) {
 	}
 	if cacheable, _, err := syftInputCacheable(context.Background(), dir); err != nil || cacheable {
 		t.Fatalf("oversized tree: cacheable=%v err=%v", cacheable, err)
+	}
+}
+
+// The identity that the cache keys on carries the input digest. Syft catalogs files by path and by content, also
+// below .git, so a file there is an input even when it is named and starts like Git's own storage.
+func TestSyftIdentityFollowsEveryInput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX executable fixture")
+	}
+	bin := filepath.Join(t.TempDir(), "syft")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nprintf 'enrich: []\\n'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	identity := func(name, content string) string {
+		t.Helper()
+		dir := t.TempDir()
+		writeStampedTree(t, dir, map[string]string{name: content})
+		id, cacheable, err := New(bin).SBOMProducerIdentity(context.Background(), dir)
+		if err != nil || !cacheable {
+			t.Fatalf("cacheable=%v err=%v", cacheable, err)
+		}
+		return id
+	}
+	const status = ": 1\nPackage: evil\nStatus: install ok installed\nVersion: "
+	for name, signature := range map[string]string{
+		"go.mod":                                  "",
+		".git/index":                              "DIRC",
+		".git/lib/dpkg/status.d/index":            "DIRC",
+		".git/lib/dpkg/status.d/x.pack":           "PACK",
+		".git/libpython3.11.so.pack":              "PACK",
+		".git/objects/pack/libpython3.11.so.pack": "PACK",
+	} {
+		if identity(name, signature+status+"1.0.0\n") == identity(name, signature+status+"2.0.0\n") {
+			t.Errorf("%s: two versions share an identity", name)
+		}
 	}
 }
