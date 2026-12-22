@@ -75,7 +75,7 @@ func newActiveHarnessWith(t *testing.T, enable bool, roe engagement.RoE) *active
 	eng.Status = engagement.StatusActive
 	from, to := now.Add(-time.Hour), now.Add(time.Hour)
 	_ = eng.SetAuthorizationWindow(&from, &to, "UTC", now)
-	eng.Scope = engagement.Scope{InScope: []engagement.Target{{Kind: engagement.TargetURL, Value: "https://203.0.113.10/"}}}
+	eng.Scope = engagement.Scope{InScope: []engagement.Target{{Kind: engagement.TargetURL, Value: "https://scan.example.test/"}}}
 	eng.RoE = roe
 	repo := memory.NewEngagementRepository()
 	if err := repo.Create(context.Background(), eng); err != nil {
@@ -255,7 +255,7 @@ func TestActiveScanRespectsRulesOfEngagementClass(t *testing.T) {
 func TestActiveProofsFromBudgetLimitedCrawlArePromoted(t *testing.T) {
 	h := newActiveHarness(t, true)
 	h.session.crawl = dastcrawl.Result{Incomplete: true, Reason: "page_or_request_limit"}
-	h.session.outcome = ports.DASTActiveOutcome{Requests: 3, Proofs: []ports.DASTActiveProof{xssProof("https://203.0.113.10:443/search")}}
+	h.session.outcome = ports.DASTActiveOutcome{Requests: 3, Proofs: []ports.DASTActiveProof{xssProof("https://scan.example.test:443/search")}}
 	config := activeScanConfig()
 	actionID := h.approve(t, config)
 	result, err := h.wf.RunScan(context.Background(), "alice", "eng-1", actionID, config)
@@ -308,7 +308,7 @@ func sealedActiveSummary(t *testing.T, items []evdom.Evidence, passiveKind strin
 
 func TestIncompleteActiveScanSealsOnlyABoundedReason(t *testing.T) {
 	h := newActiveHarness(t, true)
-	h.session.outcome = ports.DASTActiveOutcome{Incomplete: true, Reason: "stopped at https://203.0.113.10/admin?session=fixture", Proofs: []ports.DASTActiveProof{}}
+	h.session.outcome = ports.DASTActiveOutcome{Incomplete: true, Reason: "stopped at https://scan.example.test/admin?session=fixture", Proofs: []ports.DASTActiveProof{}}
 	config := activeScanConfig()
 	actionID := h.approve(t, config)
 	if _, err := h.wf.RunScan(context.Background(), "alice", "eng-1", actionID, config); err != nil {
@@ -326,7 +326,7 @@ func TestIncompleteActiveScanSealsOnlyABoundedReason(t *testing.T) {
 
 func TestMalformedProofNamesAreRejectedBeforeSealing(t *testing.T) {
 	h := newActiveHarness(t, true)
-	bad := xssProof("https://203.0.113.10/search")
+	bad := xssProof("https://scan.example.test/search")
 	bad.Parameter = "q\n<script>"
 	bad.Hash = dastactive.ProofHash(bad)
 	h.session.outcome = ports.DASTActiveOutcome{Proofs: []ports.DASTActiveProof{bad}}
@@ -340,7 +340,7 @@ func TestMalformedProofNamesAreRejectedBeforeSealing(t *testing.T) {
 
 func TestUnconfirmedProofRecordsWhy(t *testing.T) {
 	h := newActiveHarness(t, true)
-	bad := xssProof("https://203.0.113.10/search")
+	bad := xssProof("https://scan.example.test/search")
 	bad.Exchanges[0].ContentType = "application/json"
 	bad.Hash = dastactive.ProofHash(bad)
 	h.session.outcome = ports.DASTActiveOutcome{Proofs: []ports.DASTActiveProof{bad}}
@@ -397,7 +397,7 @@ func TestActiveScanRefusedOutsideScopeAndWindow(t *testing.T) {
 	t.Run("out of scope target", func(t *testing.T) {
 		h := newActiveHarness(t, true)
 		config := activeScanConfig()
-		config.Target, config.Crawler.Target = "https://198.51.100.7", "https://198.51.100.7"
+		config.Target, config.Crawler.Target = "https://foreign.example.test", "https://foreign.example.test"
 		if _, err := h.wf.ProposeScan(context.Background(), "alice", "eng-1", config); !errors.Is(err, shared.ErrForbidden) {
 			t.Fatalf("out-of-scope proposal err=%v", err)
 		}
@@ -433,15 +433,15 @@ func TestActiveScanUnavailableUnlessComposed(t *testing.T) {
 
 func TestActiveScanSealsProposesAndConfirmsWithDistinctVerifier(t *testing.T) {
 	h := newActiveHarness(t, true)
-	good := xssProof("https://203.0.113.10/search")
-	tampered := xssProof("https://203.0.113.10/other")
+	good := xssProof("https://scan.example.test/search")
+	tampered := xssProof("https://scan.example.test/other")
 	tampered.Exchanges[0].Excerpt = "<p>escaped &lt;sx" + tampered.Marker + "&gt;</p>"
-	credentialed := xssProof("https://203.0.113.10/creds")
-	credentialed.Exchanges[0].Excerpt += ` see https://admin:hunter2@203.0.113.10/`
+	credentialed := xssProof("https://scan.example.test/creds")
+	credentialed.Exchanges[0].Excerpt += ` see https://admin:hunter2@scan.example.test/`
 	credentialed.Hash = dastactive.ProofHash(credentialed)
-	foreign := xssProof("https://198.51.100.7/search")
+	foreign := xssProof("https://foreign.example.test/search")
 	// A complete outcome has no stop reason, so stray helper text is neither sealed nor returned.
-	h.session.outcome = ports.DASTActiveOutcome{Requests: 9, InsertionPoints: 4, Reason: "stray detail from https://203.0.113.10/admin", Proofs: []ports.DASTActiveProof{good, tampered, credentialed, foreign}}
+	h.session.outcome = ports.DASTActiveOutcome{Requests: 9, InsertionPoints: 4, Reason: "stray detail from https://scan.example.test/admin", Proofs: []ports.DASTActiveProof{good, tampered, credentialed, foreign}}
 	config := activeScanConfig()
 	actionID := h.approve(t, config)
 	result, err := h.wf.RunScan(context.Background(), "alice", "eng-1", actionID, config)
@@ -538,4 +538,8 @@ func TestActiveScanConfigCeilings(t *testing.T) {
 	}
 }
 
-const passiveGoldenDigest = "7db6cb65d06aa06e40d7164046e227ad093ebdb659342f1ad234d97cec04755b"
+// passiveGoldenDigest is the digest with the fixture target scan.example.test. The fixture used an
+// IPv4 address before scan targets had to be host names; substituting that address back into the
+// same canonical bytes reproduces the earlier golden 7db6cb65d06aa06e40d7164046e227ad093ebdb659342f1ad234d97cec04755b,
+// so the passive encoding itself is unchanged.
+const passiveGoldenDigest = "a810a2e264dd3944b8b23a539202eafba285680665ae42cbd73afe232cedc7e3"

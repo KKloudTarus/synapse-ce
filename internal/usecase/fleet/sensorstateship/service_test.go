@@ -81,7 +81,7 @@ func TestBuildReportBindsP0CoverageRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if report.Kind != "coverage" || report.ReportID != record.EventID || len(report.States) != 1 || report.States[0].AgentID != report.AgentID {
+	if report.Kind != "coverage" || report.ReportID != AgentReportID(agent, record.EventID) || len(report.States) != 1 || report.States[0].AgentID != report.AgentID {
 		t.Fatalf("report = %+v", report)
 	}
 }
@@ -279,7 +279,7 @@ func TestBuildReportExpandsEmptyCoverageToUnobservedGaps(t *testing.T) {
 				t.Fatalf("empty observation must build a report: %v", err)
 			}
 			digest := sha256.Sum256(record.Payload)
-			if report.Kind != "coverage" || report.ReportID != record.EventID || !report.ObservedAt.Equal(record.ObservedAt) ||
+			if report.Kind != "coverage" || report.ReportID != AgentReportID(agent, record.EventID) || !report.ObservedAt.Equal(record.ObservedAt) ||
 				report.PayloadDigest != hex.EncodeToString(digest[:]) {
 				t.Fatalf("report lost the original identity or evidence: %+v", report)
 			}
@@ -315,7 +315,7 @@ func TestEmptyCoverageDoesNotBlockLaterReports(t *testing.T) {
 			var want []shared.ID
 			for i, classes := range tc.classes {
 				id := shared.ID("coverage-" + string(rune('a'+i)))
-				want = append(want, id)
+				want = append(want, AgentReportID(agent, id))
 				spool.records = append(spool.records, coverageRecordWithClasses(t, agent, id, uint64(i+1), classes))
 			}
 			transport := &echoTransport{}

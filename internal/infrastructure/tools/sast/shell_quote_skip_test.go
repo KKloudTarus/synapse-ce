@@ -124,6 +124,46 @@ func TestSkipShellQuotedCommand(t *testing.T) {
 		{"test file check", `os.system("test -f " + shlex.quote(path))`, true},
 		{"tar checkpoint action", `os.system("tar xf a.tar --checkpoint=1 --checkpoint-action=exec=" + shlex.quote(cmd))`, false},
 		{"percent format with one directive", `subprocess.call("wc -l %s" % shlex.quote(d), shell=True)`, true},
+		// Every operand quoted, in the forms Python offers for building the command text.
+		{"percent tuple of quoted operands", `os.system("cp -- %s %s" % (shlex.quote(a), shlex.quote(b)))`, true},
+		{"percent tuple with a trailing comma", `os.system("ls -- %s" % (shlex.quote(d),))`, true},
+		{"percent with a parenthesized quoted operand", `os.system("ls -- %s" % (shlex.quote(d)))`, true},
+		{"adjacent literals then a quoted operand", `os.system("ls " "-l -- " + shlex.quote(d))`, true},
+		{"adjacent literals with mixed quotes", `os.system("ls " '-l -- ' + shlex.quote(d))`, true},
+		{"parenthesized command text", `subprocess.run(("ls -- " + shlex.quote(d)), shell=True)`, true},
+		{"percent tuple mixing quoted and raw", `os.system("cp -- %s %s" % (shlex.quote(a), b))`, false},
+		{"percent tuple with more operands than directives", `os.system("ls -- %s" % (shlex.quote(a), shlex.quote(b)))`, false},
+		{"percent tuple with another directive", `os.system("ls -- %s %d" % (shlex.quote(a), shlex.quote(b)))`, false},
+		{"adjacent literals then a raw operand", `os.system("ls " "-l -- " + d)`, false},
+		{"parenthesized command text with a raw operand", `subprocess.run(("ls -- " + d), shell=True)`, false},
+		// executable= and env= choose the program or load code into it, so they are judged even when
+		// the command text is fully quoted.
+		{"variable executable beside a quoted command", `subprocess.run("ls -- " + shlex.quote(d), shell=True, executable=a)`, false},
+		{"request executable beside a quoted command", `subprocess.Popen("ls -- " + shlex.quote(d), shell=True, executable=request.args["sh"])`, false},
+		{"env with a variable LD_PRELOAD", `subprocess.run("ls -- " + shlex.quote(d), shell=True, env={"LD_PRELOAD": a})`, false},
+		{"env from a variable", `subprocess.run("ls -- " + shlex.quote(d), shell=True, env=user_env)`, false},
+		{"env with a quoted value", `subprocess.run("ls -- " + shlex.quote(d), shell=True, env={"LD_PRELOAD": shlex.quote(a)})`, false},
+		{"env spreading a variable", `subprocess.run("ls -- " + shlex.quote(d), shell=True, env={**os.environ, **extra})`, false},
+		{"executable with spaces around the equals", `subprocess.run("ls -- " + shlex.quote(d), shell=True, executable = a)`, false},
+		{"call continues on the next line", `subprocess.run("ls -- " + shlex.quote(d), shell=True,`, false},
+		{"call continues after a comment with a parenthesis", `subprocess.run("ls -- " + shlex.quote(d), shell=True,  # list files :)`, false},
+		{"comment after the closed call", `subprocess.run("ls -- " + shlex.quote(d), shell=True)  # list files :)`, true},
+		{"hash inside the command text", `os.system("ls -- '#' " + shlex.quote(d))`, false},
+		{"hash inside a constant argument", `subprocess.run("ls -- " + shlex.quote(d), shell=True, executable="/opt/c#/sh")`, true},
+		{"unpacked keyword variable", `subprocess.run("ls -- " + shlex.quote(d), shell=True, **opts)`, false},
+		{"unpacked executable", `subprocess.run("ls -- " + shlex.quote(d), shell=True, **{"executable": a})`, false},
+		{"unpacked env call", `subprocess.run("ls -- " + shlex.quote(d), shell=True, **dict(env={"LD_PRELOAD": a}))`, false},
+		{"unpacked positional arguments", `subprocess.Popen("ls -- " + shlex.quote(d), *rest, shell=True)`, false},
+		{"a few levels of parentheses", `os.system((("ls -- " + shlex.quote(d))))`, true},
+		{"more levels of parentheses than the limit", `os.system(` + strings.Repeat("(", 1500) + `"ls -- " + shlex.quote(d)` + strings.Repeat(")", 1500) + `)`, false},
+		{"long chain of literals", `os.system("ls -- " + ` + strings.Repeat(`"" + `, 600) + `shlex.quote(d))`, true},
+		{"constant executable", `subprocess.run("ls -- " + shlex.quote(d), shell=True, executable="/bin/bash")`, true},
+		{"constant env dict", `subprocess.run("ls -- " + shlex.quote(d), shell=True, env={"LANG": "C", "TZ": "UTC"})`, true},
+		{"empty env dict", `subprocess.run("ls -- " + shlex.quote(d), shell=True, env={})`, true},
+		{"env none and executable none", `subprocess.run("ls -- " + shlex.quote(d), shell=True, env=None, executable=None)`, true},
+		{"process environment", `subprocess.run("ls -- " + shlex.quote(d), shell=True, env=os.environ.copy())`, true},
+		{"process environment plus a constant", `subprocess.run("ls -- " + shlex.quote(d), shell=True, env={**os.environ, "LANG": "C"})`, true},
+		{"other keywords are not judged", `subprocess.run("ls -- " + shlex.quote(d), shell=True, cwd=workdir, timeout=t)`, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -164,6 +204,20 @@ func TestShellQuotedCommandThroughTheAnalyzer(t *testing.T) {
 		`    subprocess.run(request.args["cmd"], shell=True)  # shlex.quote(x) elsewhere`,
 		`    subprocess.Popen("bash -lc " + shlex.quote(request.args["c"]), shell=True)`,
 		"",
+		"def chosen_program():",
+		`    a = request.args["a"]`,
+		`    d = request.args["d"]`,
+		`    subprocess.run("ls -- " + shlex.quote(d), shell=True, executable=a)`,
+		`    subprocess.run("ls -- " + shlex.quote(d), shell=True, env={"LD_PRELOAD": a})`,
+		`    subprocess.run("ls -- " + shlex.quote(d), shell=True, executable="/bin/bash", env={"LANG": "C"})`,
+		"",
+		"def other_quoted_forms():",
+		`    a, b, d = request.args["a"], request.args["b"], request.args["d"]`,
+		`    os.system("cp -- %s %s" % (shlex.quote(a), shlex.quote(b)))`,
+		`    os.system("ls " "-l -- " + shlex.quote(d))`,
+		`    subprocess.run(("ls -- " + shlex.quote(d)), shell=True)`,
+		`    os.system("cp -- %s %s" % (shlex.quote(a), b))`,
+		"",
 	}, "\n")
 	if err := os.WriteFile(filepath.Join(root, "app.py"), []byte(src), 0o644); err != nil {
 		t.Fatal(err)
@@ -178,7 +232,9 @@ func TestShellQuotedCommandThroughTheAnalyzer(t *testing.T) {
 			got[f.Line] = true
 		}
 	}
-	want := map[int]bool{10: true, 13: true, 16: true, 17: true, 18: true, 19: true}
+	// Lines 24 and 25 pick the program or preload a library from the request, line 26 uses constants;
+	// lines 30 to 32 quote every operand, line 33 mixes a raw value into the tuple.
+	want := map[int]bool{10: true, 13: true, 16: true, 17: true, 18: true, 19: true, 24: true, 25: true, 33: true}
 	for line := range want {
 		if !got[line] {
 			t.Errorf("line %d: want generic-command-injection-sink, got none (findings on lines %v)", line, got)

@@ -884,7 +884,7 @@ and requires the production sandbox. The specialized `integrations`,
 | `SYNAPSE_SANDBOX_MEM_MAX` | `536870912` | Per-run memory limit in bytes. |
 | `SYNAPSE_SANDBOX_PIDS_MAX` | `256` | Per-run pid limit. |
 | `SYNAPSE_TOOL_HASHES` | (TOFU) | Authoritative sha256 pins. The sandbox refuses a binary whose hash does not match. |
-| `SYNAPSE_RECON_TIMEOUT` | `3m` | Per-run recon timeout. |
+| `SYNAPSE_RECON_TIMEOUT` | `3m` | Per-run recon timeout. Also limits each scope of a [cloud posture run](cloud-posture.md#time-limit). |
 | `SYNAPSE_RECON_CONCURRENCY` | `3` | Recon worker pool size. |
 | `SYNAPSE_RECON_ALLOW_CAPABILITY_SENSITIVE` | `false` | Permit tools that need raw sockets. |
 | `SYNAPSE_TOOL_EXECUTION_MODE` | (role default) | Explicit process execution posture: `dispatch-only`, `worker`, or `in-process`. Production `synapse-api` defaults to `dispatch-only` and refuses `in-process`, so untrusted tools run only on `synapse-worker`; `dispatch-only` requires PostgreSQL. Leave unset unless overriding the role default. |

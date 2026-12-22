@@ -15,6 +15,11 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
 )
 
+// findingTitleGap is the space, in millimetres, every finding title line keeps before the
+// status column. maroto wraps a title to the full column width by default, so a line that
+// fills the column would end against the status text ("ssti-arithmeticopen").
+const findingTitleGap = 2.0
+
 func addFindingTable(m core.Maroto, measure *columnMeasurer, findings []finding.Finding) {
 	for i, f := range findings {
 		title := f.Title
@@ -26,7 +31,7 @@ func addFindingTable(m core.Maroto, measure *columnMeasurer, findings []finding.
 		}
 		detail := &findingTableRow{Row: row.New().Add(
 			text.NewCol(2, string(f.Severity), props.Text{Size: 8, Style: fontstyle.Bold, Color: sevColor(f.Severity)}),
-			text.NewCol(6, measure.fit(title, 6, 8), props.Text{Size: 8}),
+			text.NewCol(6, measure.fitInset(title, 6, 8, findingTitleGap), props.Text{Size: 8, Right: findingTitleGap}),
 			text.NewCol(2, statusText(f.Status), props.Text{Size: 8}),
 			text.NewCol(2, fmt.Sprintf("%.2f", f.RiskScore), props.Text{Size: 8, Align: align.Right}),
 		)}
