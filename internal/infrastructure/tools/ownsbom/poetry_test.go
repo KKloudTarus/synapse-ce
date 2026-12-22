@@ -68,10 +68,10 @@ func TestPoetryParse(t *testing.T) {
 	if c := byName["requests"]; c.Version != "2.31.0" || c.PURL != "pkg:pypi/requests@2.31.0" || c.Scope != sbom.ScopeProduction {
 		t.Errorf("requests = %+v, want 2.31.0 / pkg:pypi/requests@2.31.0 / production", c)
 	}
-	// lock v2.0 per-package `files = [...]`: the FIRST artifact hash is captured as a SHA256 Checksum, and the
+	// lock v2.0 per-package `files = [...]`: the smallest artifact hash is captured as a SHA256 Checksum, and the
 	// `[package.dependencies]` block that follows the files array still parses (charset-normalizer edge above).
-	if ck := byName["requests"].Checksums; len(ck) != 1 || ck[0].Algorithm != "SHA256" || ck[0].Value != "reqwhlhash" {
-		t.Errorf("requests checksum = %+v, want [{SHA256 reqwhlhash}]", ck)
+	if ck := byName["requests"].Checksums; len(ck) != 1 || ck[0].Algorithm != "SHA256" || ck[0].Value != "reqtarhash" {
+		t.Errorf("requests checksum = %+v, want [{SHA256 reqtarhash}]", ck)
 	}
 	if len(byName["pytest"].Checksums) != 0 {
 		t.Errorf("pytest has no files block, want no checksum, got %+v", byName["pytest"].Checksums)
@@ -144,8 +144,8 @@ requests = [
 	if len(comps) != 1 {
 		t.Fatalf("want 1 component, got %d", len(comps))
 	}
-	// The [metadata.files] key "requests" (PEP 503-normalized) matches the "Requests" package; first hash wins.
-	if ck := comps[0].Checksums; len(ck) != 1 || ck[0].Algorithm != "SHA256" || ck[0].Value != "v1whlhash" {
+	// The [metadata.files] key "requests" (PEP 503-normalized) matches the "Requests" package; the smallest hash is kept.
+	if ck := comps[0].Checksums; len(ck) != 1 || ck[0].Algorithm != "SHA256" || ck[0].Value != "v1tarhash" {
 		t.Errorf("v1 [metadata.files] hash must attach to the component, got %+v", ck)
 	}
 }

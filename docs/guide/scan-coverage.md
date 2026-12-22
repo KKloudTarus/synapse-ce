@@ -70,6 +70,35 @@ Requests and declarations are in the native JSON result only.
 An [offline measurement](https://github.com/KKloudTarus/synapse-ce/blob/main/docs/evidence/pnpm-direct-requests/README.md)
 reconciles both exports with the pinned frontend lockfile.
 
+## Ruby gem platform builds
+
+A Gemfile.lock can lock several builds of one gem version, such as the source build
+`nokogiri (1.19.5)` and the precompiled `nokogiri (1.19.5-x86_64-linux-musl)`. Each build
+is its own component, keyed by its locked version with the platform suffix, and keeps the
+dependencies listed under it. Only the source build of nokogiri depends on
+`mini_portile2`.
+
+A dependency line names a gem, not a build. When that gem has several locked builds, the
+edge goes to one of them, in this order:
+
+1. the build for the same platform as the dependent build;
+2. otherwise the generic `ruby` build, the one without a platform suffix;
+3. otherwise the only build, when the gem has one;
+4. otherwise every build, because the lockfile does not say which one applies, when the
+   gem has at most 64 builds and the scan has added at most 100,000 edges this way;
+5. otherwise the first build in version order.
+
+Rule 5 keeps the work linear in the lockfile size. A scanned lockfile is untrusted, and
+linking every dependent build to every build of its dependency is quadratic: 6,000 builds
+of a gem depending on a gem with 6,000 builds would make 36 million edges. The
+limit of 64 leaves room for gems with many platform builds: `sass-embedded` 1.77.8 has 27.
+When rule 5 applies, the scan warns with the number of such dependencies and the names of
+the gems, and reports partial inventory coverage. A build that several lockfiles hold counts
+once.
+
+The order of entries in the lockfile does not change the result. The same edges reach
+dependency paths, the CycloneDX export and the SPDX 2.3 export.
+
 ## Maven profiles, version ranges and mirrors
 
 The owned Maven parser evaluates `<profiles>` as Maven 3 does for a build. Active

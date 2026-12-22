@@ -51,7 +51,7 @@ func QualityFor(ctx context.Context, root string) (Quality, error) {
 		case "Kotlin":
 			out.Findings = append(out.Findings, kotlinFindings(tree, content, rel)...)
 		case "Scala":
-			out.Findings = append(out.Findings, scalaFindings(tree, rel)...)
+			out.Findings = append(out.Findings, scalaFindings(tree, content, rel)...)
 		case "Ruby":
 			out.Findings = append(out.Findings, rubyFindings(ctx, tree, content, rel)...)
 		case "CSS":
