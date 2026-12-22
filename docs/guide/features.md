@@ -235,6 +235,12 @@ Import a client-supplied CycloneDX SBOM as the engagement inventory. Export the 
 as CycloneDX 1.6 JSON, SPDX 3.0.1 JSON-LD, or SPDX 2.3 JSON from the engagement export menu.
 The API defaults to SPDX 3.0.1. Use `GET /api/v1/engagements/{id}/export/spdx?version=2.3`
 for SPDX 2.3.
+The SPDX 3.0.1 export carries the same package dependency edges as SPDX 2.3, with development
+and test edges as lifecycle-scoped relationships, and one declared license expression per package that
+has a recorded license. A license value that is not a resolved SPDX identifier is written as a
+`LicenseRef-`. The export asserts no concluded license, gives no license relationship to a package
+without a recorded license, and leaves out an edge whose endpoint does not identify one exported
+package; the document `comment` counts those omissions.
 SPDX is export-only; it is not an accepted SBOM import format.
 
 ## Bounded AI analysis (optional)

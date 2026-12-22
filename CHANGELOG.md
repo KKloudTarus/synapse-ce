@@ -286,6 +286,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **SPDX 3.0.1 exports carry dependency relationships and declared licenses.** The default SPDX export
+  (`GET /api/v1/engagements/{id}/export/spdx`) now has the same package edges as the SPDX 2.3 export of
+  the same scan: runtime edges as `dependsOn`, optional and provided edges as `hasOptionalDependency` and
+  `hasProvidedDependency`, and development and test edges as `LifecycleScopedRelationship`. Each package
+  with a recorded license gets a `hasDeclaredLicense` relationship to a `simplelicensing_LicenseExpression`;
+  a proprietary or unresolved value is written as a `LicenseRef-`, and a package with no recorded license
+  gets no license relationship. The document comment states what is left out. Every export shape now
+  validates against the official SPDX 3.0.1 JSON schema.
+
 - **`packaging/scripts/build-worker-package.sh` stops before it deletes earlier output when `nfpm` is
   missing.** The message names the tool. The packaging and AWS staging checks no longer pipe into
   `grep -q`, which could fail at random or hide a forbidden setting.
