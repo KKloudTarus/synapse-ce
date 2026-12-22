@@ -74,7 +74,7 @@ type spdx3Document struct {
 	CreationInfo       string   `json:"creationInfo"`
 	Name               string   `json:"name"`
 	ProfileConformance []string `json:"profileConformance"`
-	RootElement        []string `json:"rootElement"`
+	RootElement        []string `json:"rootElement,omitempty"`
 	Element            []string `json:"element"`
 }
 

@@ -11,7 +11,19 @@ import (
 )
 
 func TestSPDX3ResolvesCreatorInStoredExport(t *testing.T) {
-	stored, err := json.Marshal(ScanResult{SBOM: &sbom.SBOM{Components: []sbom.Component{{Name: "fixture"}}}})
+	t.Run("one package", func(t *testing.T) {
+		checkSPDX3Creator(t, []sbom.Component{{Name: "fixture"}})
+	})
+	t.Run("no packages", func(t *testing.T) {
+		if exported := checkSPDX3Creator(t, nil); strings.Contains(string(exported), "null") {
+			t.Errorf("empty inventory exports a null property:\n%s", exported)
+		}
+	})
+}
+
+func checkSPDX3Creator(t *testing.T, components []sbom.Component) []byte {
+	t.Helper()
+	stored, err := json.Marshal(ScanResult{SBOM: &sbom.SBOM{Components: components}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,10 +72,11 @@ func TestSPDX3ResolvesCreatorInStoredExport(t *testing.T) {
 	}
 	for _, id := range elements {
 		if id == creatorRefs[0] {
-			return
+			return exported
 		}
 	}
 	t.Fatalf("creator %q is missing from document elements %v", creatorRefs[0], elements)
+	return nil
 }
 
 func TestBuildSPDX3DeterministicAndValid(t *testing.T) {
