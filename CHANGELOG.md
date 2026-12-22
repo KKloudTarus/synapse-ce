@@ -311,6 +311,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   scope from `production` to `unknown`. The production image has no `go`, so its inventory does not change.
 - **An offline Syft scan no longer checks for a new Syft version.** Each scan asked `toolbox-data.anchore.io`, also
   with `--offline`.
+- **A short shortage on the host no longer keeps the worker down.** The sandbox self-check treated every
+  failure except a timeout as a refusal, so one `Resource temporarily unavailable` stopped
+  `synapse-sandbox-check` after a single attempt, and the check unit does not restart. A lack of processes,
+  memory, file descriptors or disk space, and a killed probe, are now retried within the same readiness
+  window. A refusal is still reported at once.
+
+- **A refused agent recon run names the settings that fix it.** The worker's refusal of a
+  capability-sensitive tool such as `naabu` named them only for recon runs that a person started.
 
 - **The SPDX exports show which dependencies are direct and say when they cannot.** The SPDX 3.0.1 export
   dropped every edge from the project, so no dependency was marked as direct; it now describes the project
