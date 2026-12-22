@@ -1826,7 +1826,7 @@ func baseDefaultRules() []rule {
 		{
 			id: "generic-secret", category: "Generic", title: "Hardcoded secret", severity: shared.SeverityMedium,
 			keywords: []string{"secret", "token", "passwd", "password", "api_key", "apikey", "apiKey", "access_key", "SECRET", "TOKEN", "API_KEY",
-				"auth_key", "auth_salt", "logged_in_", "nonce_"}, // the last four are in wp-config.php
+				"auth_key", "logged_in_", "nonce_", "salt"}, // the last four are in wp-config.php
 			// The key had to be the bare word or a VB [bracketed] keyword, which missed the two
 			// shapes real config files use: camelCase (`cookieSecret: "\u2026"`) and a bracketed
 			// config key (`app.config['SECRET_KEY_HMAC_2'] = "\u2026"`). The keyword may now carry

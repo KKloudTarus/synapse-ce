@@ -24,18 +24,24 @@ const (
 var (
 	assignedKeyRe = regexp.MustCompile(`(?i)` + assignedCredentialKey +
 		`|\bdefine\(\s*["'](?:[A-Za-z0-9_]{0,32}` + sensitiveKey + `|` + wordpressKeyName + `)["']\s*,\s*` +
-		`|\b` + wordpressKeyName + `["']?[ \t]*[:=]\s*`)
-	commentedKeyRe = regexp.MustCompile(`(?im)` + commentedCredentialKey)
+		`|\b` + wordpressKeyName + `["']?[ \t]*[:=]\s*` +
+		// A lookup with a default value, such as os.environ.get('SECRET_KEY', '...').
+		`|\(\s*["'][A-Za-z0-9_.-]{0,32}(?:` + sensitiveKey + `|` + wordpressKeyName + `|salt)["']\s*,\s*(?:(?:fallback|default(?:_?value)?)\s*=\s*)?` +
+		`|salt["']?[ \t]*\]?[ \t]*[:=]=?\s*`)
+	// credentialKeyRe tells a key that names a credential from a plain salt. A salt stored next to a password hash is
+	// public, and it is hexadecimal or base64, so a plain salt counts only when its value has symbols.
+	credentialKeyRe = regexp.MustCompile(`(?i)` + sensitiveKey + `|` + wordpressKeyName)
+	commentedKeyRe  = regexp.MustCompile(`(?im)` + commentedCredentialKey)
 
 	// templateRe matches a substitution made at deploy or run time, and a value that is only a mask or a name in
 	// brackets.
-	templateRe = regexp.MustCompile(`[$#%]?\{\{.*?\}\}|[$#%]\{[^{}]*\}|\{[\w. -]*\}|<%.*?%>|\$\([^()]*\)|\$(?:env:)?[A-Za-z_]\w*` +
+	templateRe = regexp.MustCompile(`[$#%]?\{\{.*?\}\}|[$#%]\{[^{}]*\}|\{[\w. -]*\}|<%.*?%>|\$\([^()]*\)|\$(?:env:)?[A-Za-z_]+[0-9]*\b` +
 		`|%\(\w+\)[a-z]|%[-+#0-9.]*[sdvqxfgi]|^(?:%\w+%|@[\w.]+@|<[^<>]*>|\*+)$`)
 	// notRandomValueRe matches structured values that change character class as often as a random one: a URL
-	// or path, a date format, a regular expression, ciphertext or a vault reference, a password hash, a digest or
+	// or path, a date or its format, a regular expression, ciphertext or a vault reference, a password hash, a digest or
 	// fingerprint, and a version or IP address.
 	notRandomValueRe = regexp.MustCompile(`(?i)://|^(?:~|\$\w+|%\(\w+\)s|[a-z]:\\?)[/\\]|yyyy|hh:mm|%[ymdh][-:/]?%[ymdh]|a-z|0-9|\\[dws]|\(\?[:=!<ip]|^(?:enc[\[(]|(?:vault|arn|urn):)|^\$[0-9a-z-]{1,12}\$[./a-z0-9$=,+-]+$` +
-		`|^\{[a-z0-9-]+\}|^(?:pbkdf2|scrypt|bcrypt|argon2|scram|md5|crypt)|sha-?[0-9]{1,3}[:$-]|[0-9]\.[0-9]+\.[0-9]|^(?:[0-9a-f]{2}[:-]){7}`)
+		`|^\{[a-z0-9-]+\}|^(?:pbkdf2|scrypt|bcrypt|argon2|scram|md5|crypt)|sha-?[0-9]{1,3}[:$-]|[0-9]\.[0-9]+\.[0-9]|[0-9]{4}-[0-9]{2}-[0-9]{2}|^(?:[0-9a-f]{2}[:-]){7}`)
 	// callValueRe matches an unquoted value that is a call or an index expression.
 	callValueRe = regexp.MustCompile(`^[A-Za-z_][\w.]*(?:\(.*\)|\[.*\][\w.]*)[;,]?$`)
 )
@@ -57,13 +63,17 @@ func assignedValues(key *regexp.Regexp) func(rel, text string, decoded bool) [][
 			if m[0] < plainEnd {
 				continue // a key inside a value that was already returned
 			}
+			inCall := text[m[0]] == '(' // the value is the second argument
 			gap := text[len(strings.TrimRight(text[:m[1]], " \t\r\n")):m[1]]
 			// An unquoted value on the next line is the next setting, not the value of an empty one.
-			bare := unquotedValueFile(rel) && !strings.Contains(gap, "\n") && startsSetting(text, m[0])
+			bare := !inCall && unquotedValueFile(rel) && !strings.Contains(gap, "\n") && startsSetting(text, m[0])
 			start, end := literalAt(text, m[1], bare)
 			value := text[start:end]
 			if len(value) < minAssignedValue || len(value) > maxAssignedValue || !hasSymbol(value) ||
 				!randomSymbolValue(value) || bare && callValueRe.MatchString(value) {
+				if !credentialKeyRe.MatchString(text[m[0]:m[1]]) || inCall && !randomPlainValue(value) {
+					continue
+				}
 				start, end = run.valueAt(text, m[1])
 				plainEnd = end
 			}
@@ -180,6 +190,17 @@ func hasSymbol(value string) bool {
 		}
 	}
 	return false
+}
+
+// randomPlainValue reports whether a value without symbols looks generated. The second argument of a call is often a
+// name, such as my-secret-1-v2, so the separators of a name do not count as changes.
+func randomPlainValue(value string) bool {
+	return !strings.Contains(value, ".") && !hasSymbol(value) && randomSymbolValue(strings.Map(func(r rune) rune {
+		if strings.ContainsRune("/+=_-", r) {
+			return -1
+		}
+		return r
+	}, value))
 }
 
 const (

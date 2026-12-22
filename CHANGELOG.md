@@ -311,8 +311,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 - **Assigned keys that contain symbols are detected.** `generic-secret` accepted only letters, digits and
   base64 punctuation, so it missed a Django `SECRET_KEY`, the WordPress keys and salts, and generated
   passwords with symbols. It now reports such a value when it looks generated, in quotes or, in
-  configuration and shell files, without them. Templates, environment lookups, URLs, regular
-  expressions, format strings, password hashes and sentences stay unreported. The finding shows no
+  configuration and shell files, without them. The default value of a lookup, such as
+  `os.environ.get('SECRET_KEY', '...')`, and a `salt` with symbols are read too. Templates, environment
+  lookups, URLs, regular expressions, format strings, password hashes and sentences stay unreported,
+  and so do hexadecimal and base64 salts under a plain `salt` name. The finding shows no
   character of a value with symbols. `commented-credential` follows the same rule. A scan can report
   credentials that were missed before, which can fail a `--fail-on` gate.
 
