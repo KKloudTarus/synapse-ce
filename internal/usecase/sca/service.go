@@ -5983,10 +5983,22 @@ func mergeCachedScanResult(current *ScanResult, previous ScanResult, opts ScanOp
 		if preservedVulnerabilities || len(previous.SASTLanguageCoverage) > 0 {
 			current.SASTLanguageCoverage = cloneSASTLanguageCoverage(previous.SASTLanguageCoverage)
 		}
-		// Without findings, carry only stored warnings that match a coverage row.
-		// The broader annotation merge would also restore unrelated warnings.
+		if preservedVulnerabilities || len(previous.ResultAccounting) > 0 {
+			current.ResultAccounting = append([]ResultAccounting(nil), previous.ResultAccounting...)
+		}
+		// Without findings, carry only stored warnings that match a coverage row or an
+		// incomplete accounting row. The broader annotation merge would also restore unrelated warnings.
 		if !preservedVulnerabilities {
 			for _, warning := range sastLanguageWarnings(previous.SASTLanguageCoverage) {
+				if slices.Contains(previous.SourceWarnings, warning) {
+					appendSourceWarningOnce(current, warning)
+				}
+			}
+			for _, row := range current.ResultAccounting {
+				if row.Engine != "sast" || row.Complete {
+					continue
+				}
+				warning := "static analysis " + row.Summary()
 				if slices.Contains(previous.SourceWarnings, warning) {
 					appendSourceWarningOnce(current, warning)
 				}
