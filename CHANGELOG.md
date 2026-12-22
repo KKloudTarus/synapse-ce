@@ -317,6 +317,7 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `certificate_untrusted`, and reports keep those codes after reload instead of printing
   `unrecognized`. No certificate field, host name or verifier text is stored, and verification
   policy is unchanged.
+
 - **A version-3 DAST source-map proof recording a `HEAD` response no longer verifies as a published
   artifact.** `VerifyProof` checked only for a 2xx status and a non-empty body digest, so a hash-valid
   `sensitive-public-artifact` proof claiming a body that its recorded `HEAD` response cannot carry
