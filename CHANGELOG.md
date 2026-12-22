@@ -1507,6 +1507,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   did before. A batch that commits while a pass runs waits for the rest of it and for the next one, up to
   two passes where it used to wait for one.
 
+- **Worker package builds check prerequisites before clearing staging output (#2329).** An unsupported
+  native Go target or an unusable required tool file leaves the previous staging directory intact.
+
 - **A native worker host built from the package now starts its egress broker (#1559).** Nothing on
   the host set `net.ipv4.ip_forward=1`, which the broker requires, so on the staging AMI the broker hit
   its start limit 25 seconds after boot, the worker never ran its launch gate, and the health hook
