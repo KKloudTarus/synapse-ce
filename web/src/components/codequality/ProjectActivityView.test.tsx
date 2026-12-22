@@ -20,6 +20,23 @@ describe('ProjectActivityView', () => {
     expect(screen.getByText(/no previous successful result/i)).toBeInTheDocument()
   })
 
+  it('shows the stored incomplete gate in both the Activity row and its expanded evidence', () => {
+    const incomplete = { ...analysis, id: 'a2', gate: { ...analysis.gate, incomplete: true } }
+    const passed = { ...analysis, id: 'a0', gate: { passed: true, results: [] } }
+    render(<ProjectActivityView analyses={[incomplete, analysis, passed]} />)
+
+    const row = screen.getByRole('button', { name: /gate incomplete/i })
+    expect(row.closest('li')).toHaveClass('border-warning-primary')
+    expect(screen.getAllByText('Gate incomplete')).toHaveLength(2)
+    expect(screen.getByText(/the gate cannot pass on this analysis/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /gate failed/i })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /gate passed/i })).toBeInTheDocument()
+
+    fireEvent.click(row)
+    expect(row).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.getAllByText('Gate incomplete')).toHaveLength(1)
+  })
+
   it('omits coverage direction when the immediate predecessor has no coverage', () => {
     const older = { ...analysis, id: 'a0', createdAt: '2026-07-14T12:00:00Z', coverage: { coveredLines: 80, totalLines: 100 } }
     const missing = { ...analysis, id: 'a1', createdAt: '2026-07-15T12:00:00Z', coverage: null }
