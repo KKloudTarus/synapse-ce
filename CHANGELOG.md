@@ -300,6 +300,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A checksum that lockfiles disagree on stays out of the inventory for every lockfile type (#2481).**
+  When two folders pinned one package version with different digests, the owned producer dropped the digest,
+  and the step that fills in missing digests then took it from the first `package-lock.json`,
+  `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `Cargo.lock`, `composer.lock`, `poetry.lock` or `Pipfile.lock`
+  it read. That step now keeps only equal digests and a digest that one lockfile alone records, also for a
+  Syft inventory. The owned producer names the package and the algorithm in a source warning. Its version is
+  now `ownsbom/0.39.0`, so SBOMs cached under an earlier version are regenerated.
 - **Findings on a Kustomize patch point at the patch when its target names no resource.** A patch whose target
   gives only a kind, a pattern or a selector left its findings on the resource declaration, even when it could
   reach one resource only. They now point at the patch line, also when the patch belongs to a component. A target
@@ -327,15 +334,6 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   objects of a partial clone are not downloaded: `--base` asks you to fetch them first, and secret history reports
   itself as incomplete. Clean filters such as Git LFS do not run, so a file that one rewrites can show as changed, and
   with `--base` all lines of such a text file count as new. A link in place of a file such as `.git/index` is an error.
-
-- **A checksum that lockfiles disagree on stays out of the inventory for every lockfile type (#2481).**
-  When two folders pinned one package version with different digests, the owned producer dropped the digest,
-  and the step that fills in missing digests then took it from the first `package-lock.json`,
-  `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `Cargo.lock`, `composer.lock`, `poetry.lock` or `Pipfile.lock`
-  it read. That step now keeps only equal digests and a digest that one lockfile alone records, also for a
-  Syft inventory. The owned producer names the package and the algorithm in a source warning. Its version is
-  now `ownsbom/0.39.0`, so SBOMs cached under an earlier version are regenerated.
-
 - **Grype starts in an empty folder.** It no longer reads `.grype.yaml` from the current folder and never checks for a
   new version, and with `--offline` it does not download a vulnerability database. Name your own file in
   `GRYPE_CONFIG` or keep it in your home folder; a file inside the scanned folder is ignored.
