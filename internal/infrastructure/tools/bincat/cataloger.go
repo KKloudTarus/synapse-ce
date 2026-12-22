@@ -41,7 +41,19 @@ var (
 const (
 	maxMetaBytes  = 1 << 20 // a dist-info METADATA / egg-info PKG-INFO read cap
 	maxModulePath = 512     // clip an over-long module/name before it enters a PURL
+	// maxUnassessedPaths bounds the binary paths kept for the standard-library disclosure; the count is exact.
+	maxUnassessedPaths = 20
 )
+
+// displayPath renders path relative to the root filesystem with forward slashes and a leading slash, so a
+// disclosure names the file as it sits in the image.
+func displayPath(rootfsDir, path string) string {
+	rel, err := filepath.Rel(rootfsDir, path)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return filepath.Base(path)
+	}
+	return "/" + filepath.ToSlash(rel)
+}
 
 // Cataloger implements ports.InstalledPackageCataloger over a materialized image rootfs.
 type Cataloger struct{}
@@ -163,7 +175,7 @@ func (Cataloger) CatalogInstalledReport(ctx context.Context, rootfsDir string) (
 				break
 			}
 			if binary {
-				err := goBinaryComponents(ctx, path, func(c sbom.Component) bool {
+				unassessed, err := goBinaryComponents(ctx, path, func(c sbom.Component) bool {
 					return add(c, true, nil)
 				})
 				if ctx.Err() != nil {
@@ -171,6 +183,12 @@ func (Cataloger) CatalogInstalledReport(ctx context.Context, rootfsDir string) (
 				}
 				if err != nil {
 					report.Unreadable++
+				}
+				if unassessed {
+					report.UnassessedGoStdlib++
+					if len(report.UnassessedGoStdlibPaths) < maxUnassessedPaths {
+						report.UnassessedGoStdlibPaths = append(report.UnassessedGoStdlibPaths, displayPath(rootfsDir, path))
+					}
 				}
 			}
 		}
@@ -186,6 +204,7 @@ func (Cataloger) CatalogInstalledReport(ctx context.Context, rootfsDir string) (
 		}
 	}
 	report.Components = out
+	slices.Sort(report.UnassessedGoStdlibPaths)
 	if walkErr != nil { // the only non-nil walk error is context cancellation (entry errors are skipped)
 		return report, walkErr
 	}
@@ -242,11 +261,14 @@ func readBuildInfo(f *os.File) (info *debug.BuildInfo, err error) {
 	return buildinfo.Read(f)
 }
 
-// Visit one module at a time so a binary with many dependencies cannot bypass the catalog cap.
-func goBinaryComponents(ctx context.Context, path string, emit func(sbom.Component) bool) error {
+// Visit one module at a time so a binary with many dependencies cannot bypass the catalog cap. The standard
+// library compiled into the binary is emitted as its own component when the build information names a Go
+// release; unassessed reports a Go binary whose Go version is a development, custom or missing value, so its
+// standard library cannot be matched and must be disclosed instead of read as clean.
+func goBinaryComponents(ctx context.Context, path string, emit func(sbom.Component) bool) (unassessed bool, err error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { _ = f.Close() }()
 	stop := context.AfterFunc(ctx, func() { _ = f.Close() })
@@ -255,14 +277,14 @@ func goBinaryComponents(ctx context.Context, path string, emit func(sbom.Compone
 	if err != nil || bi == nil {
 		var pathErr *os.PathError
 		if errors.As(err, &pathErr) {
-			return err
+			return false, err
 		}
-		return nil
+		return false, nil
 	}
-	// buildinfo uses ReadAt. Stream the same descriptor once, only for a binary with a resolved module.
+	// buildinfo uses ReadAt. Stream the same descriptor once, only for a binary that yields a component.
 	var digest string
 	var readErr error
-	buildInfoComponents(bi, func(c sbom.Component) bool {
+	stamped := func(c sbom.Component) bool {
 		if digest == "" && readErr == nil {
 			h := sha256.New()
 			if _, readErr = io.Copy(h, f); readErr == nil {
@@ -275,11 +297,89 @@ func goBinaryComponents(ctx context.Context, path string, emit func(sbom.Compone
 		file := &c.GoBinaryOccurrences[0]
 		file.Location, file.ExecutableSHA256 = path, digest
 		return emit(c)
-	})
-	return readErr
+	}
+	if !buildInfoComponents(bi, stamped) {
+		return false, readErr
+	}
+	stdlib, ok := goStdlibComponent(bi.GoVersion)
+	if !ok {
+		return true, readErr
+	}
+	stamped(stdlib)
+	return false, readErr
 }
 
-func buildInfoComponents(bi *debug.BuildInfo, emit func(sbom.Component) bool) {
+// goStdlibComponent maps the Go version recorded in a binary's build information to the standard library
+// component the owned advisory matcher keys Go standard library advisories by (OSV ecosystem Go, package
+// stdlib). It reports false for a version that is not a Go release, so the caller discloses it.
+func goStdlibComponent(goVersion string) (sbom.Component, bool) {
+	version, ok := goReleaseSemver(goVersion)
+	if !ok {
+		return sbom.Component{}, false
+	}
+	return sbom.Component{
+		Name: "stdlib", Version: version,
+		PURL:                "pkg:golang/stdlib@" + version,
+		Scope:               sbom.ScopeProduction,
+		GoBinaryOccurrences: []sbom.GoBinaryOccurrence{{}},
+	}, true
+}
+
+// goReleaseSemver converts a Go release tag from build information into the semantic version the Go
+// vulnerability database uses for the standard library: go1.20 is 1.20.0, go1.21.3 is 1.21.3, go1.21rc2 is
+// 1.21.0-rc.2 and go1.19beta1 is 1.19.0-beta.1. A GOEXPERIMENT suffix (" X:boringcrypto") does not change the
+// release and is dropped. A development build ("devel go1.22-1a2b3c"), a vendor or custom tag, an empty
+// value and any other shape return false.
+func goReleaseSemver(goVersion string) (string, bool) {
+	tag, _, _ := strings.Cut(strings.TrimSpace(goVersion), " ")
+	rest, ok := strings.CutPrefix(tag, "go")
+	if !ok || rest == "" || len(rest) > 32 {
+		return "", false
+	}
+	core, pre := rest, ""
+	for _, kind := range []string{"rc", "beta"} {
+		if i := strings.Index(rest, kind); i >= 0 {
+			core, pre = rest[:i], rest[i:]
+			n, ok := strings.CutPrefix(pre, kind)
+			if !ok || !goVersionNumber(n) {
+				return "", false
+			}
+			pre = "-" + kind + "." + n
+			break
+		}
+	}
+	parts := strings.Split(core, ".")
+	if len(parts) < 2 || len(parts) > 3 {
+		return "", false
+	}
+	for _, part := range parts {
+		if !goVersionNumber(part) {
+			return "", false
+		}
+	}
+	if len(parts) == 2 {
+		parts = append(parts, "0")
+	} else if pre != "" {
+		return "", false // a pre-release is tagged on the minor release only (go1.21rc2)
+	}
+	return strings.Join(parts, ".") + pre, true
+}
+
+// goVersionNumber reports whether s is a decimal number without a leading zero.
+func goVersionNumber(s string) bool {
+	if s == "" || len(s) > 9 || (len(s) > 1 && s[0] == '0') {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// buildInfoComponents emits the main module and its dependencies. It returns false when emit asked to stop.
+func buildInfoComponents(bi *debug.BuildInfo, emit func(sbom.Component) bool) bool {
 	addMod := func(mod *debug.Module) bool {
 		if mod == nil {
 			return true
@@ -304,13 +404,14 @@ func buildInfoComponents(bi *debug.BuildInfo, emit func(sbom.Component) bool) {
 		})
 	}
 	if !addMod(&bi.Main) {
-		return
+		return false
 	}
 	for _, dep := range bi.Deps {
 		if !addMod(dep) {
-			return
+			return false
 		}
 	}
+	return true
 }
 
 // looksLikeBinary cheaply pre-checks the executable magic (ELF / PE / Mach-O) so the buildinfo read is

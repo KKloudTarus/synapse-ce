@@ -78,12 +78,16 @@ func withheldAdvisoryWarnings(notices []ports.WithheldAdvisoryNotice) []string {
 }
 
 // settleVulnerabilityEngine records the vulnerability engine's coverage once detection finished. A skipped
-// source, an empty corpus or missing provenance makes it partial as unavailable; otherwise a withheld record
-// that includes, or cannot be evaluated for, a scanned version makes it partial as advisory_withheld.
-func (r *ScanResult) settleVulnerabilityEngine(sourceGap bool, withheld []ports.WithheldAdvisoryNotice) {
+// source, an empty corpus or missing provenance makes it partial as unavailable. Input the matcher could not
+// assess, such as a Go binary's standard library, makes it partial as analysis_incomplete. Otherwise a
+// withheld record that includes, or cannot be evaluated for, a scanned version makes it partial as
+// advisory_withheld.
+func (r *ScanResult) settleVulnerabilityEngine(sourceGap, analysisIncomplete bool, withheld []ports.WithheldAdvisoryNotice) {
 	switch {
 	case sourceGap:
 		r.partialEngine("sca", scanrun.ReasonUnavailable, nil)
+	case analysisIncomplete:
+		r.partialEngine("sca", scanrun.ReasonAnalysisIncomplete, nil)
 	case withheldHidesFinding(withheld):
 		r.partialEngine("sca", scanrun.ReasonAdvisoryWithheld, nil)
 	default:

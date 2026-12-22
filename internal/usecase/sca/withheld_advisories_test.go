@@ -118,3 +118,33 @@ func TestStrictSourcesFailOnUnreadableWithheldRecords(t *testing.T) {
 		}
 	}
 }
+
+// A source gap outranks unassessed input, which outranks a withheld record, so the reason names the
+// broadest gap. Each reason still leaves the engine partial.
+func TestSettleVulnerabilityEnginePrecedence(t *testing.T) {
+	hides := []ports.WithheldAdvisoryNotice{withheldNotice(ports.WithheldAffects)}
+	excludes := []ports.WithheldAdvisoryNotice{withheldNotice(ports.WithheldExcludes)}
+	for _, tc := range []struct {
+		name               string
+		sourceGap, partial bool
+		withheld           []ports.WithheldAdvisoryNotice
+		wantCoverage       scanrun.CoverageStatus
+		wantReason         scanrun.EngineReason
+	}{
+		{"source gap first", true, true, hides, scanrun.CoveragePartial, scanrun.ReasonUnavailable},
+		{"unassessed input next", false, true, hides, scanrun.CoveragePartial, scanrun.ReasonAnalysisIncomplete},
+		{"withheld record", false, false, hides, scanrun.CoveragePartial, scanrun.ReasonAdvisoryWithheld},
+		{"excluded version", false, false, excludes, scanrun.CoverageComplete, scanrun.ReasonNone},
+		{"nothing", false, false, nil, scanrun.CoverageComplete, scanrun.ReasonNone},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &ScanResult{}
+			r.setEnginePlan([]scanrun.EngineOutcome{{Engine: "sca", Required: true, Execution: scanrun.EngineNotRun, Coverage: scanrun.CoverageUnknown}})
+			r.settleVulnerabilityEngine(tc.sourceGap, tc.partial, tc.withheld)
+			outcome, ok := r.engineOutcome("sca")
+			if !ok || outcome.Coverage != tc.wantCoverage || outcome.Reason != tc.wantReason {
+				t.Fatalf("sca outcome %+v, want %s/%q", outcome, tc.wantCoverage, tc.wantReason)
+			}
+		})
+	}
+}
