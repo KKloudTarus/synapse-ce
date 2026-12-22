@@ -1892,6 +1892,10 @@ type SBOMWarningReporter interface {
 // generation, so a cache lookup made before it would read the same key for every producer and hand
 // one producer's inventory to another (#1638).
 //
+// The identity must also cover the content of the inputs the producer reads. The cache's own key is file
+// metadata (path, size, modification time), so without input content two trees that share that metadata
+// would share an entry and one tree's packages would be reported for the other.
+//
 // cacheable is false when external inputs cannot be safely represented by the cache key.
 // An error means identity or eligibility could not be established; either disables caching.
 type SBOMProducerIdentity interface {
