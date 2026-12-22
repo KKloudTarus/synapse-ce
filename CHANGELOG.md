@@ -293,6 +293,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A subfinder search that reached no source no longer reads as an empty result.** Subfinder asks
+  public passive sources and never contacts the target, so under a scope-derived egress policy or a
+  network-isolated sandbox every source fails and the tool still exits 0 with no names. The run used
+  to end `succeeded` with `resultCount` 0. Subfinder now runs with `-stats`, and a run with no names
+  in which no source finished without an error ends `failed` at stage `no-source-answered`, with the
+  failing sources in its error and no observed count. Its results read as `available: false` with
+  reason `not_observed`. A run whose sources answered with no names still reads as an empty result.
+  The troubleshooting guide states the egress subfinder needs.
 - **A worker on another host can analyse an uploaded Project archive.** The archive stayed in the API's
   `SYNAPSE_PROJECT_UPLOAD_DIR` and only its path reached the worker, so a worker with its own
   `/var/lib/synapse` failed with `archive target is not readable` every time. With `SYNAPSE_BLOB_ENDPOINT`

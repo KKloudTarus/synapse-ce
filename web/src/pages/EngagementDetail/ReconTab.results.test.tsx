@@ -122,6 +122,13 @@ describe('ReconResults', () => {
     expect(await screen.findByText(/holds no in-scope results/i)).toBeInTheDocument()
   })
 
+  it('does not read an unobserved source search as an empty result', async () => {
+    vi.mocked(api.reconRunResults).mockResolvedValue({ runId: 'run-3', available: false, reason: 'not_observed', results: [] })
+    render(<ReconResults engagementId="eng-1" runId="run-3" />)
+    expect(await screen.findByText(/no source the tool asks answered/i)).toBeInTheDocument()
+    expect(screen.queryByText(/holds no in-scope results/i)).not.toBeInTheDocument()
+  })
+
   it('reports a failed read', async () => {
     vi.mocked(api.reconRunResults).mockRejectedValue(new Error('results HTTP 500'))
     render(<ReconResults engagementId="eng-1" runId="run-1" />)
