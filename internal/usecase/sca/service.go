@@ -1671,6 +1671,37 @@ type ComponentLicenseAudit struct {
 	Source             string               `json:"source"`
 	Confidence         string               `json:"confidence"`
 	UnknownReason      string               `json:"unknown_reason"`
+	// Notices lists the license files behind this row with the folder each one covers. A notice
+	// with a scope applies only to that folder of the package, not to the package as a whole.
+	Notices []LicenseNotice `json:"notices,omitempty"`
+}
+
+// LicenseNotice is one license file recorded for a component: its workspace path and, for a
+// notice below the package root, the folder it covers.
+type LicenseNotice struct {
+	License string `json:"license"`
+	Path    string `json:"path"`
+	Scope   string `json:"scope,omitempty"`
+}
+
+// licenseNotices returns the recorded license files for one license value, or every recorded
+// file when value is empty.
+func licenseNotices(c sbom.Component, value string) []LicenseNotice {
+	var out []LicenseNotice
+	for _, e := range c.LicenseEvidence {
+		if e.Source != sbom.LicenseSourceLicenseFile || e.Path == "" {
+			continue
+		}
+		license := e.Value
+		if e.Expression != "" {
+			license = e.Expression
+		}
+		if value != "" && e.Value != value && e.Expression != value {
+			continue
+		}
+		out = append(out, LicenseNotice{License: license, Path: e.Path, Scope: e.Scope})
+	}
+	return out
 }
 
 type LicenseCoverageBreakdown struct {
@@ -1942,6 +1973,7 @@ func buildComponentLicenseAudit(doc *sbom.SBOM, findings []ports.LicenseFinding)
 				Source:             c.LicenseSource,
 				Confidence:         c.LicenseConfidence,
 				UnknownReason:      c.UnknownReason,
+				Notices:            licenseNotices(c, ""),
 			})
 			continue
 		}
@@ -1994,6 +2026,7 @@ func buildComponentLicenseAudit(doc *sbom.SBOM, findings []ports.LicenseFinding)
 				Source:             source,
 				Confidence:         c.LicenseConfidence,
 				UnknownReason:      c.UnknownReason,
+				Notices:            licenseNotices(c, rawLicense),
 			})
 		}
 	}
@@ -4303,6 +4336,10 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	// inventoryWarnings carries the cataloging gaps found here into the run's source warnings, which are
 	// assembled further down.
 	inventoryWarnings := enrichmentWarnings
+	// goStdlibUnassessed counts Go binaries in the image whose standard library could not be matched because
+	// their build information names no Go release; the vulnerability engine then reports partial coverage.
+	goStdlibUnassessed := 0
+	var goStdlibUnassessedPaths []string
 	var inventoryGaps []UnreadableCoverage
 	// A license-only rescan can retain findings from passes it did not run. A successful
 	// inventory replaces the workspace gap even on a cache hit: partial inventories are never cached.
@@ -4376,6 +4413,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 			inventoryPassIncomplete = true
 		default:
 			trace.succeed(step, "Installed-package cataloging completed", map[string]int{"packages_added": mergeComponents(doc, instReport.Components)})
+			goStdlibUnassessed, goStdlibUnassessedPaths = instReport.UnassessedGoStdlib, instReport.UnassessedGoStdlibPaths
 			// A catalog that stopped at a bound, or skipped entries it could not read, found real packages
 			// and did not look everywhere. The components stand; the claim of a complete inventory does not.
 			if instReport.Truncated || instReport.Unreadable > 0 {
@@ -4719,9 +4757,12 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 		if readyErr != nil {
 			return nil, readyErr
 		}
-		if len(srcWarnings) > 0 || detectionReadinessIncomplete || detectionProvenanceIncomplete {
+		switch {
+		case len(srcWarnings) > 0 || detectionReadinessIncomplete || detectionProvenanceIncomplete:
 			attempt.partialEngine("sca", scanrun.ReasonUnavailable, nil)
-		} else {
+		case goStdlibUnassessed > 0:
+			attempt.partialEngine("sca", scanrun.ReasonAnalysisIncomplete, nil)
+		default:
 			attempt.completeEngine("sca")
 		}
 		activeEngine = ""
@@ -4834,6 +4875,9 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	grypeDB := ""
 	var sourceWarnings []string
 	sourceWarnings = append(sourceWarnings, inventoryWarnings...)
+	if goStdlibUnassessed > 0 && opts.scansVulnerabilities() {
+		sourceWarnings = append(sourceWarnings, goStdlibUnassessedWarning(goStdlibUnassessed, goStdlibUnassessedPaths))
+	}
 	for _, gap := range inventoryGaps {
 		sourceWarnings = append(sourceWarnings, gap.warning())
 	}
@@ -4951,9 +4995,12 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 			result.completeEngine("dependency_resolution")
 		}
 		if opts.scansVulnerabilities() {
-			if len(detectionSourceWarnings) > 0 || detectionReadinessIncomplete || detectionProvenanceIncomplete {
+			switch {
+			case len(detectionSourceWarnings) > 0 || detectionReadinessIncomplete || detectionProvenanceIncomplete:
 				result.partialEngine("sca", scanrun.ReasonUnavailable, nil)
-			} else {
+			case goStdlibUnassessed > 0:
+				result.partialEngine("sca", scanrun.ReasonAnalysisIncomplete, nil)
+			default:
 				result.completeEngine("sca")
 			}
 		}

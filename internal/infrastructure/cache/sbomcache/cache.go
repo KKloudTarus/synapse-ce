@@ -4,9 +4,9 @@
 // same producer reuses the cataloged SBOM, and a producer bump makes every prior entry a miss.
 //
 // The workspace digest is metadata-based (path + size + mtime): deliberately cheaper than reading and
-// hashing every byte, and bounded by the fact that a producer version bump always invalidates. It is a
-// cache key, never proof of content — a same-path edit restoring both size and mtime is the stale case.
-// The cache is opt-in.
+// hashing every byte. It is a cache key, never proof of content, so it cannot tell apart two trees whose files
+// share path, size and mtime. The producer identity the caller passes as producerVersion covers that: each
+// producer folds the content of the inputs it reads into it (see ownsbom.Registry.SBOMProducerIdentity).
 package sbomcache
 
 import (
