@@ -286,6 +286,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Swift raw strings now parse consistently on musl.** Intermittent parse failures
+  could cause diagnostics to change between runs on the same file.
+
 - **Bundler inventories retain recorded artifact checksums.** SBOM exports carry the SHA-256
   checksum recorded for the exact gem version and platform in `Gemfile.lock`.
 
