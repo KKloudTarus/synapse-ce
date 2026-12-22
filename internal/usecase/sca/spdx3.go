@@ -125,7 +125,7 @@ func (s *Service) SPDX3(ctx context.Context, engagementID shared.ID) ([]byte, er
 	if err := json.Unmarshal(data, &res); err != nil {
 		return nil, fmt.Errorf("decode scan result: %w", err)
 	}
-	doc := buildSPDX3(res.SBOM, res.Target, res.scanTime())
+	doc := buildSPDX3(res.SBOM, res.exportTarget(), res.scanTime())
 	out, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return nil, fmt.Errorf("marshal spdx3: %w", err)

@@ -5,11 +5,15 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 	"unicode"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/privacy"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 )
@@ -78,7 +82,7 @@ func (s *Service) SPDX(ctx context.Context, engagementID shared.ID) ([]byte, err
 		return nil, fmt.Errorf("decode scan result: %w", err)
 	}
 	created := res.scanTime()
-	doc := buildSPDX(res.SBOM, res.Target, created)
+	doc := buildSPDX(res.SBOM, res.exportTarget(), created)
 	out, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return nil, fmt.Errorf("marshal spdx: %w", err)
@@ -98,17 +102,26 @@ func (r ScanResult) scanTime() time.Time {
 	return time.Unix(0, 0).UTC()
 }
 
+// exportTarget is the scan target without the credentials a repository URL can carry. An export leaves the
+// deployment, and it names and hashes the target.
+func (r ScanResult) exportTarget() string { return privacy.ScrubURLCredentials(r.Target) }
+
 func buildSPDX(doc *sbom.SBOM, target string, created time.Time) spdxDoc {
 	name := target
 	if name == "" {
 		name = "synapse-sbom"
+	}
+	// The hash covers the whole target, so two directories with one base name keep separate namespaces.
+	namespace := "-" + hash12(name+created.Format(time.RFC3339))
+	if filepath.IsAbs(name) {
+		name = filepath.Base(name) // a local path describes the scanning host, not the project
 	}
 	out := spdxDoc{
 		SPDXVersion:       "SPDX-2.3",
 		DataLicense:       "CC0-1.0",
 		SPDXID:            "SPDXRef-DOCUMENT",
 		Name:              name,
-		DocumentNamespace: "https://synapse.local/spdx/" + spdxSlug(name) + "-" + hash12(name+created.Format(time.RFC3339)),
+		DocumentNamespace: "https://synapse.local/spdx/" + spdxSlug(name) + namespace,
 		CreationInfo: spdxCreation{
 			Created:  created.Format(time.RFC3339),
 			Creators: spdxCreators(doc),
@@ -132,9 +145,11 @@ func buildSPDX(doc *sbom.SBOM, target string, created time.Time) spdxDoc {
 		return comps[i].Version < comps[j].Version
 	})
 	rootID := ""
+	ids := make([]string, len(comps))
 	refs := make(map[string]string, len(comps))
 	for i, c := range comps {
 		id := fmt.Sprintf("SPDXRef-Package-%d-%s", i, hash12(c.Name+"@"+c.Version+c.PURL))
+		ids[i] = id
 		if ref := c.DependencyID(); ref != "" {
 			if _, ambiguous := refs[ref]; ambiguous {
 				refs[ref] = "" // The stored graph cannot distinguish these packages.
@@ -178,16 +193,35 @@ func buildSPDX(doc *sbom.SBOM, target string, created time.Time) spdxDoc {
 	}
 	edges, direct := spdxDependencyRelationships(dependencies, refs, rootID)
 	out.Relationships = append(out.Relationships, edges...)
-	if len(comps) > 0 && !direct {
-		out.CreationInfo.Comment = spdxNoDirectDependencies
-	}
+	out.CreationInfo.Comment = spdxDirectDependencyGaps(comps, ids, direct, rootID)
 	return out
 }
 
-// spdxNoDirectDependencies explains an inventory whose graph names no project-level edge, such as an
-// imported document without a dependency row for its subject.
-const spdxNoDirectDependencies = "The stored inventory records no direct dependencies of the project, " +
-	"so a package the project contains may be a direct or a transitive dependency."
+// spdxDirectDependencyGaps names the package types for which the graph has no project-level edge, or returns
+// "" when there is none. Only some lockfile parsers record those edges, so packages are grouped by type and
+// manifest file name: a package-lock.json does not answer for a Gemfile.lock or a yarn.lock beside it.
+func spdxDirectDependencyGaps(comps []sbom.Component, ids []string, direct map[string]bool, root string) string {
+	type source struct{ ecosystem, manifest string }
+	recorded := map[source]bool{}
+	for i, c := range comps {
+		if ids[i] != root {
+			key := source{ecosystemFromPURL(c.PURL), filepath.Base(c.Location)}
+			recorded[key] = recorded[key] || direct[ids[i]]
+		}
+	}
+	gaps := map[string]bool{}
+	for key, ok := range recorded {
+		if !ok {
+			gaps[key.ecosystem] = true
+		}
+	}
+	if len(gaps) == 0 {
+		return ""
+	}
+	return "The stored inventory does not record which packages of these types are direct dependencies of the project: " +
+		strings.Join(slices.Sorted(maps.Keys(gaps)), ", ") +
+		". Such a package may be a direct or a transitive dependency."
+}
 
 // spdxPackageOf renders one inventory component.
 func spdxPackageOf(c sbom.Component, id string) spdxPackage {
@@ -250,7 +284,11 @@ func spdxCreators(doc *sbom.SBOM) []string {
 	case "syft":
 		creators = append(creators, spdxTool("syft", doc.GeneratorVersion))
 	case "imported-cyclonedx":
-		name, version, _ := strings.Cut(doc.GeneratorVersion, "/")
+		name, version := doc.GeneratorVersion, ""
+		// "name/version", where the name can hold slashes of its own; "@scope/name" has no version.
+		if i := strings.LastIndexByte(name, '/'); i >= 0 && !(name[0] == '@' && strings.Count(name, "/") == 1) {
+			name, version = name[:i], name[i+1:]
+		}
 		if name = spdxToolText(name); name != "" && !strings.EqualFold(name, "synapse") {
 			creators = append(creators, spdxTool(name, version))
 		}
@@ -280,8 +318,9 @@ func spdxToolText(s string) string {
 
 // spdxDependencyRelationships translates only recorded edges whose endpoints each identify one exported
 // package. A manifest's synthetic project row starts at root. An edge that is both optional and scoped
-// carries one relationship per classification. direct reports whether any edge starts at root.
-func spdxDependencyRelationships(dependencies []sbom.Dependency, refs map[string]string, root string) (relationships []spdxRelation, direct bool) {
+// carries one relationship per classification. direct holds the packages an edge links to root.
+func spdxDependencyRelationships(dependencies []sbom.Dependency, refs map[string]string, root string) (relationships []spdxRelation, direct map[string]bool) {
+	direct = make(map[string]bool)
 	seen := make(map[spdxRelation]bool)
 	add := func(from, relationshipType, to string) {
 		relation := spdxRelation{SPDXElementID: from, RelationshipType: relationshipType, RelatedSPDXElement: to}
@@ -316,7 +355,7 @@ func spdxDependencyRelationships(dependencies []sbom.Dependency, refs map[string
 				continue
 			}
 			if parent == root {
-				direct = true
+				direct[child] = true
 			}
 			if len(classified) == 0 {
 				add(parent, "DEPENDS_ON", child)

@@ -237,11 +237,15 @@ The API defaults to SPDX 3.0.1. Use `GET /api/v1/engagements/{id}/export/spdx?ve
 for SPDX 2.3. The SPDX 2.3 document describes one package for the scanned project. The project
 `CONTAINS` every inventoried package and `DEPENDS_ON` the packages its manifests declare (a
 development or test declaration becomes `DEV_DEPENDENCY_OF` or `TEST_DEPENDENCY_OF` the project), so a
-direct dependency differs from a transitive one. When the stored graph records no project-level
-dependency, as with an imported document that has no dependency row for its subject,
-`creationInfo.comment` says so. An empty inventory exports the project alone, with `packages` and
-`relationships` as arrays. `creationInfo.creators` names Synapse plus the tool that produced the
-stored inventory: Syft when the scan used it, or the generator an imported document declares.
+direct dependency differs from a transitive one. The owned producer records those declarations for
+`package-lock.json`, `pnpm-lock.yaml` and `pubspec.lock` only, and an imported document can carry
+them for its subject. When packages come from any other source, such as a `Gemfile.lock`, a
+`go.mod` or a `yarn.lock`, `creationInfo.comment` names their package types, because the document
+cannot tell which of them are direct. A local scan target appears by its last path element, and
+credentials in a repository URL are removed from every SBOM export. An empty inventory exports the
+project alone, with `packages` and `relationships` as arrays. `creationInfo.creators` names
+Synapse plus the tool that produced the stored inventory: Syft when the scan used it, or the
+generator an imported document declares.
 SPDX is export-only; it is not an accepted SBOM import format.
 
 ## Bounded AI analysis (optional)

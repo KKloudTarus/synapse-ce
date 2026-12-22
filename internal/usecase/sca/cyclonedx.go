@@ -104,7 +104,7 @@ func (s *Service) CycloneDX(ctx context.Context, engagementID shared.ID) ([]byte
 	if err := json.Unmarshal(data, &res); err != nil {
 		return nil, fmt.Errorf("decode scan result: %w", err)
 	}
-	doc := buildCycloneDXWithImage(res.SBOM, res.Target, res.scanTime(), res.Image)
+	doc := buildCycloneDXWithImage(res.SBOM, res.exportTarget(), res.scanTime(), res.Image)
 	out, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return nil, fmt.Errorf("marshal cyclonedx: %w", err)

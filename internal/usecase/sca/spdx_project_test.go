@@ -2,6 +2,7 @@ package sca
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -9,13 +10,16 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/memory"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
 const spdxSchemaSHA256 = "4126dc29f15e92feec92e9622f4939131ad58b125d6f578aa93e980a6e6f3212"
@@ -208,10 +212,10 @@ func TestSPDXEmptyInventoryDescribesOnlyTheProject(t *testing.T) {
 func TestSPDXSeparatesDirectFromTransitiveDependencies(t *testing.T) {
 	fixtures := spdxFixtures()
 	cases := []struct {
-		name        string
-		project     string
-		edges       []string
-		noteMissing bool
+		name    string
+		project string
+		edges   []string
+		gaps    string // package types the comment names
 	}{
 		{
 			name:    "owned producer with project rows",
@@ -219,9 +223,9 @@ func TestSPDXSeparatesDirectFromTransitiveDependencies(t *testing.T) {
 			edges:   []string{"direct-dev DEV_DEPENDENCY_OF project", "project DEPENDS_ON direct-prod"},
 		},
 		{
-			name:        "syft producer without project rows",
-			project:     "github.com/org/app",
-			noteMissing: true,
+			name:    "syft producer without project rows",
+			project: "github.com/org/app",
+			gaps:    "pypi",
 		},
 		{
 			name:    "imported document with a subject component",
@@ -263,8 +267,8 @@ func TestSPDXSeparatesDirectFromTransitiveDependencies(t *testing.T) {
 			if inventory := len(spdxInventoryPackages(got)); contained != inventory {
 				t.Fatalf("project contains %d packages, inventory has %d", contained, inventory)
 			}
-			if (got.CreationInfo.Comment == spdxNoDirectDependencies) != tc.noteMissing {
-				t.Fatalf("comment = %q, want the missing-direct note: %v", got.CreationInfo.Comment, tc.noteMissing)
+			if gaps := spdxCommentGaps(got); gaps != tc.gaps {
+				t.Fatalf("comment names %q, want %q", gaps, tc.gaps)
 			}
 			// CycloneDX marks the same direct set from the same stored graph.
 			cdx := buildCycloneDX(doc, "github.com/org/app", time.Unix(0, 0).UTC())
@@ -298,6 +302,89 @@ func TestSPDXSeparatesDirectFromTransitiveDependencies(t *testing.T) {
 	}
 }
 
+// spdxCommentGaps returns the package types the creation comment names, or "" without a comment.
+func spdxCommentGaps(doc spdxDoc) string {
+	_, rest, _ := strings.Cut(doc.CreationInfo.Comment, "direct dependencies of the project: ")
+	types, _, _ := strings.Cut(rest, ". ")
+	return types
+}
+
+func TestSPDXCommentNamesPackageTypesWithoutProjectEdges(t *testing.T) {
+	npm := sbom.Component{Name: "react", Version: "18.0.0", PURL: "pkg:npm/react@18.0.0", Location: "/w/web/package-lock.json"}
+	npmChild := sbom.Component{Name: "loose-envify", Version: "1.4.0", PURL: "pkg:npm/loose-envify@1.4.0", Location: "/w/web/package-lock.json"}
+	yarn := sbom.Component{Name: "vue", Version: "3.0.0", PURL: "pkg:npm/vue@3.0.0", Location: "/w/admin/yarn.lock"}
+	gem := sbom.Component{Name: "sinatra", Version: "4.0.0", PURL: "pkg:gem/sinatra@4.0.0", Location: "/w/Gemfile.lock"}
+	gomod := sbom.Component{Name: "golang.org/x/net", Version: "v0.30.0", PURL: "pkg:golang/golang.org/x/net@v0.30.0", Location: "/w/go.mod"}
+	npmEdges := []sbom.Dependency{
+		{Ref: "web", ProjectRoot: true, DependsOn: []string{npm.PURL}},
+		{Ref: npm.PURL, DependsOn: []string{npmChild.PURL}},
+	}
+	for _, tc := range []struct {
+		name  string
+		comps []sbom.Component
+		want  string
+	}{
+		{"npm alone", []sbom.Component{npm, npmChild}, ""},
+		{"npm beside a Gemfile.lock", []sbom.Component{gem, npm, npmChild}, "gem"},
+		{"npm beside a go.mod and a Gemfile.lock", []sbom.Component{npm, npmChild, gomod, gem}, "gem, golang"},
+		{"npm beside a yarn.lock", []sbom.Component{npm, npmChild, yarn}, "npm"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := buildSPDX(&sbom.SBOM{Source: "ownsbom", Components: tc.comps, Dependencies: npmEdges}, "app", time.Unix(0, 0).UTC())
+			if gaps := spdxCommentGaps(got); gaps != tc.want {
+				t.Errorf("comment names %q, want %q (comment %q)", gaps, tc.want, got.CreationInfo.Comment)
+			}
+			if edges := spdxProjectEdges(got); !slices.Equal(edges, []string{"project DEPENDS_ON react"}) {
+				t.Errorf("project edges = %v", edges)
+			}
+		})
+	}
+}
+
+// A git scan accepts a URL with credentials and a local scan stores an absolute path, so both reach the
+// exports through the stored result.
+func TestSBOMExportsDoNotRepeatCredentialsOrLocalPaths(t *testing.T) {
+	const target = "https://robot:hunter2@git.example/org/app"
+	svc := newSvc(&fakeEngRepo{eng: engagementWithScope(t, target)}, fakeClock{t: time.Unix(0, 0).UTC()}, &fakeAcquirer{dir: t.TempDir()}, &fakeAudit{}, &fakeDetector{})
+	result, err := svc.Scan(t.Context(), "operator", "e1", ports.AcquireRequest{Kind: ports.TargetGit, Value: target})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(stored, []byte("hunter2")) {
+		t.Fatal("the stored target holds no credential, so this test proves nothing")
+	}
+	exporter := &Service{results: staticScanResultStore{data: stored}}
+	for name, export := range map[string]func(context.Context, shared.ID) ([]byte, error){
+		"spdx 2.3": exporter.SPDX, "spdx 3": exporter.SPDX3, "cyclonedx": exporter.CycloneDX,
+	} {
+		out, err := export(t.Context(), "e1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(out, []byte("hunter2")) || !bytes.Contains(out, []byte("https://***@git.example/org/app")) {
+			t.Errorf("%s target is not redacted:\n%s", name, out)
+		}
+	}
+
+	dir := filepath.Join(t.TempDir(), "client-app")
+	var doc spdxDoc
+	raw := exportStoredSPDX(t, ScanResult{SBOM: &sbom.SBOM{}, Target: dir})
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Name != "client-app" || doc.Packages[0].Name != "client-app" {
+		t.Errorf("document %q, project %q, want the directory name", doc.Name, doc.Packages[0].Name)
+	}
+	other := buildSPDX(nil, filepath.Join(t.TempDir(), "client-app"), time.Unix(0, 0).UTC())
+	if other.DocumentNamespace == doc.DocumentNamespace {
+		t.Error("two directories with one base name share a document namespace")
+	}
+}
+
 func packageName(doc spdxDoc, id string) string {
 	for _, pkg := range doc.Packages {
 		if pkg.SPDXID == id {
@@ -321,7 +408,10 @@ func TestSPDXCreatorsNameOnlyTheInventoryProducer(t *testing.T) {
 		{"syft without a version", &sbom.SBOM{Source: "syft"}, []string{"Tool: synapse", "Tool: syft"}},
 		{"imported generator", &sbom.SBOM{Source: "imported-cyclonedx", GeneratorVersion: "cdxgen/10.9.4"}, []string{"Tool: synapse", "Tool: cdxgen-10.9.4"}},
 		{"imported generator without a version", &sbom.SBOM{Source: "imported-cyclonedx", GeneratorVersion: "trivy"}, []string{"Tool: synapse", "Tool: trivy"}},
+		{"imported scoped generator", &sbom.SBOM{Source: "imported-cyclonedx", GeneratorVersion: "@cyclonedx/cyclonedx-npm/1.19.3"}, []string{"Tool: synapse", "Tool: @cyclonedx/cyclonedx-npm-1.19.3"}},
+		{"imported scoped generator without a version", &sbom.SBOM{Source: "imported-cyclonedx", GeneratorVersion: "@cyclonedx/cyclonedx-npm"}, []string{"Tool: synapse", "Tool: @cyclonedx/cyclonedx-npm"}},
 		{"imported without a generator", &sbom.SBOM{Source: "imported-cyclonedx"}, []string{"Tool: synapse"}},
+		{"imported from a synapse development build", &sbom.SBOM{Source: "imported-cyclonedx", GeneratorVersion: "synapse/dev"}, []string{"Tool: synapse"}},
 		{"imported from synapse", &sbom.SBOM{Source: "imported-cyclonedx", GeneratorVersion: "synapse/1.0"}, []string{"Tool: synapse"}},
 		{"imported generator with control characters", &sbom.SBOM{Source: "imported-cyclonedx", GeneratorVersion: "evil\ntool\t /1.0\r"}, []string{"Tool: synapse", "Tool: evil tool-1.0"}},
 	}

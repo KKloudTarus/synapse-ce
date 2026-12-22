@@ -293,6 +293,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **The SPDX 2.3 export says which package types have no recorded direct dependencies.** One npm lockfile
+  used to hide the note for the whole document, so a gem declared in a `Gemfile.lock` beside it read as
+  transitive. `creationInfo.comment` now names each package type whose direct dependencies the inventory
+  does not record. An imported generator with a scoped name keeps it (`@cyclonedx/cyclonedx-npm-1.19.3`),
+  a local scan target appears by its last path element instead of its full path, and the CycloneDX and
+  SPDX exports no longer repeat credentials from a repository URL.
 - **The SPDX 2.3 export is valid for an empty inventory, marks direct dependencies, and names only the
   tools that produced the inventory.** An empty inventory exported `packages` and `relationships` as
   `null`, which the official schema rejects; they are now arrays. The document now describes a package
