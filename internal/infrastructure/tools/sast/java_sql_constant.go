@@ -96,7 +96,8 @@ var javaNonDeclaringWords = map[string]bool{"return": true, "case": true, "yield
 
 // javaNameRedeclared reports whether name is declared with any type or as a lambda parameter on a
 // line other than its constant declaration: `StringBuilder name)`, `List<String> name,`,
-// `name -> ...`. Such a declaration shadows the constant inside its scope.
+// `name -> ...`, or a name anywhere in a lambda parameter list. Such a declaration shadows the
+// constant inside its scope.
 func javaNameRedeclared(lines []string, name string, declAt int) bool {
 	quoted := regexp.QuoteMeta(name)
 	typed := regexp.MustCompile(`(\w+|[>\]])\s+` + quoted + `\s*(?:[=;,):]|$)`)
@@ -114,8 +115,89 @@ func javaNameRedeclared(lines []string, name string, declAt int) bool {
 			}
 		}
 	}
-	return false
+	return javaLambdaDeclares(javaCodeLines(lines), name)
 }
+
+// javaLambdaDeclares reports whether name is a parameter of any lambda in the file, wherever it sits
+// in the parameter list and whether or not the list declares types: `(name, id) ->`,
+// `(id, name) ->`, `(final String name, int id) ->`, or a list split across lines. It reads code with
+// literals and comments removed, so an arrow or a name inside a string does not count.
+func javaLambdaDeclares(code []string, name string) bool {
+	text := strings.Join(code, "\n")
+	for from := 0; ; {
+		at := strings.Index(text[from:], "->")
+		if at < 0 {
+			return false
+		}
+		arrow := from + at
+		from = arrow + 2
+		for _, param := range javaLambdaParams(text[:arrow]) {
+			if param == name {
+				return true
+			}
+		}
+	}
+}
+
+// javaLambdaParams returns the parameter names of the lambda whose arrow follows head: the names in
+// the parenthesised list that ends head, or the single bare name that ends it. Commas inside generic
+// type arguments (`Map<String, Integer> m`) do not split parameters.
+func javaLambdaParams(head string) []string {
+	head = strings.TrimRight(head, " \t\r\n")
+	if !strings.HasSuffix(head, ")") {
+		if m := javaTrailingIdentRe.FindString(head); m != "" {
+			return []string{m}
+		}
+		return nil
+	}
+	depth := 0
+	open := -1
+	for i := len(head) - 1; i >= 0 && open < 0; i-- {
+		switch head[i] {
+		case ')':
+			depth++
+		case '(':
+			depth--
+			if depth == 0 {
+				open = i
+			}
+		}
+	}
+	if open < 0 {
+		return nil
+	}
+	var names []string
+	angle, start := 0, open+1
+	inner := head[:len(head)-1]
+	for i := open + 1; i <= len(inner); i++ {
+		if i < len(inner) {
+			switch inner[i] {
+			case '<':
+				angle++
+				continue
+			case '>':
+				angle--
+				continue
+			case ',':
+				if angle > 0 {
+					continue
+				}
+			default:
+				continue
+			}
+		}
+		part := strings.TrimRight(strings.TrimSpace(inner[start:i]), "[]. \t\r\n")
+		if m := javaTrailingIdentRe.FindString(part); m != "" {
+			names = append(names, m)
+		}
+		start = i + 1
+	}
+	return names
+}
+
+// javaTrailingIdentRe captures the identifier that ends a lambda parameter: the name after any
+// modifiers, annotations and type.
+var javaTrailingIdentRe = regexp.MustCompile(`[A-Za-z_$][\w$]*$`)
 
 // javaConstantExpr reports whether expr is a `+` chain whose every operand is a string literal or a
 // name in consts. Parentheses around the whole chain or an operand are accepted.

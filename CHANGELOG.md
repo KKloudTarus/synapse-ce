@@ -286,6 +286,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A Java query built from a lambda parameter is reported again when a string constant has the same
+  name.** `(table, id) -> stmt.executeQuery("SELECT name FROM " + table)` beside
+  `private static final String table = "users"` was read as the constant and dropped, because only a
+  last or single lambda parameter counted as shadowing it. Every parameter in the list now counts,
+  typed or untyped, on one line or across several. Queries built only from literals and constant
+  fields stay unreported.
 - **`packaging/scripts/build-worker-package.sh` stops before it deletes earlier output when `nfpm` is
   missing.** The message names the tool. The packaging and AWS staging checks no longer pipe into
   `grep -q`, which could fail at random or hide a forbidden setting.
