@@ -7,7 +7,64 @@ import (
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/memory"
 )
+
+func TestSPDX3ResolvesCreatorInStoredExport(t *testing.T) {
+	stored, err := json.Marshal(ScanResult{SBOM: &sbom.SBOM{Components: []sbom.Component{{Name: "fixture"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := memory.NewScanResultStore()
+	if err := store.SaveResult(t.Context(), "assessment", stored); err != nil {
+		t.Fatal(err)
+	}
+	service := Service{results: store}
+	exported, err := service.SPDX3(t.Context(), "assessment")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document struct {
+		Graph []struct {
+			Type         string   `json:"type"`
+			SpdxID       string   `json:"spdxId"`
+			ID           string   `json:"@id"`
+			Name         string   `json:"name"`
+			CreationInfo string   `json:"creationInfo"`
+			CreatedBy    []string `json:"createdBy"`
+			Element      []string `json:"element"`
+		} `json:"@graph"`
+	}
+	if err := json.Unmarshal(exported, &document); err != nil {
+		t.Fatal(err)
+	}
+	var creatorRefs, elements []string
+	var creationInfoID string
+	agents := map[string]string{}
+	for _, node := range document.Graph {
+		switch node.Type {
+		case "CreationInfo":
+			creatorRefs = node.CreatedBy
+			creationInfoID = node.ID
+		case "SpdxDocument":
+			elements = node.Element
+		case "SoftwareAgent":
+			if node.Name != "Synapse" {
+				t.Fatalf("unexpected software agent: %+v", node)
+			}
+			agents[node.SpdxID] = node.CreationInfo
+		}
+	}
+	if len(creatorRefs) != 1 || creationInfoID == "" || agents[creatorRefs[0]] != creationInfoID {
+		t.Fatalf("creation info %q has unresolved creators %v (agents %v)", creationInfoID, creatorRefs, agents)
+	}
+	for _, id := range elements {
+		if id == creatorRefs[0] {
+			return
+		}
+	}
+	t.Fatalf("creator %q is missing from document elements %v", creatorRefs[0], elements)
+}
 
 func TestBuildSPDX3DeterministicAndValid(t *testing.T) {
 	doc := &sbom.SBOM{
@@ -30,9 +87,9 @@ func TestBuildSPDX3DeterministicAndValid(t *testing.T) {
 	if a.Context != spdx3Context {
 		t.Errorf("@context = %q", a.Context)
 	}
-	// Graph: CreationInfo + SpdxDocument + 2 packages + 1 relationship = 5.
-	if len(a.Graph) != 5 {
-		t.Fatalf("graph has %d nodes, want 5", len(a.Graph))
+	// Graph: CreationInfo + SpdxDocument + creator + 2 packages + 1 relationship.
+	if len(a.Graph) != 6 {
+		t.Fatalf("graph has %d nodes, want 6", len(a.Graph))
 	}
 
 	s := string(ja)
@@ -75,8 +132,9 @@ func TestBuildSPDX3EmitsSupplierAgent(t *testing.T) {
 	for _, n := range a.Graph {
 		switch v := n.(type) {
 		case spdx3Agent:
-			ag := v
-			agent = &ag
+			if v.Type == "Organization" {
+				agent = &v
+			}
 		case spdx3Package:
 			p := v
 			pkg = &p
