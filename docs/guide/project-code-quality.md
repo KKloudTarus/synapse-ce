@@ -114,9 +114,9 @@ list but not here. Severity counts in the measures include security hotspots.
 
 Each grade names the checks it depends on. Maintainability needs the duplication walk and the structural
 check; reliability needs the structural and bug checks; security needs the structural check, next to the
-rule engines that run on every analysis. When a required check did not run, the analysis `rating.gaps` lists the dimension and
-each missing check with a status: `unavailable` (for example `confined_tool_runner_unavailable` when no
-sandbox runner is configured), `failed`, or `not_requested`. The stored grade is unchanged and reads as
+rule engines that run on every analysis. When a required check did not run, the analysis `rating.gaps`
+lists the dimension and each missing check with a status: `unavailable` (for example
+`confined_tool_runner_unavailable` when no sandbox runner is configured), `failed`, or `not_requested`. The stored grade is unchanged and reads as
 a lower bound. When a required check is `unavailable` or `failed`, the Project overview and the measures
 API report that grade, overall and on new code, as unavailable with `rating_not_available` instead of
 a letter, and the analysis page marks the grade `incomplete` with a tooltip naming the missing checks
@@ -141,9 +141,9 @@ Static analysis that stops at a file, source-byte or finding limit, meets a path
 of scan time leaves findings out, so every count and grade built on it is a lower bound. The analysis then
 carries a `security` gap for the check `static_analysis` with the reason (for example `truncated`), and the
 managed gate cannot pass, whichever conditions it has. A code-quality walk that stops early is recorded the
-same way as `code_quality` under maintainability and, when it can have missed findings, reliability. A
-failure the findings already prove still counts: one new critical finding fails `new_critical <= 0` however
-many more there are, so that gate reads failed, not incomplete. The Project overview returns the gaps under
+same way as `code_quality` under maintainability and, when it can have missed findings, reliability and
+security. A failure the findings already prove still counts: one new critical finding fails
+`new_critical <= 0` however many more there are, so that gate reads failed, not incomplete. The Project overview returns the gaps under
 `latest_analysis.gaps` and reports the security grade as unavailable, unless it is already E and cannot get
 worse. The Overview page names the missing checks and says that the counts are a lower bound, whatever the
 gate decided. The pull request comment says the gate has no verdict and names the check. Server scans, worker scans
