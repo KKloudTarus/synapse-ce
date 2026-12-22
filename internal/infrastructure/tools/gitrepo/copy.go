@@ -20,25 +20,39 @@ const (
 	maxSmall = 1 << 20
 )
 
-// readSmall reads a regular file of a moderate size.
-func readSmall(path string) ([]byte, error) {
-	if !isFile(path) {
-		return nil, fs.ErrNotExist
+// openRegular opens a file of the scanned git folder. A link or special file is an error, because a scan without its
+// content would look complete.
+func openRegular(path string) (*os.File, fs.FileInfo, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read git folder: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, nil, fmt.Errorf("read git folder: %s is not a regular file", path)
 	}
 	file, err := os.Open(path) // #nosec G304 -- a regular file in the scanned git folder
+	if err != nil {
+		return nil, nil, fmt.Errorf("read git folder: %w", err)
+	}
+	return file, info, nil
+}
+
+// readSmall reads a file of a moderate size.
+func readSmall(path string) ([]byte, error) {
+	file, _, err := openRegular(path)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = file.Close() }()
 	data, err := io.ReadAll(io.LimitReader(file, maxSmall+1))
 	if err == nil && len(data) > maxSmall {
-		err = errors.New("file is too large")
+		err = fmt.Errorf("read git folder: %s is too large", path)
 	}
 	return data, err
 }
 
-// copier copies data into the private folder until the limit is reached or the context ends. It takes regular files
-// only and ignores anything else, a missing file included.
+// copier copies data into the private folder until the limit is reached or the context ends. A file
+// that does not exist is not an error.
 type copier struct {
 	ctx  context.Context
 	left int64
@@ -64,18 +78,17 @@ func (c *copier) take(size int64) error {
 }
 
 func (c *copier) file(from, to string) error {
-	info, err := os.Lstat(from)
-	if err != nil || !info.Mode().IsRegular() {
+	in, info, err := openRegular(from)
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = in.Close() }()
 	if info.Size() > c.left {
 		return c.take(info.Size())
 	}
-	in, err := os.Open(from) // #nosec G304 -- a regular file in the scanned git folder
-	if err != nil {
-		return fmt.Errorf("read git folder: %w", err)
-	}
-	defer func() { _ = in.Close() }()
 	c.from = in
 	if err := write(to, c); err != nil {
 		return err
@@ -165,16 +178,12 @@ func (c *copier) refs(from, to string, pack, reflogs bool) error {
 // header git expects neither an order nor the lines with ^, which only save it work.
 func (c *copier) packRefs(loose map[string]string, from, to string) error {
 	var packed strings.Builder
-	if isFile(from) {
-		in, err := os.Open(from) // #nosec G304 -- a regular file in the scanned git folder
-		if err != nil {
-			return fmt.Errorf("read git folder: %w", err)
-		}
+	in, info, err := openRegular(from)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err == nil {
 		defer func() { _ = in.Close() }()
-		info, err := in.Stat()
-		if err != nil {
-			return fmt.Errorf("read git folder: %w", err)
-		}
 		if info.Size() > c.left {
 			return c.take(info.Size())
 		}
@@ -196,10 +205,16 @@ func (c *copier) packRefs(loose map[string]string, from, to string) error {
 	return write(to, strings.NewReader(packed.String()))
 }
 
-// packable reports whether git looks for the reference in packed-refs. Some belong to one worktree and stay loose.
+// packable reports whether the reference may go into packed-refs. Some belong to one worktree. Git skips hidden files
+// and stale locks among the references, but fails on such a name in packed-refs.
 func packable(name string) bool {
 	for _, own := range []string{"refs/bisect/", "refs/worktree/", "refs/rewritten/"} {
 		if strings.HasPrefix(name, own) {
+			return false
+		}
+	}
+	for part := range strings.SplitSeq(name, "/") {
+		if strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".lock") {
 			return false
 		}
 	}

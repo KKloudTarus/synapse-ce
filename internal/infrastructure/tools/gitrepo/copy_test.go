@@ -18,14 +18,14 @@ func TestCopierStops(t *testing.T) {
 	if err := (&copier{ctx: t.Context(), left: 9}).file(from, to); err == nil {
 		t.Error("a file above the limit was copied")
 	}
-	if isFile(to) {
+	if exists(to) {
 		t.Error("a file above the limit was started")
 	}
 	// The file can grow while it is read.
 	if _, err := io.ReadAll(&copier{ctx: t.Context(), left: 9, from: strings.NewReader("0123456789")}); err == nil {
 		t.Error("more than the limit was read")
 	}
-	if err := (&copier{ctx: t.Context(), left: 10}).file(from, to); err != nil || !isFile(to) {
+	if err := (&copier{ctx: t.Context(), left: 10}).file(from, to); err != nil || !exists(to) {
 		t.Errorf("err = %v, want a copy", err)
 	}
 	ended, cancel := context.WithCancel(t.Context())

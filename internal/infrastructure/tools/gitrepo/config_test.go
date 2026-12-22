@@ -35,12 +35,18 @@ func TestReadConfigAgreesWithGit(t *testing.T) {
 		}
 		want = append(want, setting{key, value})
 	}
-	if got := readConfig(path); len(want) != 10 || !slices.Equal(got, want) {
-		t.Fatalf("settings = %q\nwant %q", got, want)
+	if got, err := readConfig(path); err != nil || len(want) != 10 || !slices.Equal(got, want) {
+		t.Fatalf("settings = %q, err = %v\nwant %q", got, err, want)
+	}
+	if err := os.WriteFile(path, []byte("[core\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := readConfig(path); err == nil {
+		t.Errorf("settings of a broken file = %q", got)
 	}
 	for _, broken := range []string{"[core", "[a \"b]\n", "x = 1\n", "[a]\nb = \"c\n", "[a]\nb = \\q\n", "[a]\n= 1", "[a]\nb = \\", "[a \"\\"} {
-		if got := parseConfig(broken); len(got) != 0 {
-			t.Errorf("parseConfig(%q) = %q", broken, got)
+		if got, ok := parseConfig(broken); ok {
+			t.Errorf("parseConfig(%q) = %q, want a refusal", broken, got)
 		}
 	}
 }

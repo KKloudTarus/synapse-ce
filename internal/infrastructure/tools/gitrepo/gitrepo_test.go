@@ -46,6 +46,15 @@ func TestOrdinaryRepositories(t *testing.T) {
 			r.Git("sparse-checkout", "set", "--cone", "other")
 			return r.Dir
 		},
+		"sparse index": func(_ *testing.T, r gitrepotest.Repo) string {
+			r.Git("sparse-checkout", "set", "--cone", "--sparse-index", "other")
+			return r.Dir
+		},
+		"attributes in the git folder": func(_ *testing.T, r gitrepotest.Repo) string {
+			r.Write(".git/info/attributes", "b.txt binary\n")
+			r.Write("b.txt", "one\n")
+			return r.Dir
+		},
 		"converted line endings": func(_ *testing.T, r gitrepotest.Repo) string {
 			r.Git("config", "core.autocrlf", "true")
 			r.Write("crlf.txt", "one\r\ntwo\r\n")
@@ -332,6 +341,25 @@ func TestScanWritesNothingToTheGitFolder(t *testing.T) {
 			r.Git("config", "splitIndex.maxPercentChange", "0")
 			r.Git("update-index", "--split-index")
 		},
+		"sparse index with a staged change": func(r gitrepotest.Repo) {
+			for _, name := range []string{"in/a", "out/deep/a", "out2/a"} {
+				r.Write(name, "one\n")
+			}
+			r.Git("add", ".")
+			r.Git("commit", "--quiet", "-m", "folders")
+			r.Git("sparse-checkout", "set", "--cone", "--sparse-index", "in")
+			r.Write("in/new", "new\n")
+			r.Git("add", "in/new")
+		},
+		"sparse index that git would expand": func(r gitrepotest.Repo) {
+			r.Write("out/deep/a", "one\n")
+			r.Git("add", ".")
+			r.Git("commit", "--quiet", "-m", "folders")
+			r.Git("sparse-checkout", "set", "--cone", "--sparse-index", "in")
+			r.Write("in/new", "new\n")
+			r.Git("add", "in/new")
+			r.Git("config", "--worktree", "index.sparse", "false")
+		},
 		"untracked cache": func(r gitrepotest.Repo) { r.Git("update-index", "--force-untracked-cache") },
 		"fsmonitor index": func(r gitrepotest.Repo) {
 			if runtime.GOOS == "windows" {
@@ -388,7 +416,10 @@ func snapshot(t *testing.T, root string) map[string]string {
 		if !entry.IsDir() {
 			body, err = os.ReadFile(path)
 		}
-		files[path] = fmt.Sprintf("%s %s %x", info.Mode(), info.ModTime(), sha256.Sum256(body))
+		files[path] = fmt.Sprintf("%s %x", info.Mode(), sha256.Sum256(body))
+		if !strings.Contains(filepath.ToSlash(path), "/.git/objects/") { // git refreshes the time of objects it needs
+			files[path] += info.ModTime().String()
+		}
 		return err
 	})
 	if err != nil {
@@ -491,5 +522,75 @@ func TestEveryProtectionIsSet(t *testing.T) {
 		if !slices.Contains(repo.Env(), want) {
 			t.Errorf("%s is not set", want)
 		}
+	}
+}
+
+// A part of the git folder that is not copied must not make a scan look complete.
+func TestLinksAreRefused(t *testing.T) {
+	for _, name := range []string{
+		"index", "packed-refs", "HEAD", "config", "refs/heads/main", "refs/heads", "refs", "FETCH_HEAD", "shallow",
+		"info/attributes", "info/sparse-checkout", "commondir", "worktrees/linked", "worktrees/linked/HEAD",
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := gitrepotest.New(t)
+			r.Git("tag", "packed")
+			r.Git("pack-refs", "--all")
+			r.Git("commit", "--quiet", "--allow-empty", "-m", "two")
+			r.Git("worktree", "add", "--quiet", "--detach", filepath.Join(t.TempDir(), "linked"))
+			path, elsewhere := filepath.Join(r.Dir, ".git", filepath.FromSlash(name)), filepath.Join(t.TempDir(), "elsewhere")
+			if err := os.Rename(path, elsewhere); errors.Is(err, os.ErrNotExist) {
+				if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(elsewhere, []byte("."), 0o600)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink(elsewhere, path); err != nil {
+				t.Skip("symbolic links are not available")
+			}
+			for _, open := range []func(context.Context, string) (*gitrepo.Repository, error){gitrepo.Open, forOperator} {
+				if repo, err := open(t.Context(), r.Dir); err == nil {
+					_ = repo.Close()
+					t.Error("the link was accepted or skipped")
+				}
+			}
+		})
+	}
+	t.Run("HEAD inside another repository", func(t *testing.T) {
+		outer := gitrepotest.New(t)
+		outer.Git("init", "--quiet", "inner")
+		head := filepath.Join(outer.Dir, "inner", ".git", "HEAD")
+		if err := os.Rename(head, head+"-real"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(head+"-real", head); err != nil {
+			t.Skip("symbolic links are not available")
+		}
+		if _, err := forOperator(t.Context(), filepath.Join(outer.Dir, "inner")); err == nil {
+			t.Error("the outer repository was used instead")
+		}
+	})
+	t.Run(".git file", func(t *testing.T) {
+		outer := gitrepotest.New(t)
+		inner := filepath.Join(outer.Dir, "inner")
+		outer.Write("elsewhere", "gitdir: "+outer.Dir+"/.git\n")
+		outer.Write("inner/a.txt", "one\n")
+		if err := os.Symlink(filepath.Join(outer.Dir, "elsewhere"), filepath.Join(inner, ".git")); err != nil {
+			t.Skip("symbolic links are not available")
+		}
+		if _, err := forOperator(t.Context(), inner); err == nil {
+			t.Error("the outer repository was used instead")
+		}
+	})
+}
+
+// Git skips hidden files and stale locks among the references, but not in packed-refs.
+func TestStrayFilesAmongReferences(t *testing.T) {
+	r := gitrepotest.New(t)
+	id := r.Git("rev-parse", "HEAD")
+	for _, name := range []string{"main.lock", "folder.lock/x", ".hidden"} {
+		r.Write(".git/refs/heads/"+name, id)
+	}
+	args := []string{"rev-list", "--objects", "--all"}
+	if got, want := run(t, r.Dir, gitrepo.Open, args...), r.Git(args...); got != want {
+		t.Fatalf("objects = %s\nwant %s", got, want)
 	}
 }

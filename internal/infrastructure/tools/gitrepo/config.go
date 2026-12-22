@@ -2,7 +2,9 @@ package gitrepo
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"slices"
@@ -64,18 +66,24 @@ func operatorConfig(ctx context.Context, dir string) ([]setting, error) {
 	return settings, nil
 }
 
-// readConfig reads a git configuration file without following includes. It stops at the first line it cannot read.
+// readConfig reads a git configuration file without following includes.
 // Reading it here keeps git itself, and so every feature of its configuration, away from the file.
-func readConfig(path string) []setting {
+func readConfig(path string) ([]setting, error) {
 	data, err := readSmall(path)
-	if err != nil {
-		return nil
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
 	}
-	return parseConfig(strings.ReplaceAll(strings.TrimPrefix(string(data), "\ufeff"), "\r\n", "\n"))
+	if err != nil {
+		return nil, err
+	}
+	settings, ok := parseConfig(strings.ReplaceAll(strings.TrimPrefix(string(data), "\ufeff"), "\r\n", "\n"))
+	if !ok {
+		return nil, fmt.Errorf("read git folder: bad line in %s", path)
+	}
+	return settings, nil
 }
 
-func parseConfig(text string) []setting {
-	var settings []setting
+func parseConfig(text string) (settings []setting, ok bool) {
 	section := ""
 	for text != "" {
 		text = strings.TrimLeft(text, " \t\n")
@@ -84,9 +92,8 @@ func parseConfig(text string) []setting {
 		case text[0] == '#' || text[0] == ';':
 			_, text, _ = strings.Cut(text, "\n")
 		case text[0] == '[':
-			var ok bool
 			if section, text, ok = parseSection(text[1:]); !ok {
-				return settings
+				return nil, false
 			}
 		default:
 			end := strings.IndexFunc(text, func(r rune) bool {
@@ -96,21 +103,20 @@ func parseConfig(text string) []setting {
 				end = len(text)
 			}
 			if end == 0 || section == "" {
-				return settings
+				return nil, false
 			}
 			key := section + "." + strings.ToLower(text[:end])
 			value := "true"
 			text = strings.TrimLeft(text[end:], " \t")
 			if strings.HasPrefix(text, "=") {
-				var ok bool
 				if value, text, ok = parseValue(text[1:]); !ok {
-					return settings
+					return nil, false
 				}
 			}
 			settings = append(settings, setting{key, value})
 		}
 	}
-	return settings
+	return settings, true
 }
 
 // parseSection reads `name]`, `name.sub]` or `name "sub"]`. Only the quoted form keeps the case of the subsection.

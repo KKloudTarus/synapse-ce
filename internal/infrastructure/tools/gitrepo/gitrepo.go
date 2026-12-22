@@ -4,7 +4,7 @@
 // monitors, pagers, credential helpers and network transports. The repository also chooses the names of filters and
 // diff drivers, so a list of settings to turn off can never be complete. Open therefore gives git a private folder
 // with a configuration of its own. Only data comes from the scanned repository: references, objects, the index and
-// the work tree. Its config files, hooks and info/attributes are never read by git.
+// the work tree. Git never reads its config files or hooks.
 package gitrepo
 
 import (
@@ -129,10 +129,14 @@ func open(ctx context.Context, dir string, operator, reflogs bool) (_ *Repositor
 		}
 	}
 
-	for _, folder := range []string{"refs", "objects"} { // git expects both
-		if err := os.MkdirAll(filepath.Join(private, folder), 0o700); err != nil {
+	// Git can write objects even for a diff. It borrows the real ones, so new ones stay in the private folder.
+	for _, folder := range []string{"refs", "objects/info"} {
+		if err := os.MkdirAll(filepath.Join(private, filepath.FromSlash(folder)), 0o700); err != nil {
 			return nil, fmt.Errorf("write private git folder: %w", err)
 		}
+	}
+	if err := os.WriteFile(filepath.Join(private, "objects", "info", "alternates"), []byte(found.objects+"\n"), 0o600); err != nil {
+		return nil, fmt.Errorf("write private git folder: %w", err)
 	}
 	data := &copier{ctx: ctx, left: maxCopied}
 	if err := data.refs(found.commonDir, private, true, reflogs); err != nil {
@@ -141,8 +145,14 @@ func open(ctx context.Context, dir string, operator, reflogs bool) (_ *Repositor
 	// Each linked worktree has a HEAD of its own beside the shared references. "All references" includes them.
 	gitDir := private
 	worktrees := []string{}
-	entries, _ := os.ReadDir(filepath.Join(found.commonDir, "worktrees"))
+	entries, err := os.ReadDir(filepath.Join(found.commonDir, "worktrees"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("read git folder: %w", err)
+	}
 	for _, entry := range entries {
+		if entry.Type()&fs.ModeSymlink != 0 {
+			return nil, fmt.Errorf("read git folder: worktree %s is a link", entry.Name())
+		}
 		if entry.IsDir() {
 			worktrees = append(worktrees, filepath.Join(found.commonDir, "worktrees", entry.Name()))
 		}
@@ -154,7 +164,7 @@ func open(ctx context.Context, dir string, operator, reflogs bool) (_ *Repositor
 		}
 	}
 	for _, worktree := range worktrees {
-		if !isFile(filepath.Join(worktree, "HEAD")) {
+		if !exists(filepath.Join(worktree, "HEAD")) { // left over from a removed worktree
 			continue
 		}
 		to := filepath.Join(private, "worktrees", filepath.Base(worktree))
@@ -174,10 +184,23 @@ func open(ctx context.Context, dir string, operator, reflogs bool) (_ *Repositor
 			return nil, err
 		}
 	}
+	if err := data.file(filepath.Join(found.commonDir, "info", "attributes"), filepath.Join(private, "info", "attributes")); err != nil {
+		return nil, err
+	}
+	if err := data.file(filepath.Join(found.gitDir, "info", "sparse-checkout"), filepath.Join(gitDir, "info", "sparse-checkout")); err != nil {
+		return nil, err
+	}
 
-	settings := readConfig(filepath.Join(found.commonDir, "config"))
+	settings, err := readConfig(filepath.Join(found.commonDir, "config"))
+	if err != nil {
+		return nil, err
+	}
 	if last(settings, "extensions.worktreeconfig") == "true" {
-		settings = append(settings, readConfig(filepath.Join(found.gitDir, "config.worktree"))...)
+		own, err := readConfig(filepath.Join(found.gitDir, "config.worktree"))
+		if err != nil {
+			return nil, err
+		}
+		settings = append(settings, own...)
 	}
 	config := "[core]\n\trepositoryformatversion = 1\n\tbare = " + strconv.FormatBool(found.bare) + "\n[protocol]\n\tallow = never\n[extensions]\n"
 	for name, known := range map[string][]string{"objectformat": {"sha1", "sha256"}, "refstorage": {"files", "reftable"}} {
@@ -205,7 +228,7 @@ func open(ctx context.Context, dir string, operator, reflogs bool) (_ *Repositor
 		settings = append(own, settings...)
 	}
 	repo.env = []string{
-		"GIT_DIR=" + gitDir, "GIT_OBJECT_DIRECTORY=" + found.objects,
+		"GIT_DIR=" + gitDir,
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_ATTR_NOSYSTEM=1",
 		"GIT_NO_LAZY_FETCH=1", "GIT_NO_REPLACE_OBJECTS=1", "GIT_OPTIONAL_LOCKS=0", "GIT_ALLOW_PROTOCOL=none",
 		"GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never", "GIT_ASKPASS=", "GIT_PAGER=cat",
@@ -234,18 +257,21 @@ type location struct {
 func discover(start string, operator bool) (location, error) {
 	for top := start; ; top = filepath.Dir(top) {
 		entry := filepath.Join(top, ".git")
-		if isDir(entry) && (isFile(filepath.Join(entry, "HEAD")) || isFile(filepath.Join(entry, "commondir"))) {
+		if isDir(entry) && (exists(filepath.Join(entry, "HEAD")) || exists(filepath.Join(entry, "commondir"))) {
 			return resolve(location{top: top, gitDir: entry}, operator)
 		}
-		if isFile(entry) {
+		if exists(entry) && !isDir(entry) {
 			data, err := readSmall(entry)
+			if err != nil {
+				return location{}, err
+			}
 			target, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "gitdir:")
-			if err != nil || !ok {
+			if !ok {
 				return location{}, fmt.Errorf("%w: unreadable .git file", ErrNotRepository)
 			}
 			return resolve(location{top: top, gitDir: from(top, strings.TrimSpace(target))}, operator)
 		}
-		if top == start && isFile(filepath.Join(top, "HEAD")) && isDir(filepath.Join(top, "refs")) && isDir(filepath.Join(top, "objects")) {
+		if top == start && exists(filepath.Join(top, "HEAD")) && isDir(filepath.Join(top, "refs")) && isDir(filepath.Join(top, "objects")) {
 			return resolve(location{top: top, gitDir: top, bare: true}, operator)
 		}
 		if filepath.Dir(top) == top {
@@ -261,7 +287,11 @@ func resolve(l location, operator bool) (location, error) {
 	}
 	own := within(l.top, l.gitDir)
 	l.commonDir = l.gitDir
-	if data, err := readSmall(filepath.Join(l.gitDir, "commondir")); err == nil {
+	data, err := readSmall(filepath.Join(l.gitDir, "commondir"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return l, err
+	}
+	if err == nil {
 		if l.commonDir, err = filepath.EvalSymlinks(from(l.gitDir, strings.TrimSpace(string(data)))); err != nil {
 			return l, fmt.Errorf("%w: %w", ErrNotRepository, err)
 		}
@@ -314,8 +344,9 @@ func pointsBack(gitDir, top string) bool {
 	if data, err := readSmall(filepath.Join(gitDir, "gitdir")); err == nil {
 		return sameFile(filepath.Dir(from(gitDir, strings.TrimSpace(string(data)))), top)
 	}
-	worktree := last(readConfig(filepath.Join(gitDir, "config")), "core.worktree")
-	return worktree != "" && sameFile(from(gitDir, worktree), top)
+	settings, err := readConfig(filepath.Join(gitDir, "config"))
+	worktree := last(settings, "core.worktree")
+	return err == nil && worktree != "" && sameFile(from(gitDir, worktree), top)
 }
 
 func sameFile(a, b string) bool {
@@ -343,7 +374,7 @@ func isDir(path string) bool {
 	return err == nil && info.IsDir()
 }
 
-func isFile(path string) bool {
-	info, err := os.Lstat(path)
-	return err == nil && info.Mode().IsRegular()
+func exists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
 }
