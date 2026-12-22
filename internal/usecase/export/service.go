@@ -26,6 +26,7 @@ type Service struct {
 	findings         ports.FindingRepository
 	judgments        judgmentReader // optional: confirmed not_reachable judgments refine VEX justification
 	aiGateExemptions ports.AIGateExemptionReader
+	proofs           dastProofPresenter // optional: DAST findings are exported against their sealed proof
 	clock            ports.Clock
 	version          string // tool version recorded in the output
 }
@@ -38,6 +39,15 @@ func NewService(findings ports.FindingRepository, clock ports.Clock, version str
 // SetJudgments wires the reachability-judgment reader so OpenVEX picks the not_affected justification
 // by reachability tier. nil ⇒ the default justification.
 func (s *Service) SetJudgments(j judgmentReader) { s.judgments = j }
+
+// dastProofPresenter relabels DAST findings whose sealed proof does not support them.
+// *dastworkflow.FindingPresenter satisfies it.
+type dastProofPresenter interface {
+	PresentFindings(ctx context.Context, engagementID shared.ID, findings []finding.Finding) ([]finding.Finding, error)
+}
+
+// SetDASTProofs wires the review of stored DAST proofs. nil exports DAST findings as stored.
+func (s *Service) SetDASTProofs(p dastProofPresenter) { s.proofs = p }
 
 // SetAIGateExemptions wires the latest-scan policy projection used to annotate retained SARIF results.
 // nil keeps legacy exports unannotated.
@@ -52,6 +62,11 @@ func (s *Service) SARIF(ctx context.Context, engagementID shared.ID) (*SARIFLog,
 	fs, err := s.findings.ListPublishableByEngagement(ctx, engagementID)
 	if err != nil {
 		return nil, err
+	}
+	if s.proofs != nil {
+		if fs, err = s.proofs.PresentFindings(ctx, engagementID, fs); err != nil {
+			return nil, err
+		}
 	}
 	exemptions := map[string]ports.AIGateExemption{}
 	if s.aiGateExemptions != nil {
