@@ -9,9 +9,11 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -33,8 +35,9 @@ import (
 
 const target = "current-go-binary-benchmark"
 
-// AssertMainCalls keeps the benchmarked gate connected to the actual root.
-func AssertMainCalls(t *testing.T, gate string) {
+// AssertMainCalls keeps the benchmarked gate connected to the actual root. gate is a function or
+// receiver.Method; the call must also pass each of args, given as plain identifiers.
+func AssertMainCalls(t *testing.T, gate string, args ...string) {
 	t.Helper()
 	file, err := parser.ParseFile(token.NewFileSet(), "main.go", nil, 0)
 	if err != nil {
@@ -51,8 +54,11 @@ func AssertMainCalls(t *testing.T, gate string) {
 			if !ok {
 				return true
 			}
-			name, ok := call.Fun.(*ast.Ident)
-			if ok && name.Name == gate {
+			passed := map[string]bool{}
+			for _, argument := range call.Args {
+				passed[types.ExprString(argument)] = true
+			}
+			if types.ExprString(call.Fun) == gate && !slices.ContainsFunc(args, func(arg string) bool { return !passed[arg] }) {
 				found = true
 			}
 			return true
@@ -61,7 +67,7 @@ func AssertMainCalls(t *testing.T, gate string) {
 			return
 		}
 	}
-	t.Fatalf("production main does not call the benchmarked %s gate", gate)
+	t.Fatalf("production main does not call %s with %v", gate, args)
 }
 
 // Installer is the binding-specific composition function from one production root.

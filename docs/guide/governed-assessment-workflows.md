@@ -218,6 +218,19 @@ stored `State` stays `confirmed` and the sealed proof is never rewritten, so a c
 before a verifier check existed is held to that check on read. A field an older proof version does
 not record, such as header capture on a version 1 proof, stays unknown and does not fail the review.
 
+Findings created from a DAST scan get the same review wherever the server shows them: the findings list,
+asset findings, the ownership inbox, attack paths, risk stories, the agent and MCP tools, new tickets,
+PDF, HTML, DOCX and SARIF. When no confirmed judgment behind a finding has a valid proof, its title no
+longer starts with `Runtime-confirmed:`:
+
+- `Proof not valid:` means that the stored proof contradicts itself or the claim it was used for.
+- `Proof not available:` means that the proof is missing or cannot be read, so nothing could be checked.
+
+The finding keeps its severity and status and still counts in the report. Nothing stored changes. Scan
+the target again, or close the finding. An imported engagement has no judgments, so its findings are
+checked against the proofs that came with it. Notifications keep the original title, and so does an
+existing ticket until its next status update.
+
 Runtime verification can confirm a SAST hypothesis with a safe probe, but only inside scope and window,
 only with kernel-enforced egress confinement, and only after explicit human approval.
 
