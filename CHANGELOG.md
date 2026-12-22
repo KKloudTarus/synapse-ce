@@ -323,6 +323,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `a->reset()` is recorded as unresolved), and an out-of-line definition such as `Foo::Foo() : a_(1) {}`
   is no longer reported as a call to itself.
 
+- **A replayed keyed audit record no longer appends a second row on a connection that bypasses
+  `audit_log` row-level security (#2077).** `postgres.AuditLog.RecordOnce` fell through to the plain
+  append path when `row_security_active('audit_log')` was false, so a matching replay of a keyed entry
+  such as `evidence.captured` wrote another row. Tenant-bound entries carrying a metadata
+  `idempotency_key` now take the idempotent global-chain path, keeping one row per key and the exact
+  timestamp comparison that reports `shared.ErrConflict` on a changed time. `RecordFirstObservation`
+  and unkeyed `Record` are unchanged.
+
 - **`synapse-cli --push-sbom` sends CycloneDX and image SBOMs name their platform and digests (#1987).**
   `--push-sbom` posted Synapse's internal SBOM JSON, which the engagement import rejects because it is not
   CycloneDX, so every push failed. It now sends the same CycloneDX 1.6 document as `--sbom`, and an image
