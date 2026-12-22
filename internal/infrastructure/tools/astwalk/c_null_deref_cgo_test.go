@@ -6,7 +6,9 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 // TestCNullDereferenceNeedsTheVariableSetToNull checks that the null-dereference rule fires only when
@@ -71,5 +73,25 @@ int broken(void) {
 	}
 	if len(lines) != 1 || lines[0] != 6 {
 		t.Fatalf("c:null-pointer-dereference lines = %v, want exactly [6] (the dereference in broken)", lines)
+	}
+}
+
+// TestCNullDereferenceScanStaysLinear keeps the rule from walking the whole function again for every
+// dereference. That took minutes for a 24 KB function; one walk per function takes a second or two.
+func TestCNullDereferenceScanStaysLinear(t *testing.T) {
+	src := "struct s { int v; };\nint f(struct s *q) {\n  int *p = 0;\n  int x = *p;\n" +
+		strings.Repeat("  q->v = 1;\n", 8000) + "  return x;\n}\n"
+	done := make(chan []QualityFinding, 1)
+	go func() {
+		root := parseRoot(context.Background(), specs["C"], []byte(src))
+		done <- cFindings(context.Background(), root, []byte(src), "f.c")
+	}()
+	select {
+	case got := <-done:
+		if !cHasRule(got, "c:null-pointer-dereference") {
+			t.Fatal("the dereference of p was not reported")
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the scan did not finish in time: the null-dereference rule is probably quadratic again")
 	}
 }

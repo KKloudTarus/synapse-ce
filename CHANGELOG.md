@@ -307,6 +307,38 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   the tool has not started, and every other check of the process. A DAST verification run that the broker
   refuses now fails with `egress_refused` instead of `run_failed`.
 
+- **License notices in Go module subfolders no longer hide gaps.** A shipped notice whose text matches no
+  known license, or that is larger than 1 MiB, used to disappear while the module counted as covered. It
+  is now listed as `LicenseRef-unrecognized` with its path; the module needs review, has reason
+  `license_file_unrecognized` and does not count toward coverage. The same reason replaces
+  `license_only_in_subfolder` when the module's root license file is the unrecognized one. A scan reads at
+  most 16 MiB of subfolder notices and stops when it is cancelled or times out, and notices it did not
+  read are listed the same way, so a denied license in one of them creates no finding. A subfolder notice that repeats the module's own license no longer sends
+  the module to review. As before, a denied license such as GPL-3.0 in a shipped subfolder creates a
+  "Denied license" finding.
+
+- **License exports hold only valid SPDX identifiers and expressions.** A Composer choice such as
+  `["proprietary","MIT"]` was exported as the CycloneDX expression `proprietary OR MIT`, which is not
+  valid. It is now `LicenseRef-proprietary OR MIT`, in SPDX 2.3 and 3.0.1 too, and SPDX 2.3 documents
+  define each `LicenseRef-` they use. All three formats now decide what is an SPDX identifier from the SPDX
+  License List 3.29.0: `SSPL-1.0` and other listed licenses keep their identifier, and `BSD` or a custom
+  name never gets one. Two different names never share a `LicenseRef-`; `acme` and `LicenseRef-acme` are
+  the same name. License policy now judges every part of `MIT/GPL-3.0-only`, in any ecosystem, instead of
+  allowing it because of the first one, so `--fail-on medium` or lower can fail on it. The exports keep
+  that value as recorded.
+
+- **Each Gemfile.lock platform build keeps its own dependencies.** The edge parser kept one version per
+  gem name, so the last build listed received the dependencies of every build: on the public RubyGems
+  Guides lockfile, 48 of 105 declared edges were missing from the export and 3 were invented, such as
+  `nokogiri` for `x86_64-linux-musl` depending on `mini_portile2`. Builds are now separate nodes, and a
+  dependency on a gem with several builds links to the build for the same platform, then the generic
+  build, then the only build, then every build when the gem has at most 64 builds, and otherwise the
+  first build in version order. The bound keeps the graph linear in the lockfile size: without it, a
+  444 KB lockfile with 6,000 builds of a gem depending on a gem with 6,000 builds made 36 million edges.
+  All 105 edges of the Guides lockfile are exported and none is invented, the result no longer depends on
+  entry order, and lockfiles without platform builds keep their edges. When a dependency links to the
+  first of several builds, the scan warns and reports partial inventory coverage. One scan adds at most
+  100,000 edges by linking to every build. The rule is in the scan coverage guide.
 - **The packaged worker runs tools on Ubuntu 24.04.** `ProtectKernelTunables=true` in
   `synapse-worker.service` and `synapse-worker-sandbox-check.service` made the kernel refuse the
   `/proc` that bubblewrap mounts for every tool run, so the strict sandbox suite failed and the worker
