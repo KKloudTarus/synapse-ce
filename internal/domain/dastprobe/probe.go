@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/net/idna"
+
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 )
 
@@ -90,7 +92,12 @@ func RequireHostName(raw string) error {
 	if err != nil || u == nil || u.Host == "" {
 		return fmt.Errorf("%w: invalid DAST target URL", shared.ErrValidation)
 	}
-	host := strings.TrimSuffix(u.Hostname(), ".")
+	host := u.Hostname()
+	// Scope matching compares the ASCII form, in which full-width digits and dots are an address too.
+	if ascii, err := idna.Lookup.ToASCII(host); err == nil {
+		host = ascii
+	}
+	host = strings.TrimSuffix(host, ".")
 	if host == "" {
 		return fmt.Errorf("%w: invalid DAST target URL", shared.ErrValidation)
 	}
