@@ -331,7 +331,7 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 			// A manifest that a SUCCESSFUL kustomize render already covered (an explicit resource in a root's
 			// closure) is patched in the render, so scanning it raw as well would double-count the resource.
 			if !kustomizeCovered[path] {
-				mergeK8sScanResult(&kubernetes, scanKubernetes(rel, data))
+				mergeK8sScanResult(&kubernetes, scanKubernetes(ctx, rel, data))
 			}
 		case cfgTerraform:
 			// Defer: Terraform is evaluated per module directory after the walk, so a child module sees the
@@ -387,6 +387,12 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 	}
 	if n := len(tfWorkspace.skippedCallSites); n > 0 {
 		noteUnassessed(n, "the Terraform module call-site budget was reached, so those callers' configurations were not evaluated: "+tfNameSites(tfWorkspace.skippedCallSites))
+	}
+	if n := len(kubernetes.partialLists); n > 0 {
+		noteUnassessed(n, "a Kubernetes List holds items that could not be read, so those items were not evaluated: "+tfNameSites(kubernetes.partialLists))
+	}
+	if n := len(kubernetes.unfinished); n > 0 {
+		noteUnassessed(n, "a Kubernetes object takes too much work to read, usually because its aliases repeat, so that object was not evaluated: "+tfNameSites(kubernetes.unfinished))
 	}
 	out = append(out, kubernetes.findings...)
 	out = append(out, networkPolicyFindings(kubernetes)...)

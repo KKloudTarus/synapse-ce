@@ -1,0 +1,155 @@
+package misconfig
+
+import (
+	"fmt"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+// maxListDepth bounds a List nested inside a List. Aliases make nesting cheap to write, so the file-size cap
+// does not bound it. A deeper List is reported as not evaluated.
+const maxListDepth = 16
+
+// k8sObject is one Kubernetes object to check: a whole document, or one item of a List.
+type k8sObject struct {
+	doc  k8sDoc
+	node *yaml.Node
+	// item names a List item, since several can share one line of a compact file. Empty for a document.
+	item string
+}
+
+// k8sObjectNode is the node of one object. repeated says that an alias led to it.
+type k8sObjectNode struct {
+	node     *yaml.Node
+	repeated bool
+}
+
+// eachK8sObject calls use for every object a document declares: the document itself, or the items when it is a List
+// (kind: List, or a typed list such as DeploymentList). Only one object is decoded at a time, since aliases let many
+// items share one large value. complete is false when a List holds something that could not be read, so the caller
+// can say the file was not fully evaluated.
+func eachK8sObject(steps *nodeSteps, node *yaml.Node, use func(k8sObject)) (complete bool) {
+	nodes, isList, complete := k8sObjectNodes(steps, node)
+	for i, n := range nodes {
+		if steps.ctx.Err() != nil {
+			return false
+		}
+		object := k8sObject{node: n.node}
+		steps.start(n.node, n.repeated)
+		if err := steps.decode(n.node, &object.doc); err != nil || object.doc.Kind == "" {
+			complete = complete && !isList
+			continue // not a manifest we recognise; try the next object
+		}
+		if doc := object.doc; isList {
+			object.item = clip(doc.Metadata.Name)
+			if object.item == "" {
+				object.item = fmt.Sprintf("#%d", i+1)
+			}
+			if doc.Metadata.Namespace != "" {
+				object.item = clip(doc.Metadata.Namespace) + "/" + object.item
+			}
+		}
+		use(object)
+	}
+	return complete
+}
+
+// k8sObjectNodes is eachK8sObject before decoding: the node of each object in declaration order.
+func k8sObjectNodes(steps *nodeSteps, node *yaml.Node) (nodes []k8sObjectNode, isList, complete bool) {
+	root := node
+	if root.Kind == yaml.DocumentNode && len(root.Content) == 1 {
+		root = root.Content[0]
+	}
+	steps.start(root, false)
+	w := k8sListWalk{steps: steps, seen: map[*yaml.Node]string{}, walked: map[*yaml.Node]string{}, complete: true}
+	if !w.isList(root) {
+		return []k8sObjectNode{{node: node}}, false, !steps.spent()
+	}
+	w.add(root, 0, false)
+	return w.items, true, w.complete
+}
+
+// k8sListWalk collects the items of a List, each once however often aliases repeat it.
+type k8sListWalk struct {
+	steps    *nodeSteps
+	items    []k8sObjectNode
+	seen     map[*yaml.Node]string // object already read -> its kind
+	walked   map[*yaml.Node]string // items sequence -> the kind its list gives to items without one
+	complete bool
+}
+
+// add collects the items of one list. repeated says that an alias led to it.
+func (w *k8sListWalk) add(list *yaml.Node, depth int, repeated bool) {
+	items := mappingValue(w.steps, list, "items")
+	if isNullNode(items) {
+		return // an empty List
+	}
+	repeated = repeated || items != nil && items.Kind == yaml.AliasNode
+	items = resolveAlias(items)
+	if items == nil || items.Kind != yaml.SequenceNode || depth >= maxListDepth {
+		w.complete = false
+		return
+	}
+	itemKind := strings.TrimSuffix(w.kind(list), "List")
+	if previous, again := w.walked[items]; again {
+		w.complete = w.complete && previous == itemKind
+		return
+	}
+	w.walked[items] = itemKind
+	for _, entry := range items.Content {
+		if !w.steps.take(1) {
+			w.complete = false
+			return
+		}
+		if isNullNode(entry) {
+			continue
+		}
+		item := resolveAlias(entry)
+		if item == nil || item.Kind != yaml.MappingNode {
+			w.complete = false
+			continue
+		}
+		kind, again := w.seen[item]
+		if again {
+			// An alias to an object already read is the same object. Without a kind of its own it could be
+			// another one here, so it is not claimed as read.
+			w.complete = w.complete && kind != ""
+			continue
+		}
+		kind = w.kind(item)
+		w.seen[item] = kind
+		found := k8sObjectNode{node: item, repeated: repeated || entry.Kind == yaml.AliasNode}
+		switch {
+		case w.isList(item):
+			w.add(item, depth+1, found.repeated)
+		case kind != "":
+			w.items = append(w.items, found)
+		case itemKind != "":
+			// The API server leaves kind out of the items of a typed list, which declares it for all of them.
+			typed := *item
+			typed.Content = append([]*yaml.Node{
+				{Kind: yaml.ScalarNode, Tag: "!!str", Value: "kind", Line: item.Line, Column: item.Column},
+				{Kind: yaml.ScalarNode, Tag: "!!str", Value: itemKind, Line: item.Line, Column: item.Column},
+			}, item.Content...)
+			found.node = &typed
+			w.items = append(w.items, found)
+		default:
+			w.complete = false
+		}
+	}
+}
+
+// isList reports whether a mapping is a collection of objects. A kind that only ends in List and has no
+// items is an ordinary object.
+func (w *k8sListWalk) isList(node *yaml.Node) bool {
+	return strings.HasSuffix(w.kind(node), "List") && mappingValue(w.steps, node, "items") != nil
+}
+
+func (w *k8sListWalk) kind(node *yaml.Node) string {
+	kind := resolveAlias(mappingValue(w.steps, node, "kind"))
+	if kind == nil || kind.Kind != yaml.ScalarNode || isNullNode(kind) {
+		return ""
+	}
+	return kind.Value
+}
