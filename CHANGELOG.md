@@ -293,6 +293,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Image scans no longer match a vendor Go toolchain as the upstream release.** Text after the Go
+  version was ignored, so `go1.21.3 (Red Hat 1.21.3-4.el9_4)` was matched as upstream 1.21.3 with
+  complete coverage. Only an experiment suffix is accepted now, including the `go1.27.3-X:arenas` form;
+  any other suffix is listed as not assessed. A Go binary that records no Go version is now also listed
+  as not assessed, and its modules count as not read, where it used to read as clean.
+
 - **A scan discloses advisory records the catalog withheld.** An import that could not merge a record,
   such as one joining two CVE identities, printed it once on stderr and dropped it. A later offline scan
   of a package that record covers reported complete coverage with the finding missing. The import now
