@@ -286,6 +286,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A quoted shell command no longer hides a request-chosen `executable=` or `env=`.**
+  `subprocess.run("ls -- " + shlex.quote(d), shell=True, executable=a)` and the same call with
+  `env={"LD_PRELOAD": a}` are reported again as command injection, since the caller still picks the
+  program or a library loaded into it. Constant values (a string literal, `None`, the process's own
+  environment, or a dict of string literals) add no finding, and a call that continues on the next line is
+  reported because its other arguments cannot be seen. The skip also accepts three more fully quoted forms:
+  a `%` tuple of quoted operands (`"cp -- %s %s" % (shlex.quote(a), shlex.quote(b))`), adjacent string
+  literals (`"ls " "-l -- " + shlex.quote(d)`) and a parenthesized command text. A tuple that mixes a raw
+  value with quoted ones is still reported.
 - **`packaging/scripts/build-worker-package.sh` stops before it deletes earlier output when `nfpm` is
   missing.** The message names the tool. The packaging and AWS staging checks no longer pipe into
   `grep -q`, which could fail at random or hide a forbidden setting.
