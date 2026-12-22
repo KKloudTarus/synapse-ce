@@ -286,6 +286,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **`packaging/scripts/build-worker-package.sh` stops before it deletes earlier output when `nfpm` is
+  missing.** The message names the tool. The packaging and AWS staging checks no longer pipe into
+  `grep -q`, which could fail at random or hide a forbidden setting.
+
 - **A pnpm lock that requires a remote tarball or git package reports partial dependency coverage.** The
   package was missing from the inventory while coverage read complete, or was listed with its URL as the
   package name, credentials included. A warning now names the dependency without its URL, dependency
