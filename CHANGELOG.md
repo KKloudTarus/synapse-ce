@@ -1527,9 +1527,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   A Go SBOM now records `GoModule.ContentModule` for a module supplied by a versioned `replace` from another
   path or version, and a CycloneDX SBOM exports `synapse:go:module-content-h1:module` beside the recorded
   `h1:` checksum. The `go.sum` checksum for the replacement coordinate is used only when the build selects
-  that replacement; a local or unresolved replacement and a version raised beyond a version-specific
-  replacement keep the checksum and source empty. Selected build lists supply effective replacements, so
-  cached Go SBOMs regenerate after the bump to `ownsbom/0.31.0`.
+  that replacement. A local or unresolved replacement keeps the checksum and source empty, and a version
+  raised beyond a version-specific replacement takes its own recorded checksum with no source. Selected
+  build lists supply effective replacements, so cached Go SBOMs regenerate after the bump to
+  `ownsbom/0.31.0`.
 
 - **A native worker host built from the package now starts its egress broker (#1559).** Nothing on
   the host set `net.ipv4.ip_forward=1`, which the broker requires, so on the staging AMI the broker hit
