@@ -49,6 +49,7 @@ func cFindingsLimit(ctx context.Context, root *sitter.Node, src []byte, rel stri
 	// funcVarMemo caches each function's variable-type facts (cFunctionVars) so detectors that need them
 	// resolve an operand or returned name in O(1) after the first lookup, keeping the whole walk linear.
 	funcVarMemo := map[*sitter.Node]map[string]cVarInfo{}
+	nullMemo := map[*sitter.Node]map[string]bool{} // the same for cNullVars
 	emit := func(key string, n *sitter.Node) {
 		if n != nil {
 			if _, ok := cRuntimeRules[key]; ok {
@@ -80,7 +81,7 @@ func cFindingsLimit(ctx context.Context, root *sitter.Node, src []byte, rel stri
 		}
 		if !f.n.HasError() || f.n == root || f.n.Type() == "ERROR" {
 			before := len(candidates)
-			cMatchNode(ctx, f.n, src, emit, funcVarMemo)
+			cMatchNode(ctx, f.n, src, emit, funcVarMemo, nullMemo)
 			work += len(candidates) - before + 1
 			if len(candidates) >= maxCCandidates {
 				truncated = true
@@ -141,7 +142,7 @@ func cFindingsLimit(ctx context.Context, root *sitter.Node, src []byte, rel stri
 	return out, truncated
 }
 
-func cMatchNode(ctx context.Context, n *sitter.Node, src []byte, emit func(string, *sitter.Node), memo map[*sitter.Node]map[string]cVarInfo) {
+func cMatchNode(ctx context.Context, n *sitter.Node, src []byte, emit func(string, *sitter.Node), memo map[*sitter.Node]map[string]cVarInfo, nullMemo map[*sitter.Node]map[string]bool) {
 	t := n.Type()
 	text := n.Content(src)
 
@@ -159,9 +160,9 @@ func cMatchNode(ctx context.Context, n *sitter.Node, src []byte, emit func(strin
 	case "binary_expression":
 		cMatchBinary(ctx, n, text, src, emit, memo)
 	case "pointer_expression":
-		cMatchPointer(n, text, src, emit)
+		cMatchPointer(ctx, n, text, src, emit, nullMemo)
 	case "field_expression":
-		cMatchField(n, text, src, emit)
+		cMatchField(ctx, n, text, src, emit, nullMemo)
 	case "function_definition":
 		cMatchFunction(n, text, src, emit)
 	case "goto_statement":
@@ -177,14 +178,14 @@ func cMatchNode(ctx context.Context, n *sitter.Node, src []byte, emit func(strin
 	}
 }
 
-func cMatchPointer(n *sitter.Node, text string, src []byte, emit func(string, *sitter.Node)) {
+func cMatchPointer(ctx context.Context, n *sitter.Node, text string, src []byte, emit func(string, *sitter.Node), nullMemo map[*sitter.Node]map[string]bool) {
 	trimmed := strings.TrimSpace(text)
 	if strings.HasPrefix(trimmed, "*") {
 		arg := strings.TrimSpace(strings.TrimPrefix(trimmed, "*"))
 		if arg != "" && !strings.Contains(arg, " ") && !strings.Contains(arg, "(") {
 			fn := cEnclosingFunction(n)
 			if fn != nil {
-				if cAssignsNull(fn, arg, src) && !cIsPointerGuarded(n, arg, src) {
+				if cNullVars(ctx, fn, src, nullMemo)[arg] && !cIsPointerGuarded(n, arg, src) {
 					emit("null-pointer-dereference", n)
 				}
 			}
@@ -192,7 +193,7 @@ func cMatchPointer(n *sitter.Node, text string, src []byte, emit func(string, *s
 	}
 }
 
-func cMatchField(n *sitter.Node, text string, src []byte, emit func(string, *sitter.Node)) {
+func cMatchField(ctx context.Context, n *sitter.Node, text string, src []byte, emit func(string, *sitter.Node), nullMemo map[*sitter.Node]map[string]bool) {
 	if strings.Contains(text, "->") {
 		parts := strings.Split(text, "->")
 		if len(parts) > 0 {
@@ -200,7 +201,7 @@ func cMatchField(n *sitter.Node, text string, src []byte, emit func(string, *sit
 			if ptr != "" && !strings.Contains(ptr, " ") {
 				fn := cEnclosingFunction(n)
 				if fn != nil {
-					if cAssignsNull(fn, ptr, src) && !cIsPointerGuarded(n, ptr, src) {
+					if cNullVars(ctx, fn, src, nullMemo)[ptr] && !cIsPointerGuarded(n, ptr, src) {
 						emit("null-pointer-dereference", n)
 					}
 				}
@@ -618,37 +619,37 @@ func cInForInit(n *sitter.Node) bool {
 	return false
 }
 
-// cAssignsNull reports whether fn sets the variable name itself to a null pointer: a plain
-// assignment `name = NULL` or a declaration `T *name = 0`. The left side must be exactly that
-// identifier, so writing zero through the pointer (`*name = 0`), into a member (`s->name = 0`) or into
-// another variable whose name merely ends the same way (`myname = 0`) does not count.
-func cAssignsNull(fn *sitter.Node, name string, src []byte) bool {
-	if fn == nil || name == "" {
-		return false
+// cNullVars returns the variables that fn itself sets to a null pointer: a plain assignment
+// `name = NULL` or a declaration `T *name = 0`. The left side must be exactly an identifier, so writing
+// zero through a pointer (`*name = 0`) or into a member (`s->name = 0`) does not count. Like
+// cFunctionVars it is memoized per function and bounded: walking the function again for every
+// dereference would take quadratic time.
+func cNullVars(ctx context.Context, fn *sitter.Node, src []byte, memo map[*sitter.Node]map[string]bool) map[string]bool {
+	if vars, ok := memo[fn]; ok {
+		return vars
 	}
-	stack := []*sitter.Node{fn}
-	for len(stack) > 0 {
-		n := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
+	vars := map[string]bool{}
+	budget := maxCFuncVarsNodes
+	cWalkNamed(ctx, fn, &budget, func(n *sitter.Node) {
+		var id, value *sitter.Node
 		switch n.Type() {
 		case "assignment_expression":
-			op := n.ChildByFieldName("operator")
-			left := n.ChildByFieldName("left")
-			if (op == nil || op.Content(src) == "=") && left != nil && left.Type() == "identifier" &&
-				left.Content(src) == name && cIsNullLiteral(n.ChildByFieldName("right"), src) {
-				return true
+			if op := n.ChildByFieldName("operator"); op != nil && op.Content(src) != "=" {
+				return
 			}
+			if id = n.ChildByFieldName("left"); id != nil && id.Type() != "identifier" {
+				return
+			}
+			value = n.ChildByFieldName("right")
 		case "init_declarator":
-			if id := cDeclaredIdentifier(n.ChildByFieldName("declarator")); id != nil &&
-				id.Content(src) == name && cIsNullLiteral(n.ChildByFieldName("value"), src) {
-				return true
-			}
+			id, value = cDeclaredIdentifier(n.ChildByFieldName("declarator")), n.ChildByFieldName("value")
 		}
-		for i := int(n.NamedChildCount()) - 1; i >= 0; i-- {
-			stack = append(stack, n.NamedChild(i))
+		if id != nil && cIsNullLiteral(value, src) {
+			vars[id.Content(src)] = true
 		}
-	}
-	return false
+	})
+	memo[fn] = vars
+	return vars
 }
 
 // cDeclaredIdentifier unwraps pointer and parenthesized declarators to the declared identifier.
