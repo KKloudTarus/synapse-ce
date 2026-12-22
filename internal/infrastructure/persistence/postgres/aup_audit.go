@@ -414,8 +414,8 @@ func appendOnWithFirstObservation(ctx context.Context, tx pgx.Tx, tenantID share
 	if tenantBound && rlsEnforced {
 		return appendTenantAuditWithFirstObservation(ctx, tx, tenantID.String(), e, firstObservation)
 	}
-	if firstObservation && tenantBound {
-		return appendGlobalAuditWithFirstObservation(ctx, tx, tenantID.String(), e)
+	if tenantBound && (firstObservation || e.Metadata["idempotency_key"] != "") {
+		return appendGlobalAuditIdempotent(ctx, tx, tenantID.String(), e, firstObservation)
 	}
 	return appendAudit(ctx, tx, e)
 }
@@ -452,11 +452,12 @@ func appendAudit(ctx context.Context, tx pgx.Tx, e ports.AuditEntry) error {
 	return nil
 }
 
-// appendGlobalAuditWithFirstObservation preserves first-observation dedupe when
-// a server-side role bypasses RLS. The row remains in the historical v1 global
-// chain; tenant_id only scopes the immutable idempotency key and is not a chain
-// selector in this mode.
-func appendGlobalAuditWithFirstObservation(ctx context.Context, tx pgx.Tx, tenantID string, e ports.AuditEntry) error {
+// appendGlobalAuditIdempotent preserves idempotent dedupe when a server-side
+// role bypasses RLS. The row remains in the historical v1 global chain;
+// tenant_id only scopes the immutable idempotency key and is not a chain
+// selector in this mode. firstObservation keeps RecordFirstObservation's later
+// clock tolerance while RecordOnce keeps exact timestamp comparison.
+func appendGlobalAuditIdempotent(ctx context.Context, tx pgx.Tx, tenantID string, e ports.AuditEntry, firstObservation bool) error {
 	e, err := normalizeAuditEntry(e)
 	if err != nil {
 		return err
@@ -468,7 +469,7 @@ func appendGlobalAuditWithFirstObservation(ctx context.Context, tx pgx.Tx, tenan
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, int64(auditChainLock)); err != nil {
 		return fmt.Errorf("audit lock: %w", err)
 	}
-	matched, err := sameIdempotentAuditPayload(ctx, tx, tenantID, e, true)
+	matched, err := sameIdempotentAuditPayload(ctx, tx, tenantID, e, firstObservation)
 	if err != nil {
 		return err
 	}

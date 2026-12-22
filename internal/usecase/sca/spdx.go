@@ -121,8 +121,16 @@ func buildSPDX(doc *sbom.SBOM, target string, created time.Time) spdxDoc {
 		}
 		return comps[i].Version < comps[j].Version
 	})
+	refs := make(map[string]string, len(comps))
 	for i, c := range comps {
 		id := fmt.Sprintf("SPDXRef-Package-%d-%s", i, hash12(c.Name+"@"+c.Version+c.PURL))
+		if ref := c.DependencyID(); ref != "" {
+			if _, ambiguous := refs[ref]; ambiguous {
+				refs[ref] = "" // The stored graph cannot distinguish these packages.
+			} else {
+				refs[ref] = id
+			}
+		}
 		lic := spdxLicense(c)
 		pkg := spdxPackage{
 			SPDXID:           id,
@@ -152,7 +160,63 @@ func buildSPDX(doc *sbom.SBOM, target string, created time.Time) spdxDoc {
 			RelatedSPDXElement: id,
 		})
 	}
+	out.Relationships = append(out.Relationships, spdxDependencyRelationships(doc.Dependencies, refs)...)
 	return out
+}
+
+// spdxDependencyRelationships translates only recorded edges whose endpoints each identify one exported
+// package. An edge that is both optional and scoped carries one relationship per classification.
+func spdxDependencyRelationships(dependencies []sbom.Dependency, refs map[string]string) []spdxRelation {
+	seen := make(map[spdxRelation]bool)
+	var relationships []spdxRelation
+	add := func(from, relationshipType, to string) {
+		relation := spdxRelation{SPDXElementID: from, RelationshipType: relationshipType, RelatedSPDXElement: to}
+		if !seen[relation] {
+			seen[relation] = true
+			relationships = append(relationships, relation)
+		}
+	}
+	for _, row := range dependencies {
+		parent := refs[row.Ref]
+		if parent == "" {
+			continue
+		}
+		var classified []string
+		if row.Optional {
+			classified = append(classified, "OPTIONAL_DEPENDENCY_OF")
+		}
+		switch row.Scope {
+		case sbom.ScopeDevelopment:
+			classified = append(classified, "DEV_DEPENDENCY_OF")
+		case sbom.ScopeTest:
+			classified = append(classified, "TEST_DEPENDENCY_OF")
+		case "provided", "system":
+			classified = append(classified, "PROVIDED_DEPENDENCY_OF")
+		}
+		for _, target := range row.DependsOn {
+			child := refs[target]
+			if child == "" || child == parent {
+				continue
+			}
+			if len(classified) == 0 {
+				add(parent, "DEPENDS_ON", child)
+			}
+			for _, relationshipType := range classified {
+				add(child, relationshipType, parent) // the *_OF types run from the dependency to its dependent
+			}
+		}
+	}
+	sort.Slice(relationships, func(i, j int) bool {
+		a, b := relationships[i], relationships[j]
+		if a.SPDXElementID != b.SPDXElementID {
+			return a.SPDXElementID < b.SPDXElementID
+		}
+		if a.RelatedSPDXElement != b.RelatedSPDXElement {
+			return a.RelatedSPDXElement < b.RelatedSPDXElement
+		}
+		return a.RelationshipType < b.RelationshipType
+	})
+	return relationships
 }
 
 // spdxChecksums renders a component's integrity digests as SPDX 2.3 checksums: the legacy SHA1 field plus any

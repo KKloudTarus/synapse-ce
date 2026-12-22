@@ -19,7 +19,6 @@ import (
 // with no CVSS vector is skipped (nothing to store). Returns the number of entries written.
 func BuildDB(inPaths []string, out io.Writer) (int, error) {
 	w := bufio.NewWriter(out)
-	defer func() { _ = w.Flush() }()
 	enc := json.NewEncoder(w)
 	total := 0
 	for _, p := range inPaths {
@@ -28,6 +27,9 @@ func BuildDB(inPaths []string, out io.Writer) (int, error) {
 			return total, fmt.Errorf("ingest %s: %w", filepath.Base(p), err)
 		}
 		total += n
+	}
+	if err := w.Flush(); err != nil {
+		return total, fmt.Errorf("flush CVSS database: %w", err)
 	}
 	return total, nil
 }
@@ -53,26 +55,35 @@ func ingestFile(path string, enc *json.Encoder) (int, error) {
 	}
 
 	n := 0
-	write := func(id, vector string, score float64) {
+	write := func(id, vector string, score float64) error {
 		id = cveID(id)
 		if id == "" || vector == "" {
-			return
+			return nil
 		}
-		_ = enc.Encode(dbEntry{ID: id, Vector: vector, Score: score})
+		if err := enc.Encode(dbEntry{ID: id, Vector: vector, Score: score}); err != nil {
+			return fmt.Errorf("write CVSS entry %s: %w", id, err)
+		}
 		n++
+		return nil
 	}
 	// NVD API 2.0
 	for _, item := range doc.Vulnerabilities {
 		if v, s, ok := BestCVSS(item.CVE.Metrics); ok {
-			write(item.CVE.ID, v, s)
+			if err := write(item.CVE.ID, v, s); err != nil {
+				return n, err
+			}
 		}
 	}
 	// Legacy 1.1 feed
 	for _, item := range doc.CVEItems {
+		var err error
 		if v := item.Impact.BaseMetricV3.CVSSV3.Vector; v != "" {
-			write(item.CVE.Meta.ID, v, item.Impact.BaseMetricV3.CVSSV3.Base)
+			err = write(item.CVE.Meta.ID, v, item.Impact.BaseMetricV3.CVSSV3.Base)
 		} else if v := item.Impact.BaseMetricV2.CVSSV2.Vector; v != "" {
-			write(item.CVE.Meta.ID, v, item.Impact.BaseMetricV2.CVSSV2.Base)
+			err = write(item.CVE.Meta.ID, v, item.Impact.BaseMetricV2.CVSSV2.Base)
+		}
+		if err != nil {
+			return n, err
 		}
 	}
 	return n, nil
