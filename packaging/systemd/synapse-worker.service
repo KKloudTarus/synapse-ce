@@ -43,12 +43,19 @@ ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
 PrivateDevices=true
-ProtectKernelTunables=true
 ProtectKernelModules=true
 RestrictSUIDSGID=true
 LockPersonality=true
 MemoryDenyWriteExecute=true
 SystemCallArchitectures=native
+
+# ProtectKernelTunables= is deliberately absent. It mounts /proc/sys and other parts of /proc
+# read-only. On Ubuntu 24.04 (kernel 7.0, bubblewrap 0.9) the kernel then refuses the fresh /proc
+# that Bubblewrap mounts for every tool run, and ReadOnlyPaths=/proc/sys fails the same way.
+# Amazon Linux 2023 accepts both, but one unit serves every host. Writes to /proc/sys and /sys
+# are still refused: the files are root-owned and this unit runs as a non-root user with an
+# empty capability bounding set. The sandbox startup probe mounts /proc, so a host that refuses
+# that mount fails at startup, not per run.
 
 # A blanket RestrictNamespaces or @system-service filter would block Bubblewrap's
 # namespace setup. The exact sandbox runner applies its own default-deny seccomp policy.

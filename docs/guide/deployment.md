@@ -332,6 +332,18 @@ The render refuses several replicas on pod-local storage rather than serving a c
 appears and disappears. An install that does not read captured source can say so with
 `api.persistence.acknowledgeEphemeral=true`, which keeps the `emptyDir`.
 
+#### Uploaded Project archives and workers on other hosts
+
+An uploaded Project archive is written to the API's `SYNAPSE_PROJECT_UPLOAD_DIR`, and only its path reaches the
+worker that analyses it. With `SYNAPSE_BLOB_ENDPOINT` set, the API also copies the archive to the object store,
+keyed by tenant and Project. A worker that cannot find the path on its own disk then fetches the copy for the
+job's tenant into its own `SYNAPSE_PROJECT_UPLOAD_DIR`, analyses it, and deletes it. Set the same endpoint and
+bucket on the API and the workers. Deleting the Project deletes the local archive and the copy.
+
+Without `SYNAPSE_BLOB_ENDPOINT`, mount `SYNAPSE_PROJECT_UPLOAD_DIR` from shared storage on the API and on every
+worker. A worker that lacks the archive fails the analysis with an error naming both settings. Archives
+uploaded before the API had an object store have no copy: upload them again, or keep the directory shared.
+
 Run static validation before installation:
 
 ```bash
@@ -1012,6 +1024,7 @@ unprotected. Provision these before deploying, not after a scan blames the targe
 | Requirement | Why | Check |
 | --- | --- | --- |
 | `bubblewrap`, and permission to create a mount namespace | every tool runs confined; a host that cannot create the namespace runs nothing | `synapse-sandbox-check -mode full` |
+| on Ubuntu 24.04, an AppArmor profile that grants `userns` to `bwrap` | the default `kernel.apparmor_restrict_unprivileged_userns=1` denies bubblewrap the capabilities it needs inside its namespace, and the worker refuses to start with `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted` | `sudo aa-status \| grep synapse-bwrap`; profile in [troubleshooting](troubleshooting.md#the-worker-refuses-to-start-on-ubuntu-2404-bwrap-loopback-failed-rtm_newaddr-operation-not-permitted) |
 | `net.ipv4.ip_forward = 1` | the egress namespace routes through a veth pair; with forwarding off the kernel drops every packet crossing it, so an allowed destination is as unreachable as a denied one, and the broker refuses to start | `cat /proc/sys/net/ipv4/ip_forward`; the worker package sets it in `/usr/lib/sysctl.d/90-synapse-worker.conf` |
 | `CAP_NET_ADMIN` and `CAP_SYS_ADMIN` on the broker | building the namespace, the veth pair and the filter rules needs them; only the root broker holds them, never the worker | `getpcaps` on the broker process |
 | a delegated cgroup v2 subtree | the per-run memory and pid limits are applied through it; without one they have nothing to act on | run the tier as a systemd unit, or under `systemd-run --user` |
