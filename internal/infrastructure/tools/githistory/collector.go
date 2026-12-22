@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/measure"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/gitrepo"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
@@ -24,26 +24,6 @@ const (
 	maxHistoryStderrBytes = 4 << 10
 	historyTimeout        = 15 * time.Second
 )
-
-var defaultGitEnv = []string{
-	"GIT_TERMINAL_PROMPT=0",
-	"GCM_INTERACTIVE=never",
-	"GIT_CONFIG_NOSYSTEM=1",
-	"GIT_CONFIG_GLOBAL=" + os.DevNull,
-	"GIT_NO_LAZY_FETCH=1",
-	"GIT_NO_REPLACE_OBJECTS=1",
-	"GIT_ALTERNATE_OBJECT_DIRECTORIES=",
-	"GIT_OPTIONAL_LOCKS=0",
-}
-
-var safeGitConfig = []string{
-	"-c", "protocol.ext.allow=never",
-	"-c", "protocol.file.allow=never",
-	"-c", "credential.helper=",
-	"-c", "core.quotePath=false",
-	"-c", "diff.external=",
-	"-c", "core.fsmonitor=false",
-}
 
 // Collector implements ports.GitHistoryCollector.
 type Collector struct {
@@ -83,7 +63,11 @@ func (c *Collector) CollectHistory(ctx context.Context, dir string, expectedHead
 	}
 
 	// 1. Verify git repository
-	_, err := c.runGit(ctx, dir, "rev-parse", "--show-toplevel")
+	repo, err := gitrepo.Open(ctx, dir)
+	if err == nil {
+		defer func() { _ = repo.Close() }()
+		_, err = c.runGit(ctx, repo, "rev-parse", "--show-toplevel")
+	}
 	if err != nil {
 		return ports.GitHistoryResult{
 			Requested: windowN,
@@ -93,7 +77,7 @@ func (c *Collector) CollectHistory(ctx context.Context, dir string, expectedHead
 	}
 
 	// 2. Check worktree dirty status for tracked files
-	statusOut, err := c.runGit(ctx, dir, "status", "--porcelain", "--untracked-files=no")
+	statusOut, err := c.runGit(ctx, repo, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=dirty")
 	if err != nil {
 		return ports.GitHistoryResult{
 			Requested: windowN,
@@ -111,7 +95,7 @@ func (c *Collector) CollectHistory(ctx context.Context, dir string, expectedHead
 	}
 
 	// 3. Resolve HEAD commit
-	headOut, err := c.runGit(ctx, dir, "rev-parse", "--verify", "HEAD^{commit}")
+	headOut, err := c.runGit(ctx, repo, "rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
 		return ports.GitHistoryResult{
 			Requested: windowN,
@@ -130,7 +114,7 @@ func (c *Collector) CollectHistory(ctx context.Context, dir string, expectedHead
 	}
 
 	// 4. Check if repo is shallow
-	shallowOut, err := c.runGit(ctx, dir, "rev-parse", "--is-shallow-repository")
+	shallowOut, err := c.runGit(ctx, repo, "rev-parse", "--is-shallow-repository")
 	isShallow := err == nil && strings.TrimSpace(string(shallowOut)) == "true"
 
 	// 5. Run git log to stream bounded first-parent commits and deltas
@@ -147,7 +131,7 @@ func (c *Collector) CollectHistory(ctx context.Context, dir string, expectedHead
 		resolvedHead,
 	}
 
-	rawLog, err := c.runGit(ctx, dir, logArgs...)
+	rawLog, err := c.runGit(ctx, repo, logArgs...)
 	if err != nil {
 		return ports.GitHistoryResult{
 			HeadCommit: resolvedHead,
@@ -369,18 +353,16 @@ func parseGitLogStream(out []byte) ([]measure.BehavioralCommitEvidence, int, err
 	return commits, totalTouches, nil
 }
 
-func (c *Collector) runGit(ctx context.Context, dir string, args ...string) ([]byte, error) {
-	fullArgs := append([]string{"-C", dir}, safeGitConfig...)
-	fullArgs = append(fullArgs, args...)
-
+func (c *Collector) runGit(ctx context.Context, repo *gitrepo.Repository, args ...string) ([]byte, error) {
+	args = append([]string{"-c", "core.quotePath=false"}, args...)
 	if c.runner != nil {
 		res, err := c.runner.Run(ctx, ports.ToolSpec{
 			Name:           "git",
-			Args:           fullArgs,
-			ReadOnlyPaths:  []string{dir},
+			Args:           repo.Args(args...),
+			ReadOnlyPaths:  repo.ReadOnlyPaths(),
 			Timeout:        historyTimeout,
 			MaxOutputBytes: maxHistoryOutputBytes,
-			Env:            defaultGitEnv,
+			Env:            repo.Env(),
 		})
 		if err != nil {
 			return nil, err
@@ -396,8 +378,7 @@ func (c *Collector) runGit(ctx context.Context, dir string, args ...string) ([]b
 
 	runCtx, cancel := context.WithTimeout(ctx, historyTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(runCtx, "git", fullArgs...)
-	cmd.Env = append(os.Environ(), defaultGitEnv...)
+	cmd := repo.Command(runCtx, args...)
 	stdout := newCappedBuffer(maxHistoryOutputBytes)
 	stderr := newCappedBuffer(maxHistoryStderrBytes)
 	cmd.Stdout = &stdout

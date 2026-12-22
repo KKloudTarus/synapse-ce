@@ -1110,7 +1110,7 @@ and unknown branches are reported as unavailable rather than as zeroes.
 | Flag | Default | Description |
 | --- | --- | --- |
 | `--new-code-only` | off | Score only lines changed against `--base` instead of the whole tree. `total_critical` is the exception: it is defined over the whole tree, so a scoped run counts it as a lower bound, and a `total_critical` condition whose verdict findings outside the change could still change (a passed `total_critical <= 0`, for example) is open, and the gate exits `3` unless another condition has already failed. |
-| `--base <ref>` | `origin/main` | Git reference the new-code diff is computed against. |
+| `--base <ref>` | `origin/main` | Git reference the new-code diff is computed against. Git does not use the configuration or hooks of the scanned repository. In a partial clone, first run `git fetch --refetch --no-filter`, because Synapse does not download missing objects. |
 | `--gate <file>` | `<path>/.synapse-gate.yaml` | Gate definition to apply. |
 | `--rules <file>` | `<path>/.synapse-rules.yaml` | Rule enable/disable and severity overrides. |
 | `--coverage <file>` | none | Coverage report (lcov, Cobertura, JaCoCo, or a Go `-coverprofile`, auto-detected) so gate conditions can require a coverage floor. A Go profile names files by import path; the CLI reads the `module` directive from `<dir>/go.mod` and strips it so lines key on repo-relative paths. Without a `go.mod` at the scan root the import paths are kept as-is and will not match the tree. |

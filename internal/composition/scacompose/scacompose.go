@@ -144,7 +144,7 @@ func BuildExecution(cfg config.Config, log *slog.Logger, advisoryStore ports.Adv
 	// when the sandbox is enabled they run in an ISOLATED sandbox (read-only FS, no
 	// network, dropped caps) – no egress/vault needed. Build/parse output is unchanged.
 	syftGen := syft.New(cfg.SyftBin)
-	grypeSrc := grype.New(cfg.GrypeBin, cfg.GrypeDBDir)
+	grypeSrc := grype.New(cfg.GrypeBin, cfg.GrypeDBDir).WithOffline(cfg.Offline)
 	if cfg.SandboxEnabled {
 		sb, serr := sandbox.NewRunner(cfg.ScanTimeout, cfg.ReconMaxOutput, cfg.SandboxMemMax, cfg.SandboxPidsMax)
 		if serr != nil {

@@ -7,10 +7,11 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/gitrepo"
 )
 
 // ChangedLines maps a repo-relative file path to the set of its added/changed 1-based line numbers.
@@ -26,6 +27,7 @@ var hunkRe = regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@`)
 
 // Changed returns the added/changed lines between base and the working tree of dir. base is a git ref
 // (branch, tag, sha); e.g. "origin/main" or a merge-base. It runs `git -C dir diff --unified=0 base -- .`.
+// The person who runs the command chose the folder and the base revision.
 func Changed(ctx context.Context, dir, base string) (ChangedLines, error) {
 	if strings.TrimSpace(base) == "" {
 		return nil, fmt.Errorf("gitdiff: empty base ref")
@@ -34,16 +36,24 @@ func Changed(ctx context.Context, dir, base string) (ChangedLines, error) {
 		// Reject a ref that would be parsed as a git option (e.g. --output=...): option injection.
 		return nil, fmt.Errorf("gitdiff: base ref %q must not start with '-'", base)
 	}
+	repo, err := gitrepo.OpenForOperator(ctx, dir)
+	if err != nil {
+		return nil, fmt.Errorf("git diff against %q: %w", base, err)
+	}
+	defer func() { _ = repo.Close() }()
 	var stdout, stderr bytes.Buffer
 	// --relative makes diff paths relative to dir (so they match finding paths, which are filepath.Rel to
 	// dir) and scopes the diff to dir. --end-of-options ensures base is treated as a revision, never an
 	// option (defense-in-depth with the leading-dash check). Pin machine-readable prefixes and
 	// disable external diff/text conversion so Git presentation settings cannot change line identity
 	// or execute repository-configured converters. argv only, no shell.
-	cmd := exec.CommandContext(ctx, "git", "-C", dir, "diff", "--relative", "--unified=0", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--no-ext-diff", "--no-textconv", "--diff-filter=d", "--end-of-options", base, "--", ".")
+	cmd := repo.Command(ctx, "diff", "--ignore-submodules=dirty", "--relative", "--unified=0", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--no-ext-diff", "--no-textconv", "--diff-filter=d", "--end-of-options", base, "--", ".")
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
+		if repo.Partial {
+			return nil, fmt.Errorf("git diff against %q: %w: this is a partial clone and Synapse does not download missing objects; run `git fetch --refetch --no-filter` first: %s", base, err, strings.TrimSpace(stderr.String()))
+		}
 		return nil, fmt.Errorf("git diff against %q: %w: %s", base, err, strings.TrimSpace(stderr.String()))
 	}
 	return parseDiff(stdout.Bytes()), nil
