@@ -2950,8 +2950,8 @@ paths:
                           unavailable_reason: changed_line_metrics_not_available}
                         security_hotspots_reviewed: {availability: unavailable, value: null,
                           unavailable_reason: security_hotspots_not_available}
-                        coverage: {availability: unavailable, value: null, unavailable_reason: changed_line_metrics_not_available}
-                        duplications: {availability: unavailable, value: null, unavailable_reason: changed_line_metrics_not_available}
+                        coverage: {availability: available, value: 100, unavailable_reason: null}
+                        duplications: {availability: available, value: 50, unavailable_reason: null}
                 notAnalyzed:
                   value:
                     state: not_analyzed
@@ -13630,7 +13630,14 @@ components:
       required: [overall, new_code]
       properties:
         overall: {$ref: "#/components/schemas/ProjectOverviewLens"}
-        new_code: {$ref: "#/components/schemas/ProjectOverviewLens"}
+        new_code:
+          description: >-
+            The new-code lens. Its coverage and duplications are the analysis's stored new_coverage and
+            new_duplication measures, the same values the quality gate evaluates, so a measured 0 is
+            available. They are unavailable with changed_line_metrics_not_available when the analysis did
+            not measure them (no added line ranges, or no line coverage or duplication report).
+          allOf:
+          - $ref: "#/components/schemas/ProjectOverviewLens"
 
     ProjectOverviewLens:
       type: object
