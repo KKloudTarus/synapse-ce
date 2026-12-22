@@ -332,6 +332,18 @@ The render refuses several replicas on pod-local storage rather than serving a c
 appears and disappears. An install that does not read captured source can say so with
 `api.persistence.acknowledgeEphemeral=true`, which keeps the `emptyDir`.
 
+#### Uploaded Project archives and workers on other hosts
+
+An uploaded Project archive is written to the API's `SYNAPSE_PROJECT_UPLOAD_DIR`, and only its path reaches the
+worker that analyses it. With `SYNAPSE_BLOB_ENDPOINT` set, the API also copies the archive to the object store,
+keyed by tenant and Project. A worker that cannot find the path on its own disk then fetches the copy for the
+job's tenant into its own `SYNAPSE_PROJECT_UPLOAD_DIR`, analyses it, and deletes it. Set the same endpoint and
+bucket on the API and the workers. Deleting the Project deletes the local archive and the copy.
+
+Without `SYNAPSE_BLOB_ENDPOINT`, mount `SYNAPSE_PROJECT_UPLOAD_DIR` from shared storage on the API and on every
+worker. A worker that lacks the archive fails the analysis with an error naming both settings. Archives
+uploaded before the API had an object store have no copy: upload them again, or keep the directory shared.
+
 Run static validation before installation:
 
 ```bash

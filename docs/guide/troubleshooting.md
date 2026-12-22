@@ -292,6 +292,32 @@ sudo sysctl -w net.ipv4.ip_forward=1
 The probe refuses and names the setting rather than degrading silently, so a host in this state
 reports the sandbox as unusable instead of pretending to enforce.
 
+### A subfinder run fails at `no-source-answered`
+
+Subfinder never contacts the target. It asks public passive sources (certificate transparency logs,
+passive DNS and archive services such as `crt.sh`) over HTTPS, so it needs DNS resolution for those
+hosts and outbound TCP 443 to them. `subfinder -ls` lists the sources the installed binary uses; the
+ones that need an API key are skipped unless the key is configured.
+
+Neither sandbox posture gives it that egress. A network-isolated sandbox has no route at all, and a
+sandbox with kernel egress enforcement allows only the destinations compiled from the engagement
+scope, which does not include the sources. Every source then ends in an error and subfinder exits 0
+with no names. Synapse runs subfinder with `-stats` and reads its per-source table: when the run found
+no names and no source finished without an error, the run ends `failed` at stage
+`no-source-answered` and its error names the failing sources:
+
+```bash
+curl -s -H "Authorization: Bearer $SYNAPSE_API_TOKEN" \
+  "http://localhost:8080/api/v1/engagements/$ENGAGEMENT/recon/runs" | jq -r '.[0] | .stage, .error'
+```
+
+`GET .../recon/runs/{rid}/results` answers `available: false` with reason `not_observed` for such a
+run, and the sealed terminal log holds the table the verdict was read from. A run in which at least
+one source answered without an error and found nothing still ends `succeeded` with an observed count
+of 0, which does mean the sources hold no names for the domain. The scope-derived egress policy
+(`internal/usecase/egress/policy.go`) compiles only the engagement scope, so it allows a source only
+when that source's hostname is in scope.
+
 ### `timeout` inside the sandbox does not bound anything, or a tool cannot fork
 
 Both are seccomp allowlist gaps and both are fixed; they are recorded here because the symptoms are

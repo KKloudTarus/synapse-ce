@@ -352,10 +352,11 @@ type ProjectSourceArtifactStore interface {
 	CleanupExpired(ctx context.Context, before time.Time) error
 }
 
-// ProjectArchiveStore retains uploaded source archives so a Project can be re-analyzed.
+// ProjectArchiveStore retains uploaded source archives so a Project can be re-analyzed. Save returns
+// the path the Project's source binding records; the tenant scopes any copy kept outside that path.
 type ProjectArchiveStore interface {
-	Save(ctx context.Context, projectID shared.ID, filename string, src io.Reader) (string, error)
-	Delete(ctx context.Context, projectID shared.ID) error
+	Save(ctx context.Context, tenantID, projectID shared.ID, filename string, src io.Reader) (string, error)
+	Delete(ctx context.Context, tenantID, projectID shared.ID) error
 }
 
 type ObjectStore interface {
