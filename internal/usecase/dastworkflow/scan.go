@@ -349,7 +349,7 @@ func (s *Service) RunScan(ctx context.Context, actor string, engagementID, actio
 		}
 		claim := judgment.DASTClaim{
 			CWE: finding.CWE, Location: finding.Endpoint, Rule: finding.CheckID,
-			Source: "first_party", Fingerprint: "sha256_" + finding.Proof.Hash, ProofEvidenceID: proofEvidence.ID.String(),
+			Source: scanClaimSource, Fingerprint: "sha256_" + finding.Proof.Hash, ProofEvidenceID: proofEvidence.ID.String(),
 		}
 		proposed, err := s.judgments.Propose(ctx, scanProposerIdentity, engagementID, judgment.CapDAST, judgment.SubjectEngagement, engagementID, claim)
 		if err != nil {
