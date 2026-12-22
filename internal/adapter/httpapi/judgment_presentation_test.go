@@ -14,6 +14,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/judgment"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/verdict"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/dastactive"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/dastchecks"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/memory"
 	analysisuc "github.com/KKloudTarus/synapse-ce/internal/usecase/analysis"
@@ -46,7 +47,7 @@ func TestListJudgmentsPresentsStoredContradictoryConfirmation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reviewer, err := dastworkflowuc.NewProofReviewer(vault, dastchecks.NewEvaluator())
+	reviewer, err := dastworkflowuc.NewProofReviewer(vault, dastchecks.NewEvaluator(), dastactive.Verifier{})
 	if err != nil {
 		t.Fatal(err)
 	}

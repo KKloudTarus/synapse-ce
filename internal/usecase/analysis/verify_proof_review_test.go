@@ -5,12 +5,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/dastcheck"
 	evdom "github.com/KKloudTarus/synapse-ce/internal/domain/evidence"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/judgment"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/dastactive"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/dastchecks"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/memory"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/dastworkflow"
@@ -221,7 +226,7 @@ func TestReVerifyConfirmedLegacyDASTReviewsProof(t *testing.T) {
 
 // End-to-end: a contradictory sealed passive proof is rejected before confirmation
 // and remains byte-for-byte unchanged, while an internally consistent passive proof
-// and an active proof confirm cleanly.
+// and a consistent active proof confirm cleanly. A contradictory active proof is rejected too.
 func TestVerifyProofReviewWithRealEvidenceChain(t *testing.T) {
 	ctx := context.Background()
 	evStore := memory.NewEvidenceStore()
@@ -231,7 +236,7 @@ func TestVerifyProofReviewWithRealEvidenceChain(t *testing.T) {
 		t.Fatalf("evidence service: %v", err)
 	}
 	evaluator := dastchecks.NewEvaluator()
-	reviewer, err := dastworkflow.NewProofReviewer(evidenceSvc, evaluator)
+	reviewer, err := dastworkflow.NewProofReviewer(evidenceSvc, evaluator, dastactive.Verifier{})
 	if err != nil {
 		t.Fatalf("proof reviewer: %v", err)
 	}
@@ -351,11 +356,41 @@ func TestVerifyProofReviewWithRealEvidenceChain(t *testing.T) {
 	})
 
 	t.Run("active proof confirms", func(t *testing.T) {
-		raw := []byte(`{"active":"proof","result":"confirmed"}`)
-		proofID := sealProof("dast_active_proof", raw)
-		claim := dastProofClaim(proofID.String(), "sha256_active")
-		j := proposeDAST(t, svc, claim)
+		base := &url.URL{Scheme: "https", Host: "app.test"}
+		outcome, err := dastactive.Run(ctx, ports.DASTActivePlan{CheckIDs: []string{dastcheck.ActiveXSSReflected}},
+			dastactive.Discovery{Points: []dastactive.Point{{Method: "GET", Endpoint: "https://app.test/search", Location: dastactive.LocationQuery, Param: "q", Values: url.Values{"q": {"tea"}}}}},
+			func(_ context.Context, r dastactive.Request) (dastactive.Response, error) {
+				u, err := url.Parse(r.URL)
+				if err != nil {
+					return dastactive.Response{}, err
+				}
+				return dastactive.Response{Status: 200, Header: http.Header{"Content-Type": {"text/html"}}, Body: []byte("<p>" + u.Query().Get("q") + "</p>")}, nil
+			}, dastactive.Options{Base: base, Redact: func(s string) string { return s }})
+		if err != nil || len(outcome.Proofs) != 1 {
+			t.Fatalf("active run: proofs=%d err=%v", len(outcome.Proofs), err)
+		}
+		proof := outcome.Proofs[0]
+		propose := func(proof ports.DASTActiveProof) judgment.Judgment {
+			raw, err := json.Marshal(proof)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return proposeDAST(t, svc, dastProofClaim(sealProof("dast_active_proof", raw).String(),
+				dastcheck.ActiveFingerprint(proof.CheckID, proof.Method, proof.Endpoint, proof.Location, proof.Parameter)))
+		}
+		contradictory := proof
+		contradictory.Exchanges = slices.Clone(proof.Exchanges)
+		contradictory.Exchanges[0].BodyBytes = 0
+		contradictory.Hash = dastactive.ProofHash(contradictory)
+		refused := propose(contradictory)
 		beforeCalls := len(dast.calls)
+		if _, err := svc.Verify(ctx, "human:bob", "e1", refused.ID, 85, "looks real", refused.Version); !errors.Is(err, shared.ErrValidation) || !strings.Contains(err.Error(), dastworkflow.ProofReviewInconsistent) {
+			t.Fatalf("contradictory active proof: err = %v; want %s", err, dastworkflow.ProofReviewInconsistent)
+		}
+		if len(dast.calls) != beforeCalls {
+			t.Fatal("contradictory active proof emitted a finding")
+		}
+		j := propose(proof)
 
 		got, err := svc.Verify(ctx, "human:bob", "e1", j.ID, 85, "active proof observed", j.Version)
 		if err != nil {
