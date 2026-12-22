@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	sitter "github.com/smacker/go-tree-sitter"
+	"github.com/smacker/go-tree-sitter/swift"
 )
 
 func TestSwiftRawStringRepeatedParsing(t *testing.T) {
@@ -68,5 +69,18 @@ func TestSwiftRawStringRepeatedParsing(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The bundled scanner only misbehaves with some allocators, so check that its allocation is replaced everywhere.
+func TestSwiftLanguageReplacesBundledScannerAllocation(t *testing.T) {
+	bundled, used := swift.GetLanguage(), specs["Swift"].lang
+	if languagePointer(used) == languagePointer(bundled) {
+		t.Fatal("the bundled Swift grammar is used without the scanner state allocation")
+	}
+	for s := sitter.Symbol(0); s < sitter.Symbol(500); s++ {
+		if got, want := used.SymbolName(s), bundled.SymbolName(s); got != want {
+			t.Fatalf("symbol %d is %q, want %q", s, got, want)
+		}
 	}
 }
