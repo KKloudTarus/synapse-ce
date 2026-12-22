@@ -309,6 +309,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `a->reset()` is recorded as unresolved), and an out-of-line definition such as `Foo::Foo() : a_(1) {}`
   is no longer reported as a call to itself.
 
+- **SAST result accounting honors the configured finding budget and scope (#1994).** A custom finding
+  cap was still reported as 500, so an exact-limit scan read as within the limit and a larger budget read
+  as reached; the report now carries the configured limit. Out-of-scope context files are no longer
+  counted as retained-but-unevaluated inputs, so a complete scoped scan stays complete. A license-only
+  rescan that merges a stored full scan now keeps its `result_accounting` rows and any matching
+  incomplete-scan warning.
+
 - **An active DAST phase stopped by a rejected certificate records the certificate category.** A
   connection whose TLS certificate the client rejected was counted like a transport failure, so a
   phase with fewer than five rejected probes completed with no reason and a stopped phase stored
@@ -324,6 +331,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   passed verification while `Evaluate` withheld it. The version-3 check now uses the same
   `bodyCarried` rule, rejecting the contradiction with `shared.ErrValidation`; the stored record is
   unchanged, and the legacy v2 path-only-empty and v1 proofs still verify.
+
+- **A license-only scan no longer warns about vulnerability feeds it did not use (#1969).** A stale or
+  unreadable vulnerability-DB marker from a detection source no longer produces a freshness warning in
+  `--mode licenses` or after a failed SBOM producer, while full and vulnerability scans keep the warning.
+  The CLI also omits the semantic-taint "selected but NOT run here" and image-mode SAST-skipped notices
+  in license mode, where those stages are recorded as `not_selected` rather than attempted.
 
 - **The Swift `regex-from-input` compliant example uses a plain string literal.** The rule catalog
   showed `#"^[A-Z]+$"#`, a raw string. The bundled Swift grammar parses raw strings unreliably in some
