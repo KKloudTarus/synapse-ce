@@ -300,11 +300,18 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
-- **Syft no longer runs `go` in the scanned folder.** With `go` on `PATH`, a scan that uses Syft could contact a host
-  named in an untrusted `go.mod`, even with `--offline`, and could rewrite `go.mod` and `go.sum`. Synapse now turns
-  this off and overrides `SYFT_GOLANG_USE_PACKAGES_LIB=true`. On such machines the Syft inventory no longer lists
-  the scanned Go module itself, or licenses that Syft read from the local module cache. The production image has no
-  `go`, so its inventory does not change.
+- **A scanned folder can no longer steer Syft.** This concerns scans that use Syft. With `go` on `PATH`, Syft ran
+  `go` in the scanned folder, which could contact a host named in an untrusted `go.mod`, even with `--offline`, and
+  could rewrite `go.mod` and `go.sum`. Syft also loaded `.syft.yaml` from the current folder, so
+  `cd repo && synapse-cli scan .` used the repository's own file, which could contact a host, write a file elsewhere
+  or hide packages. Synapse now turns the Go tooling off, also when `SYFT_GOLANG_USE_PACKAGES_LIB=true` is set, and
+  starts Syft in an empty folder. If you keep a `.syft.yaml` in the current folder, name it in `SYFT_CONFIG` or move
+  it to your home folder; a file inside the scanned folder is ignored. On machines with `go`, the Syft inventory no
+  longer lists the scanned Go module itself or licenses read from the local module cache, and a few packages change
+  scope from `production` to `unknown`. The production image has no `go`, so its inventory does not change.
+- **An offline Syft scan no longer checks for a new Syft version.** Each scan asked `toolbox-data.anchore.io`, also
+  with `--offline`.
+
 - **The SPDX exports show which dependencies are direct and say when they cannot.** The SPDX 3.0.1 export
   dropped every edge from the project, so no dependency was marked as direct; it now describes the project
   and carries the same edges as SPDX 2.3. In SPDX 2.3, one npm lockfile used to hide the note for the whole

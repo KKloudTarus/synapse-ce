@@ -362,9 +362,23 @@ func generateSBOM(ctx context.Context, syft, reference, output string) error {
 	if err := os.MkdirAll(filepath.Dir(output), 0o700); err != nil {
 		return err
 	}
+	// Syft reads .syft.yaml from its working folder, so it starts in an empty one and needs absolute paths.
+	syft, err := filepath.Abs(syft)
+	if err != nil {
+		return err
+	}
+	if output, err = filepath.Abs(output); err != nil {
+		return err
+	}
+	dir, err := os.MkdirTemp("", "synapse-syft-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
 	runCtx, cancel := context.WithTimeout(ctx, maxSBOMGenerationTime)
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, syft, "scan", "docker:"+reference, "-o", "cyclonedx-json="+output, "-q")
+	cmd.Dir = dir
 	cmd.Env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "SYFT_CHECK_FOR_APP_UPDATE=false", "SYFT_GOLANG_USE_PACKAGES_LIB=false"}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("syft execution: %w: %s", err, strings.TrimSpace(string(out)))
