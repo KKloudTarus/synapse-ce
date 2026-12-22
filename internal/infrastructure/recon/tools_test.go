@@ -1,7 +1,8 @@
 package recon
 
 import (
-	"strings"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
@@ -32,7 +33,7 @@ func TestSubfinderBuildArgsAndParse(t *testing.T) {
 		t.Errorf("binary = %q", spec.Name)
 	}
 	// argv passes the domain as its own token after -d (never concatenated).
-	want := []string{"-silent", "-json", "-stats", "-d", "example.com"}
+	want := []string{"-json", "-stats", "-nc", "-duc", "-d", "example.com"}
 	if len(spec.Args) != len(want) {
 		t.Fatalf("args = %v", spec.Args)
 	}
@@ -60,76 +61,53 @@ not-json-banner-line
 	}
 }
 
-// statsHeader is the table head subfinder -stats writes; its rows are " %-20s %-10s %10d %10d".
-const statsHeader = "\n Source               Duration      Results     Errors\n────────────────────────────────────────────────────────\n"
+// recordedSubfinder reads output recorded from the real binary; testdata/subfinder/README.md says how.
+func recordedSubfinder(t *testing.T, name string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", "subfinder", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
 
-func TestSubfinderSourcesAnswered(t *testing.T) {
+func TestSubfinderSourcesAnsweredOnRecordedOutput(t *testing.T) {
 	cases := []struct {
-		name       string
-		stdout     string
-		answered   bool
-		reasonHas  []string
-		reasonLack string
+		recording string
+		reason    string // empty: a source answered
 	}{
-		{
-			name:     "a source finished without error and found nothing",
-			stdout:   statsHeader + " crtsh                1.2s                0          0\n hackertarget         800ms               0          1\n",
-			answered: true,
-		},
-		{
-			name:     "a source returned names despite errors",
-			stdout:   statsHeader + " crtsh                1.2s                3          2\n",
-			answered: true,
-		},
-		{
-			name:      "every source ended in an error",
-			stdout:    statsHeader + " alienvault           30s                 0          1\n crtsh                30s                 0          4\n",
-			reasonHas: []string{"none of the 2 passive source(s)", "(alienvault, crtsh)"},
-		},
-		{
-			name: "reason lists at most five sources by name",
-			stdout: statsHeader + " a1  1s  0  1\n a2  1s  0  1\n a3  1s  0  1\n a4  1s  0  1\n a5  1s  0  1\n a6  1s  0  1\n a7  1s  0  1\n" +
-				"\n The following sources were included but skipped...\n\n bevigil\n chaos\n",
-			reasonHas:  []string{"none of the 7 passive source(s)", "(a1, a2, a3, a4, a5 and 2 more)"},
-			reasonLack: "bevigil",
-		},
-		{
-			name:      "no statistics table",
-			stdout:    "",
-			reasonHas: []string{"no source statistics"},
-		},
-		{
-			name:      "only skipped sources",
-			stdout:    "\n The following sources were included but skipped...\n\n bevigil\n chaos\n",
-			reasonHas: []string{"no source statistics"},
-		},
-		{
-			name:      "header and malformed rows do not count",
-			stdout:    statsHeader + " crtsh notaduration 0 0\n crtsh 1s x 0\n crtsh 1s 0 -1\n {\"host\":\"a b c\"}\n",
-			reasonHas: []string{"no source statistics"},
-		},
-		{
-			name:      "a row cannot inject an arbitrary source name",
-			stdout:    statsHeader + " <script>alert(1)</script> 1s 0 0\n",
-			reasonHas: []string{"no source statistics"},
-		},
+		{recording: "empty"},
+		{recording: "crtsh-https-only"},
+		{recording: "partial"},
+		{recording: "names-partial"},
+		{recording: "keyed-empty"},
+		// builtwith and virustotal print "0s 0 0" without a key, so they are neither answers nor failures.
+		{recording: "offline", reason: "none of the 7 passive source(s) subfinder queried answered; each ended in an error (alienvault, anubis, crtsh, digitorus, dnsdumpster and 2 more)"},
+		// bevigil, c99 and shodan had a key, could not be reached, and still print no error.
+		{recording: "keyed-offline", reason: "none of the 10 passive source(s) subfinder queried answered; each ended in an error (alienvault, anubis, builtwith, crtsh, digitorus and 5 more)"},
+		{recording: "keyed-verbose", reason: "none of the 8 passive source(s) subfinder queried answered; each ended in an error (alienvault, anubis, builtwith, crtsh, digitorus and 3 more)"},
 	}
 	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			answered, reason := Subfinder{}.SourcesAnswered([]byte(tc.stdout))
-			if answered != tc.answered {
-				t.Fatalf("answered = %v (reason %q), want %v", answered, reason, tc.answered)
+		t.Run(tc.recording, func(t *testing.T) {
+			answered, reason := Subfinder{}.SourcesAnswered(recordedSubfinder(t, tc.recording+".stderr"))
+			if answered != (tc.reason == "") || reason != tc.reason {
+				t.Fatalf("answered = %v, reason = %q, want reason %q", answered, reason, tc.reason)
 			}
-			if answered && reason != "" {
-				t.Errorf("reason = %q, want none when a source answered", reason)
-			}
-			for _, part := range tc.reasonHas {
-				if !strings.Contains(reason, part) {
-					t.Errorf("reason = %q, want it to contain %q", reason, part)
-				}
-			}
-			if tc.reasonLack != "" && strings.Contains(reason, tc.reasonLack) {
-				t.Errorf("reason = %q, must not name %q", reason, tc.reasonLack)
+		})
+	}
+}
+
+// The recorded binary never writes these; they pin what malformed or missing output may cause.
+func TestSubfinderSourcesAnsweredRejectsMalformedOutput(t *testing.T) {
+	for name, stderr := range map[string]string{
+		"nothing":               "",
+		"malformed rows":        " crtsh notaduration 0 0\n crtsh 1s x 0\n crtsh 1s 0 -1\n",
+		"arbitrary source name": " <script>alert(1)</script> 1s 0 0\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			answered, reason := Subfinder{}.SourcesAnswered([]byte(stderr))
+			if answered || reason != "the source statistics of subfinder show no source that is known to have been asked" {
+				t.Fatalf("answered = %v, reason = %q", answered, reason)
 			}
 		})
 	}
