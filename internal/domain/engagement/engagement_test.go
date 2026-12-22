@@ -174,6 +174,11 @@ func TestIsAuthorizedAt(t *testing.T) {
 		// Clock-skew tolerance (±2m): just past the boundary but within skew is allowed.
 		{"within skew after end", &from, &to, to.Add(time.Minute), true},
 		{"within skew before start", &from, &to, from.Add(-time.Minute), true},
+		// The documented tolerance is exactly AuthorizationClockSkew at both ends.
+		{"exactly skew after end", &from, &to, to.Add(AuthorizationClockSkew), true},
+		{"just past skew after end", &from, &to, to.Add(AuthorizationClockSkew + time.Nanosecond), false},
+		{"exactly skew before start", &from, &to, from.Add(-AuthorizationClockSkew), true},
+		{"just past skew before start", &from, &to, from.Add(-AuthorizationClockSkew - time.Nanosecond), false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

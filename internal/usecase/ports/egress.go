@@ -2,6 +2,7 @@ package ports
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"slices"
 	"time"
@@ -50,6 +51,10 @@ type EgressNamespace interface {
 	Rules() []EgressRule
 	Teardown(context.Context) error
 }
+
+// ErrEgressRefused reports that the egress enforcer refused to open the network for a run. The sandbox was
+// never released, so the tool did not start and no target was contacted.
+var ErrEgressRefused = errors.New("egress enforcer refused the sandbox")
 
 // EgressEnforcer configures a scope-bound execution network namespace. Sandboxed
 // runners depend on this inward-facing port rather than a concrete broker client.

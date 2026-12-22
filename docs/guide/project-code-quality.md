@@ -155,6 +155,41 @@ delta carries the baseline analysis ID, timestamp, and source ref used to comput
 analysis remains reproducible even after later scans are recorded. Legacy analyses without per-file AST
 coverage remain readable, but their complexity trend is explicitly unavailable.
 
+### How complexity is counted
+
+Cyclomatic complexity is 1 plus one per decision point (each `if`, `else if`, loop, switch case, catch,
+conditional operator) plus one per `&&` / `||` (also spelled `and` / `or`). Cognitive complexity starts
+at 0 and adds:
+
+| Construct | Adds |
+| --- | --- |
+| `if`, loop, `switch` / `match` / `when` / `case`, `catch` / `except` / `rescue`, conditional operator, Swift `guard` | 1 plus the current nesting depth, and nests its body one level deeper |
+| `else if` / `elif` / `elsif` / `elseif`, and the final `else` of an if chain | 1, with no nesting surcharge; the branch body sits at the same depth as the leading `if` body |
+| each `&&` / `||` / `and` / `or` | 1 |
+
+The same function gives the same cognitive complexity in every supported language. A test writes five
+functions in Python, JavaScript, TypeScript, TSX, Java, Go, C, C++, C#, Rust, Ruby, PHP, Scala, Swift,
+and Kotlin and requires one value per function. An `else` block that contains an `if` (`else { if … }`,
+Python `else:` followed by an indented `if`) is real nesting, so the inner `if` pays the depth surcharge.
+
+Two choices differ from the published cognitive complexity definition and apply to every language
+alike. Each boolean operator adds 1, rather than 1 per run of the same operator. A nested function or
+lambda is a separate function record and does not add nesting to the enclosing function.
+
+Some constructs exist in only some languages, so equal intent can still score differently:
+
+| Language | Difference |
+| --- | --- |
+| Go, Rust, Kotlin, Scala | No conditional operator. The usual replacement, `if a { 1 } else { 2 }`, scores 2 (if and else) where `a ? 1 : 2` scores 1. |
+| Go, C, Rust | No `try`/`catch`, so error handling through return values adds only the `if` that checks the error. |
+| Scala | One `catch` block with several `case` handlers adds 1; languages with one `catch` clause per exception type add 1 per clause. |
+| Python | `else` on a `for`, `while`, or `try` statement adds 1; no other supported language has that construct. |
+| Ruby | Statement modifiers (`work if ready`, `retry while busy`) count like the block form. |
+
+A release that changes these rules changes the stored score of unchanged code. The cognitive delta
+between the last analysis before such an upgrade and the first one after it is a scoring correction,
+not a change in the code.
+
 The **Behavioral Hotspots** tab combines static complexity with recent change frequency. For each
 measured source file, `score = cyclomatic complexity × number of first-parent commits that touched the
 path`; files are ranked by score, changes, complexity, and then path. The default comparison depth of

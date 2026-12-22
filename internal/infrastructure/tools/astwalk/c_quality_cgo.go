@@ -49,6 +49,7 @@ func cFindingsLimit(ctx context.Context, root *sitter.Node, src []byte, rel stri
 	// funcVarMemo caches each function's variable-type facts (cFunctionVars) so detectors that need them
 	// resolve an operand or returned name in O(1) after the first lookup, keeping the whole walk linear.
 	funcVarMemo := map[*sitter.Node]map[string]cVarInfo{}
+	nullMemo := map[*sitter.Node]map[string]bool{} // the same for cNullVars
 	emit := func(key string, n *sitter.Node) {
 		if n != nil {
 			if _, ok := cRuntimeRules[key]; ok {
@@ -80,7 +81,7 @@ func cFindingsLimit(ctx context.Context, root *sitter.Node, src []byte, rel stri
 		}
 		if !f.n.HasError() || f.n == root || f.n.Type() == "ERROR" {
 			before := len(candidates)
-			cMatchNode(ctx, f.n, src, emit, funcVarMemo)
+			cMatchNode(ctx, f.n, src, emit, funcVarMemo, nullMemo)
 			work += len(candidates) - before + 1
 			if len(candidates) >= maxCCandidates {
 				truncated = true
@@ -141,7 +142,7 @@ func cFindingsLimit(ctx context.Context, root *sitter.Node, src []byte, rel stri
 	return out, truncated
 }
 
-func cMatchNode(ctx context.Context, n *sitter.Node, src []byte, emit func(string, *sitter.Node), memo map[*sitter.Node]map[string]cVarInfo) {
+func cMatchNode(ctx context.Context, n *sitter.Node, src []byte, emit func(string, *sitter.Node), memo map[*sitter.Node]map[string]cVarInfo, nullMemo map[*sitter.Node]map[string]bool) {
 	t := n.Type()
 	text := n.Content(src)
 
@@ -159,9 +160,9 @@ func cMatchNode(ctx context.Context, n *sitter.Node, src []byte, emit func(strin
 	case "binary_expression":
 		cMatchBinary(ctx, n, text, src, emit, memo)
 	case "pointer_expression":
-		cMatchPointer(n, text, src, emit)
+		cMatchPointer(ctx, n, text, src, emit, nullMemo)
 	case "field_expression":
-		cMatchField(n, text, src, emit)
+		cMatchField(ctx, n, text, src, emit, nullMemo)
 	case "function_definition":
 		cMatchFunction(n, text, src, emit)
 	case "goto_statement":
@@ -177,15 +178,14 @@ func cMatchNode(ctx context.Context, n *sitter.Node, src []byte, emit func(strin
 	}
 }
 
-func cMatchPointer(n *sitter.Node, text string, src []byte, emit func(string, *sitter.Node)) {
+func cMatchPointer(ctx context.Context, n *sitter.Node, text string, src []byte, emit func(string, *sitter.Node), nullMemo map[*sitter.Node]map[string]bool) {
 	trimmed := strings.TrimSpace(text)
 	if strings.HasPrefix(trimmed, "*") {
 		arg := strings.TrimSpace(strings.TrimPrefix(trimmed, "*"))
 		if arg != "" && !strings.Contains(arg, " ") && !strings.Contains(arg, "(") {
 			fn := cEnclosingFunction(n)
 			if fn != nil {
-				fnText := fn.Content(src)
-				if (strings.Contains(fnText, arg+" = NULL") || strings.Contains(fnText, arg+" = 0") || strings.Contains(fnText, arg+" = (void*)0")) && !cIsPointerGuarded(n, arg, src) {
+				if cNullVars(ctx, fn, src, nullMemo)[arg] && !cIsPointerGuarded(n, arg, src) {
 					emit("null-pointer-dereference", n)
 				}
 			}
@@ -193,7 +193,7 @@ func cMatchPointer(n *sitter.Node, text string, src []byte, emit func(string, *s
 	}
 }
 
-func cMatchField(n *sitter.Node, text string, src []byte, emit func(string, *sitter.Node)) {
+func cMatchField(ctx context.Context, n *sitter.Node, text string, src []byte, emit func(string, *sitter.Node), nullMemo map[*sitter.Node]map[string]bool) {
 	if strings.Contains(text, "->") {
 		parts := strings.Split(text, "->")
 		if len(parts) > 0 {
@@ -201,8 +201,7 @@ func cMatchField(n *sitter.Node, text string, src []byte, emit func(string, *sit
 			if ptr != "" && !strings.Contains(ptr, " ") {
 				fn := cEnclosingFunction(n)
 				if fn != nil {
-					fnText := fn.Content(src)
-					if (strings.Contains(fnText, ptr+" = NULL") || strings.Contains(fnText, ptr+" = 0") || strings.Contains(fnText, ptr+" = (void*)0")) && !cIsPointerGuarded(n, ptr, src) {
+					if cNullVars(ctx, fn, src, nullMemo)[ptr] && !cIsPointerGuarded(n, ptr, src) {
 						emit("null-pointer-dereference", n)
 					}
 				}
@@ -616,6 +615,82 @@ func cInForInit(n *sitter.Node) bool {
 			}
 		}
 		curr = curr.Parent()
+	}
+	return false
+}
+
+// cNullVars returns the variables that fn itself sets to a null pointer: a plain assignment
+// `name = NULL` or a declaration `T *name = 0`. The left side must be exactly an identifier, so writing
+// zero through a pointer (`*name = 0`) or into a member (`s->name = 0`) does not count. Like
+// cFunctionVars it is memoized per function and bounded: walking the function again for every
+// dereference would take quadratic time.
+func cNullVars(ctx context.Context, fn *sitter.Node, src []byte, memo map[*sitter.Node]map[string]bool) map[string]bool {
+	if vars, ok := memo[fn]; ok {
+		return vars
+	}
+	vars := map[string]bool{}
+	budget := maxCFuncVarsNodes
+	cWalkNamed(ctx, fn, &budget, func(n *sitter.Node) {
+		var id, value *sitter.Node
+		switch n.Type() {
+		case "assignment_expression":
+			if op := n.ChildByFieldName("operator"); op != nil && op.Content(src) != "=" {
+				return
+			}
+			if id = n.ChildByFieldName("left"); id != nil && id.Type() != "identifier" {
+				return
+			}
+			value = n.ChildByFieldName("right")
+		case "init_declarator":
+			id, value = cDeclaredIdentifier(n.ChildByFieldName("declarator")), n.ChildByFieldName("value")
+		}
+		if id != nil && cIsNullLiteral(value, src) {
+			vars[id.Content(src)] = true
+		}
+	})
+	memo[fn] = vars
+	return vars
+}
+
+// cDeclaredIdentifier unwraps pointer and parenthesized declarators to the declared identifier.
+func cDeclaredIdentifier(d *sitter.Node) *sitter.Node {
+	for d != nil {
+		switch d.Type() {
+		case "identifier":
+			return d
+		case "pointer_declarator", "parenthesized_declarator":
+			next := d.ChildByFieldName("declarator")
+			if next == nil && d.NamedChildCount() > 0 {
+				next = d.NamedChild(int(d.NamedChildCount()) - 1)
+			}
+			d = next
+		default:
+			return nil
+		}
+	}
+	return nil
+}
+
+// cIsNullLiteral reports whether e is a null pointer constant: 0, NULL or nullptr, optionally
+// parenthesized or cast, as in (void*)0.
+func cIsNullLiteral(e *sitter.Node, src []byte) bool {
+	for e != nil {
+		switch e.Type() {
+		case "parenthesized_expression":
+			if e.NamedChildCount() != 1 {
+				return false
+			}
+			e = e.NamedChild(0)
+		case "cast_expression":
+			e = e.ChildByFieldName("value")
+		case "number_literal":
+			return e.Content(src) == "0"
+		case "identifier", "null", "nullptr":
+			v := e.Content(src)
+			return v == "NULL" || v == "nullptr"
+		default:
+			return false
+		}
 	}
 	return false
 }
