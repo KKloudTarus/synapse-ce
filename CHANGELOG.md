@@ -286,6 +286,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A PHP license scan uses the licenses `composer.lock` records.** Each package now carries the license
+  its lock entry lists, with the lock as the source, in the JSON report and the CycloneDX export. Before,
+  every Composer package read as having no license, so an offline scan warned `No license metadata
+  resolved` even with the data in the scanned file. Several licenses on one package stay a choice
+  (`Apache-2.0 OR MIT`), as Composer defines them. A missing value, or one that is not a string or an
+  array of non-empty strings, still leaves the package without a license. A `proprietary` value keeps
+  that text, policy files it as proprietary, and the CycloneDX export writes it as a license name, not as
+  an SPDX id. The same applies to any value policy cannot resolve. SBOMs cached by an earlier version are
+  regenerated.
 - **`packaging/scripts/build-worker-package.sh` stops before it deletes earlier output when `nfpm` is
   missing.** The message names the tool. The packaging and AWS staging checks no longer pipe into
   `grep -q`, which could fail at random or hide a forbidden setting.
