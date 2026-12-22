@@ -18,7 +18,7 @@ func TestCorrelationRunsReadTheRerunRequestUnderTheLock(t *testing.T) {
 	var calls atomic.Int64
 	for i := 0; i < 500; i++ {
 		ctx := shared.WithTenant(context.Background(), "tenant-a")
-		runs.schedule(ctx, fmt.Sprintf("actor-%d", i), "tenant-a", "eng-1", func(context.Context, string) { calls.Add(1) })
+		runs.schedule(ctx, fmt.Sprintf("actor-%d", i), "tenant-a", "eng-1", func(context.Context, string) bool { calls.Add(1); return false })
 	}
 	runs.wait()
 	if calls.Load() == 0 {
@@ -35,7 +35,7 @@ func TestCorrelationRunsKeepTenantsApart(t *testing.T) {
 	started := make(chan shared.ID, 4)
 	var mu sync.Mutex
 	ran := map[shared.ID]int{}
-	run := func(ctx context.Context, _ string) {
+	run := func(ctx context.Context, _ string) bool {
 		tenant, _ := shared.TenantFrom(ctx)
 		mu.Lock()
 		ran[tenant]++
@@ -44,6 +44,7 @@ func TestCorrelationRunsKeepTenantsApart(t *testing.T) {
 		if tenant == "tenant-a" {
 			<-release
 		}
+		return false
 	}
 	runs.schedule(shared.WithTenant(context.Background(), "tenant-a"), "a", "tenant-a", "eng-1", run)
 	if got := <-started; got != "tenant-a" {
@@ -77,7 +78,7 @@ func TestCorrelationRunsRerunWithTheNewestRequest(t *testing.T) {
 	started := make(chan string, 4)
 	var mu sync.Mutex
 	var actors []string
-	run := func(_ context.Context, actor string) {
+	run := func(_ context.Context, actor string) bool {
 		mu.Lock()
 		actors = append(actors, actor)
 		mu.Unlock()
@@ -85,6 +86,7 @@ func TestCorrelationRunsRerunWithTheNewestRequest(t *testing.T) {
 		if actor == "a" {
 			<-release
 		}
+		return false
 	}
 	ctx := shared.WithTenant(context.Background(), "tenant-a")
 	runs.schedule(ctx, "a", "tenant-a", "eng-1", run)

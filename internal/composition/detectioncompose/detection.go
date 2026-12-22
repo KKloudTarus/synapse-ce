@@ -144,6 +144,7 @@ func NewCorrelator(cfg config.Config, d CorrelatorDeps) (*correlationuc.Service,
 // Correlator folds an engagement's sealed detections into incidents. *correlationuc.Service satisfies it.
 type Correlator interface {
 	CorrelateEngagement(ctx context.Context, actor string, engagementID shared.ID) (correlationuc.Result, error)
+	UnfinishedEngagements(ctx context.Context) ([]shared.ID, error)
 }
 
 // LedgerDeps feed the detection ledger. Correlator is optional; every other field is required.
@@ -209,7 +210,7 @@ func NewLedger(d LedgerDeps) (Ledger, error) {
 		corr := d.Correlator
 		svc.SetCorrelator(func(ctx context.Context, actor string, engagementID shared.ID) (detectledger.CorrelationProgress, error) {
 			res, err := corr.CorrelateEngagement(ctx, actor, engagementID)
-			return detectledger.CorrelationProgress{Created: len(res.Created), Phase: string(res.Phase), HasMore: res.HasMore}, err
+			return detectledger.CorrelationProgress{Created: len(res.Created), TimelineSkipped: res.TimelineSkipped, Phase: string(res.Phase), HasMore: res.HasMore}, err
 		})
 	}
 	holds, err := legalholduc.NewService(d.LegalHolds, d.Audit, d.Clock.Now)
@@ -221,6 +222,14 @@ func NewLedger(d LedgerDeps) (Ledger, error) {
 	runner, err := detectledger.NewReconciliationRunner(d.Tenants, svc, d.Log)
 	if err != nil {
 		return Ledger{}, fmt.Errorf("detection reconciliation runner: %w", err)
+	}
+	if d.Correlator != nil {
+		// Without this, a snapshot left open by a stopped process waits for the next batch of its engagement.
+		runner.SetCorrelationResume(func(ctx context.Context) error {
+			engagements, err := d.Correlator.UnfinishedEngagements(ctx)
+			svc.ResumeCorrelation(ctx, engagements)
+			return err
+		})
 	}
 	return Ledger{Service: svc, LegalHolds: holds, Runner: runner}, nil
 }

@@ -300,6 +300,17 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Incident correlation no longer stops when many detections with long timelines arrive together.** When
+  the detections of one page had more than 500 timeline references together, or one detection more than 32,
+  correlation refused the page and tried the same page again for ever, so the engagement got no new
+  incidents. A page over the limit is now processed in smaller parts. A detection over its own limit is
+  correlated without its timeline references and named as skipped in the log, the correlate response and
+  the audit log. The default limit for one detection is now 64, the most that the agent sends.
+  Correlation in progress now also continues after a changed limit, and a backlog is finished without
+  waiting for the next detection batch. The log warns `incident correlation is behind` with the cause.
+  Upgrade note: detections that were left behind are correlated after the upgrade, which can create many
+  incidents and their notifications at once.
+
 - **A judgment that a separate worker confirms now has its DAST finding.** `synapse-worker` confirmed
   judgments through runtime probes but recorded no finding, so the findings list and every report left
   out the confirmed endpoint. The worker now records it. The promotion reconciliation, which runs when

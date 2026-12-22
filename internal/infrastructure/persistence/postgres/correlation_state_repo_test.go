@@ -68,6 +68,19 @@ func TestCorrelationStateRepository(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stage snapshot: %v", err)
 	}
+	// The snapshot was advanced just now, so another process may be working on it.
+	if open, err := repo.ListUnfinishedCorrelations(tenantCtx); err != nil || len(open) != 0 {
+		t.Fatalf("active snapshot listed as unfinished: %v err=%v", open, err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE correlation_checkpoints SET updated_at=now()-interval '2 minutes' WHERE tenant_id=$1`, tenant.String()); err != nil {
+		t.Fatal(err)
+	}
+	if open, err := repo.ListUnfinishedCorrelations(tenantCtx); err != nil || len(open) != 1 || open[0] != engagement {
+		t.Fatalf("unfinished = %v err=%v, want %s", open, err, engagement)
+	}
+	if open, err := repo.ListUnfinishedCorrelations(shared.WithTenant(ctx, "other-tenant")); err != nil || len(open) != 0 {
+		t.Fatalf("cross-tenant unfinished list: %v err=%v", open, err)
+	}
 	next := staged
 	next.Revision++
 	next.StagedCursor = correlation.SignalPosition{OccurredAt: at, ID: "det-1"}

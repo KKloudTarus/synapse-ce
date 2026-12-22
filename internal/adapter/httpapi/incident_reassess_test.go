@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/incident"
@@ -82,7 +83,7 @@ func (f *fakeCorrelator) CorrelateEngagement(_ context.Context, actor string, en
 	f.calls++
 	f.gotActor = actor
 	f.gotEng = eng
-	return correlationuc.Result{Created: []incident.Incident{{ID: "inc-new"}}, Reassessed: 1}, nil
+	return correlationuc.Result{Created: []incident.Incident{{ID: "inc-new"}}, Reassessed: 1, TimelineSkipped: []shared.ID{"d-large"}}, nil
 }
 
 func TestCorrelateEngagementRBACAndActor(t *testing.T) {
@@ -98,6 +99,9 @@ func TestCorrelateEngagementRBACAndActor(t *testing.T) {
 	rec := incidentReq(mux, "consultant", http.MethodPost, "/api/v1/fleet/engagements/eng-7/correlate", "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("consultant correlate: got %d (%s)", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"timeline_skipped":["d-large"]`) {
+		t.Fatalf("skipped detection missing from the response: %s", rec.Body.String())
 	}
 	if f.calls != 1 || f.gotActor != "analyst-1" || f.gotEng != "eng-7" {
 		t.Fatalf("actor/engagement not threaded: calls=%d actor=%q eng=%q", f.calls, f.gotActor, f.gotEng)

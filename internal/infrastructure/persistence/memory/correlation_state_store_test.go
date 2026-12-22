@@ -184,3 +184,27 @@ func TestCorrelationStateStoreKeepsLedgerAfterActiveSessionReplacement(t *testin
 		t.Fatalf("ledger lookup=%+v err=%v", state, err)
 	}
 }
+
+func TestCorrelationStateStoreListsOpenSnapshotsPerTenant(t *testing.T) {
+	store := NewCorrelationStateStore()
+	at := time.Unix(1_800_000_000, 0).UTC()
+	ctx := shared.WithTenant(context.Background(), "tenant-a")
+	for _, engagement := range []shared.ID{"eng-2", "eng-1"} {
+		if _, err := store.BeginCorrelationSnapshot(ctx, engagement, 0, correlation.SourcePosition{RecordedAt: at, ID: "d1"}, at, "policy"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.advanceCorrelationState(ctx, "eng-idle", 0, correlation.Checkpoint{Revision: 1}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.ListUnfinishedCorrelations(ctx)
+	if err != nil || len(got) != 2 || got[0] != "eng-1" || got[1] != "eng-2" {
+		t.Fatalf("unfinished = %v err = %v, want [eng-1 eng-2]", got, err)
+	}
+	if other, err := store.ListUnfinishedCorrelations(shared.WithTenant(context.Background(), "tenant-b")); err != nil || len(other) != 0 {
+		t.Fatalf("another tenant sees %v err = %v", other, err)
+	}
+	if _, err := store.ListUnfinishedCorrelations(context.Background()); !errors.Is(err, shared.ErrValidation) {
+		t.Fatalf("missing tenant err = %v, want validation", err)
+	}
+}

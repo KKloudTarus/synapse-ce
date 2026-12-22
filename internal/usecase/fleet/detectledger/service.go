@@ -93,9 +93,10 @@ type IngestResult struct {
 // CorrelationProgress is the result of one bounded correlation step. Phase is intentionally represented
 // locally so detectledger does not import correlationuc or its domain dependencies.
 type CorrelationProgress struct {
-	Created int
-	Phase   string
-	HasMore bool
+	Created         int
+	TimelineSkipped []shared.ID // detections correlated without their timeline references
+	Phase           string
+	HasMore         bool
 }
 
 // CorrelateFunc performs one bounded correlation step for an engagement.
@@ -136,7 +137,7 @@ func (s *Service) SetLogger(log *slog.Logger) {
 // it are sealed, without an operator calling the correlate route. Correlation runs asynchronously, one
 // run per engagement at a time: a batch arriving while a run is in flight schedules exactly one rerun
 // after it, so a flood of batches costs one full pass, not one per batch, and never holds the agent's
-// request. A correlator failure is audited; the sealed detections are never rolled back.
+// request. A correlator failure is audited and logged; the sealed detections are never rolled back.
 func (s *Service) SetCorrelator(f CorrelateFunc) {
 	s.correlate = f
 	s.runs = newCorrelationRuns()
@@ -180,8 +181,9 @@ func newCorrelationRuns() *correlationRuns {
 }
 
 // schedule starts a run for the tenant's engagement, or marks a rerun if one is in flight. run is invoked
-// on a goroutine; a rerun gets the detached context and actor of the most recent request.
-func (r *correlationRuns) schedule(ctx context.Context, actor string, tenantID, engagementID shared.ID, run func(context.Context, string)) {
+// on a goroutine; a rerun gets the detached context and actor of the most recent request. run returns
+// whether work is left: it then runs again after giving its slot to the engagements that wait for one.
+func (r *correlationRuns) schedule(ctx context.Context, actor string, tenantID, engagementID shared.ID, run func(context.Context, string) bool) {
 	key := correlationKey{tenant: tenantID, engagement: engagementID}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -197,10 +199,10 @@ func (r *correlationRuns) schedule(ctx context.Context, actor string, tenantID, 
 		runCtx, runActor := ctx, actor
 		for {
 			r.slots <- struct{}{}
-			run(runCtx, runActor)
+			more := run(runCtx, runActor)
 			<-r.slots
 			r.mu.Lock()
-			if !cur.pending {
+			if !cur.pending && !more {
 				delete(r.active, key)
 				r.mu.Unlock()
 				return
@@ -419,30 +421,54 @@ func (s *Service) scheduleCorrelation(ctx context.Context, actor string, engagem
 		return false
 	}
 	tenantID, _ := shared.TenantFrom(ctx)
-	s.runs.schedule(context.WithoutCancel(ctx), actor, tenantID, engagementID, func(runCtx context.Context, runActor string) {
+	s.runs.schedule(context.WithoutCancel(ctx), actor, tenantID, engagementID, func(runCtx context.Context, runActor string) bool {
+		progressed := false
+		var conflict error
 		for iteration := 1; iteration <= correlationIterationBudget; iteration++ {
 			progress, err := s.correlate(runCtx, runActor, engagementID)
 			if err != nil {
 				if errors.Is(err, shared.ErrConflict) {
+					conflict = err
 					continue
 				}
+				s.log.WarnContext(runCtx, "incident correlation is behind", "tenant", tenantID, "engagement", engagementID, "err", err)
 				_ = s.recordAudit(runCtx, "detection.correlate_on_ingest_failed", runActor, map[string]string{
 					"engagement": engagementID.String(), "sealed": fmt.Sprint(sealed), "error": err.Error(),
 				})
-				return
+				return false
+			}
+			progressed = true
+			if len(progress.TimelineSkipped) > 0 {
+				s.log.WarnContext(runCtx, "detections correlated without timeline references: over the per-detection limit",
+					"tenant", tenantID, "engagement", engagementID, "detections", progress.TimelineSkipped)
 			}
 			if !progress.HasMore && progress.Phase == "" {
-				return
+				return false
 			}
 		}
+		if progressed {
+			s.log.WarnContext(runCtx, "incident correlation is behind", "tenant", tenantID, "engagement", engagementID,
+				"reason", "backlog is larger than one run; it continues")
+			return true
+		}
+		s.log.WarnContext(runCtx, "incident correlation is behind", "tenant", tenantID, "engagement", engagementID, "err", conflict)
 		_ = s.recordAudit(runCtx, correlationExhaustedAuditName, runActor, map[string]string{
 			"engagement": engagementID.String(),
 			"sealed":     fmt.Sprint(sealed),
 			"reason":     "iteration_budget_exhausted",
 			"budget":     fmt.Sprint(correlationIterationBudget),
+			"error":      conflict.Error(),
 		})
+		return false
 	})
 	return true
+}
+
+// ResumeCorrelation continues the correlation of engagements of the tenant in ctx.
+func (s *Service) ResumeCorrelation(ctx context.Context, engagementIDs []shared.ID) {
+	for _, engagementID := range engagementIDs {
+		s.scheduleCorrelation(ctx, "system:detection-reconcile", engagementID, 1)
+	}
 }
 
 // IngestV2 admits a separately signed v2 detection batch. A v2 item cannot be admitted without its

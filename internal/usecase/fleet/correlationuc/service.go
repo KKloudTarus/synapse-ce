@@ -30,8 +30,11 @@ type Result struct {
 	Reassessed     int
 	ReassessFailed int
 	Evicted        int
-	Phase          correlation.Phase
-	HasMore        bool
+	// TimelineSkipped names the detections that were correlated without their timeline references,
+	// because they carry more than the per-detection limit.
+	TimelineSkipped []shared.ID
+	Phase           correlation.Phase
+	HasMore         bool
 }
 
 type Service struct {
@@ -69,14 +72,14 @@ func (s *Service) CorrelateEngagement(ctx context.Context, actor string, engagem
 		return Result{}, fmt.Errorf("%w: correlation requires actor and engagement", shared.ErrValidation)
 	}
 	var result Result
+	var conflict error
 	for attempt := 0; attempt < 3; attempt++ {
 		state, err := s.state.LoadCorrelationState(ctx, engagementID, nil, s.cfg.MaxActiveSessions)
 		if err != nil {
 			return Result{}, fmt.Errorf("load correlation state: %w", err)
 		}
-		if state.Checkpoint.Phase != "" && state.Checkpoint.PolicyDigest != policyDigest(s.cfg) {
-			return Result{}, fmt.Errorf("%w: correlation policy changed during snapshot", shared.ErrConflict)
-		}
+		// An open snapshot continues under the current limits. Its policy digest only records the limits it
+		// was opened under: refusing another digest would leave the snapshot open for ever after a change.
 		switch state.Checkpoint.Phase {
 		case "":
 			upper, found, err := s.source.CorrelationHighWater(ctx, engagementID, state.Checkpoint.Completed, s.now().UTC())
@@ -88,6 +91,7 @@ func (s *Service) CorrelateEngagement(ctx context.Context, actor string, engagem
 			}
 			if _, err := s.state.BeginCorrelationSnapshot(ctx, engagementID, state.Checkpoint.Revision, upper, s.now().UTC(), policyDigest(s.cfg)); err != nil {
 				if errors.Is(err, shared.ErrConflict) {
+					conflict = err
 					continue
 				}
 				return Result{}, fmt.Errorf("begin correlation snapshot: %w", err)
@@ -101,6 +105,7 @@ func (s *Service) CorrelateEngagement(ctx context.Context, actor string, engagem
 			err = fmt.Errorf("%w: invalid correlation phase", shared.ErrValidation)
 		}
 		if errors.Is(err, shared.ErrConflict) {
+			conflict = err
 			continue
 		}
 		if err != nil {
@@ -108,7 +113,12 @@ func (s *Service) CorrelateEngagement(ctx context.Context, actor string, engagem
 		}
 		return result, nil
 	}
-	return Result{}, fmt.Errorf("%w: correlation did not commit after retries", shared.ErrConflict)
+	return Result{}, fmt.Errorf("correlation did not commit after retries: %w", conflict)
+}
+
+// UnfinishedEngagements lists the tenant's engagements whose snapshot is open and that no run is advancing.
+func (s *Service) UnfinishedEngagements(ctx context.Context) ([]shared.ID, error) {
+	return s.state.ListUnfinishedCorrelations(ctx)
 }
 
 func (s *Service) materialize(ctx context.Context, actor string, engagementID shared.ID, state correlation.State) (Result, error) {
@@ -120,9 +130,12 @@ func (s *Service) materialize(ctx context.Context, actor string, engagementID sh
 	if err := validateSourcePage(records, engagementID, cp.SourceCursor, cp.Snapshot, s.cfg.PageSize); err != nil {
 		return Result{}, err
 	}
-	signals, err := s.sourceSignals(ctx, engagementID, records)
+	signals, taken, skipped, err := s.sourceSignals(ctx, engagementID, records)
 	if err != nil {
 		return Result{}, err
+	}
+	if taken < len(records) {
+		records, more = records[:taken], true
 	}
 	next := cp
 	next.Revision++
@@ -137,7 +150,7 @@ func (s *Service) materialize(ctx context.Context, actor string, engagementID sh
 	if err := s.state.StageCorrelationSignals(ctx, engagementID, cp.Revision, next, signals); err != nil {
 		return Result{}, fmt.Errorf("stage correlation source page: %w", err)
 	}
-	return s.auditResult(ctx, actor, engagementID, Result{Phase: next.Phase, HasMore: next.Phase != ""}, 0, 0, 0)
+	return s.auditResult(ctx, actor, engagementID, Result{TimelineSkipped: skipped, Phase: next.Phase, HasMore: next.Phase != ""}, 0, 0, 0)
 }
 
 func validateSourcePage(records []detection.Record, engagementID shared.ID, after, through correlation.SourcePosition, limit int) error {
@@ -158,35 +171,47 @@ func sourcePositionAfter(left, right correlation.SourcePosition) bool {
 	return left.RecordedAt.After(right.RecordedAt) || (left.RecordedAt.Equal(right.RecordedAt) && left.ID > right.ID)
 }
 
-func (s *Service) sourceSignals(ctx context.Context, engagementID shared.ID, records []detection.Record) ([]correlation.Signal, error) {
+// sourceSignals returns the signals of the longest prefix of records whose timeline references fit in one
+// page, and the length of that prefix. The prefix is never empty for a non-empty page, because the
+// per-detection limit is at most the page limit. A detection over the per-detection limit contributes its
+// own signal only and is returned in skipped.
+func (s *Service) sourceSignals(ctx context.Context, engagementID shared.ID, records []detection.Record) (signals []correlation.Signal, taken int, skipped []shared.ID, err error) {
 	ids := make([]shared.ID, len(records))
-	byID := make(map[shared.ID]detection.Record, len(records))
-	signals := signalsFromDetections(records)
 	for i, r := range records {
 		ids[i] = r.ID
-		byID[r.ID] = r
 	}
 	transitions, err := s.provenance.LoadReceivedTransitions(ctx, engagementID, ids)
 	if err != nil {
-		return nil, fmt.Errorf("load received detection provenance: %w", err)
+		return nil, 0, nil, fmt.Errorf("load received detection provenance: %w", err)
+	}
+	byID := make(map[shared.ID]detectionprovenance.Transition, len(transitions))
+	for _, transition := range transitions {
+		byID[transition.DetectionID] = transition
 	}
 	totalRefs := 0
-	for _, transition := range transitions {
-		record, ok := byID[transition.DetectionID]
+	for _, record := range records {
+		transition, ok := byID[record.ID]
 		if !ok {
-			return nil, fmt.Errorf("%w: received provenance outside source page", shared.ErrConflict)
+			taken++
+			continue
 		}
 		if transition.AssetID != record.AssetID || transition.AgentID != record.AgentID {
-			return nil, fmt.Errorf("%w: provenance identity contradicts detection %s", shared.ErrConflict, record.ID)
+			return nil, 0, nil, fmt.Errorf("%w: provenance identity contradicts detection %s", shared.ErrConflict, record.ID)
 		}
 		refs := telemetryIDs(transition)
-		if len(refs) > s.cfg.MaxTimelineRefsPerDetection || totalRefs+len(refs) > s.cfg.MaxTimelineRefsPerPage {
-			return nil, fmt.Errorf("%w: correlation causal timeline fanout exceeds limit", shared.ErrSaturated)
+		if len(refs) > s.cfg.MaxTimelineRefsPerDetection {
+			skipped = append(skipped, record.ID)
+			taken++
+			continue
+		}
+		if totalRefs+len(refs) > s.cfg.MaxTimelineRefsPerPage {
+			break
 		}
 		totalRefs += len(refs)
+		taken++
 		entries, err := s.timeline.LoadTimelineEntries(ctx, record.AssetID, refs)
 		if err != nil {
-			return nil, fmt.Errorf("load causal endpoint timeline: %w", err)
+			return nil, 0, nil, fmt.Errorf("load causal endpoint timeline: %w", err)
 		}
 		wanted := make(map[shared.ID]struct{}, len(refs))
 		for _, id := range refs {
@@ -194,24 +219,24 @@ func (s *Service) sourceSignals(ctx context.Context, engagementID shared.ID, rec
 		}
 		seen := make(map[shared.ID]struct{}, len(entries))
 		if len(wanted) != len(refs) {
-			return nil, fmt.Errorf("%w: duplicate causal telemetry reference", shared.ErrConflict)
+			return nil, 0, nil, fmt.Errorf("%w: duplicate causal telemetry reference in detection %s", shared.ErrConflict, record.ID)
 		}
 		for _, entry := range entries {
 			if _, ok := wanted[entry.EventID]; !ok || entry.AssetID != record.AssetID || entry.SourceAgentID != transition.AgentID {
-				return nil, fmt.Errorf("%w: endpoint timeline contradicts detection provenance", shared.ErrConflict)
+				return nil, 0, nil, fmt.Errorf("%w: endpoint timeline contradicts provenance of detection %s", shared.ErrConflict, record.ID)
 			}
 			if _, duplicate := seen[entry.EventID]; duplicate {
-				return nil, fmt.Errorf("%w: duplicate causal endpoint timeline event", shared.ErrConflict)
+				return nil, 0, nil, fmt.Errorf("%w: duplicate causal endpoint timeline event for detection %s", shared.ErrConflict, record.ID)
 			}
 			seen[entry.EventID] = struct{}{}
 			ref := incident.TimelineRef{EventID: entry.EventID, OccurredAt: entry.OccurredAt, Kind: string(entry.Kind), Summary: entry.Summary}
 			signals = append(signals, correlation.Signal{ID: timelineSignalID(transition.DetectionID, entry.EventID), AssetID: entry.AssetID, EntityID: record.Detection.HostID, OccurredAt: entry.OccurredAt, Title: entry.Summary, Timeline: &ref})
 		}
 		if len(seen) != len(wanted) {
-			return nil, fmt.Errorf("%w: missing causal endpoint timeline event", shared.ErrConflict)
+			return nil, 0, nil, fmt.Errorf("%w: missing causal endpoint timeline event for detection %s", shared.ErrConflict, record.ID)
 		}
 	}
-	return signals, nil
+	return append(signalsFromDetections(records[:taken]), signals...), taken, skipped, nil
 }
 
 func (s *Service) consume(ctx context.Context, actor string, engagementID shared.ID, state correlation.State) (Result, error) {
@@ -231,10 +256,13 @@ func (s *Service) consume(ctx context.Context, actor string, engagementID shared
 	if state.Checkpoint.Revision != cp.Revision || state.Checkpoint.Snapshot != cp.Snapshot || state.Checkpoint.StagedCursor != cp.StagedCursor || state.Checkpoint.Phase != correlation.PhaseConsume {
 		return Result{}, fmt.Errorf("%w: correlation consume checkpoint changed", shared.ErrConflict)
 	}
-	if state.Checkpoint.PolicyDigest != policyDigest(s.cfg) {
-		return Result{}, fmt.Errorf("%w: correlation policy changed during snapshot", shared.ErrConflict)
-	}
 	final := !more
+	if final {
+		// Detections recorded after this snapshot was opened need another one, also when no new batch arrives.
+		if _, more, err = s.source.CorrelationHighWater(ctx, engagementID, cp.Snapshot, s.now().UTC()); err != nil {
+			return Result{}, fmt.Errorf("read correlation high-water: %w", err)
+		}
+	}
 	cfg := s.cfg
 	cfg.EngagementID = engagementID
 	plan, err := correlation.CorrelateIncrementalPage(cfg, state, signals, s.now().UTC(), final)
@@ -277,7 +305,7 @@ func (s *Service) consume(ctx context.Context, actor string, engagementID shared
 	if err != nil {
 		return Result{}, err
 	}
-	result := Result{Created: created, Updated: updated, Evicted: plan.Evicted, Phase: next.Phase, HasMore: !final}
+	result := Result{Created: created, Updated: updated, Evicted: plan.Evicted, Phase: next.Phase, HasMore: more}
 	for _, inc := range append(append([]incident.Incident(nil), created...), updated...) {
 		if s.reassessor == nil {
 			break
@@ -296,7 +324,11 @@ func (s *Service) consume(ctx context.Context, actor string, engagementID shared
 }
 
 func (s *Service) auditResult(ctx context.Context, actor string, engagementID shared.ID, result Result, late, suppressed, evicted int) (Result, error) {
-	if err := s.audit.Record(ctx, ports.AuditEntry{Actor: actor, Action: "fleet.correlate_engagement", Target: engagementID.String(), At: s.now().UTC(), Metadata: map[string]string{"created": strconv.Itoa(len(result.Created)), "updated": strconv.Itoa(len(result.Updated)), "too_late": strconv.Itoa(late), "suppressed": strconv.Itoa(suppressed), "evicted": strconv.Itoa(evicted)}}); err != nil {
+	metadata := map[string]string{"created": strconv.Itoa(len(result.Created)), "updated": strconv.Itoa(len(result.Updated)), "too_late": strconv.Itoa(late), "suppressed": strconv.Itoa(suppressed), "evicted": strconv.Itoa(evicted)}
+	if len(result.TimelineSkipped) > 0 {
+		metadata["timeline_skipped"] = fmt.Sprint(result.TimelineSkipped)
+	}
+	if err := s.audit.Record(ctx, ports.AuditEntry{Actor: actor, Action: "fleet.correlate_engagement", Target: engagementID.String(), At: s.now().UTC(), Metadata: metadata}); err != nil {
 		return result, fmt.Errorf("audit correlate: %w", err)
 	}
 	return result, nil

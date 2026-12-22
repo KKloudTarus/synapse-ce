@@ -9,6 +9,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/detection"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/incident"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 )
@@ -56,7 +57,7 @@ func (c Config) Normalize() Config {
 		c.MaxActiveSessions = 500
 	}
 	if c.MaxTimelineRefsPerDetection == 0 {
-		c.MaxTimelineRefsPerDetection = 32
+		c.MaxTimelineRefsPerDetection = detection.MaxEvidence // the most events one detection can cite
 	}
 	if c.MaxTimelineRefsPerPage == 0 {
 		c.MaxTimelineRefsPerPage = 500

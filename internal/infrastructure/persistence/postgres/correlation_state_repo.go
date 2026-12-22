@@ -103,6 +103,26 @@ func (r *CorrelationStateRepository) LoadCorrelationState(ctx context.Context, e
 	return out, nil
 }
 
+func (r *CorrelationStateRepository) ListUnfinishedCorrelations(ctx context.Context) ([]shared.ID, error) {
+	tenant, ok := shared.TenantFrom(ctx)
+	if !ok || tenant.IsZero() {
+		return nil, fmt.Errorf("%w: correlation state requires a tenant", shared.ErrValidation)
+	}
+	var out []shared.ID
+	err := WithContextTenant(ctx, r.pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT engagement_id FROM correlation_checkpoints WHERE tenant_id=$1 AND phase<>'' AND updated_at<now()-interval '1 minute' ORDER BY engagement_id`, tenant.String())
+		if err != nil {
+			return err
+		}
+		out, err = pgx.CollectRows(rows, pgx.RowTo[shared.ID])
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list unfinished correlations: %w", err)
+	}
+	return out, nil
+}
+
 func (r *CorrelationStateRepository) BeginCorrelationSnapshot(ctx context.Context, engagementID shared.ID, expected uint64, upper correlation.SourcePosition, asOf time.Time, digest string) (correlation.Checkpoint, error) {
 	if upper.RecordedAt.IsZero() || upper.ID.IsZero() || asOf.IsZero() || digest == "" {
 		return correlation.Checkpoint{}, fmt.Errorf("%w: invalid correlation snapshot", shared.ErrValidation)

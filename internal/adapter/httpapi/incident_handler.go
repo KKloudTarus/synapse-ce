@@ -271,8 +271,10 @@ type correlationResponse struct {
 	Reassessed     int                 `json:"reassessed"`
 	ReassessFailed int                 `json:"reassess_failed"`
 	Evicted        int                 `json:"evicted"`
-	Phase          string              `json:"phase"`
-	HasMore        bool                `json:"has_more"`
+	// TimelineSkipped names detections correlated without their timeline references (over the limit).
+	TimelineSkipped []shared.ID `json:"timeline_skipped,omitempty"`
+	Phase           string      `json:"phase"`
+	HasMore         bool        `json:"has_more"`
 }
 
 // correlateEngagement folds the engagement's detections into incidents (auto-scoring each when tri-score
@@ -283,7 +285,7 @@ func (rt *Router) correlateEngagement(w http.ResponseWriter, r *http.Request) {
 		writeError(w, rt.log, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, correlationResponse{Created: res.Created, Updated: res.Updated, Reassessed: res.Reassessed, ReassessFailed: res.ReassessFailed, Evicted: res.Evicted, Phase: string(res.Phase), HasMore: res.HasMore})
+	writeJSON(w, http.StatusOK, correlationResponse{Created: res.Created, Updated: res.Updated, Reassessed: res.Reassessed, ReassessFailed: res.ReassessFailed, Evicted: res.Evicted, TimelineSkipped: res.TimelineSkipped, Phase: string(res.Phase), HasMore: res.HasMore})
 }
 
 // reassessIncidentRisk runs the tri-score assembler for the incident and returns the updated incident

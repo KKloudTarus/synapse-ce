@@ -1,11 +1,13 @@
 package detectledger
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"strconv"
 	"strings"
@@ -1620,12 +1622,15 @@ func TestIngestCorrelationRetriesConflictsWithinBudget(t *testing.T) {
 	}
 }
 
-func TestIngestCorrelationProgressExhaustionIsAudited(t *testing.T) {
+// A run that only meets conflicts stops at the budget. The log and the audit entry name the cause.
+func TestIngestCorrelationExhaustedByConflictsIsReported(t *testing.T) {
 	h := newHarness(t, 0)
+	var logs bytes.Buffer
+	h.svc.SetLogger(slog.New(slog.NewTextHandler(&logs, nil)))
 	var calls int
 	h.svc.SetCorrelator(func(context.Context, string, shared.ID) (CorrelationProgress, error) {
 		calls++
-		return CorrelationProgress{Phase: "consume", HasMore: true}, nil
+		return CorrelationProgress{}, fmt.Errorf("%w: timeline event is missing", shared.ErrConflict)
 	})
 	items := []IngestItem{{ID: "d1", AssetID: "asset-1", Detection: mkDetection(t, "ps")}}
 	batch := h.signedBatch(t, 1, items)
@@ -1637,8 +1642,46 @@ func TestIngestCorrelationProgressExhaustionIsAudited(t *testing.T) {
 		t.Fatalf("correlator calls = %d, want budget %d", calls, correlationIterationBudget)
 	}
 	e, ok := h.audit.last[correlationExhaustedAuditName]
-	if !ok || e.Metadata["reason"] != "iteration_budget_exhausted" || e.Metadata["budget"] != fmt.Sprint(correlationIterationBudget) || e.Metadata["engagement"] != "eng-1" {
-		t.Fatalf("progress exhaustion not auditable: %+v (actions %v)", e, h.audit.actions)
+	if !ok || e.Metadata["reason"] != "iteration_budget_exhausted" || e.Metadata["budget"] != fmt.Sprint(correlationIterationBudget) || e.Metadata["engagement"] != "eng-1" || !strings.Contains(e.Metadata["error"], "timeline event is missing") {
+		t.Fatalf("exhaustion not auditable: %+v (actions %v)", e, h.audit.actions)
+	}
+	if got := logs.String(); !strings.Contains(got, "level=WARN") || !strings.Contains(got, "incident correlation is behind") || !strings.Contains(got, "timeline event is missing") {
+		t.Fatalf("log = %q, want a warning with the cause", got)
+	}
+}
+
+// A backlog larger than one run is finished without another batch, and the log says so meanwhile.
+func TestIngestCorrelationContinuesABacklogPastTheBudget(t *testing.T) {
+	h := newHarness(t, 0)
+	var logs bytes.Buffer
+	h.svc.SetLogger(slog.New(slog.NewTextHandler(&logs, nil)))
+	var calls int
+	h.svc.SetCorrelator(func(context.Context, string, shared.ID) (CorrelationProgress, error) {
+		calls++
+		progress := CorrelationProgress{HasMore: calls < 2*correlationIterationBudget+5}
+		if calls == 1 {
+			progress.TimelineSkipped = []shared.ID{"d-large"}
+		}
+		return progress, nil
+	})
+	items := []IngestItem{{ID: "d1", AssetID: "asset-1", Detection: mkDetection(t, "ps")}}
+	batch := h.signedBatch(t, 1, items)
+	if _, err := h.svc.Ingest(tctx(), batch.AgentID, batch, items); err != nil {
+		t.Fatal(err)
+	}
+	h.svc.WaitCorrelation()
+	if want := 2*correlationIterationBudget + 5; calls != want {
+		t.Fatalf("correlator calls = %d, want %d", calls, want)
+	}
+	if h.audit.has(correlationExhaustedAuditName) {
+		t.Fatal("a backlog that makes progress was audited as exhausted")
+	}
+	got := logs.String()
+	if strings.Count(got, "incident correlation is behind") != 2 || !strings.Contains(got, "backlog is larger than one run") {
+		t.Fatalf("log = %q, want one warning per full run", got)
+	}
+	if strings.Count(got, "d-large") != 1 {
+		t.Fatalf("log = %q, want the skipped detection named once", got)
 	}
 }
 
@@ -1687,6 +1730,8 @@ func TestIngestCoalescesConcurrentCorrelation(t *testing.T) {
 // result says correlation did not happen.
 func TestIngestCorrelatorFailureIsAuditedNotFatal(t *testing.T) {
 	h := newHarness(t, 0)
+	var logs bytes.Buffer
+	h.svc.SetLogger(slog.New(slog.NewTextHandler(&logs, nil)))
 	h.svc.SetCorrelator(func(context.Context, string, shared.ID) (CorrelationProgress, error) {
 		return CorrelationProgress{}, errors.New("incident store down")
 	})
@@ -1703,6 +1748,9 @@ func TestIngestCorrelatorFailureIsAuditedNotFatal(t *testing.T) {
 	e, ok := h.audit.last["detection.correlate_on_ingest_failed"]
 	if !ok || e.Metadata["error"] != "incident store down" || e.Metadata["engagement"] != "eng-1" {
 		t.Fatalf("failure not audited: %+v (actions %v)", e, h.audit.actions)
+	}
+	if got := logs.String(); !strings.Contains(got, "incident correlation is behind") || !strings.Contains(got, "incident store down") {
+		t.Fatalf("log = %q, want a warning with the cause", got)
 	}
 }
 
@@ -1728,7 +1776,7 @@ func TestCorrelationRunsAreBoundedAcrossEngagements(t *testing.T) {
 	release := make(chan struct{})
 	const engagements = 20
 	for i := range engagements {
-		runs.schedule(context.Background(), "system", "t1", shared.ID(fmt.Sprintf("eng-%d", i)), func(context.Context, string) {
+		runs.schedule(context.Background(), "system", "t1", shared.ID(fmt.Sprintf("eng-%d", i)), func(context.Context, string) bool {
 			mu.Lock()
 			running++
 			peak = max(peak, running)
@@ -1738,6 +1786,7 @@ func TestCorrelationRunsAreBoundedAcrossEngagements(t *testing.T) {
 			running--
 			done++
 			mu.Unlock()
+			return false
 		})
 	}
 	deadline := time.Now().Add(5 * time.Second)

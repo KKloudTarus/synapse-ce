@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -63,6 +64,22 @@ func (s *CorrelationStateStore) LoadCorrelationState(ctx context.Context, engage
 		}
 	}
 	return state, nil
+}
+func (s *CorrelationStateStore) ListUnfinishedCorrelations(ctx context.Context) ([]shared.ID, error) {
+	tenant, err := requireCorrelationTenant(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []shared.ID
+	for engagement, state := range s.states[tenant] {
+		if state.Checkpoint.Phase != "" {
+			out = append(out, engagement)
+		}
+	}
+	slices.Sort(out)
+	return out, nil
 }
 func (s *CorrelationStateStore) BeginCorrelationSnapshot(ctx context.Context, engagementID shared.ID, expected uint64, upper correlation.SourcePosition, asOf time.Time, digest string) (correlation.Checkpoint, error) {
 	tenant, err := requireCorrelationTenant(ctx)

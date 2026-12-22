@@ -20,7 +20,11 @@ type ReconciliationRunner struct {
 	log        *slog.Logger
 	sweep      chan struct{} // one sweep owns the continuation map at a time
 	cursors    map[shared.ID]ports.PendingCursor
+	resume     func(context.Context) error // optional: continues the tenant's unfinished correlations
 }
+
+// SetCorrelationResume wires the continuation of unfinished correlations, called once per tenant visit.
+func (r *ReconciliationRunner) SetCorrelationResume(f func(context.Context) error) { r.resume = f }
 
 func NewReconciliationRunner(
 	tenants ports.DetectionReconciliationTenantStore,
@@ -68,6 +72,11 @@ func (r *ReconciliationRunner) RunOnce(ctx context.Context) error {
 			continue
 		}
 		tenantCtx, cancel := context.WithTimeout(shared.WithTenant(ctx, tenantID), tenantReconciliationTimeout)
+		if r.resume != nil {
+			if err := r.resume(tenantCtx); err != nil && ctx.Err() == nil {
+				r.log.Error("resume of unfinished incident correlation failed", "tenant", tenantID, "err", err)
+			}
+		}
 		completed, next, err := r.reconciler.ResumePendingDetections(tenantCtx, r.cursors[tenantID])
 		cancel()
 		if next == (ports.PendingCursor{}) {

@@ -239,3 +239,23 @@ func TestReconciliationRunnerPeriodicStopsOnCancellation(t *testing.T) {
 		t.Fatal("periodic reconciliation did not stop after cancellation")
 	}
 }
+
+// Every tenant visit continues that tenant's unfinished correlations, and a failure there does not stop
+// the repair of pending detections.
+func TestReconciliationRunnerResumesCorrelationPerTenant(t *testing.T) {
+	reconciler := &pendingDetectionReconcilerStub{}
+	runner := newDetectionReconciliationRunner(t, detectionTenantStoreStub{tenants: []shared.ID{"tenant-a", "tenant-b"}}, reconciler)
+	var resumed []shared.ID
+	runner.SetCorrelationResume(func(ctx context.Context) error {
+		tenant, _ := shared.TenantFrom(ctx)
+		resumed = append(resumed, tenant)
+		return errors.New("state store down")
+	})
+	if err := runner.RunOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	want := []shared.ID{"tenant-a", "tenant-b"}
+	if !reflect.DeepEqual(resumed, want) || !reflect.DeepEqual(reconciler.calls, want) {
+		t.Fatalf("resumed = %v, reconciled = %v, want %v for both", resumed, reconciler.calls, want)
+	}
+}

@@ -3,7 +3,9 @@ package correlationuc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -249,35 +251,211 @@ func TestCorrelationSnapshotExcludesConcurrentDetectionUntilNextSnapshot(t *test
 	}
 }
 
-func TestCorrelationFanoutSaturationDoesNotAdvanceMaterialization(t *testing.T) {
-	base := time.Unix(1_700_000_000, 0).UTC()
-	ctx := testCtx()
-	provenance := memory.NewDetectionProvenanceStore()
-	record := rec("d1", "host-1", base)
-	record.AgentID, record.RecordedAt = "agent-1", base
-	transition := detectionprovenance.Transition{TenantID: "tenant-1", EngagementID: "eng-1", DetectionID: record.ID, Sequence: 1, Kind: detectionprovenance.Received, Status: detectionprovenance.StatusPending, AgentID: record.AgentID, AssetID: record.AssetID, OccurredAt: base, TelemetryRefs: []fleetagent.TelemetryReference{{StreamID: "stream", Epoch: 1, Sequence: 1, EventID: "event-1", Digest: "a"}, {StreamID: "stream", Epoch: 1, Sequence: 2, EventID: "event-2", Digest: "b"}}}
-	transition = detectionprovenance.SealTransition(transition, "")
-	if err := provenance.AdmitPending(ctx, detectionprovenance.Current{TenantID: "tenant-1", EngagementID: "eng-1", DetectionID: record.ID, Status: detectionprovenance.StatusPending, PendingInput: []byte("x"), UpdatedAt: base}, transition); err != nil {
-		t.Fatal(err)
+// timelineFixture holds detections with their received provenance and their endpoint timeline.
+type timelineFixture struct {
+	records    []detection.Record
+	provenance *memory.DetectionProvenanceStore
+	timeline   *countingTimeline
+	state      *memory.CorrelationStateStore
+	audit      *recordingAudit
+}
+
+// countingTimeline records how many references each load asks for.
+type countingTimeline struct {
+	*memory.EndpointTimelineStore
+	loaded int
+}
+
+func (c *countingTimeline) LoadTimelineEntries(ctx context.Context, asset shared.ID, ids []shared.ID) ([]endpoint.TimelineEntry, error) {
+	c.loaded += len(ids)
+	return c.EndpointTimelineStore.LoadTimelineEntries(ctx, asset, ids)
+}
+
+type recordingAudit struct{ entries []ports.AuditEntry }
+
+func (a *recordingAudit) Record(_ context.Context, e ports.AuditEntry) error {
+	a.entries = append(a.entries, e)
+	return nil
+}
+
+var fixtureBase = time.Unix(1_700_000_000, 0).UTC()
+
+// newTimelineFixture creates detection d-000, d-001, ... with refs[i] timeline references each.
+func newTimelineFixture(t *testing.T, refs ...int) *timelineFixture {
+	t.Helper()
+	f := &timelineFixture{provenance: memory.NewDetectionProvenanceStore(), timeline: &countingTimeline{EndpointTimelineStore: memory.NewEndpointTimelineStore()}, state: memory.NewCorrelationStateStore(), audit: &recordingAudit{}}
+	for i, count := range refs {
+		at := fixtureBase.Add(time.Duration(i) * time.Second)
+		record := rec(fmt.Sprintf("d-%03d", i), "host-1", at)
+		record.AgentID, record.RecordedAt = "agent-1", at
+		f.records = append(f.records, record)
+		transition := detectionprovenance.Transition{TenantID: "tenant-1", EngagementID: "eng-1", DetectionID: record.ID, Sequence: 1, Kind: detectionprovenance.Received, Status: detectionprovenance.StatusPending, AgentID: record.AgentID, AssetID: record.AssetID, OccurredAt: at}
+		var entries []endpoint.TimelineEntry
+		for n := range count {
+			event := fixtureEvent(record.ID, n)
+			transition.TelemetryRefs = append(transition.TelemetryRefs, fleetagent.TelemetryReference{StreamID: "stream", Epoch: 1, Sequence: uint64(i*1000 + n + 1), EventID: event, Digest: "digest"})
+			entries = append(entries, endpoint.TimelineEntry{TenantID: "tenant-1", AssetID: record.AssetID, SourceAgentID: record.AgentID, EntityID: "host-1", EventID: event, OccurredAt: at, Kind: endpoint.TimelineProcessExec, Summary: "exec"})
+		}
+		transition = detectionprovenance.SealTransition(transition, "")
+		if err := f.provenance.AdmitPending(testCtx(), detectionprovenance.Current{TenantID: "tenant-1", EngagementID: "eng-1", DetectionID: record.ID, Status: detectionprovenance.StatusPending, PendingInput: []byte("x"), UpdatedAt: at}, transition); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.timeline.AppendTimeline(testCtx(), entries); err != nil {
+			t.Fatal(err)
+		}
 	}
-	state, recorder := memory.NewCorrelationStateStore(), &fakeIncidents{}
-	svc, err := NewService(fakeDetections{recs: []detection.Record{record}}, provenance, memory.NewEndpointTimelineStore(), state, recorder, nil, correlation.Config{Window: time.Hour, MaxPerIncident: 10, MaxTimelineRefsPerDetection: 1, MaxTimelineRefsPerPage: 1}, &fakeAudit{}, func() time.Time { return base.Add(time.Hour) })
+	return f
+}
+
+func fixtureEvent(id shared.ID, n int) shared.ID {
+	return shared.ID(fmt.Sprintf("%s-event-%d", id, n))
+}
+
+func (f *timelineFixture) service(t *testing.T, records []detection.Record, cfg correlation.Config) *Service {
+	t.Helper()
+	cfg.Window, cfg.MaxPerIncident = time.Hour, 50
+	svc, err := NewService(fakeDetections{recs: records}, f.provenance, f.timeline, f.state, &fakeIncidents{}, nil, cfg, f.audit, func() time.Time { return fixtureBase.Add(time.Hour) })
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.CorrelateEngagement(ctx, "operator", "eng-1"); err != nil {
-		t.Fatal(err)
+	return svc
+}
+
+// drain correlates until nothing is left and returns the detections reported as skipped.
+func (f *timelineFixture) drain(t *testing.T, svc *Service, maxRefsPerStep int) []shared.ID {
+	t.Helper()
+	var skipped []shared.ID
+	for range 1000 {
+		before := f.timeline.loaded
+		step, err := svc.CorrelateEngagement(testCtx(), "operator", "eng-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if loaded := f.timeline.loaded - before; loaded > maxRefsPerStep {
+			t.Fatalf("one step loaded %d timeline references, limit %d", loaded, maxRefsPerStep)
+		}
+		skipped = append(skipped, step.TimelineSkipped...)
+		if !step.HasMore && step.Phase == "" {
+			return skipped
+		}
 	}
-	before, err := state.LoadCorrelationState(ctx, "eng-1", nil, 10)
+	t.Fatal("correlation did not finish")
+	return nil
+}
+
+func (f *timelineFixture) assigned(t *testing.T, ids ...shared.ID) int {
+	t.Helper()
+	state, err := f.state.LoadCorrelationState(testCtx(), "eng-1", ids, 1000)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.CorrelateEngagement(ctx, "operator", "eng-1"); !errors.Is(err, shared.ErrSaturated) {
-		t.Fatalf("fanout saturation error=%v", err)
+	return len(state.KnownSignalIDs)
+}
+
+// signalIDs lists the detection signals of records and the signals of their first refs timeline references.
+func signalIDs(records []detection.Record, refs int) []shared.ID {
+	var ids []shared.ID
+	for _, r := range records {
+		ids = append(ids, r.ID)
+		for n := range refs {
+			ids = append(ids, timelineSignalID(r.ID, fixtureEvent(r.ID, n)))
+		}
 	}
-	after, err := state.LoadCorrelationState(ctx, "eng-1", nil, 10)
-	if err != nil || after.Checkpoint != before.Checkpoint || len(recorder.events) != 0 {
-		t.Fatalf("fanout saturation mutated state=%+v before=%+v events=%+v err=%v", after.Checkpoint, before.Checkpoint, recorder.events, err)
+	return ids
+}
+
+func TestCorrelationSplitsASourcePageOverTheTimelineReferenceLimit(t *testing.T) {
+	f := newTimelineFixture(t, 3, 3, 3, 3, 3)
+	svc := f.service(t, f.records, correlation.Config{PageSize: 5, MaxTimelineRefsPerDetection: 3, MaxTimelineRefsPerPage: 7})
+	if skipped := f.drain(t, svc, 7); len(skipped) != 0 {
+		t.Fatalf("skipped = %v, want none", skipped)
+	}
+	if want := signalIDs(f.records, 3); f.assigned(t, want...) != len(want) {
+		t.Fatalf("assigned %d of %d signals", f.assigned(t, want...), len(want))
+	}
+}
+
+// The largest detection a stock agent sends cites detection.MaxEvidence events. A full default page of them
+// is correlated completely under the default limits.
+func TestDefaultLimitsCorrelateAPageOfTheLargestAgentDetections(t *testing.T) {
+	defaults := correlation.Config{}.Normalize()
+	refs := make([]int, defaults.PageSize)
+	for i := range refs {
+		refs[i] = detection.MaxEvidence
+	}
+	f := newTimelineFixture(t, refs...)
+	if skipped := f.drain(t, f.service(t, f.records, correlation.Config{}), defaults.MaxTimelineRefsPerPage); len(skipped) != 0 {
+		t.Fatalf("skipped = %v, want none", skipped)
+	}
+	if want := signalIDs(f.records, detection.MaxEvidence); f.assigned(t, want...) != len(want) {
+		t.Fatalf("assigned %d of %d signals", f.assigned(t, want...), len(want))
+	}
+}
+
+func TestCorrelationKeepsADetectionOverItsReferenceLimitWithoutItsTimeline(t *testing.T) {
+	f := newTimelineFixture(t, 2, 5, 2)
+	svc := f.service(t, f.records, correlation.Config{MaxTimelineRefsPerDetection: 2, MaxTimelineRefsPerPage: 4})
+	if skipped := f.drain(t, svc, 4); len(skipped) != 1 || skipped[0] != "d-001" {
+		t.Fatalf("skipped = %v, want [d-001]", skipped)
+	}
+	if got := f.assigned(t, "d-000", "d-001", "d-002"); got != 3 {
+		t.Fatalf("assigned %d of 3 detections", got)
+	}
+	if neighbours := signalIDs([]detection.Record{f.records[0], f.records[2]}, 2); f.assigned(t, neighbours...) != len(neighbours) {
+		t.Fatal("the detections around the skipped one lost timeline references")
+	}
+	if got := f.assigned(t, signalIDs(f.records[1:2], 5)[1:]...); got != 0 {
+		t.Fatalf("%d timeline references of the skipped detection were assigned", got)
+	}
+	audited := 0
+	for _, e := range f.audit.entries {
+		if e.Metadata["timeline_skipped"] == "[d-001]" {
+			audited++
+		}
+	}
+	if audited != 1 {
+		t.Fatalf("skipped detection audited %d times, want once", audited)
+	}
+}
+
+// A snapshot left open under other limits finishes under the current ones, in either phase, and the
+// detections recorded after it was opened follow without a new batch.
+func TestCorrelationFinishesASnapshotOpenedUnderAnotherPolicy(t *testing.T) {
+	for _, phase := range []correlation.Phase{correlation.PhaseSource, correlation.PhaseConsume} {
+		t.Run(string(phase), func(t *testing.T) {
+			f := newTimelineFixture(t, 2, 2, 2, 2)
+			before := f.service(t, f.records[:2], correlation.Config{MaxTimelineRefsPerDetection: 2, MaxTimelineRefsPerPage: 50})
+			steps := 1
+			if phase == correlation.PhaseConsume {
+				steps = 2
+			}
+			for range steps {
+				if _, err := before.CorrelateEngagement(testCtx(), "operator", "eng-1"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			state, err := f.state.LoadCorrelationState(testCtx(), "eng-1", nil, 100)
+			if err != nil || state.Checkpoint.Phase != phase {
+				t.Fatalf("phase = %q err = %v, want %q", state.Checkpoint.Phase, err, phase)
+			}
+			f.drain(t, f.service(t, f.records, correlation.Config{MaxTimelineRefsPerDetection: 3, MaxTimelineRefsPerPage: 3}), 3)
+			if want := signalIDs(f.records, 2); f.assigned(t, want...) != len(want) {
+				t.Fatalf("assigned %d of %d signals", f.assigned(t, want...), len(want))
+			}
+		})
+	}
+}
+
+func TestCorrelationConflictNamesItsCause(t *testing.T) {
+	f := newTimelineFixture(t, 1)
+	f.timeline.EndpointTimelineStore = memory.NewEndpointTimelineStore()
+	svc := f.service(t, f.records, correlation.Config{})
+	if _, err := svc.CorrelateEngagement(testCtx(), "operator", "eng-1"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := svc.CorrelateEngagement(testCtx(), "operator", "eng-1")
+	if !errors.Is(err, shared.ErrConflict) || !strings.Contains(err.Error(), "missing causal endpoint timeline event for detection d-000") {
+		t.Fatalf("err = %v, want the missing timeline event named", err)
 	}
 }
 
@@ -346,7 +524,7 @@ func TestSignalsLoadsOnlyCausalTimelineAndRejectsContradictions(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc.timeline = timeline
-	if _, err := svc.sourceSignals(ctx, "eng-1", records); err == nil {
+	if _, _, _, err := svc.sourceSignals(ctx, "eng-1", records); err == nil {
 		t.Fatal("wrong timeline agent must fail closed")
 	}
 }

@@ -1,9 +1,11 @@
 package detectioncompose
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
@@ -11,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/correlation"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/detection"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/detectionprovenance"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
@@ -63,14 +66,17 @@ func (p acknowledgedProvenance) ListTransitions(context.Context, shared.ID, shar
 type correlator struct {
 	mu          sync.Mutex
 	engagements []shared.ID
+	skipped     []shared.ID
 }
 
 func (c *correlator) CorrelateEngagement(_ context.Context, _ string, engagementID shared.ID) (correlationuc.Result, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.engagements = append(c.engagements, engagementID)
-	return correlationuc.Result{}, nil
+	return correlationuc.Result{TimelineSkipped: c.skipped}, nil
 }
+
+func (c *correlator) UnfinishedEngagements(context.Context) ([]shared.ID, error) { return nil, nil }
 
 func ledgerDeps(t *testing.T) LedgerDeps {
 	t.Helper()
@@ -308,5 +314,72 @@ func TestLedgerChecksTheBatchEngagementTenant(t *testing.T) {
 	}
 	if rows, err := provenance.ListCurrent(ctx, "e-other"); err != nil || len(rows) != 0 {
 		t.Fatalf("provenance under another tenant's engagement: %d rows, err %v", len(rows), err)
+	}
+}
+
+// TestRunnerFinishesACorrelationLeftOpen: after a restart, the runner's first pass finishes a snapshot that
+// was left open under other limits, and the detections recorded after it. No batch or request is needed.
+func TestRunnerFinishesACorrelationLeftOpen(t *testing.T) {
+	ctx := shared.WithTenant(context.Background(), "t1")
+	records, state := memory.NewDetectionRecordStore(), memory.NewCorrelationStateStore()
+	base := time.Now().UTC().Add(-time.Hour)
+	ids := make([]shared.ID, 5)
+	for i := range ids {
+		ids[i] = shared.ID(fmt.Sprintf("left-%d", i))
+		at := base.Add(time.Duration(i) * time.Second)
+		if err := records.AppendDetection(ctx, detection.Record{ID: ids[i], TenantID: "t1", EngagementID: "e2", AssetID: "a1", AgentID: "agent", EvidenceID: "ev", BatchSeq: 1, RecordedAt: at,
+			Detection: detection.Detection{RuleID: "r1", RuleVersion: 1, Class: detection.ClassProcess, Severity: shared.SeverityHigh, HostID: "h1", AgentID: "agent", Observed: at,
+				Evidence: []detection.Event{{Class: detection.ClassProcess, At: at, Process: &detection.ProcessEvent{PID: 1, Comm: "ps"}}}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := state.BeginCorrelationSnapshot(ctx, "e2", 0, correlation.SourcePosition{RecordedAt: base.Add(time.Second), ID: ids[1]}, base.Add(time.Second), "earlier-limits"); err != nil {
+		t.Fatal(err)
+	}
+	incidents, err := incidentuc.NewService(memory.NewIncidentEventStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	corr, err := NewCorrelator(config.Config{FleetCorrelationWindow: time.Hour, FleetCorrelationMaxPerIncident: 50, FleetCorrelationPageSize: 1}, CorrelatorDeps{
+		Detections: records, Provenance: memory.NewDetectionProvenanceStore(), Timeline: memory.NewEndpointTimelineStore(),
+		State: state, Incidents: incidents, Audit: audit{}, Clock: idgen.SystemClock{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := ledgerDeps(t)
+	d.Provenance, d.Correlator = memory.NewDetectionProvenanceStore(), corr
+	ledger, err := NewLedger(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Runner.RunOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ledger.Service.WaitCorrelation()
+	got, err := state.LoadCorrelationState(ctx, "e2", ids, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.KnownSignalIDs) != len(ids) || got.Checkpoint.Phase != "" {
+		t.Fatalf("assigned %d of %d detections, phase %q", len(got.KnownSignalIDs), len(ids), got.Checkpoint.Phase)
+	}
+}
+
+// TestLedgerLogsDetectionsCorrelatedWithoutTheirTimeline: the skipped detections reach the ledger's log.
+func TestLedgerLogsDetectionsCorrelatedWithoutTheirTimeline(t *testing.T) {
+	var logs bytes.Buffer
+	d := ledgerDeps(t)
+	d.Correlator, d.Log = &correlator{skipped: []shared.ID{"d-large"}}, slog.New(slog.NewTextHandler(&logs, nil))
+	ledger, err := NewLedger(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Runner.RunOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ledger.Service.WaitCorrelation()
+	if !strings.Contains(logs.String(), "without timeline references") || !strings.Contains(logs.String(), "d-large") {
+		t.Fatalf("log = %q, want the skipped detection", logs.String())
 	}
 }

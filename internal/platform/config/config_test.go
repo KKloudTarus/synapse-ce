@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/correlation"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/oidc"
 )
 
@@ -1506,5 +1507,20 @@ func TestTelemetryBatchRetentionStartupValidation(t *testing.T) {
 				t.Fatalf("error %q repeats the configured value", err)
 			}
 		})
+	}
+}
+
+func TestTimelineReferenceDefaultsMatchTheCorrelator(t *testing.T) {
+	t.Setenv("SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_DETECTION", "")
+	t.Setenv("SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_PAGE", "")
+	want := correlation.Config{}.Normalize()
+	got := Load()
+	if got.FleetCorrelationMaxTimelineRefsPerDetection != want.MaxTimelineRefsPerDetection || got.FleetCorrelationMaxTimelineRefsPerPage != want.MaxTimelineRefsPerPage || got.FleetCorrelationPageSize != want.PageSize {
+		t.Fatalf("limits = %d/%d page %d, want %d/%d page %d", got.FleetCorrelationMaxTimelineRefsPerDetection, got.FleetCorrelationMaxTimelineRefsPerPage, got.FleetCorrelationPageSize, want.MaxTimelineRefsPerDetection, want.MaxTimelineRefsPerPage, want.PageSize)
+	}
+	// An installation that only lowered the page limit still starts.
+	t.Setenv("SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_PAGE", "40")
+	if got := Load().FleetCorrelationMaxTimelineRefsPerDetection; got != 40 {
+		t.Fatalf("per-detection default = %d, want the page limit 40", got)
 	}
 }

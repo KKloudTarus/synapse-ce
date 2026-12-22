@@ -654,7 +654,7 @@ defaults to `720h` from receipt even if ingestion is later switched off.
 | `SYNAPSE_FLEET_CORRELATION_MAX_PER_INCIDENT` | `100` | Cap on candidate signals one incident reflects individually: the initial signal, detection signals and distinct detection–timeline event pairs share one count. Beyond it, assignments are recorded as suppressed and summarized in one note per affected incident and page. See [how timeline references count](#correlation-signal-limit). |
 | `SYNAPSE_FLEET_CORRELATION_PAGE_SIZE` | `100` | Source materialization and staged consumption rows per bounded invocation (1–1000). |
 | `SYNAPSE_FLEET_CORRELATION_MAX_ACTIVE_SESSIONS` | `500` | Maximum active session summaries loaded into one correlation transaction (1–10000). |
-| `SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_DETECTION` | `32` | Maximum causal timeline references fetched for one detection (1–1000). Bounds materialization and is separate from the per-incident signal limit. |
+| `SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_DETECTION` | `64`, or the page limit if that is lower | Maximum causal timeline references fetched for one detection (1–1000). The default is the most that the Synapse agent sends. Bounds materialization and is separate from the per-incident signal limit. |
 | `SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_PAGE` | `500` | Maximum causal timeline references fetched by one materialization page; at least the per-detection cap (1–10000). Bounds materialization and is separate from the per-incident signal limit. |
 | `SYNAPSE_FLEET_KEY_REGISTRATION_ENABLED` | `false` | Serve agent signing-key registration (`POST /api/v1/fleet/keys`) + operator key list/revoke (A4, A0.2). |
 | `SYNAPSE_FLEET_STALE_AFTER` | `10m` | An agent older than this reads as stale (`<=0` disables the staleness view). |
@@ -689,8 +689,28 @@ the 36 distinct timeline events referenced by the 95 attached timeline signals.
 `SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_DETECTION` and
 `SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_PAGE` bound materialization before correlation,
 not the incident signal limit: the first caps causal timeline references fetched for one detection,
-and the second caps their total across one source page (and must be at least the per-detection
-cap). Exceeding either fails the page as saturated instead of suppressing individual signals.
+and the second caps their total across one source page (and must be at least the per-detection cap).
+
+- A page over the second limit is processed in smaller parts, so it only takes more steps.
+- A detection over the first limit is still correlated, but without its timeline references. It is
+  named in a warning in the log, in `timeline_skipped` of the correlate response, and in the
+  `fleet.correlate_engagement` audit entry. Raising the limit later does not add its references.
+
+After you change a correlation setting and restart, correlation that was in progress continues with the
+new value. One exception: an engagement that already holds more active sessions than a lowered
+`SYNAPSE_FLEET_CORRELATION_MAX_ACTIVE_SESSIONS` stops with `active-session limit exceeded` until you
+raise the limit again.
+
+### When correlation is behind { #correlation-behind }
+
+The process that runs correlation (the API or the control worker) logs the warning
+`incident correlation is behind` with the tenant, the engagement and the cause:
+
+- `reason="backlog is larger than one run; it continues"`: no action is needed. The remaining
+  detections follow without a new batch.
+- `err=...`: correlation of this engagement stopped with this error. It is tried again with the next
+  detection batch, and by the detection repair pass at start and every
+  `SYNAPSE_FLEET_DETECTION_RECONCILE_INTERVAL`, once the engagement has had no progress for a minute.
 
 ### Response settings
 

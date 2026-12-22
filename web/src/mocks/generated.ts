@@ -13865,7 +13865,12 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     "has_more": true,
     "phase": "source",
     "reassess_failed": 2,
-    "reassessed": 2
+    "reassessed": 2,
+    "timeline_skipped": [
+      "demo",
+      "demo",
+      "demo"
+    ]
   },
   "POST /api/v1/fleet/incidents/{id}/response/apply": {
     "approval_state": "pending",

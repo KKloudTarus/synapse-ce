@@ -10972,6 +10972,10 @@ components:
         reassessed: {type: integer, minimum: 0, description: How many of the created or updated incidents were tri-scored.}
         reassess_failed: {type: integer, minimum: 0, description: How many scoring attempts failed; the incidents are still recorded.}
         evicted: {type: integer, minimum: 0, description: Active correlation sessions removed by the deterministic state bound; each eviction remains visible on its incident.}
+        timeline_skipped:
+          type: array
+          description: Detections this pass correlated without their timeline references, because they carry more than the per-detection limit. Absent when there are none.
+          items: {type: string}
         phase: {type: string, enum: ["", source, consume], description: Current bounded correlation phase; empty means idle.}
         has_more: {type: boolean, description: Whether another bounded correlate invocation is required.}
 
