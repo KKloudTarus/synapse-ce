@@ -96,7 +96,7 @@ Hotspots are never auto-resolved. `to_review` is the honest default, and the
 
 ```
 GET /api/v1/projects/{key}/overview     current ratings and headline measures
-GET /api/v1/projects/{key}/measures     paginated metric history
+GET /api/v1/projects/{key}/measures     latest measures for one path, with paginated children
 GET /api/v1/projects/{key}/analyses/{analysisID}/behavioral-hotspots
                                         ranked files from one immutable analysis
 ```
@@ -105,10 +105,12 @@ Measure pagination cursors are signed with `SYNAPSE_MEASURE_CURSOR_SECRET`, whic
 production. Ratings are A–E grades for security, reliability, and maintainability, computed
 deterministically from stored findings.
 
-Issue counts and remediation effort in the measures count each issue once. Releases up to v0.5.0 counted
-every code-quality issue twice there, while the issue list, ratings and gate were correct. Stored analyses
-are immutable and keep the doubled numbers, so run a new analysis to get the correct ones. The drop between
-the two is a correction, not an improvement in the code.
+Issue counts and remediation effort in the measures count each issue once. In releases up to v0.5.0, a full
+scan counted issues from the duplication, structural and bug checks twice there, while the issue list,
+ratings and gate were correct. Stored analyses are immutable and keep the inflated numbers, so run a new
+analysis to get the correct ones. The drop between the two is a correction, not an improvement in the code.
+The measures cover rule-based findings only, so dependency vulnerabilities appear in the issue list but not
+here, and their severity counts include security hotspots.
 
 Each grade names the checks it depends on. Maintainability needs the duplication walk and the structural
 check; reliability needs the structural and bug checks; security comes from the rule engine, which runs

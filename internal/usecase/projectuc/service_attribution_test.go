@@ -136,6 +136,7 @@ func TestRecordProjectAnalysisMeasuresCountEachIssueOnce(t *testing.T) {
 		{"both lists", append([]finding.Finding{hotspot}, issues...), append([]finding.Finding{hotspot}, issues...)},
 		{"scan findings only", append([]finding.Finding{hotspot}, issues...), nil},
 		{"code-quality report only", []finding.Finding{hotspot}, issues},
+		{"copies with different severities", append([]finding.Finding{hotspot}, issues...), []finding.Finding{at("cq:quality:bug", "bug", finding.KindQuality, shared.SeverityLow, 10)}},
 		{"split between the lists", []finding.Finding{hotspot, bug, smell}, []finding.Finding{bug, sameRuleNextLine}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
