@@ -1,6 +1,7 @@
 package ownsbom
 
 import (
+	"context"
 	"io/fs"
 	"net/url"
 	"os"
@@ -18,23 +19,26 @@ type pnpmWorkspaceOwner struct {
 	importer  *yaml.Node
 }
 
-func pnpmWorkspaceOwners(in ParseInput, importers *yaml.Node, scope string) map[string]pnpmWorkspaceOwner {
+func pnpmWorkspaceOwners(ctx context.Context, in ParseInput, importers *yaml.Node, scope string) (map[string]pnpmWorkspaceOwner, error) {
 	if in.Dir == "" || importers == nil {
-		return nil
+		return nil, nil
 	}
 	root, err := os.OpenRoot(in.Dir)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	defer func() { _ = root.Close() }()
 
 	owners := make(map[string]pnpmWorkspaceOwner)
 	for dir, importer := range pnpmFields(importers) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if dir == "." || !fs.ValidPath(dir) || strings.ContainsAny(dir, ":\\") || !filepath.IsLocal(filepath.FromSlash(dir)) {
 			continue
 		}
 		manifest := filepath.FromSlash(path.Join(dir, "package.json"))
-		content := in.readMemberManifest(root, manifest)
+		content := in.readMemberManifest(ctx, root, manifest)
 		name, version := pnpmManifestIdentity(content)
 		if name == "" || version == "" {
 			continue
@@ -53,7 +57,7 @@ func pnpmWorkspaceOwners(in ParseInput, importers *yaml.Node, scope string) map[
 			},
 		}
 	}
-	return owners
+	return owners, nil
 }
 
 func pnpmWorkspaceTarget(dir, target string, owners map[string]pnpmWorkspaceOwner) string {

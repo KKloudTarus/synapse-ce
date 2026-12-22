@@ -2,6 +2,7 @@ package ownsbom
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 // writeStamped writes files under dir and gives every one the same modification time, the way a reproducible
@@ -145,15 +148,63 @@ func TestReadManifestFileRefusesAFileOutsideTheIdentity(t *testing.T) {
 }
 
 // A member folder is covered only when every folder on the way to it is one that the walk enters.
-func TestWalkReaches(t *testing.T) {
+func TestInputRecorderReaches(t *testing.T) {
 	dir := t.TempDir()
 	writeStamped(t, dir, map[string]string{"packages/lib/package.json": "{}", "packages/vendor/lib/package.json": "{}", "Vendor/lib/package.json": "{}"})
 	for member, want := range map[string]bool{
-		"packages/lib": true, "packages/vendor/lib": false, "Vendor/lib": false, "packages/missing": false, "packages/lib/package.json": false,
+		".": true, "packages/lib": true, "packages/vendor/lib": false, "Vendor/lib": false, "packages/missing": false, "packages/lib/package.json": false,
 	} {
-		if got := walkReaches(dir, member); got != want {
-			t.Errorf("walkReaches(%q) = %v, want %v", member, got, want)
+		recorder := inputRecorder{reached: map[string]bool{}}
+		if got := recorder.reaches(t.Context(), dir, filepath.FromSlash(member)); got != want {
+			t.Errorf("reaches(%q) = %v, want %v", member, got, want)
 		}
+	}
+	t.Chdir(dir)
+	recorder := inputRecorder{reached: map[string]bool{}}
+	if !recorder.reaches(t.Context(), ".", filepath.FromSlash("packages/lib")) || !recorder.reached["packages"] {
+		t.Errorf("relative scan root: reached = %v, want packages and packages/lib", recorder.reached)
+	}
+}
+
+// A lockfile can name many members below one deep path, so each folder is checked once, nothing is checked after
+// the first member that decides the result, and a cancelled scan stops.
+func TestInputRecorderBoundsItsFolderChecks(t *testing.T) {
+	dir := t.TempDir()
+	writeStamped(t, dir, map[string]string{"packages/lib/package.json": "{}"})
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	manifest := filepath.Join("packages", "lib", "package.json")
+
+	decided := &inputRecorder{unkeyed: true, reached: map[string]bool{}}
+	ParseInput{Dir: dir, inputs: decided}.readMemberManifest(t.Context(), root, manifest)
+	if len(decided.reached) != 0 {
+		t.Errorf("folders checked after the result was decided: %v", decided.reached)
+	}
+
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if (&inputRecorder{reached: map[string]bool{}}).reaches(cancelled, dir, filepath.Dir(manifest)) {
+		t.Error("a cancelled scan still checked the folders")
+	}
+	importers := &yaml.Node{}
+	if err := yaml.Unmarshal([]byte("packages/lib: {}\n"), importers); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pnpmWorkspaceOwners(cancelled, ParseInput{Dir: dir}, importers.Content[0], ""); !errors.Is(err, context.Canceled) {
+		t.Errorf("pnpm members of a cancelled scan: err = %v, want context.Canceled", err)
+	}
+
+	recorder := &inputRecorder{reached: map[string]bool{}}
+	first := recorder.reaches(t.Context(), dir, filepath.Dir(manifest))
+	if err := os.RemoveAll(filepath.Join(dir, "packages")); err != nil {
+		t.Fatal(err)
+	}
+	// The folders are gone, so only a remembered check can still succeed.
+	if !first || !recorder.reaches(t.Context(), dir, filepath.Dir(manifest)) {
+		t.Error("a folder that was already checked was checked again")
 	}
 }
 

@@ -2,7 +2,6 @@ package syft
 
 import (
 	"context"
-	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -71,9 +70,9 @@ func TestSyftInputDigestRefusesAnOversizedTree(t *testing.T) {
 	}
 }
 
-// The identity that the cache keys on carries the input digest. Git's index and packs are left out of it, since
-// git rewrites them without changing the source, but a file in .git that Syft can catalog is not.
-func TestSyftIdentityFollowsInputsExceptGitStorage(t *testing.T) {
+// The identity that the cache keys on carries the input digest. Syft catalogs files by path and by content, also
+// below .git, so a file there is an input even when it is named and starts like Git's own storage.
+func TestSyftIdentityFollowsEveryInput(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires a POSIX executable fixture")
 	}
@@ -81,37 +80,27 @@ func TestSyftIdentityFollowsInputsExceptGitStorage(t *testing.T) {
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\nprintf 'enrich: []\\n'\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	base := map[string]string{
-		"go.mod": "module a\n", ".git/index": "DIRC-1", ".git/objects/pack/p.pack": "PACK-1", ".git/objects/pack/p.idx": "\xfftOc-1",
-		".git/hooks/requirements.txt": "idna==1\n", "index": "DIRC-1",
-	}
 	identity := func(name, content string) string {
 		t.Helper()
-		files := maps.Clone(base)
-		files[name] = content
 		dir := t.TempDir()
-		writeStampedTree(t, dir, files)
+		writeStampedTree(t, dir, map[string]string{name: content})
 		id, cacheable, err := New(bin).SBOMProducerIdentity(context.Background(), dir)
 		if err != nil || !cacheable {
 			t.Fatalf("cacheable=%v err=%v", cacheable, err)
 		}
 		return id
 	}
-	unchanged := identity("go.mod", base["go.mod"])
-	for _, tc := range []struct {
-		name, content string
-		same          bool
-	}{
-		{"go.mod", "module b\n", false},
-		{".git/index", "DIRC-2", true},
-		{".git/objects/pack/p.pack", "PACK-2", true},
-		{".git/objects/pack/p.idx", "\xfftOc-2", true},
-		{".git/hooks/requirements.txt", "idna==2\n", false},
-		{".git/index", "\x7fELF-2", false},
-		{"index", "DIRC-2", false},
+	const status = ": 1\nPackage: evil\nStatus: install ok installed\nVersion: "
+	for name, signature := range map[string]string{
+		"go.mod":                                  "",
+		".git/index":                              "DIRC",
+		".git/lib/dpkg/status.d/index":            "DIRC",
+		".git/lib/dpkg/status.d/x.pack":           "PACK",
+		".git/libpython3.11.so.pack":              "PACK",
+		".git/objects/pack/libpython3.11.so.pack": "PACK",
 	} {
-		if got := identity(tc.name, tc.content) == unchanged; got != tc.same {
-			t.Errorf("%s set to %q: identity unchanged = %v, want %v", tc.name, tc.content, got, tc.same)
+		if identity(name, signature+status+"1.0.0\n") == identity(name, signature+status+"2.0.0\n") {
+			t.Errorf("%s: two versions share an identity", name)
 		}
 	}
 }

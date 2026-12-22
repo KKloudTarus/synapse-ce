@@ -102,8 +102,8 @@ type ParseInput struct {
 	// from here too (PathScope).
 	Root       string
 	workspaces map[npmWorkspace]bool
-	// unkeyedInput is set when a parser opens a file that SBOMProducerIdentity does not cover. Nil records nothing.
-	unkeyedInput *bool
+	// inputs records a file that a parser opens and SBOMProducerIdentity does not cover. Nil records nothing.
+	inputs *inputRecorder
 }
 
 // PathScope classifies the manifest's scope from the part of Path below Root. Parsers classify through it
@@ -323,7 +323,7 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 		parseCtx = withScanPOMFetcher(parseCtx, scanFetcher)
 	}
 	var unreadable ports.UnreadablePaths
-	var unkeyedInput bool
+	inputs := &inputRecorder{reached: map[string]bool{}}
 	walkErr := r.walkManifests(ctx, targetRef, &unreadable, false, func(path string, parser EcosystemParser) error {
 		content, err := os.ReadFile(path) // #nosec G304 -- WalkDir entry under the target root, re-verified regular (non-symlink) via Lstat immediately above
 		if err != nil {
@@ -336,7 +336,7 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 			content = decodeManifestText(content)
 		}
 		dir := filepath.Dir(path)
-		pcomps, pdeps, perr := parser.Parse(parseCtx, ParseInput{Dir: dir, Path: path, Content: content, Root: targetRef, workspaces: workspaces, unkeyedInput: &unkeyedInput})
+		pcomps, pdeps, perr := parser.Parse(parseCtx, ParseInput{Dir: dir, Path: path, Content: content, Root: targetRef, workspaces: workspaces, inputs: inputs})
 		if perr != nil {
 			return fmt.Errorf("parse %s: %w", ports.DisplayPath(relToTarget(targetRef, path)), perr)
 		}
@@ -415,7 +415,7 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 		UnreadableTotal:     unreadable.Total,
 
 		UnresolvedRequiredSelection: notes.hasMissingRequiredSelection(),
-		UnkeyedInput:                unkeyedInput,
+		UnkeyedInput:                inputs.unkeyed,
 	}, nil
 }
 

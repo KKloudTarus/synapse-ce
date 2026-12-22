@@ -159,7 +159,7 @@ func (Bun) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.D
 				if workspace, found := lock.Workspaces[member]; found && workspace.Name == pkgName && filepath.IsLocal(filepath.FromSlash(member)) {
 					if workspace.Version == "" && workspaceRoot != nil {
 						var manifest bunWorkspace
-						if data := in.readMemberManifest(workspaceRoot, filepath.Join(filepath.FromSlash(member), "package.json")); json.Unmarshal(data, &manifest) == nil && manifest.Name == pkgName {
+						if data := in.readMemberManifest(ctx, workspaceRoot, filepath.Join(filepath.FromSlash(member), "package.json")); json.Unmarshal(data, &manifest) == nil && manifest.Name == pkgName {
 							workspace.Version = manifest.Version
 						}
 						lock.Workspaces[member] = workspace

@@ -143,7 +143,7 @@ func syftInputCacheable(ctx context.Context, targetRef string) (bool, string, er
 	const maxEntries = 300000 // At most the SBOM cache's fingerprint walk budget.
 	entries := 0
 	cacheable := true
-	// Syft can catalog any file, so its identity covers the content of every regular file but Git's index and packs. The SBOM cache key is
+	// Syft can catalog any file, so its identity covers the content of every regular file. The SBOM cache key is
 	// file metadata only; two trees that share path, size and modification time would otherwise share an entry.
 	inputs := newContentDigest(targetRef)
 	err := filepath.WalkDir(targetRef, func(path string, entry fs.DirEntry, err error) error {
