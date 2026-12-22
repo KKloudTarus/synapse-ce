@@ -326,7 +326,7 @@ func TestOfflinePnpmMissingRequiredSnapshotScoresPartial(t *testing.T) {
 
 // TestOfflinePnpmCompleteRootKeepsResolutionComplete runs the control locks through the same matrix:
 // a valid mixed prod/dev/optional graph, an empty project importer, a legacy lock with no importer
-// declarations, a miss owned only by another importer, a local workspace link and an optional-only miss.
+// declarations, a local workspace link and an optional-only miss.
 // Each must exit 0 with and without --require-complete, report 3/3 complete native engines and print no
 // partial coverage on the CycloneDX path.
 func TestOfflinePnpmCompleteRootKeepsResolutionComplete(t *testing.T) {
@@ -387,25 +387,6 @@ snapshots:
 packages:
   /first-kit/1.0.0:
     resolution: {integrity: sha512-aaa}
-`,
-		},
-		{
-			name: "miss owned only by another importer",
-			lock: `lockfileVersion: '9.0'
-
-importers:
-  .:
-    dependencies:
-      first-kit: {specifier: ^1.0.0, version: 1.0.0}
-  apps/docs:
-    dependencies:
-      second-kit: {specifier: ^1.0.0, version: 1.0.0}
-
-packages:
-  first-kit@1.0.0: {}
-
-snapshots:
-  first-kit@1.0.0: {}
 `,
 		},
 		{
@@ -486,5 +467,66 @@ snapshots:
 				}
 			}
 		})
+	}
+}
+
+// TestOfflinePnpmMissingPackageAtAnyDepth runs a lock without the snapshot of second-kit through each output
+// format. Every format names the package, and only a required path to it makes the scan partial.
+func TestOfflinePnpmMissingPackageAtAnyDepth(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the CLI")
+	}
+	bin := buildCLI(t)
+	work := t.TempDir()
+	lock := func(importer, group string) string {
+		return `lockfileVersion: '9.0'
+
+importers:
+  .:
+    dependencies:
+      first-kit: {specifier: 1.0.0, version: 1.0.0}
+` + importer + `
+packages:
+  first-kit@1.0.0: {}
+
+snapshots:
+  first-kit@1.0.0:
+` + group
+	}
+	const missing = "pnpm dependency second-kit@1.0.0 has no matching snapshot, scope unknown"
+	for _, tc := range []struct {
+		name, lock, warning string
+		partial             bool
+	}{
+		{"transitive", lock("", "    dependencies: {second-kit: 1.0.0}\n"), missing, true},
+		{"workspace member", lock("  apps/docs:\n    devDependencies:\n      second-kit: {specifier: 1.0.0, version: 1.0.0}\n", "    {}\n"), missing, true},
+		{"transitive optional", lock("", "    optionalDependencies: {second-kit: 1.0.0}\n"),
+			"pnpm optional dependency second-kit@1.0.0 has no matching snapshot, scope unknown", false},
+	} {
+		project := filepath.Join(work, tc.name)
+		writePnpmProject(t, project, tc.lock)
+		for _, format := range []string{"", "--json", "--sbom"} {
+			t.Run(tc.name+" "+format, func(t *testing.T) {
+				args := []string{"--require-complete"}
+				if format != "" {
+					args = append(args, format)
+				}
+				wantCode := 0
+				if tc.partial {
+					wantCode = exitGate
+				}
+				out, stderr, code := runOfflineLicenseScan(t, bin, work, project, "", args...)
+				if code != wantCode {
+					t.Errorf("exit %d, want %d", code, wantCode)
+				}
+				shown := stderr
+				if format == "" {
+					shown = string(out)
+				}
+				if strings.Count(shown, tc.warning) != 1 {
+					t.Errorf("want %q once in:\n%.2000s", tc.warning, shown)
+				}
+			})
+		}
 	}
 }

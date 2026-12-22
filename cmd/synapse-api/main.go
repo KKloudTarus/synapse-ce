@@ -1321,6 +1321,21 @@ func main() {
 	}
 	reportRenderer := report.NewRenderer()
 	reportService := reportuc.NewService(repo, findingRepo, retestRepo, evidenceService, reportRenderer, scaService, clock, buildinfo.App())
+	// Findings, reports and SARIF hold stored DAST confirmations to the current proof checks, also
+	// when the judgment routes are off.
+	dastProofReviewer, err := dastworkflowuc.NewProofReviewer(evidenceService, dastchecks.NewEvaluator(), dastactive.Verifier{})
+	if err != nil {
+		log.Error("dast proof reviewer init failed", "err", err)
+		os.Exit(1)
+	}
+	dastFindings, err := dastworkflowuc.NewFindingPresenter(judgmentStore, dastProofReviewer)
+	if err != nil {
+		log.Error("dast finding presenter init failed", "err", err)
+		os.Exit(1)
+	}
+	reportService.SetDASTProofs(dastFindings)
+	exportService.SetDASTProofs(dastFindings)
+	shownFindings := dastFindings.Reviewed(findingRepo)
 
 	// Report builder formats: deterministic HTML/DOCX renderers consume the
 	// same assembled document; PDF keeps its own typed maroto path.
@@ -1606,6 +1621,7 @@ func main() {
 		os.Exit(1)
 	}
 	router := httpapi.NewRouter(log, auth, engService, scaService, aupService, findingsService, exportService, reportService, evidenceService, reconService, logBroker, transferService, auditService, vexService, usersService, credentialsService)
+	router.SetDASTProofs(dastFindings)
 	if cfg.InboundWebhooksEnabled {
 		if databasePool == nil || reconQueue == nil || cfg.VaultMasterKey == "" {
 			log.Error("inbound webhooks require PostgreSQL and SYNAPSE_VAULT_MASTER_KEY")
@@ -1679,6 +1695,7 @@ func main() {
 			os.Exit(1)
 		}
 		ownershipService.SetRunStarter(ownershipWorker)
+		ownershipService.SetDASTProofs(dastFindings)
 		var ownershipReader ports.ToolRunner
 		if scaSandbox != nil {
 			ownershipReader = scaSandbox
@@ -1732,6 +1749,7 @@ func main() {
 		}
 		workflow.SetPublicBaseURL(cfg.EffectivePublicBaseURL())
 		workflow.SetProjects(projectRepo)
+		workflow.SetDASTProofs(dastFindings)
 		workflow.SetAutoPushSourceAvailable(databasePool != nil && cfg.NotificationEnabled)
 		workflow.SetSLAStore(slaStore)
 		router.SetTicketing(workflow)
@@ -2524,7 +2542,7 @@ func main() {
 		log.Error("asset repository does not support business Asset Management")
 		os.Exit(1)
 	}
-	businessAssetService, err := businessassetuc.NewService(businessAssetStore, findingRepo, importedFindingStore, judgmentStore, retestRepo, auditLog, clock, ids)
+	businessAssetService, err := businessassetuc.NewService(businessAssetStore, shownFindings, importedFindingStore, judgmentStore, retestRepo, auditLog, clock, ids)
 	if err != nil {
 		log.Error("business asset service init failed", "err", err)
 		os.Exit(1)
@@ -2630,11 +2648,6 @@ func main() {
 		// The judgment list re-verifies the sealed proof behind each confirmed DAST judgment,
 		// so a confirmation stored before a verifier check existed is presented against that check.
 		// Confirming a DAST judgment runs the same review and fails without it.
-		dastProofReviewer, rerr := dastworkflowuc.NewProofReviewer(evidenceService, dastchecks.NewEvaluator(), dastactive.Verifier{})
-		if rerr != nil {
-			log.Error("dast proof reviewer init failed", "err", rerr)
-			os.Exit(1)
-		}
 		judgmentSvc.SetProofReviewer(dastProofReviewer)
 		router.SetJudgments(judgmentSvc)
 		// Automated LLM judgment-verifier: when SYNAPSE_VERIFIER_MODEL names a model DIFFERENT from the
@@ -2826,7 +2839,7 @@ func main() {
 			log.Error("judgment store does not support attack-path reads")
 			os.Exit(1)
 		}
-		attackPathSvc, aerr := attackpathuc.NewService(assetStore, attackPathStore, findingRepo, importedFindingStore, judgments, repo, ap.Limits{
+		attackPathSvc, aerr := attackpathuc.NewService(assetStore, attackPathStore, shownFindings, importedFindingStore, judgments, repo, ap.Limits{
 			MaxLength: cfg.AttackPathMaxLen, MaxPaths: cfg.AttackPathMaxPaths, MaxDuration: cfg.AttackPathWallClock,
 		})
 		if aerr != nil {
@@ -2970,7 +2983,7 @@ func main() {
 		if accuracyRunStore != nil {
 			router.SetAccuracyReader(accuracyRunStore)
 		}
-		if riskStorySvc, rserr := riskstoryuc.NewService(assetStore, findingRepo, attackPathStore, judgmentStore, detectionRecordStore, cfg.FleetCoverageFreshnessTarget, clock.Now); rserr != nil {
+		if riskStorySvc, rserr := riskstoryuc.NewService(assetStore, shownFindings, attackPathStore, judgmentStore, detectionRecordStore, cfg.FleetCoverageFreshnessTarget, clock.Now); rserr != nil {
 			log.Error("risk story assembler init failed", "err", rserr)
 			os.Exit(1)
 		} else {
@@ -3972,7 +3985,7 @@ func main() {
 		for _, t := range recontools.Registry() {
 			reconToolList = append(reconToolList, t)
 		}
-		agentCatalog, cerr := agenttools.New(findingRepo, evidenceStore, reconToolList, auditLog, clock, ids)
+		agentCatalog, cerr := agenttools.New(shownFindings, evidenceStore, reconToolList, auditLog, clock, ids)
 		if cerr != nil {
 			log.Error("agent catalog init failed", "err", cerr)
 			os.Exit(1)

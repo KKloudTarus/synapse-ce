@@ -601,14 +601,14 @@ func TestBunArchiveProducerIdentityMoves(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if id != ownsbomVersion || !cacheable {
-		t.Fatalf("identity %q cacheable=%v, want %q and cacheable", id, cacheable, ownsbomVersion)
+	if !strings.HasPrefix(id, ownsbomVersion+"\x00") || !cacheable {
+		t.Fatalf("identity %q cacheable=%v, want it to start with %q and be cacheable", id, cacheable, ownsbomVersion)
 	}
 	doc, err := registry.Generate(context.Background(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if doc.GeneratorVersion != id {
+	if !strings.HasPrefix(id, doc.GeneratorVersion+"\x00") {
 		t.Fatalf("generated under %q, cache key %q", doc.GeneratorVersion, id)
 	}
 }

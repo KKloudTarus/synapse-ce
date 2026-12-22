@@ -49,6 +49,8 @@ type OwnershipInboxItem struct {
 	Reason       string               `json:"reason"`
 	SLAStatus    string               `json:"sla_status,omitempty"`
 	RemediateBy  *time.Time           `json:"remediate_by,omitempty"`
+	CWE          string               `json:"-"`
+	DedupKey     string               `json:"-"`
 }
 type OwnershipInboxPage struct {
 	Items []OwnershipInboxItem `json:"items"`

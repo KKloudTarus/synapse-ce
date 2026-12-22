@@ -15,6 +15,7 @@ import { MetricStrip } from '@/components/synapse/Metric'
 import { EngagementFilterBar } from './components/EngagementFilterBar'
 import { EngagementTable } from './components/EngagementTable'
 import { PageError } from '../../components/synapse/PageError'
+import { Button } from '@/components/base/buttons/button'
 import { ConfirmDialog } from '../../components/synapse/ConfirmDialog'
 import { useToast } from '../../components/synapse/Toast'
 import { isTerminalStatus } from '../EngagementDetail/SettingsTab'
@@ -52,7 +53,7 @@ export const EngagementsPage: FC = () => {
   const [refreshKey, setRefreshKey] = useState(0)
 
   // Fetch engagements + assets
-  const { data, error, loading } = useFetch<{ list: Engagement[]; assetNames: Record<string, string> }>(
+  const { data, error, loading, refetch } = useFetch<{ list: Engagement[]; assetNames: Record<string, string> }>(
     async () => {
       const engagements = await api.listEngagements()
       let assetNames: Record<string, string> = {}
@@ -69,6 +70,11 @@ export const EngagementsPage: FC = () => {
 
   const rawList = data?.list ?? []
   const assetNames = data?.assetNames ?? {}
+  // A failed request with nothing loaded yet says nothing about how many engagements exist, so
+  // the page must not render zero totals or the empty state for it. A failed refresh keeps the
+  // list that last loaded and says it may be out of date.
+  const firstLoadFailed = error !== null && data === null
+  const refreshFailed = error !== null && data !== null
 
   // Stat metrics (unfiltered)
   const totalCount = rawList.length
@@ -312,65 +318,68 @@ export const EngagementsPage: FC = () => {
         </div>
       )}
 
-      {/* KPI Stat Cards Row */}
-      <MetricStrip ariaLabel="Engagement summary" className="max-sm:grid-cols-2 max-sm:gap-3 max-sm:pb-3">
-        <EngagementStatCard
-          label="Total"
-          value={data ? totalCount : 0}
-          icon={Target01}
-          tone="info"
-        />
-        <EngagementStatCard
-          label="Active"
-          value={data ? activeCount : 0}
-          icon={Activity}
-          tone="accent"
-        />
-        <EngagementStatCard
-          label="Completed"
-          value={data ? completedCount : 0}
-          icon={CheckCircle}
-          tone="brand"
-        />
-        <EngagementStatCard
-          label="Unassigned"
-          value={data ? unassignedCount : 0}
-          icon={LayersThree01}
-          tone={unassignedCount > 0 ? 'warning' : 'default'}
-        />
-      </MetricStrip>
+      {firstLoadFailed ? (
+        <PageError error={`Could not load engagements: ${error}`} onRetry={refetch} />
+      ) : (
+        <>
+          {refreshFailed && (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-high/30 bg-high/10 px-4 py-3 text-sm text-hightext"
+            >
+              <span className="min-w-0 flex-1 wrap-anywhere">
+                The list below is from the last successful load and may be out of date. Could not refresh
+                engagements: {error}
+              </span>
+              <Button color="secondary" size="sm" onPress={refetch} isDisabled={loading}>
+                Retry
+              </Button>
+            </div>
+          )}
 
-      {/* Error state */}
-      {error && <PageError error={error} />}
+          {/* KPI Stat Cards Row */}
+          <MetricStrip ariaLabel="Engagement summary" className="max-sm:grid-cols-2 max-sm:gap-3 max-sm:pb-3">
+            <EngagementStatCard label="Total" value={data ? totalCount : '—'} icon={Target01} tone="info" />
+            <EngagementStatCard label="Active" value={data ? activeCount : '—'} icon={Activity} tone="accent" />
+            <EngagementStatCard label="Completed" value={data ? completedCount : '—'} icon={CheckCircle} tone="brand" />
+            <EngagementStatCard
+              label="Unassigned"
+              value={data ? unassignedCount : '—'}
+              icon={LayersThree01}
+              tone={unassignedCount > 0 ? 'warning' : 'default'}
+            />
+          </MetricStrip>
 
-      {/* Filter Bar */}
-      <EngagementFilterBar
-        search={search}
-        onSearchChange={handleSearchChange}
-        status={status}
-        onStatusChange={handleStatusChange}
-        scope={scope}
-        onScopeChange={handleScopeChange}
-        onClear={handleClearFilters}
-        totalResults={filteredList.length}
-      />
+          {/* Filter Bar */}
+          <EngagementFilterBar
+            search={search}
+            onSearchChange={handleSearchChange}
+            status={status}
+            onStatusChange={handleStatusChange}
+            scope={scope}
+            onScopeChange={handleScopeChange}
+            onClear={handleClearFilters}
+            totalResults={data ? filteredList.length : undefined}
+          />
 
-      {/* DataTable */}
-      <EngagementTable
-        engagements={paginatedList}
-        assetNames={assetNames}
-        loading={loading}
-        isFiltered={Boolean(search.trim() || status !== 'All' || scope !== 'All')}
-        sortField={sortField}
-        sortDirection={sortDirection}
-        onSort={handleSort}
-        page={page}
-        pageSize={pageSize}
-        totalItems={filteredList.length}
-        onPageChange={handlePageChange}
-        onPageSizeChange={handlePageSizeChange}
-        onStatusChange={handleTransitionStatus}
-      />
+          {/* DataTable */}
+          <EngagementTable
+            engagements={paginatedList}
+            assetNames={assetNames}
+            loading={loading && !data}
+            isFiltered={Boolean(search.trim() || status !== 'All' || scope !== 'All')}
+            sortField={sortField}
+            sortDirection={sortDirection}
+            onSort={handleSort}
+            page={page}
+            pageSize={pageSize}
+            totalItems={filteredList.length}
+            onPageChange={handlePageChange}
+            onPageSizeChange={handlePageSizeChange}
+            onStatusChange={handleTransitionStatus}
+          />
+        </>
+      )}
 
       <ConfirmDialog
         open={pendingTransition !== null}
