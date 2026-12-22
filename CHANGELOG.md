@@ -293,6 +293,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **The sandbox reports a refused isolation probe at once.** A refused bubblewrap probe, a missing
+  bwrap or an unbuildable seccomp filter cannot clear by waiting, yet the worker and
+  `synapse-sandbox-check` retried them until the readiness window closed and then failed with
+  `cgroup limits are required but unavailable`. They now fail on the first attempt under their own
+  name, for example `bubblewrap isolation self-check failed: ... Can't mount proc on /newroot/proc`.
+  A probe that times out, and a runner that cannot yet enforce resource limits, are still retried.
 - **`scan` discloses test-scope findings without a severity.** They stay exempt from `--fail-on`, but
   they left no trace: no notice, and zero in every `gate` count. They are now counted in
   `gate.background_exempt` and in the test-scope notice, like a rated finding. Exit codes are unchanged.
