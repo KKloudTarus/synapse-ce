@@ -286,6 +286,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **PDF reports state when they cannot draw Chinese, Japanese or Korean text.** The embedded
+  Liberation Sans fonts have no glyphs for these scripts, so such characters appear as empty boxes
+  while the text layer still extracts correctly. The security report and the document artifact PDF
+  now check every stored text they draw against the fonts' cmap tables and, when any character is
+  missing, add a rendering note under the title. The note counts the affected items by kind, names
+  the scripts, lists up to ten affected finding IDs and points to the HTML and DOCX exports. A report
+  whose text the fonts draw gets no note, so its bytes are unchanged; no font was added.
 - **`packaging/scripts/build-worker-package.sh` stops before it deletes earlier output when `nfpm` is
   missing.** The message names the tool. The packaging and AWS staging checks no longer pipe into
   `grep -q`, which could fail at random or hide a forbidden setting.

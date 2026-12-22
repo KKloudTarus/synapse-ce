@@ -71,6 +71,9 @@ func (Renderer) Render(_ context.Context, eng *engagement.Engagement, findings [
 		sub = "Client: " + eng.Client + "  ·  " + sub
 	}
 	m.AddRow(6, text.NewCol(12, sub, props.Text{Size: 9, Align: align.Center, Color: gray()}))
+	if err := addRenderingNote(m, reportTextItems(eng, findings, insight)); err != nil {
+		return nil, err
+	}
 
 	// Engagement summary – who the report is for + the testing window, up front so the
 	// deliverable reads as a client report.

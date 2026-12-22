@@ -31,6 +31,9 @@ func (Renderer) RenderDocumentArtifact(_ context.Context, artifact ports.Documen
 	m.AddRow(6, text.NewCol(12,
 		"Generated "+at.Format("2006-01-02 15:04 UTC")+" · Stored-source document projection",
 		props.Text{Size: 8, Align: align.Center, Color: gray()}))
+	if err := addRenderingNote(m, documentArtifactTextItems(artifact)); err != nil {
+		return nil, err
+	}
 	section(m, "Source provenance")
 	m.AddRow(5, text.NewCol(12, "Source revision: "+artifact.SourceRevision, props.Text{Size: 8, Color: gray()}))
 	evidenceHead := artifact.EvidenceHead
