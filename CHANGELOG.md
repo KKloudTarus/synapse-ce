@@ -286,6 +286,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **The SPDX 2.3 export is valid for an empty inventory, marks direct dependencies, and names only the
+  tools that produced the inventory.** An empty inventory exported `packages` and `relationships` as
+  `null`, which the official schema rejects; they are now arrays. The document now describes a package
+  for the scanned project, which `CONTAINS` every inventoried package and `DEPENDS_ON` the packages its
+  manifests declare, so a direct dependency differs from a transitive one; on the Immich Dart lockfile the
+  export marks the same 72 direct dependencies as CycloneDX. A graph without project-level rows says so in
+  `creationInfo.comment`. `creationInfo.creators` no longer names Syft for scans the owned producer ran:
+  it names Synapse, plus Syft when the scan used it or the generator an imported document declares.
+
 - **`packaging/scripts/build-worker-package.sh` stops before it deletes earlier output when `nfpm` is
   missing.** The message names the tool. The packaging and AWS staging checks no longer pipe into
   `grep -q`, which could fail at random or hide a forbidden setting.
