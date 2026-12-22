@@ -1,11 +1,14 @@
 package fleetdesired
 
 import (
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 )
 
 // canonicalCapabilities must accept exactly the sets NormalizeCapabilities returns unchanged and
@@ -49,6 +52,25 @@ func TestCanonicalCapabilitiesMatchesNormalize(t *testing.T) {
 		}
 		if !agrees(caps) {
 			t.Fatalf("canonicalCapabilities(%q) disagrees with NormalizeCapabilities", caps)
+		}
+	}
+}
+
+func TestCapabilityValidationPreservesErrorOrder(t *testing.T) {
+	oversize := strings.Repeat("é", MaxCapabilityLen/2+1)
+	for _, tc := range []struct{ value, message string }{
+		{oversize + "\xff\x07", "is not valid UTF-8"},
+		{oversize + "\x07", fmt.Sprintf("is longer than %d bytes", MaxCapabilityLen)},
+		{"net\x07work", "contains a control character"},
+	} {
+		caps := []string{"process", tc.value} // Also out of order for the control-character case.
+		if canonicalCapabilities(caps) {
+			t.Fatalf("canonicalCapabilities accepted %q", caps)
+		}
+		_, err := NormalizeCapabilities(caps)
+		want := fmt.Sprintf("%s: capability %q %s", shared.ErrValidation, tc.value, tc.message)
+		if !errors.Is(err, shared.ErrValidation) || err.Error() != want {
+			t.Errorf("NormalizeCapabilities(%q) = %v, want %q", caps, err, want)
 		}
 	}
 }
