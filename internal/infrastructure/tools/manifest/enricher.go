@@ -37,7 +37,7 @@ func (Enricher) Enrich(ctx context.Context, dir string, doc *sbom.SBOM) ports.SB
 		return res
 	}
 	var gemEdges []sbom.Dependency
-	gemFallbackBudget, gemUnlinked := maxGemFallbackEdges, 0
+	gemGuessed := 0
 	var mavenComps, gradleComps []sbom.Component
 	pnpmScopes := map[string]string{}
 	checksumsByID := map[string][]sbom.Checksum{} // ComponentID (PURL-aware) -> lockfile integrity digests
@@ -56,9 +56,9 @@ func (Enricher) Enrich(ctx context.Context, dir string, doc *sbom.SBOM) ports.SB
 		switch name {
 		case "gemfile.lock":
 			if data := read(path); data != nil {
-				edges, unlinked := parseGemfileLockEdges(data, &gemFallbackBudget)
+				edges, guessed := parseGemfileLockEdges(data)
 				gemEdges = append(gemEdges, edges...)
-				gemUnlinked += unlinked
+				gemGuessed += guessed
 			}
 		case "pom.xml":
 			if data := read(path); data != nil {
@@ -108,8 +108,8 @@ func (Enricher) Enrich(ctx context.Context, dir string, doc *sbom.SBOM) ports.SB
 	res.EdgesAdded = mergeEdges(doc, gemEdges)
 	res.ScopesRefined = refineScopes(doc, pnpmScopes)
 	res.ChecksumsAttached = attachChecksums(doc, checksumsByID)
-	if gemUnlinked > 0 {
-		res.Warnings = append(res.Warnings, fmt.Sprintf("Gemfile.lock: %d dependencies name a gem locked only for other platforms and have no edge, because linking every build would exceed the limit of %d such edges per scan; the Ruby dependency graph is incomplete", gemUnlinked, maxGemFallbackEdges))
+	if gemGuessed > 0 {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("Gemfile.lock: %d dependencies name a gem with more than %d builds, none for a matching platform, and are linked to one of them only; the Ruby dependency graph is incomplete", gemGuessed, maxAmbiguousGemBuilds))
 	}
 	res.Sources = sourcesUsed(gemEdges, mavenComps, gradleComps, pnpmScopes, res.ChecksumsAttached)
 	return res

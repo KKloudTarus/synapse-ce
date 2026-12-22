@@ -18,7 +18,7 @@ func (w warningEnricher) Enrich(context.Context, string, *sbom.SBOM) ports.SBOME
 }
 
 func TestEnrichmentWarningMakesInventoryPartial(t *testing.T) {
-	const warning = "Gemfile.lock: 2 dependencies have no edge"
+	const warning = "Gemfile.lock: 2 dependencies are linked to one build"
 	for _, tc := range []struct {
 		name     string
 		enricher warningEnricher
