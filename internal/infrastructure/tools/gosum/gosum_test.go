@@ -211,3 +211,37 @@ func TestLookupUnreadableReplacementTargetStaysUnknown(t *testing.T) {
 		}
 	}
 }
+
+// The replace keyword may be followed by any whitespace; a longer word that only starts with it is not the
+// keyword, and a comment never opens or fills a directive.
+func TestParseReplacementsKeywordWhitespace(t *testing.T) {
+	gomod := "module app\n\n" +
+		"replace\ta v1.0.0 => b v2.0.0\n" +
+		"replace  c v1.0.0 => b v2.0.0\n" +
+		"replace\t(\n\td v1.0.0 => b v2.0.0\n)\n" +
+		"replace  ( // forks\n\te v1.0.0 => b v2.0.0\n)\n" +
+		"replaceX f v1.0.0 => b v2.0.0\n" +
+		"replacements(\n\tg v1.0.0 => b v2.0.0\n)\n" +
+		"// replace h v1.0.0 => b v2.0.0\n" +
+		"replace // i v1.0.0 => b v2.0.0\n"
+	var sums strings.Builder
+	for _, path := range []string{"a", "c", "d", "e", "f", "g", "h", "i"} {
+		sums.WriteString(path + " v1.0.0 " + sumA + "\n")
+	}
+	sums.WriteString("b v2.0.0 " + sumB + "\n")
+	replaced := ParseReplacements([]byte(gomod))
+	for _, tc := range []struct{ path, wantH1, wantModule string }{
+		{"a", sumB, "b@v2.0.0"},
+		{"c", sumB, "b@v2.0.0"},
+		{"d", sumB, "b@v2.0.0"},
+		{"e", sumB, "b@v2.0.0"},
+		{"f", sumA, ""},
+		{"g", sumA, ""},
+		{"h", sumA, ""},
+		{"i", sumA, ""},
+	} {
+		if h1, module := Lookup(ContentSums([]byte(sums.String())), replaced, tc.path, "v1.0.0"); h1 != tc.wantH1 || module != tc.wantModule {
+			t.Errorf("Lookup(%s@v1.0.0) = (%q, %q), want (%q, %q)", tc.path, h1, module, tc.wantH1, tc.wantModule)
+		}
+	}
+}

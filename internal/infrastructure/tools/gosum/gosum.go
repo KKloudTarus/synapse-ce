@@ -81,14 +81,16 @@ func ParseReplacements(gomod []byte) Replacements {
 	for sc.Scan() {
 		line, _, _ := strings.Cut(sc.Text(), "//")
 		line = strings.TrimSpace(line)
+		// Go separates the keyword with any whitespace, so match it as a field, not a fixed prefix.
+		f := strings.Fields(line)
 		switch {
-		case line == "":
-		case strings.HasPrefix(line, "replace (") || line == "replace(":
+		case len(f) == 0:
+		case len(f) == 1 && f[0] == "replace(", len(f) == 2 && f[0] == "replace" && f[1] == "(":
 			inBlock = true
 		case inBlock && line == ")":
 			inBlock = false
-		case strings.HasPrefix(line, "replace "):
-			out.add(strings.TrimPrefix(line, "replace "))
+		case len(f) > 1 && f[0] == "replace":
+			out.add(line[len("replace"):])
 		case inBlock:
 			out.add(line)
 		}
