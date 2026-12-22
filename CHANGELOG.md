@@ -9,6 +9,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **Running the native worker on Ubuntu 24.04 is documented.** Ubuntu 24.04 restricts unprivileged
+  user namespaces through AppArmor, and the worker refused to start with
+  `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted` and advice to install bubblewrap.
+  The troubleshooting guide now names the cause, gives an AppArmor profile that grants user
+  namespaces to `bwrap` alone, and states what that profile opens. The deployment prerequisites
+  table lists the profile.
+
 - **`scan` discloses findings without a severity that `--fail-on` leaves out.** A finding whose
   advisory carries no severity ranks below every threshold, `info` included, so a scan with such
   findings used to exit 0 with no word that they were not judged. Stderr now prints how many were
