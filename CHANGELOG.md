@@ -358,6 +358,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `bodyCarried` rule, rejecting the contradiction with `shared.ErrValidation`; the stored record is
   unchanged, and the legacy v2 path-only-empty and v1 proofs still verify.
 
+- **Packages pinned in custom Pipenv categories appear in the inventory.** Packages found only
+  in a custom `Pipfile.lock` category carry unknown deployment scope.
+
 - **A license-only scan no longer warns about vulnerability feeds it did not use (#1969).** A stale or
   unreadable vulnerability-DB marker from a detection source no longer produces a freshness warning in
   `--mode licenses` or after a failed SBOM producer, while full and vulnerability scans keep the warning.
