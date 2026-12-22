@@ -293,6 +293,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   evaluates: a measured value, including 0, is shown, and the changed-line reason is kept only when the
   analysis did not measure it (no added line ranges, or no line coverage or duplication report).
 
+- **SPDX 2.3 exports retain recorded package dependency relationships.** Required, optional,
+  development, test, and provided edges between unambiguously identified packages keep their
+  recorded endpoints and relationship types.
+
 - **Confirming a DAST judgment reviews its sealed proof first (#2022).** A proposed DAST judgment whose
   sealed passive proof contradicts itself, cannot be read or is missing is refused with an explicit
   reason instead of being confirmed and emitted as a finding. The worker applies the same review and
@@ -587,6 +591,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   The guidance now says the host appears after its first inventory and that package results follow
   from that scan, so a new host can show a queued scan first.
 
+- **The offline CVSS database builder reports output failures (#2338).** It prints success only after
+  writing, finalizing optional gzip compression, and closing the output file.
+
 - **`synapse-cli scan --sbom` names a failed required step on stderr.** A truncated lockfile and an empty
   project exported the same metadata-only CycloneDX document with nothing on stderr, so a CI job saving the
   document could not tell a failed inventory from a project with no dependencies. When a required engine did
@@ -655,6 +662,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   wrapped title, so neighbouring items and the next section no longer overlap. A token wider than its column,
   such as a long package reference, breaks at the column edge in the priority list and the findings table
   instead of running past the page edge. Every character stays in the PDF; only line breaks are added.
+
+- **Code-health CLI gates reject nonfinite thresholds (#2349).** Coverage and duplication commands exit `2`
+  for `NaN` or infinite percentages.
 
 - **A Project gate no longer passes an overall duplication limit without a duplication report (#2169).**
   An analysis imported with no duplication report now leaves `duplication_density` out of the gate
@@ -1590,6 +1600,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   records that, so the import resolves to 2.1.3. The pnpm and Yarn readers record nothing for an alias, so
   there the import is reported as ambiguous, where it used to resolve to the wrong version without any
   signal.
+
+- **`synapse-cli inventory help` inventories a directory named `help` (#2344).** The top-level `help`
+  command and explicit `-h` and `--help` flags still print usage.
 
 ### Security
 
