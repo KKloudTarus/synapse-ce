@@ -98,13 +98,13 @@ type nativeComponent struct {
 }
 
 type nativeDependency struct {
-	Ref             string               `json:"Ref"`
-	DependsOn       []string             `json:"DependsOn"`
-	ProjectRoot     bool                 `json:"ProjectRoot"`
-	Scope           string               `json:"Scope"`
-	Optional        bool                 `json:"Optional"`
-	RequestedRanges map[string]string    `json:"RequestedRanges"`
-	Declarations    []nativeDeclaration  `json:"Declarations"`
+	Ref             string              `json:"Ref"`
+	DependsOn       []string            `json:"DependsOn"`
+	ProjectRoot     bool                `json:"ProjectRoot"`
+	Scope           string              `json:"Scope"`
+	Optional        bool                `json:"Optional"`
+	RequestedRanges map[string]string   `json:"RequestedRanges"`
+	Declarations    []nativeDeclaration `json:"Declarations"`
 }
 
 type nativeDeclaration struct {
@@ -122,10 +122,10 @@ type cdxDoc struct {
 		} `json:"component"`
 	} `json:"metadata"`
 	Components []struct {
-		BOMRef  string `json:"bom-ref"`
-		Name    string `json:"name"`
-		Version string `json:"version"`
-		PURL    string `json:"purl"`
+		BOMRef   string `json:"bom-ref"`
+		Name     string `json:"name"`
+		Version  string `json:"version"`
+		PURL     string `json:"purl"`
 		Evidence *struct {
 			Occurrences []struct {
 				Location string `json:"location"`
@@ -139,7 +139,7 @@ type cdxDoc struct {
 }
 
 type summary struct {
-	lockPackages, lockPairs       int
+	lockPackages, lockPairs        int
 	direct, caret, pins, prod, dev int
 	nativePackages, nativeLoc      int
 	nativeDirect, nativePairs      int
@@ -1151,7 +1151,7 @@ func checkCDX(t *truth, dir, path string) (int, int, int, int, error) {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: go run /path/to/2146-check/main.go <dir>")
+	fmt.Fprintln(os.Stderr, "usage: go run docs/evidence/pnpm-direct-requests/checker.go <dir>")
 }
 
 func main() {
@@ -1202,4 +1202,3 @@ func targetSet(t *truth) map[string]bool {
 	}
 	return s
 }
-

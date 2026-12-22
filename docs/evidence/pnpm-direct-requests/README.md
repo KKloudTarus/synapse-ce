@@ -1,8 +1,7 @@
 # pnpm direct requests in the two offline CLI exports
 
-Issue #2146 reconciles the native JSON and CycloneDX projections of direct pnpm
-declarations. PR #2199 carried requests through the native SBOM, but left the two CLI
-exports unmeasured against `web/` at `8182c72e`. The tested commit is `3e4502f6`.
+This record reconciles the native JSON and CycloneDX exports of the offline CLI with
+the pnpm lockfile importer for `web/` at `8182c72e`. The tested commit is `3e4502f6`.
 
 The inputs are `web/package.json` and `web/pnpm-lock.yaml` from
 `8182c72e08d762566b9170e543f4b4be976db6f8`. Their Git blob IDs are
@@ -22,8 +21,7 @@ go build ./cmd/synapse-cli
 go run docs/evidence/pnpm-direct-requests/checker.go <dir>
 ```
 
-Three repetitions (`/tmp/m2146-1`, `/tmp/m2146-2`, `/tmp/m2146-3`) all produced the same
-line:
+Three repetitions, each in a fresh `<dir>`, all produced the same line:
 
 ```text
 ok lock_packages=535 lock_pairs=908 direct=46 caret=43 pins=3 production=25 development=21 native_packages=535 native_locations=535 native_direct=46 native_declarations=46 native_pairs=908 cdx_packages=535 cdx_locations=535 cdx_direct=46 cdx_pairs=908
@@ -57,5 +55,7 @@ lockfile (the edge-owner control in both exports):
   `mismatch: lockfile declaration dependencies/react = "^19.3.1" not found`.
 
 These measurements ran offline in a Go 1.27.3 Linux/amd64 container on the two pinned
-input files only. `checker.go` carries `//go:build ignore` and is not part of the module
-build. No claim is made for other lockfiles or revisions.
+input files only. Three repetitions and the three controls gave the same lines on
+Linux/arm64 at `dca487ca`, whose SBOM code is unchanged from `3e4502f6`. `checker.go`
+carries `//go:build ignore` and is not part of the module build. No claim is made for
+other lockfiles or revisions.
