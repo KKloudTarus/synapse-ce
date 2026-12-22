@@ -46,6 +46,8 @@ func TestSPDXExpression(t *testing.T) {
 		{"许可证甲 1.0", "LicenseRef-1.0-" + hash12("许可证甲 1.0")},
 		{"Foo Bar", "LicenseRef-Foo-Bar-" + hash12("Foo Bar")},
 		{"Foo-Bar", "LicenseRef-Foo-Bar"},
+		{"acme", "LicenseRef-acme"}, // the SPDX spelling of the same name
+		{"LicenseRef-acme", "LicenseRef-acme"},
 		{"LicenseRef-Acme Terms", "LicenseRef-Acme-Terms-" + hash12("Acme Terms")},
 		{"-acme-", "LicenseRef-acme-" + hash12("-acme-")},
 		{"LicenseRef-", "LicenseRef-" + hash12("")},
@@ -138,11 +140,13 @@ func TestDeclaredLicensesExportOnlyValidSPDX(t *testing.T) {
 			cdx: []cdxOutLicense{{License: &cdxOutLicenseID{Name: "proprietary"}}}, spdx: "LicenseRef-proprietary",
 			refs: map[string]string{"LicenseRef-proprietary": "proprietary"}, verdicts: map[string]string{"proprietary": "deny"}},
 		{name: "composer slash", parser: ownsbom.Composer{}, lock: composer(`["MIT/GPL-3.0-only"]`),
-			cdx: []cdxOutLicense{{License: &cdxOutLicenseID{ID: "MIT"}}, {License: &cdxOutLicenseID{ID: "GPL-3.0-only"}}}, spdx: "MIT AND GPL-3.0-only",
+			cdx: []cdxOutLicense{{License: &cdxOutLicenseID{Name: "MIT/GPL-3.0-only"}}}, spdx: "LicenseRef-MIT-GPL-3.0-only-" + hash12("MIT/GPL-3.0-only"),
+			refs:     map[string]string{"LicenseRef-MIT-GPL-3.0-only-" + hash12("MIT/GPL-3.0-only"): "MIT/GPL-3.0-only"},
 			verdicts: map[string]string{"MIT": "allow", "GPL-3.0-only": "deny"}},
 		{name: "npm slash", parser: ownsbom.NPM{},
 			lock: `{"lockfileVersion":3,"packages":{"":{"name":"app"},"node_modules/pkg":{"version":"1.0.0","license":"MIT/GPL-3.0-only"}}}`,
-			cdx:  []cdxOutLicense{{License: &cdxOutLicenseID{ID: "MIT"}}, {License: &cdxOutLicenseID{ID: "GPL-3.0-only"}}}, spdx: "MIT AND GPL-3.0-only",
+			cdx:  []cdxOutLicense{{License: &cdxOutLicenseID{Name: "MIT/GPL-3.0-only"}}}, spdx: "LicenseRef-MIT-GPL-3.0-only-" + hash12("MIT/GPL-3.0-only"),
+			refs:     map[string]string{"LicenseRef-MIT-GPL-3.0-only-" + hash12("MIT/GPL-3.0-only"): "MIT/GPL-3.0-only"},
 			verdicts: map[string]string{"MIT": "allow", "GPL-3.0-only": "deny"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -173,9 +177,6 @@ func TestDeclaredLicensesExportOnlyValidSPDX(t *testing.T) {
 					}
 				}
 				got := buildSPDX(doc, "app", time.Unix(0, 0).UTC())
-				if !scanned && strings.Contains(tc.lock, "MIT/GPL") {
-					continue
-				}
 				if cdx := cdxLicenses(doc.Components[0]); !reflect.DeepEqual(cdx, tc.cdx) {
 					raw, _ := json.Marshal(cdx)
 					t.Errorf("scanned %v: CycloneDX licenses = %s", scanned, raw)
@@ -195,5 +196,56 @@ func TestDeclaredLicensesExportOnlyValidSPDX(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The parts of one slash value stay one recorded value beside other statements, and a comma list stays a list.
+func TestSlashValueIsExportedAsRecorded(t *testing.T) {
+	ref := func(value string) string { return spdxLicenseRef(value, nil) }
+	for _, tc := range []struct {
+		name string
+		raw  []string
+		cdx  []cdxOutLicense
+		spdx string
+	}{
+		{"beside another license", []string{"MIT/GPL-3.0-only", "ISC"},
+			[]cdxOutLicense{{License: &cdxOutLicenseID{Name: "MIT/GPL-3.0-only"}}, {License: &cdxOutLicenseID{ID: "ISC"}}}, ref("MIT/GPL-3.0-only") + " AND ISC"},
+		{"a part recorded on its own too", []string{"MIT", "MIT/GPL-3.0-only"},
+			[]cdxOutLicense{{License: &cdxOutLicenseID{ID: "MIT"}}, {License: &cdxOutLicenseID{Name: "MIT/GPL-3.0-only"}}}, "MIT AND " + ref("MIT/GPL-3.0-only")},
+		{"a part without a listed identifier", []string{"MIT/BSD"}, []cdxOutLicense{{License: &cdxOutLicenseID{Name: "MIT/BSD"}}}, ref("MIT/BSD")},
+		{"comma list", []string{"MIT, ISC"}, []cdxOutLicense{{License: &cdxOutLicenseID{ID: "MIT"}}, {License: &cdxOutLicenseID{ID: "ISC"}}}, "MIT AND ISC"},
+		{"license address", []string{"https://opensource.org/licenses/MIT"}, []cdxOutLicense{{License: &cdxOutLicenseID{ID: "MIT"}}}, "MIT"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var c sbom.Component
+			c.Name = "pkg"
+			for _, raw := range tc.raw {
+				c.Licenses = append(c.Licenses, sbom.License{Name: raw, RawValue: raw})
+			}
+			doc := &sbom.SBOM{Components: []sbom.Component{c}}
+			if _, err := license.New().Scan(t.Context(), doc); err != nil {
+				t.Fatal(err)
+			}
+			c = doc.Components[0]
+			if got := cdxLicenses(c); !reflect.DeepEqual(got, tc.cdx) {
+				raw, _ := json.Marshal(got)
+				t.Errorf("CycloneDX licenses = %s", raw)
+			}
+			if spdxLicense(c, nil) != tc.spdx || spdx3License(c) != tc.spdx {
+				t.Errorf("SPDX 2.3 = %q, SPDX 3.0.1 = %q, want %q", spdxLicense(c, nil), spdx3License(c), tc.spdx)
+			}
+		})
+	}
+}
+
+// The list must come from a release: these identifiers were only on the unreleased main branch.
+func TestSPDXListHoldsReleasedIdentifiers(t *testing.T) {
+	if len(spdxLicenseIDs) != 740 || len(spdxExceptionIDs) != 86 {
+		t.Errorf("list holds %d licenses and %d exceptions, want 740 and 86", len(spdxLicenseIDs), len(spdxExceptionIDs))
+	}
+	for _, id := range []string{"BaKoMa", "HPND-X11", "PDL-Japan-1.0", "MIT-kdevelop-ideal", "BSD-3-Clause-pos-unchanged"} {
+		if _, listed := spdxLicenseID(id); listed {
+			t.Errorf("%s is not in a released SPDX License List", id)
+		}
 	}
 }

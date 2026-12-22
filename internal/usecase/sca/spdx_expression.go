@@ -67,8 +67,9 @@ func spdxLicenseID(value string) (string, bool) {
 	return "", false
 }
 
-// spdxLicenseRef names a value that is not an SPDX identifier. A valid LicenseRef- is kept. A value that an
-// identifier cannot spell out gets a digest too, so two different licenses never share a reference.
+// spdxLicenseRef names a value that is not an SPDX identifier. A valid LicenseRef- is kept, and "acme" shares
+// it with "LicenseRef-acme", which is how SPDX spells that same name. A value that an identifier cannot spell
+// out gets a digest too, so two different names never share a reference.
 func spdxLicenseRef(value string, refs map[string]string) string {
 	text := strings.TrimPrefix(value, "LicenseRef-")
 	id := spdx3IDString(text)
@@ -95,14 +96,39 @@ func recordedLicense(l sbom.License) string {
 	return ""
 }
 
+// recordedLicenses lists the values every export reads for a component. License policy judges the parts of
+// "MIT/GPL-3.0-only" separately, but the package never said how they combine, so those parts are exported as
+// the one value it recorded.
+func recordedLicenses(c sbom.Component) []string {
+	parts := map[string]int{}
+	for _, l := range c.Licenses {
+		if raw := strings.TrimSpace(l.RawValue); strings.Contains(raw, "/") && !strings.Contains(raw, "://") {
+			parts[raw]++
+			// One part is left when another statement already recorded the rest.
+			if slices.ContainsFunc(strings.Split(raw, "/"), func(part string) bool {
+				return strings.EqualFold(strings.TrimSpace(part), l.SPDXID)
+			}) {
+				parts[raw]++
+			}
+		}
+	}
+	var out []string
+	for _, l := range c.Licenses {
+		value := recordedLicense(l)
+		if raw := strings.TrimSpace(l.RawValue); parts[raw] > 1 {
+			value = raw
+		}
+		if value != "" && !slices.Contains(out, value) {
+			out = append(out, value)
+		}
+	}
+	return out
+}
+
 // spdxLicenseTerms renders each distinct license recorded on a component.
 func spdxLicenseTerms(c sbom.Component, refs map[string]string) []string {
 	var terms []string
-	for _, l := range c.Licenses {
-		value := recordedLicense(l)
-		if value == "" {
-			continue
-		}
+	for _, value := range recordedLicenses(c) {
 		if term := spdxExpression(value, refs); !slices.Contains(terms, term) {
 			terms = append(terms, term)
 		}

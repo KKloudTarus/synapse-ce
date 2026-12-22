@@ -428,12 +428,13 @@ func cdxLicenses(c sbom.Component) []cdxOutLicense {
 				}
 			}
 		}
+	}
+	for _, value := range recordedLicenses(c) {
 		// A CycloneDX license id must be a listed SPDX identifier. Any other value ("proprietary", a
 		// LicenseRef, "MIT/Custom") is exported by name so it is never read as a known license.
-		value := recordedLicense(l)
 		if id, listed := spdxLicenseIDs[strings.ToLower(value)]; listed {
 			out = append(out, cdxOutLicense{License: &cdxOutLicenseID{ID: id}})
-		} else if value != "" {
+		} else {
 			out = append(out, cdxOutLicense{License: &cdxOutLicenseID{Name: value}})
 		}
 	}

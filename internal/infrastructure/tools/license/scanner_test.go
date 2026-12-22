@@ -552,6 +552,8 @@ func TestSlashSeparatedLicensesAreJudgedSeparately(t *testing.T) {
 		{"MIT/GPL-3.0-only", map[string]ports.LicenseVerdict{"MIT": ports.LicenseAllow, "GPL-3.0-only": ports.LicenseDeny}},
 		{"GPL-3.0-only / MIT", map[string]ports.LicenseVerdict{"MIT": ports.LicenseAllow, "GPL-3.0-only": ports.LicenseDeny}},
 		{"MIT/Apache-2.0", map[string]ports.LicenseVerdict{"MIT": ports.LicenseAllow, "Apache-2.0": ports.LicenseAllow}},
+		{"MIT/GPL-3.0-only, ISC", map[string]ports.LicenseVerdict{"MIT": ports.LicenseAllow, "GPL-3.0-only": ports.LicenseDeny, "ISC": ports.LicenseAllow}},
+		{`MIT/GPL-3.0-only;link="https://example.org/license"`, map[string]ports.LicenseVerdict{"MIT": ports.LicenseAllow, "GPL-3.0-only": ports.LicenseDeny}},
 		// An unknown part keeps the value whole and unresolved.
 		{"MIT/Custom", map[string]ports.LicenseVerdict{"MIT/Custom": ports.LicenseWarn}},
 		{"https://opensource.org/licenses/MIT", map[string]ports.LicenseVerdict{"MIT": ports.LicenseAllow}},
