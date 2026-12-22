@@ -300,6 +300,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **The kill switch works on PostgreSQL.** `POST /api/v1/redteam/halt` answered 500, left offensive work
+  orders in flight, and every response action after it was refused. The signed halt command ends between two
+  microseconds, PostgreSQL stores whole ones, and the check on every later read then refused the order. Orders
+  stored by earlier releases are readable again after the upgrade. The kill switch also no longer cancels the
+  halt orders it has just sent to the agents.
+
 - **A judgment that a separate worker confirms now has its DAST finding.** `synapse-worker` confirmed
   judgments through runtime probes but recorded no finding, so the findings list and every report left
   out the confirmed endpoint. The worker now records it. The promotion reconciliation, which runs when

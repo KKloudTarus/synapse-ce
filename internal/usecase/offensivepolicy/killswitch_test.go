@@ -318,6 +318,25 @@ func TestHaltDefaultsToTreatingEveryOrderAsOffensive(t *testing.T) {
 	}
 }
 
+// TestHaltLeavesItsOwnHaltOrdersInFlight: the response layer issues them moments earlier, and they are how
+// an agent learns of the halt.
+func TestHaltLeavesItsOwnHaltOrdersInFlight(t *testing.T) {
+	orders := newFakeOrders(workorder.StateIssued, workorder.StateRunning)
+	orders.orders["wo-00"].Capability = workorder.CapabilityResponseHalt
+	orders.orders["wo-01"].Capability = workorder.CapabilityResponseProcess
+	ks, _ := NewKillSwitch(orders, &fakeAudit{}, nil, nil)
+	result, err := ks.Halt(context.Background(), "t1", "operator", "stop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := orders.state("wo-00"); got != workorder.StateIssued {
+		t.Errorf("halt order = %s, want issued", got)
+	}
+	if len(result.Cancelled) != 1 || result.Cancelled[0] != "wo-01" {
+		t.Errorf("cancelled %v, want only the response command", result.Cancelled)
+	}
+}
+
 // fakeChainHalter stands in for the exploitation chain registry, so the kill switch can be tested for
 // the second halt layer without importing the exploitation usecase.
 type fakeChainHalter struct {

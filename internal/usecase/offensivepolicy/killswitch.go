@@ -257,6 +257,10 @@ func (k *KillSwitch) Halt(ctx context.Context, tenantID shared.ID, actor, reason
 		if order == nil || order.State.Terminal() || !k.isOffensive(order) {
 			continue
 		}
+		// A halt order only raises the fence on an agent. Cancelling it would keep the halt from arriving.
+		if order.Capability == workorder.CapabilityResponseHalt {
+			continue
+		}
 		err := k.orders.Transition(ctx, tenantID, order.ID, workorder.StateCancelled,
 			"offensive kill switch: "+reason, order.State, k.now().UTC())
 		switch {
