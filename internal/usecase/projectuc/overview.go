@@ -429,12 +429,32 @@ func newCodeLens(analysis projectanalysis.Analysis) (OverviewLens, error) {
 			return OverviewLens{}, err
 		}
 	}
+	newCoverage, err := changedLineMeasure(analysis.Measures, qualitygate.MetricNewCoverage)
+	if err != nil {
+		return OverviewLens{}, fmt.Errorf("invalid new-code coverage: %w", err)
+	}
+	newDuplication, err := changedLineMeasure(analysis.Measures, qualitygate.MetricNewDuplication)
+	if err != nil {
+		return OverviewLens{}, fmt.Errorf("invalid new-code duplication: %w", err)
+	}
 	return OverviewLens{
 		Security: security, Reliability: reliability, Maintainability: maintainability,
 		SecurityHotspotsReviewed: newHotspotsReviewed,
-		Coverage:                 unavailablePercentage(ReasonChangedLineMetricsNotAvailable),
-		Duplications:             unavailablePercentage(ReasonChangedLineMetricsNotAvailable),
+		Coverage:                 newCoverage,
+		Duplications:             newDuplication,
 	}, nil
+}
+
+// changedLineMeasure reads a new-code percentage from the stored gate snapshot. The snapshot holds the key
+// only when the analysis measured it (line coverage or a duplication report plus added line ranges), so a
+// present key, including 0, is a measured value and an absent key keeps the changed-line reason. Reading the
+// same snapshot the gate evaluates keeps the tile and the gate card from disagreeing.
+func changedLineMeasure(measures qualitygate.Snapshot, metric string) (PercentageMetric, error) {
+	value, ok := measures[metric]
+	if !ok {
+		return unavailablePercentage(ReasonChangedLineMetricsNotAvailable), nil
+	}
+	return availablePercentage(value, nil)
 }
 
 func ratingMetric(grade rating.Grade) (RatingMetric, error) {
