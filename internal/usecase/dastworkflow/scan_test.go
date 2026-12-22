@@ -24,7 +24,7 @@ import (
 )
 
 func validScanConfig() ScanConfig {
-	return ScanConfig{Target: "https://203.0.113.10", Crawler: dastcrawl.Input{Target: "https://203.0.113.10"}, Session: dastsession.Config{Scheme: dastsession.SchemeBearer, Credentials: []dastsession.CredentialBinding{{Name: "token", Reference: "token"}}, LoginRequest: dastsession.Request{Method: "GET", Path: "/"}, CheckRequest: dastsession.Request{Method: "GET", Path: "/"}, Success: dastsession.SuccessSignal{StatusCode: 200}}}
+	return ScanConfig{Target: "https://scan.example.test", Crawler: dastcrawl.Input{Target: "https://scan.example.test"}, Session: dastsession.Config{Scheme: dastsession.SchemeBearer, Credentials: []dastsession.CredentialBinding{{Name: "token", Reference: "token"}}, LoginRequest: dastsession.Request{Method: "GET", Path: "/"}, CheckRequest: dastsession.Request{Method: "GET", Path: "/"}, Success: dastsession.SuccessSignal{StatusCode: 200}}}
 }
 
 func TestScanConfigCanonicalizesDefaultsAndRejectsSecrets(t *testing.T) {
