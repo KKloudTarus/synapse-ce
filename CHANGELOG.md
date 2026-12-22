@@ -293,6 +293,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **The sandbox reports a refused isolation probe at once.** A refused bubblewrap probe, a missing
+  bwrap or an unbuildable seccomp filter cannot clear by waiting, yet the worker and
+  `synapse-sandbox-check` retried them until the readiness window closed and then failed with
+  `cgroup limits are required but unavailable`. They now fail on the first attempt under their own
+  name, for example `bubblewrap isolation self-check failed: ... Can't mount proc on /newroot/proc`.
+  A probe that times out, and a runner that cannot yet enforce resource limits, are still retried.
 - **Equal code gets the same cognitive complexity in every language.** An `else if` chain scored 6 in
   JavaScript, TypeScript, and Rust, 5 in Swift, and 3 in Python, and a plain `else` added nothing in
   Java, Go, C, C++, C#, Scala, and Kotlin. Every grammar now adds 1 for each `else if` and for the final
