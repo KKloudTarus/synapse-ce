@@ -419,13 +419,17 @@ Rules that apply to `--platform`:
 The exit code is 0 when no finding meets the `--fail-on` threshold and, when enabled, `--require-complete` finds complete required-engine coverage. See
 [Exit codes](#exit-codes) for the full contract, which distinguishes a gate result from a usage error.
 
-When a pnpm lock's own project declares a direct, nonoptional external package whose exact alias and
-peer snapshot the lock does not hold, the inventory keeps the packages it could read but
-`dependency_resolution` reports `partial` with `dependency_unresolved`, even when every retained
-version is pinned. The per-generation flag is independent of warning text, so rewording a warning
-cannot change coverage; optional-only declarations, local workspace links and misses owned only by
-another importer do not trigger it. `--require-complete` then exits 1, while the default gate and the
-retained license decisions stay unchanged.
+When a pnpm lock requires an external package whose exact alias and peer snapshot the lock does not hold,
+as a direct dependency of any importer or through other packages, the inventory keeps the packages it
+could read but `dependency_resolution` reports `partial` with `dependency_unresolved`, even when every
+retained version is pinned. `--require-complete` then exits 1, while the default gate and the retained
+license decisions stay unchanged. The per-generation flag is independent of warning text, so rewording a
+warning cannot change coverage. Local workspace links and packages reached only through optional
+dependencies, such as builds for another platform, do not trigger it. A missing optional package is still
+named in `source_warnings`.
+
+`source_warnings` are part of the text and `--json` reports. CycloneDX has no field for them, so `--sbom`
+prints them on stderr, for a complete scan too.
 
 ### Push results to the console
 

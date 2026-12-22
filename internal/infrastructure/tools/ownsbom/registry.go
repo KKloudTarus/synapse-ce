@@ -68,7 +68,8 @@ const (
 	// partial resolution, and never lists its URL as a package. An SBOM cached under 0.33.0 can read as
 	// fully resolved, or carry that URL.
 	// 0.35.0: a pnpm lock with two YAML documents is read to its end. An SBOM cached under 0.34.0 can hold
-	// only the packages of pnpm's own document.
+	// only the packages of pnpm's own document. A required pnpm package without a snapshot makes resolution
+	// partial at any depth.
 	ownsbomVersion = "ownsbom/0.35.0"
 	// maxManifestBytes caps a single manifest read so a hostile/corrupt repo cannot OOM the scan with an
 	// absurd file. Real manifests are KB–low-MB; exceeding this is malicious or wrong, so it fails loud.

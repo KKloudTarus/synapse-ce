@@ -346,7 +346,7 @@ func pnpmToolingComponents(ctx context.Context, in ParseInput, root *yaml.Node, 
 	if err != nil {
 		return nil, err
 	}
-	pnpmDiscloseRemote(ctx, root, graph, rows, legacy)
+	pnpmDiscloseMissing(ctx, root, graph, rows, legacy)
 	used := map[string]bool{}
 	for _, c := range project {
 		used[c.PURL] = true
@@ -415,7 +415,7 @@ func pnpmParseProject(ctx context.Context, in ParseInput, root *yaml.Node) ([]sb
 	if err != nil {
 		return nil, nil, err
 	}
-	pnpmDiscloseRemote(ctx, root, graph, rows, legacy)
+	pnpmDiscloseMissing(ctx, root, graph, rows, legacy)
 	scopes := pnpmScopes(ctx, root, graph, base, legacy)
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
@@ -632,11 +632,12 @@ func pnpmGroupEdges(edges []sbom.Dependency, ref string, targets map[string]npmE
 	return edges
 }
 
-// pnpmDiscloseRemote records each remote tarball or git package that some importer requires. Such a package
-// has no registry identity, so it is never a component. Only required declarations are followed, so a
-// package behind an optional one is not required, while a package that is optional on one path and
-// required on another is. The note names the declaration, never the locator, which can carry credentials.
-func pnpmDiscloseRemote(ctx context.Context, root *yaml.Node, graph, rows map[string][]pnpmDep, legacy bool) {
+// pnpmDiscloseMissing records each package that some importer requires, directly or through other packages,
+// and the inventory cannot hold: a remote tarball or git package, which has no registry identity, and a
+// selection without a snapshot. Only required declarations are followed, so a package behind an optional one
+// is not required, while a package that is optional on one path and required on another is. The note names
+// the declaration of a remote package, never the locator, which can carry credentials.
+func pnpmDiscloseMissing(ctx context.Context, root *yaml.Node, graph, rows map[string][]pnpmDep, legacy bool) {
 	var queue []pnpmDep
 	start := func(importer *yaml.Node) {
 		for _, field := range []string{"dependencies", "devDependencies", "configDependencies", "packageManagerDependencies"} {
@@ -664,6 +665,10 @@ func pnpmDiscloseRemote(ctx context.Context, root *yaml.Node, graph, rows map[st
 			producerNotesFrom(ctx).markMissingRequiredSelection()
 			producerNotesFrom(ctx).add("pnpm-lock.yaml requires " + name + " from a remote tarball or git source, which the inventory does not list")
 		}
+		if _, ok := graph[dep.key]; !ok && dep.key != "" {
+			producerNotesFrom(ctx).markMissingRequiredSelection()
+			pnpmNoteMissingSnapshot(ctx, dep)
+		}
 		key, deps := dep.key, graph[dep.key]
 		if dep.source != "" {
 			key, deps = dep.source, rows[dep.source]
@@ -673,6 +678,17 @@ func pnpmDiscloseRemote(ctx context.Context, root *yaml.Node, graph, rows map[st
 			queue = append(queue, deps...)
 		}
 	}
+}
+
+func pnpmNoteMissingSnapshot(ctx context.Context, dep pnpmDep) {
+	kind, shown := "dependency", dep.key
+	if dep.optional {
+		kind = "optional dependency"
+	}
+	if strings.Contains(shown, ":") {
+		shown = pnpmCoordinate(shown) // a v9 peer group can hold a URL
+	}
+	producerNotesFrom(ctx).add("pnpm " + kind + " " + shown + " has no matching snapshot, scope unknown")
 }
 
 // A key is queued only when an importer supplies a stronger scope. Even in a
@@ -686,15 +702,7 @@ func pnpmScopes(ctx context.Context, root *yaml.Node, graph map[string][]pnpmDep
 			return
 		}
 		if _, ok := graph[key]; !ok {
-			kind := "dependency"
-			if dep.optional {
-				kind = "optional dependency"
-			}
-			shown := key
-			if strings.Contains(key, ":") {
-				shown = pnpmCoordinate(key) // a v9 peer group can hold a URL
-			}
-			producerNotesFrom(ctx).add("pnpm " + kind + " " + shown + " has no matching snapshot, scope unknown")
+			pnpmNoteMissingSnapshot(ctx, dep)
 			scopes[key] = sbom.ScopeUnknown
 			return
 		}
@@ -705,7 +713,6 @@ func pnpmScopes(ctx context.Context, root *yaml.Node, graph map[string][]pnpmDep
 	}
 	// The lock's own location still counts. Within it, each importer's declared
 	// dependency kind is authoritative, including a workspace named "docs".
-	project := pnpmProjectImporter(root)
 	start := func(importer *yaml.Node) {
 		for _, field := range []string{"dependencies", "optionalDependencies", "devDependencies"} {
 			scope := base
@@ -713,14 +720,6 @@ func pnpmScopes(ctx context.Context, root *yaml.Node, graph map[string][]pnpmDep
 				scope = sbom.ScopeDevelopment
 			}
 			for _, dep := range pnpmDeps(importer, field, legacy) {
-				if importer == project && !dep.optional && dep.key != "" {
-					// A required external selection of the lock's own project that no snapshot row holds leaves
-					// the component the manifest pins outside the inventory. That is a per-generation
-					// structured fact, not a wording detail, so the resolution decision can score it.
-					if _, ok := graph[dep.key]; !ok {
-						producerNotesFrom(ctx).markMissingRequiredSelection()
-					}
-				}
 				visit(dep, scope)
 			}
 		}

@@ -286,6 +286,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A required pnpm package that is missing from its lock makes dependency coverage partial at any depth.** Only
+  a direct dependency of the lock's own project did. A package that another package or another workspace
+  member requires now counts too, and `--require-complete` exits 1. Missing optional packages do not count.
+  `scan --sbom` now prints the source warnings of a complete scan on stderr, as `--json` does. Before, it
+  dropped the warnings of every parser.
+
 - **Every document of a `pnpm-lock.yaml` is read.** pnpm 11 and 12 can write a first YAML document for pnpm
   itself and for `configDependencies`. Only that document was read, so the project's own dependencies were
   missing while coverage read complete. The project's packages are now listed as in a lock with one document,
