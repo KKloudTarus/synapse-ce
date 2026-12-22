@@ -25,6 +25,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -251,20 +252,42 @@ func pythonComponent(path string) (sbom.Component, bool, error) {
 	return sbom.Component{Name: name, Version: version, PURL: "pkg:pypi/" + name + "@" + version, Scope: sbom.ScopeProduction}, true, nil
 }
 
-// Limit recovery to the standard library parsers of potentially malformed executable headers.
-func readBuildInfo(f *os.File) (info *debug.BuildInfo, err error) {
+// goHeaderReader notes whether a read returned the Go build information header: the marker and a pointer
+// size. buildinfo.Read reports "not a Go executable" for a Go binary that records no version, and this
+// tells the two apart without a second search of the file.
+type goHeaderReader struct {
+	io.ReaderAt
+	found bool
+}
+
+func (r *goHeaderReader) ReadAt(p []byte, off int64) (int, error) {
+	n, err := r.ReaderAt.ReadAt(p, off)
+	const marker = "\xff Go buildinf:"
+	if n >= 32 && string(p[:len(marker)]) == marker && (p[len(marker)] == 4 || p[len(marker)] == 8) {
+		r.found = true
+	}
+	return n, err
+}
+
+// Limit recovery to the standard library parsers of potentially malformed executable headers. goHeader
+// reports that the file holds a Go build information header, even when its content could not be read.
+func readBuildInfo(f *os.File) (info *debug.BuildInfo, goHeader bool, err error) {
+	r := &goHeaderReader{ReaderAt: f}
 	defer func() {
+		goHeader = r.found
 		if recover() != nil {
 			info = nil
 		}
 	}()
-	return buildinfo.Read(f)
+	info, err = buildinfo.Read(r)
+	return info, r.found, err
 }
 
 // Visit one module at a time so a binary with many dependencies cannot bypass the catalog cap. The standard
 // library compiled into the binary is emitted as its own component when the build information names a Go
 // release; unassessed reports a Go binary whose Go version is a development, custom or missing value, so its
-// standard library cannot be matched and must be disclosed instead of read as clean.
+// standard library cannot be matched and must be disclosed instead of read as clean. A missing version also
+// hides the modules, so that binary returns an error too and counts as unreadable.
 func goBinaryComponents(ctx context.Context, path string, emit func(sbom.Component) bool) (unassessed bool, err error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -273,11 +296,14 @@ func goBinaryComponents(ctx context.Context, path string, emit func(sbom.Compone
 	defer func() { _ = f.Close() }()
 	stop := context.AfterFunc(ctx, func() { _ = f.Close() })
 	defer stop()
-	bi, err := readBuildInfo(f)
+	bi, goHeader, err := readBuildInfo(f)
 	if err != nil || bi == nil {
 		var pathErr *os.PathError
 		if errors.As(err, &pathErr) {
 			return false, err
+		}
+		if goHeader {
+			return true, errors.New("the Go build information could not be read")
 		}
 		return false, nil
 	}
@@ -325,13 +351,17 @@ func goStdlibComponent(goVersion string) (sbom.Component, bool) {
 	}, true
 }
 
+// goExperimentSuffix matches the comma-separated GOEXPERIMENT list the Go linker appends to the version.
+var goExperimentSuffix = regexp.MustCompile(`[ -]X:[a-z0-9]+(,[a-z0-9]+)*$`)
+
 // goReleaseSemver converts a Go release tag from build information into the semantic version the Go
 // vulnerability database uses for the standard library: go1.20 is 1.20.0, go1.21.3 is 1.21.3, go1.21rc2 is
-// 1.21.0-rc.2 and go1.19beta1 is 1.19.0-beta.1. A GOEXPERIMENT suffix (" X:boringcrypto") does not change the
-// release and is dropped. A development build ("devel go1.22-1a2b3c"), a vendor or custom tag, an empty
-// value and any other shape return false.
+// 1.21.0-rc.2 and go1.19beta1 is 1.19.0-beta.1. A GOEXPERIMENT suffix (" X:boringcrypto", or "-X:arenas" from
+// newer linkers) does not change the release and is dropped. A development build ("devel go1.22-1a2b3c"), a
+// vendor or custom tag or suffix ("go1.21.3 (Red Hat 1.21.3-4.el9_4)"), an empty value and any other shape
+// return false: a patched toolchain can differ from the upstream release it is named after.
 func goReleaseSemver(goVersion string) (string, bool) {
-	tag, _, _ := strings.Cut(strings.TrimSpace(goVersion), " ")
+	tag := goExperimentSuffix.ReplaceAllString(strings.TrimSpace(goVersion), "")
 	rest, ok := strings.CutPrefix(tag, "go")
 	if !ok || rest == "" || len(rest) > 32 {
 		return "", false
