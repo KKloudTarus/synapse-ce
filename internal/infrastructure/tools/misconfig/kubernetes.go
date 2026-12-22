@@ -173,8 +173,9 @@ type k8sContainer struct {
 	Env             []k8sEnvVar    `yaml:"env"`
 	EnvFrom         []k8sEnvFrom   `yaml:"envFrom"`
 	ImagePullPolicy string         `yaml:"imagePullPolicy"`
-	// RestartPolicy is set only on an init container; Always makes it a sidecar that runs beside the app.
-	RestartPolicy string `yaml:"restartPolicy"`
+	// RestartPolicy is set only on an init container; Always makes it a sidecar that runs beside the app. It is
+	// kept as a node, so a value of the wrong type does not drop the whole object.
+	RestartPolicy yaml.Node `yaml:"restartPolicy"`
 }
 
 type k8sEnvVar struct {

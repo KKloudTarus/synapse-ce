@@ -56,7 +56,7 @@ func k8sContainerRefs(doc k8sDoc, spec k8sSpec, node *yaml.Node, docLine int) []
 	}{{"containers", spec.Containers}, {"initContainers", spec.InitContainers}} {
 		for i, loc := range k8sContainerLocs(node, list.key, len(list.containers), docLine) {
 			c := list.containers[i]
-			scope := k8sContainerScope{plainInit: list.key == "initContainers" && c.RestartPolicy != "Always"}
+			scope := k8sContainerScope{plainInit: list.key == "initContainers" && c.RestartPolicy.Value != "Always"}
 			refs = append(refs, k8sContainerRef{class: "container", container: c, node: loc.node, fallback: loc.fallback, pod: spec.SecurityContext, scope: scope})
 		}
 	}

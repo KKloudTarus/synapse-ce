@@ -2,9 +2,8 @@ package misconfig
 
 import "testing"
 
-// TestKubernetesPlainInitContainerNeedsNoProbes pins #2386: Kubernetes rejects probes on a plain init
-// container, so it gets no probe findings. A sidecar (restartPolicy: Always) and an app container are still
-// checked, and the other rules still apply to the plain init container.
+// The API rejects probes on a plain init container, so it gets no probe findings. A sidecar (restartPolicy:
+// Always) and an app container are still checked, and the other rules still apply to every init container.
 func TestKubernetesPlainInitContainerNeedsNoProbes(t *testing.T) {
 	pod := `apiVersion: v1
 kind: Pod
@@ -17,12 +16,21 @@ spec:
     - name: proxy
       image: proxy:1.0
       restartPolicy: Always
+    - name: never
+      image: never:1.0
+      restartPolicy: Never
+    - name: lower
+      image: lower:1.0
+      restartPolicy: always
+    - name: wrongtype
+      image: wrongtype:1.0
+      restartPolicy: {policy: Always}
   containers:
     - name: web
       image: web:1.0
 `
 	fs := scan(t, map[string]string{"pod.yaml": pod})
-	for name, want := range map[string]bool{"copyutil": false, "proxy": true, "web": true} {
+	for name, want := range map[string]bool{"copyutil": false, "never": false, "lower": false, "wrongtype": false, "proxy": true, "web": true} {
 		var got map[string]int
 		for _, f := range fs {
 			if f.Resource != "" && containsContainer(f.Resource, name) {
