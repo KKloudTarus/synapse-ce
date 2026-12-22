@@ -316,78 +316,103 @@ func scanKubernetesAttributed(rel string, data []byte, origin k8sOrigin, fields 
 			}
 			return out // stream syntax error: stop this file, keep prior findings
 		}
-		var doc k8sDoc
-		if err := node.Decode(&doc); err != nil || doc.Kind == "" {
-			continue // not a manifest we recognise; try the next document
-		}
-		docRel := rel
-		// docLine > 0 marks a REMAPPED document: the position every rule computed belongs to the render
-		// stream, not to the file the finding now names, so it is replaced by one the named file has.
-		docLine := 0
-		if origin != nil {
-			if from, line := origin(doc); from != "" {
-				docRel = from
-				docLine = line
-				if docLine <= 0 {
-					docLine = 1
+		// A List (what kubectl get -o yaml writes for several objects) holds its objects under items; each is
+		// checked as if it were its own document.
+		for _, docNode := range k8sDocNodes(&node) {
+			var doc k8sDoc
+			if err := docNode.Decode(&doc); err != nil || doc.Kind == "" {
+				continue // not a manifest we recognise; try the next document
+			}
+			docRel := rel
+			// docLine > 0 marks a REMAPPED document: the position every rule computed belongs to the render
+			// stream, not to the file the finding now names, so it is replaced by one the named file has.
+			docLine := 0
+			if origin != nil {
+				if from, line := origin(doc); from != "" {
+					docRel = from
+					docLine = line
+					if docLine <= 0 {
+						docLine = 1
+					}
 				}
 			}
-		}
-		found := checkK8sDoc(docRel, doc, &node)
-		namespace := k8sNamespace(doc.Metadata.Namespace)
-		rendered := ""
-		if fields != nil {
-			rendered = rel + "|" + namespace
-		}
-		switch {
-		case fields != nil:
-			for i := range found {
-				found[i].File, found[i].Line, found[i].Location = fields(doc, &node, found[i].Line, found[i].RuleID, found[i].Resource)
-				found[i].Rendered = rendered
-			}
-		case docLine > 0:
-			for i := range found {
-				found[i].Line = docLine
-			}
-		}
-		out.findings = append(out.findings, found...)
-		if isWorkloadKind(doc.Kind) {
-			resource := clip(doc.Kind)
-			if doc.Metadata.Name != "" {
-				resource += "/" + clip(doc.Metadata.Name)
-			}
-			fact := k8sWorkloadFact{namespace: namespace, file: docRel, line: k8sLine(docLine, &node, "kind"), rendered: rendered, resource: resource}
+			found := checkK8sDoc(docRel, doc, docNode)
+			namespace := k8sNamespace(doc.Metadata.Namespace)
+			rendered := ""
 			if fields != nil {
-				fact.file, fact.line, fact.location = fields(doc, &node, firstKeyLine(&node, "kind"), "", "")
+				rendered = rel + "|" + namespace
 			}
-			out.workloads = append(out.workloads, fact)
-		}
-		if doc.Kind == "NetworkPolicy" {
-			out.policyNamespaces[namespace] = struct{}{}
-		}
-		if isRBACRoleKind(doc.Kind) && rbacReadsEverySecret(doc.Rules) {
-			out.secretReaders[roleFactKey(doc.Kind, namespace, doc.Metadata.Name)] = k8sRoleFact{
-				key:      roleFactKey(doc.Kind, namespace, doc.Metadata.Name),
-				resource: clip(doc.Kind) + "/" + clip(doc.Metadata.Name),
+			switch {
+			case fields != nil:
+				for i := range found {
+					found[i].File, found[i].Line, found[i].Location = fields(doc, docNode, found[i].Line, found[i].RuleID, found[i].Resource)
+					found[i].Rendered = rendered
+				}
+			case docLine > 0:
+				for i := range found {
+					found[i].Line = docLine
+				}
 			}
-		}
-		if isRBACBindingKind(doc.Kind) {
-			fact := k8sBindingFact{
-				roleKey:  roleFactKey(doc.RoleRef.Kind, namespace, doc.RoleRef.Name),
-				subjects: subjectKinds(doc.Subjects),
-				file:     docRel,
-				line:     k8sLine(docLine, &node, "roleRef"),
-				rendered: rendered,
-				resource: resourceName(doc),
-				roleName: clip(doc.RoleRef.Kind) + "/" + clip(doc.RoleRef.Name),
+			out.findings = append(out.findings, found...)
+			if isWorkloadKind(doc.Kind) {
+				resource := clip(doc.Kind)
+				if doc.Metadata.Name != "" {
+					resource += "/" + clip(doc.Metadata.Name)
+				}
+				fact := k8sWorkloadFact{namespace: namespace, file: docRel, line: k8sLine(docLine, docNode, "kind"), rendered: rendered, resource: resource}
+				if fields != nil {
+					fact.file, fact.line, fact.location = fields(doc, docNode, firstKeyLine(docNode, "kind"), "", "")
+				}
+				out.workloads = append(out.workloads, fact)
 			}
-			if fields != nil {
-				fact.file, fact.line, fact.location = fields(doc, &node, firstKeyLine(&node, "roleRef"), "", "")
+			if doc.Kind == "NetworkPolicy" {
+				out.policyNamespaces[namespace] = struct{}{}
 			}
-			out.bindings = append(out.bindings, fact)
+			if isRBACRoleKind(doc.Kind) && rbacReadsEverySecret(doc.Rules) {
+				out.secretReaders[roleFactKey(doc.Kind, namespace, doc.Metadata.Name)] = k8sRoleFact{
+					key:      roleFactKey(doc.Kind, namespace, doc.Metadata.Name),
+					resource: clip(doc.Kind) + "/" + clip(doc.Metadata.Name),
+				}
+			}
+			if isRBACBindingKind(doc.Kind) {
+				fact := k8sBindingFact{
+					roleKey:  roleFactKey(doc.RoleRef.Kind, namespace, doc.RoleRef.Name),
+					subjects: subjectKinds(doc.Subjects),
+					file:     docRel,
+					line:     k8sLine(docLine, docNode, "roleRef"),
+					rendered: rendered,
+					resource: resourceName(doc),
+					roleName: clip(doc.RoleRef.Kind) + "/" + clip(doc.RoleRef.Name),
+				}
+				if fields != nil {
+					fact.file, fact.line, fact.location = fields(doc, docNode, firstKeyLine(docNode, "roleRef"), "", "")
+				}
+				out.bindings = append(out.bindings, fact)
+			}
 		}
 	}
 	return out
+}
+
+// k8sDocNodes returns the manifests one YAML document holds: the items of a v1 List, otherwise the
+// document itself.
+func k8sDocNodes(node *yaml.Node) []*yaml.Node {
+	root := node
+	if root.Kind == yaml.DocumentNode && len(root.Content) == 1 {
+		root = root.Content[0]
+	}
+	var head struct {
+		Kind  string      `yaml:"kind"`
+		Items []yaml.Node `yaml:"items"`
+	}
+	if root.Kind != yaml.MappingNode || root.Decode(&head) != nil || head.Kind != "List" {
+		return []*yaml.Node{node}
+	}
+	items := make([]*yaml.Node, len(head.Items))
+	for i := range head.Items {
+		items[i] = &head.Items[i]
+	}
+	return items
 }
 
 // roleFactKey identifies a role the way a binding's roleRef does. A ClusterRole is cluster-scoped, so its

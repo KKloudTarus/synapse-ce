@@ -300,6 +300,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Kubernetes objects inside a `List` are checked (#2376).** `kubectl get -o yaml` writes several objects
+  as one `kind: List` with the objects under `items`, and none of them were checked. Each item is now checked
+  as if it were its own document, with findings on the item's own lines.
+
 - **A short shortage on the host no longer keeps the worker down.** The sandbox self-check treated every
   failure except a timeout as a refusal, so one `Resource temporarily unavailable` stopped
   `synapse-sandbox-check` after a single attempt, and the check unit does not restart. A lack of processes,
