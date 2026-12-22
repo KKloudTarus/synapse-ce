@@ -1,0 +1,303 @@
+package aws
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/KKloudTarus/synapse-ce/internal/domain/asset"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/cloudposture"
+)
+
+// reply is one synthetic provider response; an empty code means a successful body.
+type reply struct {
+	status int
+	code   string
+	body   string
+}
+
+var (
+	denied    = reply{status: http.StatusForbidden, code: "AccessDenied"}
+	noContent = reply{status: http.StatusOK}
+	noBlock   = reply{status: http.StatusNotFound, code: "NoSuchPublicAccessBlockConfiguration"}
+	noPolicy  = reply{status: http.StatusNotFound, code: "NoSuchBucketPolicy"}
+	noOwner   = reply{status: http.StatusNotFound, code: "OwnershipControlsNotFoundError"}
+
+	publicPolicy  = reply{body: `<PolicyStatus><IsPublic>true</IsPublic></PolicyStatus>`}
+	privatePolicy = reply{body: `<PolicyStatus><IsPublic>false</IsPublic></PolicyStatus>`}
+
+	privateACL  = aclReply("")
+	everyoneACL = aclReply("http://acs.amazonaws.com/groups/global/AllUsers")
+	anyAWSACL   = aclReply("http://acs.amazonaws.com/groups/global/AuthenticatedUsers")
+	logsACL     = aclReply("http://acs.amazonaws.com/groups/s3/LogDelivery")
+
+	enforced = reply{body: `<OwnershipControls><Rule><ObjectOwnership>BucketOwnerEnforced</ObjectOwnership></Rule></OwnershipControls>`}
+	writer   = reply{body: `<OwnershipControls><Rule><ObjectOwnership>ObjectWriter</ObjectOwnership></Rule></OwnershipControls>`}
+)
+
+func aclReply(group string) reply {
+	grant := ""
+	if group != "" {
+		grant = `<Grant><Grantee xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="Group"><URI>` + group + `</URI></Grantee><Permission>WRITE</Permission></Grant>`
+	}
+	return reply{body: `<AccessControlPolicy><Owner><ID>owner</ID></Owner><AccessControlList><Grant><Grantee xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="CanonicalUser"><ID>owner</ID></Grantee><Permission>FULL_CONTROL</Permission></Grant>` + grant + `</AccessControlList></AccessControlPolicy>`}
+}
+
+func blockReply(blockNew, ignoreACLs, restrictPolicy bool) reply {
+	return reply{body: fmt.Sprintf(`<PublicAccessBlockConfiguration><BlockPublicAcls>%t</BlockPublicAcls><IgnorePublicAcls>%t</IgnorePublicAcls><BlockPublicPolicy>%t</BlockPublicPolicy><RestrictPublicBuckets>%t</RestrictPublicBuckets></PublicAccessBlockConfiguration>`, blockNew, ignoreACLs, blockNew, restrictPolicy)}
+}
+
+// bucketEmulator serves one account that owns the given number of identical buckets.
+type bucketEmulator struct {
+	buckets                                int
+	account, block, policy, acl, ownership reply
+	instances                              string
+	mu                                     sync.Mutex
+	calls                                  map[string]int
+	accountRequest                         *http.Request
+}
+
+func (e *bucketEmulator) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	operation := awsOperation(r)
+	e.mu.Lock()
+	e.calls[operation]++
+	if operation == "GetAccountPublicAccessBlock" {
+		e.accountRequest = r.Clone(context.Background())
+	}
+	e.mu.Unlock()
+	answer := func(value reply, format string) {
+		if value.status != 0 {
+			w.WriteHeader(value.status)
+		}
+		if value.code != "" {
+			value.body = fmt.Sprintf(format, value.code)
+		}
+		fmt.Fprint(w, value.body)
+	}
+	const s3Error = `<Error><Code>%s</Code><Message>synthetic</Message></Error>`
+	switch operation {
+	case "DescribeOrganization":
+		w.Header().Set("Content-Type", "application/x-amz-json-1.1")
+		fmt.Fprint(w, `{"Organization":{"Id":"o-example","MasterAccountId":"111111111111"}}`)
+	case "ListAccounts":
+		w.Header().Set("Content-Type", "application/x-amz-json-1.1")
+		fmt.Fprint(w, `{"Accounts":[{"Id":"111111111111","Arn":"arn:aws:organizations::111111111111:account/o-example/a","Name":"first"}]}`)
+	case "AssumeRole":
+		fmt.Fprint(w, `<AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><AssumeRoleResult><Credentials><AccessKeyId>temporary</AccessKeyId><SecretAccessKey>temporary-secret</SecretAccessKey><SessionToken>temporary-token</SessionToken><Expiration>2100-01-01T00:00:00Z</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>`)
+	case "DescribeInstances":
+		fmt.Fprint(w, `<DescribeInstancesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><reservationSet><item><instancesSet>`+e.instances+`</instancesSet></item></reservationSet></DescribeInstancesResponse>`)
+	case "DescribeSecurityGroups":
+		fmt.Fprint(w, `<DescribeSecurityGroupsResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"/>`)
+	case "ListUsers":
+		fmt.Fprint(w, `<ListUsersResponse><ListUsersResult><Users/></ListUsersResult></ListUsersResponse>`)
+	case "ListBuckets":
+		fmt.Fprint(w, `<ListAllMyBucketsResult><Buckets>`)
+		for i := range e.buckets {
+			fmt.Fprintf(w, `<Bucket><Name>bucket-%d</Name></Bucket>`, i)
+		}
+		fmt.Fprint(w, `</Buckets></ListAllMyBucketsResult>`)
+	case "GetBucketEncryption":
+		fmt.Fprint(w, `<ServerSideEncryptionConfiguration><Rule><ApplyServerSideEncryptionByDefault><SSEAlgorithm>AES256</SSEAlgorithm></ApplyServerSideEncryptionByDefault></Rule></ServerSideEncryptionConfiguration>`)
+	case "GetAccountPublicAccessBlock":
+		answer(e.account, `<ErrorResponse><Error><Code>%s</Code><Message>synthetic</Message></Error></ErrorResponse>`)
+	case "GetPublicAccessBlock":
+		answer(e.block, s3Error)
+	case "GetBucketPolicyStatus":
+		answer(e.policy, s3Error)
+	case "GetBucketAcl":
+		answer(e.acl, s3Error)
+	case "GetBucketOwnershipControls":
+		answer(e.ownership, s3Error)
+	default:
+		w.WriteHeader(http.StatusNotImplemented)
+	}
+}
+
+func (e *bucketEmulator) enumerate(t *testing.T) (cloudposture.Inventory, []cloudposture.CoverageIssue) {
+	t.Helper()
+	e.calls = map[string]int{}
+	server := httptest.NewServer(e)
+	defer server.Close()
+	inventory, gaps, err := newTestConnector(t, server.URL, "SYNTHETIC").Enumerate(context.Background(), testScope())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.calls["unknown-read-operation"] != 0 {
+		t.Fatalf("an operation has no name for the authorizer: %v", e.calls)
+	}
+	return inventory, gaps
+}
+
+func TestBucketPublicAccess(t *testing.T) {
+	const (
+		public  = cloudposture.StateEnabled
+		private = cloudposture.StateDisabled
+		unknown = cloudposture.StateUnknown
+	)
+	off, on := blockReply(false, false, false), blockReply(true, true, true)
+	for name, tc := range map[string]struct {
+		account, block, policy, acl, ownership reply
+		want                                   cloudposture.State
+		code                                   string
+		unread                                 string
+	}{
+		"nothing grants access":                   {noBlock, noBlock, noPolicy, privateACL, noOwner, private, "", ""},
+		"all users acl without policy":            {noBlock, noBlock, noPolicy, everyoneACL, noOwner, public, "", ""},
+		"authenticated users acl without policy":  {noBlock, noBlock, noPolicy, anyAWSACL, writer, public, "", ""},
+		"public acl with private policy":          {off, off, privatePolicy, everyoneACL, writer, public, "", ""},
+		"log delivery group is not public":        {off, off, noPolicy, logsACL, writer, private, "", ""},
+		"public policy":                           {off, off, publicPolicy, privateACL, enforced, public, "", ""},
+		"bucket ignores public acls":              {off, blockReply(false, true, false), noPolicy, everyoneACL, writer, private, "", ""},
+		"account ignores public acls":             {blockReply(false, true, false), off, noPolicy, everyoneACL, writer, private, "", ""},
+		"bucket restricts public policy":          {off, blockReply(false, false, true), publicPolicy, privateACL, writer, private, "", ""},
+		"account restricts public policy":         {blockReply(false, false, true), noBlock, publicPolicy, privateACL, writer, private, "", ""},
+		"settings combine across levels":          {blockReply(false, true, false), blockReply(false, false, true), publicPolicy, everyoneACL, writer, private, "", ""},
+		"ignoring acls does not restrict policy":  {off, blockReply(true, true, false), publicPolicy, everyoneACL, writer, public, "", ""},
+		"restricting policy does not ignore acls": {off, blockReply(true, false, true), publicPolicy, everyoneACL, writer, public, "", ""},
+		"blocking new grants keeps old ones":      {blockReply(true, false, false), blockReply(true, false, false), noPolicy, everyoneACL, writer, public, "", ""},
+		"ownership disables acls":                 {off, off, noPolicy, everyoneACL, enforced, private, "", ""},
+
+		"denied reads do not matter behind a bucket block":  {denied, on, denied, denied, denied, private, "", ""},
+		"denied reads do not matter behind an account":      {on, denied, denied, denied, denied, private, "", ""},
+		"denied blocks do not matter without grants":        {denied, denied, privatePolicy, privateACL, denied, private, "", ""},
+		"denied acl does not matter when ownership is read": {denied, denied, noPolicy, denied, enforced, private, "", ""},
+		"denied acl does not matter for a public policy":    {off, off, publicPolicy, denied, denied, public, "", ""},
+		"denied policy does not matter for a public acl":    {off, off, denied, everyoneACL, writer, public, "", ""},
+
+		"policy status denied":         {off, off, denied, privateACL, writer, unknown, "permission_denied", "bucket policy status"},
+		"acl and ownership denied":     {off, off, noPolicy, denied, denied, unknown, "permission_denied", "bucket ACL, object ownership"},
+		"acl denied with acls enabled": {off, off, noPolicy, denied, writer, unknown, "permission_denied", "bucket ACL"},
+		"ownership denied":             {off, off, noPolicy, everyoneACL, denied, unknown, "permission_denied", "object ownership"},
+		"bucket block denied":          {off, denied, noPolicy, everyoneACL, writer, unknown, "permission_denied", "bucket public access block"},
+		"account block denied":         {denied, off, publicPolicy, privateACL, writer, unknown, "permission_denied", "account public access block"},
+		"account block unavailable":    {reply{status: http.StatusBadGateway}, off, publicPolicy, privateACL, writer, unknown, "unreachable_account", "account public access block"},
+		"only the new reads are denied": {denied, denied, noPolicy, denied, denied, unknown, "permission_denied",
+			"bucket public access block, account public access block, bucket ACL, object ownership"},
+
+		"empty bucket block":  {off, noContent, noPolicy, everyoneACL, writer, unknown, "provider_error", "bucket public access block"},
+		"empty account block": {noContent, off, noPolicy, everyoneACL, writer, unknown, "provider_error", "account public access block"},
+		"empty policy status": {off, off, noContent, privateACL, writer, unknown, "provider_error", "bucket policy status"},
+		"empty acl":           {off, off, noPolicy, noContent, writer, unknown, "provider_error", "bucket ACL"},
+		"empty ownership":     {off, off, noPolicy, everyoneACL, noContent, unknown, "provider_error", "object ownership"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			emulator := &bucketEmulator{buckets: 1, account: tc.account, block: tc.block, policy: tc.policy, acl: tc.acl, ownership: tc.ownership}
+			inventory, gaps := emulator.enumerate(t)
+			var bucket cloudposture.Resource
+			for _, resource := range inventory.Resources {
+				if resource.Kind == asset.KindStorage {
+					bucket = resource
+				}
+			}
+			if bucket.Public != tc.want || bucket.Encrypted != cloudposture.StateEnabled {
+				t.Errorf("public = %q encrypted = %q, want public %q and encrypted", bucket.Public, bucket.Encrypted, tc.want)
+			}
+			var storage []cloudposture.CoverageIssue
+			for _, gap := range gaps {
+				if gap.Category == "storage" {
+					storage = append(storage, gap)
+				}
+			}
+			if tc.want != unknown {
+				if len(storage) != 0 {
+					t.Errorf("a settled answer reported gaps: %#v", storage)
+				}
+				return
+			}
+			if len(storage) != 1 || storage[0].Scope != "arn:aws:s3:::bucket-0" || storage[0].Code != tc.code || storage[0].Detail != "public access is unknown, could not read: "+tc.unread {
+				t.Errorf("gaps = %#v, want one %s gap for the bucket naming %q", storage, tc.code, tc.unread)
+			}
+		})
+	}
+}
+
+// The request rate is fixed, so extra calls per bucket decide how large an account one run can cover.
+func TestBucketPublicAccessCallsAreBounded(t *testing.T) {
+	on, off := blockReply(true, true, true), blockReply(false, false, false)
+	for name, tc := range map[string]struct {
+		emulator *bucketEmulator
+		want     string
+	}{
+		"blocked buckets need one call": {&bucketEmulator{block: on}, "GetBucketEncryption=3 GetPublicAccessBlock=3"},
+		"blocked account is read once":  {&bucketEmulator{block: noBlock, account: on}, "GetAccountPublicAccessBlock=1 GetBucketEncryption=3 GetPublicAccessBlock=3"},
+		"denied account is read once": {&bucketEmulator{block: off, account: denied, policy: noPolicy, acl: privateACL},
+			"GetAccountPublicAccessBlock=1 GetBucketAcl=3 GetBucketEncryption=3 GetBucketPolicyStatus=3 GetPublicAccessBlock=3"},
+		"worst case": {&bucketEmulator{block: off, account: off, policy: noPolicy, acl: everyoneACL, ownership: writer},
+			"GetAccountPublicAccessBlock=1 GetBucketAcl=3 GetBucketEncryption=3 GetBucketOwnershipControls=3 GetBucketPolicyStatus=3 GetPublicAccessBlock=3"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			emulator := tc.emulator
+			emulator.buckets = 3
+			emulator.enumerate(t)
+			var got []string
+			for operation, count := range emulator.calls {
+				if strings.HasPrefix(operation, "Get") {
+					got = append(got, fmt.Sprintf("%s=%d", operation, count))
+				}
+			}
+			sort.Strings(got)
+			if strings.Join(got, " ") != tc.want {
+				t.Errorf("calls = %s, want %s", strings.Join(got, " "), tc.want)
+			}
+		})
+	}
+}
+
+func TestAccountPublicAccessBlockRequestIsSignedForTheAccount(t *testing.T) {
+	emulator := &bucketEmulator{buckets: 1, account: noBlock, block: noBlock, policy: noPolicy, acl: privateACL}
+	emulator.enumerate(t)
+	request := emulator.accountRequest
+	if request == nil {
+		t.Fatal("the account settings were not read")
+	}
+	authorization := request.Header.Get("Authorization")
+	if request.Method != http.MethodGet || request.URL.Path != accountBlockPath || request.Header.Get("X-Amz-Account-Id") != "111111111111" {
+		t.Errorf("request = %s %s account %q", request.Method, request.URL.Path, request.Header.Get("X-Amz-Account-Id"))
+	}
+	if !strings.Contains(authorization, "Credential=temporary/") || !strings.Contains(authorization, "/us-east-1/s3/aws4_request") || !strings.Contains(authorization, "x-amz-account-id") || request.Header.Get("X-Amz-Security-Token") != "temporary-token" {
+		t.Errorf("request was not signed with the assumed role: %q", authorization)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
+
+// Without an endpoint override the account ID is part of the host, which is what the egress allowlist names.
+func TestAccountPublicAccessBlockHost(t *testing.T) {
+	emulator := &bucketEmulator{buckets: 1, account: noBlock, block: noBlock, policy: noPolicy, acl: privateACL, calls: map[string]int{}}
+	var host string
+	client := &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		if request.URL.Path == accountBlockPath {
+			host = request.URL.Scheme + "://" + request.URL.Host
+		}
+		if request.Body == nil {
+			request.Body = http.NoBody
+		}
+		recorder := httptest.NewRecorder()
+		emulator.ServeHTTP(recorder, request)
+		response := recorder.Result()
+		response.Request = request
+		return response, nil
+	})}
+	t.Setenv("AWS_ENDPOINT_URL", "")
+	t.Setenv("AWS_CONFIG_FILE", t.TempDir()+"/none")
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", t.TempDir()+"/none")
+	connector := newTestConnector(t, "", "SYNTHETIC")
+	connector.opts.HTTPClient = client
+	if _, _, err := connector.Enumerate(context.Background(), testScope()); err != nil {
+		t.Fatal(err)
+	}
+	if host != "https://111111111111.s3-control.us-east-1.amazonaws.com" {
+		t.Errorf("host = %q", host)
+	}
+}

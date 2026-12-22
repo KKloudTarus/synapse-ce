@@ -9,7 +9,8 @@ SYNAPSE_CSPM_RATE=0
 SYNAPSE_CSPM_HELPER_BIN=/opt/synapse/bin/synapse-cspm
 SYNAPSE_TOOL_HASHES=synapse-cspm=<sha256>
 # Include identity/token plus every selected provider control-plane endpoint.
-SYNAPSE_CSPM_EGRESS_HOSTS=aws=organizations.us-east-1.amazonaws.com,aws=sts.us-east-1.amazonaws.com,aws=ec2.us-east-1.amazonaws.com,aws=s3.us-east-1.amazonaws.com,aws=iam.amazonaws.com,azure=login.microsoftonline.com,azure=management.azure.com,azure=graph.microsoft.com,gcp=oauth2.googleapis.com,gcp=cloudresourcemanager.googleapis.com,gcp=compute.googleapis.com,gcp=storage.googleapis.com,gcp=iam.googleapis.com
+# AWS needs one <account-id>.s3-control host for each member account.
+SYNAPSE_CSPM_EGRESS_HOSTS=aws=organizations.us-east-1.amazonaws.com,aws=sts.us-east-1.amazonaws.com,aws=ec2.us-east-1.amazonaws.com,aws=s3.us-east-1.amazonaws.com,aws=111111111111.s3-control.us-east-1.amazonaws.com,aws=iam.amazonaws.com,azure=login.microsoftonline.com,azure=management.azure.com,azure=graph.microsoft.com,gcp=oauth2.googleapis.com,gcp=cloudresourcemanager.googleapis.com,gcp=compute.googleapis.com,gcp=storage.googleapis.com,gcp=iam.googleapis.com
 SYNAPSE_FLEET_ASSETS_ENABLED=true
 ```
 
@@ -23,7 +24,50 @@ Prefer workload identity, federation, or short-lived role assumption. The connec
 
 ### AWS
 
-Grant `organizations:DescribeOrganization`, `organizations:ListAccounts`, `sts:AssumeRole`, and the read-only actions listed by the connector permission manifest for EC2 regions/instances/network paths, S3 bucket posture, and IAM users/roles/policies/last-use. For organizations, permit `sts:AssumeRole` only into the named inventory role in member accounts. Denied organization, account, or resource-category access is reported as a coverage gap.
+Grant `organizations:DescribeOrganization`, `organizations:ListAccounts`, `sts:AssumeRole`, and the read-only actions listed by the connector permission manifest for EC2 regions/instances/network paths, S3 bucket posture (listed below), and IAM users/roles/policies/last-use. For organizations, permit `sts:AssumeRole` only into the named inventory role in member accounts. Denied organization, account, or resource-category access is reported as a coverage gap.
+
+The inventory role in each member account needs these S3 actions:
+
+```json
+{
+  "Effect": "Allow",
+  "Action": [
+    "s3:ListAllMyBuckets",
+    "s3:GetEncryptionConfiguration",
+    "s3:GetAccountPublicAccessBlock",
+    "s3:GetBucketPublicAccessBlock",
+    "s3:GetBucketPolicyStatus",
+    "s3:GetBucketAcl",
+    "s3:GetBucketOwnershipControls"
+  ],
+  "Resource": "*"
+}
+```
+
+#### How S3 public access is decided
+
+A bucket is public when its policy is public, or when its ACL grants any permission to everyone (`AllUsers`) or to any AWS account (`AuthenticatedUsers`), and no setting cancels that grant:
+
+- `RestrictPublicBuckets` cancels a public policy, and `IgnorePublicAcls` cancels a public ACL. Either one counts when it is on for the bucket or for the account.
+- The `BucketOwnerEnforced` object ownership setting disables ACLs.
+- `BlockPublicAcls` and `BlockPublicPolicy` only refuse new grants, so they do not change the result.
+
+If a setting that could change the answer cannot be read, public access is `unknown` and a `storage` coverage gap names the bucket and the unread settings. A setting that cannot be read is ignored when the others already decide the answer.
+
+The result covers the bucket policy and the bucket ACL. ACLs on single objects and access point policies are not read. Every AWS run reports them as the `storage-object-acls` and `storage-access-points` coverage gaps.
+
+The account setting is read at most once per account, and only if a bucket's own settings do not already block public access. Each bucket takes two to five requests, including the encryption check. At the default of 5 requests per second, an account with 1,000 buckets that all need five requests takes about 17 minutes. That is longer than the 15-minute limit of a run, so raise `SYNAPSE_CSPM_RATE` for accounts of that size.
+
+#### Upgrading an existing AWS deployment
+
+Earlier versions read only the bucket policy status. Before the first run after the upgrade:
+
+1. Add `s3:GetAccountPublicAccessBlock`, `s3:GetBucketPublicAccessBlock`, `s3:GetBucketAcl` and `s3:GetBucketOwnershipControls` to the inventory role in each member account.
+2. Add `aws=<account-id>.s3-control.us-east-1.amazonaws.com` to `SYNAPSE_CSPM_EGRESS_HOSTS` for each member account, with the same value on the API and the worker.
+
+Without the permissions, runs still finish, but most buckets change from public or not public to `unknown`, each with a `permission_denied` gap. This includes buckets that an earlier run reported as public, and those get no new finding until the permissions are in place. Without the host, only buckets that depend on the account setting become `unknown`. Each account with such a bucket also adds up to 5 seconds to the run.
+
+With the permissions, a bucket with a public ACL is now reported as public, and a bucket whose public policy is restricted no longer is. Because AWS runs are always partial, a finding from an earlier run is not closed automatically. Review and close it yourself.
 
 ### Azure
 

@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	awssdk "github.com/aws/aws-sdk-go-v2/aws"
@@ -244,7 +245,7 @@ func (c *Connector) accountConfig(ctx context.Context, base awssdk.Config, crede
 
 func (c *Connector) enumerateAccount(ctx context.Context, cfg awssdk.Config, account account, limiter *limiter, inventory *cloudposture.Inventory, gaps *[]cloudposture.CoverageIssue) {
 	c.instances(ctx, ec2.NewFromConfig(cfg), account, limiter, inventory, gaps)
-	c.buckets(ctx, s3.NewFromConfig(cfg, func(o *s3.Options) { o.UsePathStyle = true }), account, limiter, inventory, gaps)
+	c.buckets(ctx, cfg, account, limiter, inventory, gaps)
 	c.securityGroups(ctx, ec2.NewFromConfig(cfg), account, limiter, inventory, gaps)
 	c.users(ctx, iam.NewFromConfig(cfg), account, limiter, inventory, gaps)
 }
@@ -283,7 +284,10 @@ func (c *Connector) instances(ctx context.Context, client *ec2.Client, account a
 	}
 }
 
-func (c *Connector) buckets(ctx context.Context, client *s3.Client, account account, limiter *limiter, inventory *cloudposture.Inventory, gaps *[]cloudposture.CoverageIssue) {
+func (c *Connector) buckets(ctx context.Context, cfg awssdk.Config, account account, limiter *limiter, inventory *cloudposture.Inventory, gaps *[]cloudposture.CoverageIssue) {
+	client := s3.NewFromConfig(cfg, func(o *s3.Options) { o.UsePathStyle = true })
+	// Read once per account, and only when a bucket's own settings do not already block public access.
+	accountBlock := sync.OnceValue(func() publicAccessBlock { return c.accountBlock(ctx, cfg, account.id, limiter) })
 	var token *string
 	count := 0
 	for count < c.opts.MaxResourcesPerCategory {
@@ -302,30 +306,10 @@ func (c *Connector) buckets(ctx context.Context, client *s3.Client, account acco
 				continue
 			}
 			resource := cloudposture.Resource{Provider: cloudposture.ProviderAWS, AccountID: account.id, ID: "arn:aws:s3:::" + name, Name: name, Kind: asset.KindStorage, ResourceType: "aws:s3:bucket", Public: cloudposture.StateUnknown, Encrypted: cloudposture.StateUnknown}
-			if err := limiter.wait(ctx); err != nil {
-				*gaps = append(*gaps, *coverageGap(account.id, "storage", err))
-			} else {
-				status, statusErr := client.GetBucketPolicyStatus(ctx, &s3.GetBucketPolicyStatusInput{Bucket: awssdk.String(name)})
-				switch {
-				case statusErr != nil && isAbsentConfig(statusErr, "NoSuchBucketPolicy"):
-					// No bucket policy is a DEFINITIVE answer, not a failure to observe: the bucket
-					// is not public by policy. Treating it as a coverage gap both invented a
-					// provider_error and left Public unknown, so an evidence-backed negative was
-					// downgraded to "we could not tell".
-					resource.Public = cloudposture.StateDisabled
-				case statusErr != nil:
-					*gaps = append(*gaps, *coverageGap(account.id, "storage", statusErr))
-				case status.PolicyStatus == nil:
-					// A 200 carrying no policy-status field is NOT evidence of absence, so the state
-					// stays unknown. Collapsing it into the negative below would manufacture an
-					// evidence-backed claim out of a missing field - the same category error this
-					// function fixes in the other direction.
-				case awssdk.ToBool(status.PolicyStatus.IsPublic):
-					resource.Public = cloudposture.StateEnabled
-				default:
-					// PolicyStatus present and IsPublic false: an observed negative.
-					resource.Public = cloudposture.StateDisabled
-				}
+			public, gap := bucketPublicAccess(ctx, client, name, limiter, accountBlock)
+			resource.Public = public
+			if gap != nil {
+				*gaps = append(*gaps, *gap)
 			}
 			if err := limiter.wait(ctx); err != nil {
 				*gaps = append(*gaps, *coverageGap(account.id, "storage", err))
@@ -439,7 +423,7 @@ func publicIngress(permission ec2types.IpPermission) bool {
 }
 
 func appendUnsupportedCoverage(inventory *cloudposture.Inventory, gaps *[]cloudposture.CoverageIssue, scope string) {
-	for _, category := range []string{"regions", "network-reachability", "identity-policy", "identity-last-use"} {
+	for _, category := range []string{"regions", "network-reachability", "identity-policy", "identity-last-use", "storage-object-acls", "storage-access-points"} {
 		*gaps = append(*gaps, cloudposture.CoverageIssue{Provider: cloudposture.ProviderAWS, Scope: scope, Category: category, Code: "unsupported", Detail: "connector does not yet establish this posture category"})
 	}
 	inventory.Complete = false

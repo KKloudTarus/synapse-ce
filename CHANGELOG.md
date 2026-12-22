@@ -286,6 +286,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **S3 buckets with a public ACL are no longer recorded as private.** Cloud posture runs now combine the
+  bucket policy, ACL, object ownership and the bucket and account public access block settings. A bucket
+  whose public policy is restricted by those settings is no longer reported as public. If a setting that
+  could change the answer cannot be read, public access is unknown and a coverage gap names the bucket. The
+  AWS inventory role needs four more read permissions, and the egress allowlist needs one more host per
+  account. See `docs/guide/cloud-posture.md`.
+
 - **Judgments backed by a self-contradictory active DAST proof no longer read as confirmed.** The verifier now
   refuses a proof whose response size and body hash disagree on whether the body was empty, or whose
   excerpt cannot come from the recorded body. `GET /judgments` shows an earlier confirmation of such a

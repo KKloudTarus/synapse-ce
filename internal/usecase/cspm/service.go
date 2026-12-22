@@ -31,7 +31,8 @@ const (
 
 var readOnlyAWSOperations = map[string]struct{}{
 	"DescribeInstances": {}, "DescribeOrganization": {}, "DescribeSecurityGroups": {},
-	"GetBucketEncryption": {}, "GetBucketPolicyStatus": {}, "ListAccounts": {},
+	"GetAccountPublicAccessBlock": {}, "GetBucketAcl": {}, "GetBucketEncryption": {},
+	"GetBucketOwnershipControls": {}, "GetBucketPolicyStatus": {}, "GetPublicAccessBlock": {}, "ListAccounts": {},
 	"ListBuckets": {}, "ListUsers": {}, "AssumeRole": {},
 }
 
