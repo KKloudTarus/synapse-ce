@@ -84,7 +84,14 @@ edge goes to one of them, in this order:
 1. the build for the same platform as the dependent build;
 2. otherwise the generic `ruby` build, the one without a platform suffix;
 3. otherwise the only build, when the gem has one;
-4. otherwise every build, because the lockfile does not say which one applies.
+4. otherwise every build, because the lockfile does not say which one applies, when the
+   gem has at most 16 builds;
+5. otherwise the first build in version order.
+
+Rule 5 keeps the work linear in the lockfile size. A scanned lockfile is untrusted, and
+linking every dependent build to every build of its dependency is quadratic: 6,000 builds
+of a gem depending on a gem with 6,000 builds would make 36 million edges. Real gems ship
+far fewer platform builds of one version, so rule 5 only changes degenerate lockfiles.
 
 The order of entries in the lockfile does not change the result. The same edges reach
 dependency paths, the CycloneDX export and the SPDX 2.3 export.

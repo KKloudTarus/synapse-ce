@@ -13,6 +13,10 @@ import (
 // generic build Bundler installs when no platform-specific build matches.
 const gemRubyPlatform = "ruby"
 
+// maxAmbiguousGemBuilds is the most builds of one gem that a dependency may link to when the lockfile does
+// not say which build it resolves to. Above it, the dependency links to a single representative build.
+const maxAmbiguousGemBuilds = 16
+
 // gemBuild is one locked build of a gem: the full locked version as written (for example
 // "1.19.5-x86_64-linux-musl") and the platform it was built for.
 type gemBuild struct {
@@ -35,10 +39,17 @@ type gemBuild struct {
 //  2. otherwise the generic `ruby` build (no platform suffix);
 //  3. otherwise, when the gem has a single build, that build;
 //  4. otherwise every build of the gem, because the lockfile does not say which one the dependent build
-//     resolves to.
+//     resolves to, as long as the gem has at most maxAmbiguousGemBuilds builds;
+//  5. otherwise one build: the first in sorted version order.
+//
+// Rule 5 bounds the work. A scanned lockfile is untrusted, and linking every dependent build to every build
+// of its dependency is quadratic: 6,000 builds of one gem depending on a gem with 6,000 builds would make 36
+// million edges from a 232 KB file. With the bound, each dependency line of a build adds at most
+// maxAmbiguousGemBuilds edges, so the edge count is linear in the size of the lockfile. Real gems ship well
+// under that many platform builds of one version, so rule 5 only changes adversarial or degenerate locks.
 //
 // The result does not depend on the order of entries in the lockfile: dependents and their targets are both
-// sorted, and duplicate entries merge.
+// sorted, the representative of rule 5 is chosen by sorted version, and duplicate entries merge.
 func parseGemfileLockEdges(data []byte) []sbom.Dependency {
 	builds := map[string][]gemBuild{}      // gem name -> its locked builds
 	depsOf := map[string]map[string]bool{} // build PURL -> dependency gem names
@@ -90,6 +101,11 @@ func parseGemfileLockEdges(data []byte) []sbom.Dependency {
 		}
 	}
 
+	index := make(map[string]gemBuildIndex, len(builds))
+	for name, bs := range builds {
+		index[name] = newGemBuildIndex(bs)
+	}
+
 	refs := make([]string, 0, len(depsOf))
 	for ref := range depsOf {
 		refs = append(refs, ref)
@@ -100,7 +116,7 @@ func parseGemfileLockEdges(data []byte) []sbom.Dependency {
 		from := buildOf[ref]
 		targets := map[string]bool{}
 		for dep := range depsOf[ref] {
-			for _, b := range resolveGemBuild(builds[dep], from.platform) {
+			for _, b := range index[dep].resolve(from.platform) {
 				if p := gemPURL(dep, b.version); p != ref {
 					targets[p] = true
 				}
@@ -119,23 +135,47 @@ func parseGemfileLockEdges(data []byte) []sbom.Dependency {
 	return out
 }
 
+// gemBuildIndex answers resolveGemBuild for one gem in constant time per call, so resolving every
+// dependency of every build stays linear in the lockfile size.
+type gemBuildIndex struct {
+	sorted     []gemBuild          // every build, by version string
+	byPlatform map[string]gemBuild // platform -> first build for it in sorted order
+}
+
+func newGemBuildIndex(builds []gemBuild) gemBuildIndex {
+	sorted := slices.Clone(builds)
+	slices.SortFunc(sorted, func(a, b gemBuild) int { return strings.Compare(a.version, b.version) })
+	byPlatform := make(map[string]gemBuild, len(sorted))
+	for _, b := range sorted {
+		if _, ok := byPlatform[b.platform]; !ok {
+			byPlatform[b.platform] = b
+		}
+	}
+	return gemBuildIndex{sorted: sorted, byPlatform: byPlatform}
+}
+
+// resolve picks the build(s) of this gem that a build for platform links to, following the order documented
+// on parseGemfileLockEdges. A gem with no locked builds yields nothing.
+func (x gemBuildIndex) resolve(platform string) []gemBuild {
+	if len(x.sorted) == 0 {
+		return nil
+	}
+	if b, ok := x.byPlatform[platform]; ok {
+		return []gemBuild{b}
+	}
+	if b, ok := x.byPlatform[gemRubyPlatform]; ok {
+		return []gemBuild{b}
+	}
+	if len(x.sorted) <= maxAmbiguousGemBuilds {
+		return x.sorted
+	}
+	return x.sorted[:1]
+}
+
 // resolveGemBuild picks the build(s) of a dependency that a build for platform links to, following the order
 // documented on parseGemfileLockEdges. An unlocked dependency (no builds) yields nothing.
 func resolveGemBuild(candidates []gemBuild, platform string) []gemBuild {
-	if len(candidates) == 0 {
-		return nil
-	}
-	for _, b := range candidates {
-		if b.platform == platform {
-			return []gemBuild{b}
-		}
-	}
-	for _, b := range candidates {
-		if b.platform == gemRubyPlatform {
-			return []gemBuild{b}
-		}
-	}
-	return candidates
+	return newGemBuildIndex(candidates).resolve(platform)
 }
 
 // gemPlatform returns the platform a locked version was built for: the text after the first "-", or "ruby"

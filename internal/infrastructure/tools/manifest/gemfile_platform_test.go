@@ -1,8 +1,10 @@
 package manifest
 
 import (
+	"fmt"
 	"os"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -229,6 +231,9 @@ func TestResolveGemBuild(t *testing.T) {
 		{"single build always", []gemBuild{b("1.0-java")}, "ruby", []string{"1.0-java"}},
 		{"no match and no generic links every build", []gemBuild{b("1.0-arm64-darwin"), b("1.0-java")}, "x86_64-linux-musl", []string{"1.0-arm64-darwin", "1.0-java"}},
 		{"unlocked dependency", nil, "ruby", nil},
+		{"every build is returned in version order", []gemBuild{b("1.0-java"), b("1.0-arm64-darwin")}, "x86_64-linux-musl", []string{"1.0-arm64-darwin", "1.0-java"}},
+		{"more builds than the bound link to the first in version order", manyGemBuilds(maxAmbiguousGemBuilds + 1), "zz-platform", []string{"1.0-p000"}},
+		{"exactly the bound still links every build", manyGemBuilds(maxAmbiguousGemBuilds), "zz-platform", versions(manyGemBuilds(maxAmbiguousGemBuilds))},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -367,5 +372,80 @@ func TestParseGemfileLockEdgesWithoutPlatformBuildsIsUnchanged(t *testing.T) {
 			}
 			checkGemEdgesAgainstLock(t, lock)
 		})
+	}
+}
+
+// manyGemBuilds returns n platform builds of version 1.0, named 1.0-p000, 1.0-p001, ... in version order.
+func manyGemBuilds(n int) []gemBuild {
+	out := make([]gemBuild, n)
+	for i := range out {
+		v := fmt.Sprintf("1.0-p%03d", i)
+		out[i] = gemBuild{version: v, platform: gemPlatform(v)}
+	}
+	return out
+}
+
+// adversarialGemLock writes a Gemfile.lock with n platform builds of gem "base" and n platform builds of gem
+// "top", each top build depending on base, and no generic or shared-platform build of base. On the unbounded
+// rule every top build linked to every base build: n*n edges.
+func adversarialGemLock(n int) []byte {
+	var b strings.Builder
+	b.WriteString("GEM\n  remote: https://rubygems.org/\n  specs:\n")
+	for i := range n {
+		fmt.Fprintf(&b, "    base (1.0-b%05d-linux)\n", i)
+	}
+	for i := range n {
+		fmt.Fprintf(&b, "    top (1.0-t%05d-linux)\n      base (= 1.0)\n", i)
+	}
+	b.WriteString("\nPLATFORMS\n  ruby\n\nDEPENDENCIES\n  top\n")
+	return []byte(b.String())
+}
+
+// A small untrusted lockfile must not make the graph quadratic: with 6,000 builds on each side, every top
+// build links to exactly one deterministic base build, and the work stays within a fixed allocation budget.
+func TestGemfileLockAmbiguousBuildsStayLinear(t *testing.T) {
+	const n = 6000
+	data := adversarialGemLock(n)
+	t.Logf("lockfile: %d bytes", len(data))
+
+	deps := parseGemfileLockEdges(data)
+	edges := 0
+	for _, d := range deps {
+		if !strings.HasPrefix(d.Ref, "pkg:gem/top@") {
+			t.Fatalf("unexpected dependent %s", d.Ref)
+		}
+		if len(d.DependsOn) != 1 || d.DependsOn[0] != "pkg:gem/base@1.0-b00000-linux" {
+			t.Fatalf("%s depends on %v, want only the first base build in version order", d.Ref, d.DependsOn)
+		}
+		edges += len(d.DependsOn)
+	}
+	if len(deps) != n || edges != n {
+		t.Fatalf("got %d dependents and %d edges, want %d and %d", len(deps), edges, n, n)
+	}
+
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	_ = parseGemfileLockEdges(data)
+	runtime.ReadMemStats(&after)
+	allocated := after.TotalAlloc - before.TotalAlloc
+	t.Logf("one parse: %d dependents, %d edges, %d bytes allocated", len(deps), edges, allocated)
+	if allocated > 64<<20 {
+		t.Fatalf("one parse allocated %d bytes, want at most 64 MiB", allocated)
+	}
+}
+
+// Entry order does not change which representative build is chosen.
+func TestGemfileLockRepresentativeIgnoresEntryOrder(t *testing.T) {
+	const n = maxAmbiguousGemBuilds + 4
+	forward := string(adversarialGemLock(n))
+	lines := strings.Split(forward, "\n")
+	// Reverse the base build lines (they follow the three header lines).
+	base := lines[3 : 3+n]
+	slices.Reverse(base)
+	reversed := strings.Join(lines, "\n")
+	a, b := parseGemfileLockEdges([]byte(forward)), parseGemfileLockEdges([]byte(reversed))
+	if !reflect.DeepEqual(a, b) {
+		t.Fatalf("edges differ when base builds are reordered")
 	}
 }
