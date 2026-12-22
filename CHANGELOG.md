@@ -286,6 +286,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Running an undecided DAST proposal answers 409, not a retryable 500.** The scan run route and the
+  runtime verification run route now reply "action awaiting human approval: decide the approval before
+  running it" with code `conflict` and `retryable: false`, through the shared error mapping, so any
+  route that hands it a pending approval answers the same way. The approval gate is unchanged: the
+  target receives no request, nothing is stored, and the refusal is no longer logged at ERROR. A durable
+  verification run submitted for an undecided action now fails with `approval_pending` instead of
+  `run_failed`.
+
 - **`packaging/scripts/build-worker-package.sh` stops before it deletes earlier output when `nfpm` is
   missing.** The message names the tool. The packaging and AWS staging checks no longer pipe into
   `grep -q`, which could fail at random or hide a forbidden setting.
