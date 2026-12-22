@@ -317,6 +317,16 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   not checked, makes the `iac` coverage partial, and its file is named in the warning. All other objects keep their
   findings.
 
+- **Git reads scanned repositories with settings made by Synapse.** `--base`, secret history, git history metrics,
+  project comparison and ownership files no longer use the git configuration of the scanned repository. Missing
+  objects of a partial clone are not downloaded: `--base` asks you to fetch them first, and secret history reports
+  itself as incomplete. Clean filters such as Git LFS do not run, so a file that one rewrites can show as changed, and
+  with `--base` all lines of such a text file count as new. A link in place of a file such as `.git/index` is an error.
+- **Grype starts in an empty folder.** It no longer reads `.grype.yaml` from the current folder and never checks for a
+  new version, and with `--offline` it does not download a vulnerability database. Name your own file in
+  `GRYPE_CONFIG` or keep it in your home folder; a file inside the scanned folder is ignored.
+- **Syft follows the same configuration rules as Grype,** and works with a relative `TMPDIR`.
+
 - **The kill switch works on PostgreSQL.** `POST /api/v1/redteam/halt` answered 500 and left offensive work
   orders in flight. The signed halt command ends between two microseconds, PostgreSQL stores whole ones, and
   the check on every later read then refused the order. Orders stored by earlier releases are readable again
