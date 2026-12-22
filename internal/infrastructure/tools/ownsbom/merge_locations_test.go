@@ -170,7 +170,7 @@ func TestRegistryMergesGemChecksumsIndependentlyOfWalkOrder(t *testing.T) {
 	}
 }
 
-func TestMergeChecksums(t *testing.T) {
+func TestLockPinsMergeChecksums(t *testing.T) {
 	sha := func(alg, v string) sbom.Checksum { return sbom.Checksum{Algorithm: alg, Value: v} }
 	cases := []struct {
 		name     string
@@ -185,13 +185,21 @@ func TestMergeChecksums(t *testing.T) {
 		{"different algorithms joined", []sbom.Checksum{sha("SHA512", "x")}, []sbom.Checksum{sha("SHA256", "a")}, []sbom.Checksum{sha("SHA256", "a"), sha("SHA512", "x")}},
 		{"conflict keeps the agreed algorithm", []sbom.Checksum{sha("SHA256", "a"), sha("SHA512", "x")}, []sbom.Checksum{sha("SHA256", "b"), sha("SHA512", "x")}, []sbom.Checksum{sha("SHA512", "x")}},
 	}
+	merge := func(first, second []sbom.Checksum) []sbom.Checksum {
+		c := sbom.Component{Checksums: first}
+		pins := lockPins{checksums: map[string]sbom.Checksum{}}
+		pins.add(c)
+		pins.add(sbom.Component{Checksums: second})
+		pins.apply(&c)
+		return c.Checksums
+	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := mergeChecksums(tc.dst, tc.src); !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("mergeChecksums = %+v, want %+v", got, tc.want)
+			if got := merge(tc.dst, tc.src); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("checksums = %+v, want %+v", got, tc.want)
 			}
-			if got := mergeChecksums(tc.src, tc.dst); !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("mergeChecksums reversed = %+v, want %+v", got, tc.want)
+			if got := merge(tc.src, tc.dst); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("checksums reversed = %+v, want %+v", got, tc.want)
 			}
 		})
 	}
