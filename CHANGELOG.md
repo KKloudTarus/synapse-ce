@@ -357,6 +357,7 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   showed `#"^[A-Z]+$"#`, a raw string. The bundled Swift grammar parses raw strings unreliably in some
   CGO builds, so the example intermittently failed the catalog's own syntax check. The example is now
   `"^[A-Z]+$"`, which does not depend on raw-string parsing and still passes a literal pattern.
+
 - **HTML and DOCX report builders expose the compliance control mapping.** The SCA, External
   assessment, and Internal assessment profiles select it by default. Retest can opt in.
 
