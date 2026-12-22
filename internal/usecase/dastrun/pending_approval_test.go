@@ -2,6 +2,7 @@ package dastrun
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -9,13 +10,15 @@ import (
 	ddast "github.com/KKloudTarus/synapse-ce/internal/domain/dastrun"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/dastrunner"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/safety"
 )
 
-// TestRunJobNamesAPendingApproval: Submit does not re-check the approval, so a durable run for an
+// TestRunJobNamesTheRefusal: a run that a gate or the egress broker refuses records which one it was.
+// Submit does not re-check the approval, so a durable run for an
 // undecided action reaches the worker, where the gate refuses it. The run must record that cause, not
 // a generic failure, so the status route tells the operator to decide the approval and submit again.
-func TestRunJobNamesAPendingApproval(t *testing.T) {
+func TestRunJobNamesTheRefusal(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		err  error
@@ -24,6 +27,8 @@ func TestRunJobNamesAPendingApproval(t *testing.T) {
 		{"bare sentinel", safety.ErrPendingApproval, "approval_pending"},
 		{"wrapped sentinel", fmt.Errorf("admit: %w", safety.ErrPendingApproval), "approval_pending"},
 		{"denied approval control", fmt.Errorf("%w: action act-1 denied", shared.ErrForbidden), "forbidden"},
+		{"broker refusal", fmt.Errorf("safe HTTP probe failed: %w", fmt.Errorf("egress netns setup: %w", ports.ErrEgressRefused)), "egress_refused"},
+		{"other probe failure", errors.New("safe HTTP probe failed: connection reset"), "run_failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			prober := &fakeProber{err: tc.err}
