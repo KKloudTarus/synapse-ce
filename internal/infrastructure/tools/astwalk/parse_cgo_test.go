@@ -92,8 +92,8 @@ func TestMetricsForCGO(t *testing.T) {
 		lang     string
 	}{
 		{"f", 6, 7, "Python"},
-		{"g", 7, 10, "JavaScript"},
-		{"m", 6, 7, "Java"},
+		{"g", 7, 7, "JavaScript"}, // `else if` scores 1 flat, as Python elif does
+		{"m", 6, 6, "Java"},
 		{"swiftMetric", 9, 8, "Swift"},
 	} {
 		f, ok := get(tc.name)

@@ -66,6 +66,8 @@ var rawPoolExceptions = map[string]rawPoolException{
 	"advisory_repo.go:ByPackage":                                   {1, rawGlobalCatalog},
 	"advisory_repo.go:CoveredEcosystems":                           {1, rawGlobalCatalog},
 	"advisory_repo.go:Upsert":                                      {1, rawGlobalCatalog},
+	"advisory_withheld_store.go:RecordWithheldAdvisory":            {1, rawGlobalCatalog},
+	"advisory_withheld_store.go:WithheldAdvisories":                {1, rawGlobalCatalog},
 	"agent_decision_store.go:AppendDecision":                       {2, rawLegacyGlobal},
 	"agent_decision_store.go:ListBySession":                        {1, rawLegacyGlobal},
 	"aup_audit.go:Accepted":                                        {1, rawLegacyGlobal},

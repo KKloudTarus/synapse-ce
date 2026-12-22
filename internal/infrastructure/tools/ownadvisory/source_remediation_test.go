@@ -230,7 +230,7 @@ func TestRemediationWithholdsUnverifiedFixFromLargeVersionList(t *testing.T) {
 			Versions: versions,
 		},
 	}}
-	valid, rejected := ownedFixedVersions(
+	valid, rejected, _ := ownedFixedVersions(
 		adv,
 		sbom.ComponentIdentity{Ecosystem: "SUSE:15.6", Package: "libacl1", Version: "0:1-1"},
 		"x86_64",

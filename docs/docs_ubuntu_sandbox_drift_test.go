@@ -70,8 +70,8 @@ func TestUbuntuSandboxEntryQuotesTheCodeMessages(t *testing.T) {
 }
 
 // TestUbuntuSandboxEntryMatchesThePackagedUnits fails when the worker unit's PATH, which decides the
-// bwrap path the AppArmor profile attaches to, changes without the entry, or when a unit the drop-in
-// targets stops setting ProtectKernelTunables, which makes the workaround obsolete.
+// bwrap path the AppArmor profile attaches to, changes without the entry, or when a packaged unit sets
+// ProtectKernelTunables=true again, which blocks the sandbox /proc mount on Ubuntu 24.04.
 func TestUbuntuSandboxEntryMatchesThePackagedUnits(t *testing.T) {
 	section := ubuntuSandboxSection(t)
 
@@ -92,8 +92,8 @@ func TestUbuntuSandboxEntryMatchesThePackagedUnits(t *testing.T) {
 
 	for _, unit := range []string{"synapse-worker-sandbox-check", "synapse-worker"} {
 		body := readRepoFile(t, "packaging/systemd/"+unit+".service")
-		if !strings.Contains(body, "\nProtectKernelTunables=true\n") {
-			t.Errorf("%s.service no longer sets ProtectKernelTunables=true; remove the drop-in from the Ubuntu 24.04 entry", unit)
+		if strings.Contains(body, "\nProtectKernelTunables=true\n") {
+			t.Errorf("%s.service sets ProtectKernelTunables=true, which blocks the sandbox /proc mount on Ubuntu 24.04", unit)
 		}
 		if !strings.Contains(section, unit) {
 			t.Errorf("the Ubuntu 24.04 entry does not name %s", unit)

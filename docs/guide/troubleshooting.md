@@ -302,36 +302,12 @@ container runtime's AppArmor profile, so a profile attached by host path does no
 See [deployment](deployment.md#host-prerequisites-for-the-execution-tier) for running the
 execution tier natively.
 
-#### Then the check unit fails with `Can't mount proc on /newroot/proc`
-
-On Ubuntu 24.04 the packaged units have a second, separate problem. With the profile loaded, the
-probe passes, and then every tool run in the suite fails. Running bubblewrap by hand under the
-same unit settings shows the cause:
-
-```
-bwrap: Can't mount proc on /newroot/proc: Operation not permitted
-```
-
-On that kernel, `ProtectKernelTunables=true` in `synapse-worker-sandbox-check.service` and
-`synapse-worker.service` keeps bubblewrap from mounting `/proc` for the sandbox. Amazon Linux
-2023 is not affected. Until the units are fixed, turn that one setting off for both through a
-drop-in:
-
-```bash
-for unit in synapse-worker-sandbox-check synapse-worker; do
-  sudo install -d "/etc/systemd/system/$unit.service.d"
-  printf '[Service]\nProtectKernelTunables=false\n' \
-    | sudo tee "/etc/systemd/system/$unit.service.d/ubuntu-proc.conf" >/dev/null
-done
-sudo systemctl daemon-reload
-sudo systemctl reset-failed synapse-worker-sandbox-check
-sudo systemctl start synapse-worker-sandbox-check synapse-worker
-sudo journalctl -u synapse-worker-sandbox-check --no-pager -o cat | grep -c '^pass'   # 12
-```
-
-The worker runs as the unprivileged `synapse-worker` user, so it still cannot write kernel
-tunables: `/proc/sys` answers `Permission denied`. The drop-in removes the read-only overmount
-that enforces this a second time.
+Earlier packaged units also set `ProtectKernelTunables=true`, which on Ubuntu 24.04 keeps
+bubblewrap from mounting `/proc` for the sandbox (`bwrap: Can't mount proc on /newroot/proc:
+Operation not permitted`). The current units no longer set it. If an older unit or a local drop-in
+still sets it, remove that setting from both `synapse-worker-sandbox-check.service` and
+`synapse-worker.service`. The worker runs as the unprivileged `synapse-worker` user, so it still
+cannot write `/proc/sys` or `/sys`.
 
 ### Enabling live recon is refused
 
@@ -397,6 +373,32 @@ sudo sysctl -w net.ipv4.ip_forward=1
 
 The probe refuses and names the setting rather than degrading silently, so a host in this state
 reports the sandbox as unusable instead of pretending to enforce.
+
+### A subfinder run fails at `no-source-answered`
+
+Subfinder never contacts the target. It asks public passive sources (certificate transparency logs,
+passive DNS and archive services such as `crt.sh`) over HTTPS, so it needs DNS resolution for those
+hosts and outbound TCP 443 to them. `subfinder -ls` lists the sources the installed binary uses; the
+ones that need an API key are skipped unless the key is configured.
+
+Neither sandbox posture gives it that egress. A network-isolated sandbox has no route at all, and a
+sandbox with kernel egress enforcement allows only the destinations compiled from the engagement
+scope, which does not include the sources. Every source then ends in an error and subfinder exits 0
+with no names. Synapse runs subfinder with `-stats` and reads its per-source table: when the run found
+no names and no source finished without an error, the run ends `failed` at stage
+`no-source-answered` and its error names the failing sources:
+
+```bash
+curl -s -H "Authorization: Bearer $SYNAPSE_API_TOKEN" \
+  "http://localhost:8080/api/v1/engagements/$ENGAGEMENT/recon/runs" | jq -r '.[0] | .stage, .error'
+```
+
+`GET .../recon/runs/{rid}/results` answers `available: false` with reason `not_observed` for such a
+run, and the sealed terminal log holds the table the verdict was read from. A run in which at least
+one source answered without an error and found nothing still ends `succeeded` with an observed count
+of 0, which does mean the sources hold no names for the domain. The scope-derived egress policy
+(`internal/usecase/egress/policy.go`) compiles only the engagement scope, so it allows a source only
+when that source's hostname is in scope.
 
 ### `timeout` inside the sandbox does not bound anything, or a tool cannot fork
 

@@ -67,6 +67,13 @@ func (fakeReconTool) Parse([]byte) ([]recon.Result, error) {
 
 func newReconRouter(t *testing.T, liveRecon bool) *Router {
 	t.Helper()
+	return newReconRouterWith(t, liveRecon, fakeReconRunner{out: "ignored-by-fake-parse"}, map[string]ports.ReconTool{"subfinder": fakeReconTool{}})
+}
+
+// newReconRouterWith builds the recon routes over the given runner and tools, so a test can drive a
+// real tool adapter with canned tool output.
+func newReconRouterWith(t *testing.T, liveRecon bool, runner ports.ToolRunner, tools map[string]ports.ReconTool) *Router {
+	t.Helper()
 	clock := fixedClock{t: time.Date(2026, 6, 21, 12, 0, 0, 0, time.UTC)}
 	audit := &fakeAudit{}
 	engRepo := memory.NewEngagementRepository()
@@ -89,7 +96,7 @@ func newReconRouter(t *testing.T, liveRecon bool) *Router {
 		t.Fatalf("evidence: %v", err)
 	}
 	broker := logstream.NewBroker(0)
-	svc, err := reconuc.NewService(guard, fakeReconRunner{out: "ignored-by-fake-parse"}, memory.NewReconRunRepository(), ev, engRepo, broker, syncDispatcher{}, clock, ids, map[string]ports.ReconTool{"subfinder": fakeReconTool{}}, time.Minute, 1<<20, false)
+	svc, err := reconuc.NewService(guard, runner, memory.NewReconRunRepository(), ev, engRepo, broker, syncDispatcher{}, clock, ids, tools, time.Minute, 1<<20, false)
 	if err != nil {
 		t.Fatalf("recon service: %v", err)
 	}

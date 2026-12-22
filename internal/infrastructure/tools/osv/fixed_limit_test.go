@@ -80,7 +80,7 @@ func TestValidatedFixedVersionsHonorsLimitEvents(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			identity := sbom.ComponentIdentity{Status: sbom.IdentityResolved, Ecosystem: "npm", Package: "left-pad", Version: tc.version}
 			affected := []osvAffected{{Package: osvPackage{Ecosystem: "npm", Name: "left-pad"}, Ranges: tc.ranges}}
-			fixed, rejected := validatedFixedVersions(identity, affected)
+			fixed, rejected, _ := validatedFixedVersions(identity, affected)
 			if !equalStrings(fixed, tc.wantFixed) {
 				t.Errorf("fixed = %v, want %v", fixed, tc.wantFixed)
 			}
