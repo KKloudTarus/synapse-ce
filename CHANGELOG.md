@@ -298,6 +298,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   differences, but nothing said so, and the Settings note only read "±2 min skew". The Governed assessments guide,
   the create form and the Settings window editor now say when traffic really stops, and a docs test keeps the
   stated number equal to `engagement.AuthorizationClockSkew`.
+- **SAST guard evidence counts only the checked expression.** A check on an unrelated variable used to
+  mark a finding `guarded` when its line also named the sink variable in a trailing comment, a block
+  comment or the statement it runs when it rejects the request (`if (!validate(debug)) return
+  log(target)`). Only the condition of the guard now decides which variable it checks, so such a
+  finding stays `propagated` and `needs-runtime-proof`. A guard whose condition names the sink
+  variable, or a value derived from it, still counts.
 - **A long engagement name no longer prints over the PDF subtitle.** The name row in the PDF
   title block grows when the name wraps, keeping 1 mm before the "Generated" line. A one-line
   name keeps the original 8 mm row, so short names render where they did.
