@@ -204,11 +204,12 @@ func TestKustomizeAttributionEdgeCases(t *testing.T) {
 		location string
 	}{
 		{
-			name: "a label-selected patch over the field is ambiguous even when the base agrees",
+			name: "a patch that selects two resources by label is ambiguous even when the base agrees",
 			files: map[string]string{
-				"pod.yaml":           strings.Replace(base, "hostPID: false", "hostPID: true", 1),
+				"pod.yaml":           strings.NewReplacer("hostPID: false", "hostPID: true", "name: p\n", "name: p\n  labels: {app: p}\n").Replace(base),
+				"other.yaml":         strings.Replace(base, "name: p\n", "name: q\n  labels: {app: p}\n", 1),
 				"pid.yaml":           "- op: replace\n  path: /spec/hostPID\n  value: true\n",
-				"kustomization.yaml": "resources:\n  - pod.yaml\npatches:\n  - path: pid.yaml\n    target:\n      labelSelector: app=p\n",
+				"kustomization.yaml": "resources:\n  - pod.yaml\n  - other.yaml\npatches:\n  - path: pid.yaml\n    target:\n      labelSelector: app=p\n",
 			},
 			file: "pod.yaml", line: 2, location: ports.MisconfigLocationResource,
 		},
@@ -223,14 +224,14 @@ func TestKustomizeAttributionEdgeCases(t *testing.T) {
 			file: "pod.yaml", line: 9, location: ports.MisconfigLocationField,
 		},
 		{
-			name: "a component's patch targets resources it does not declare, so it is ambiguous",
+			name: "a component's patch reaches the resources of the kustomization that includes it",
 			files: map[string]string{
 				"pod.yaml":                strings.Replace(base, "hostPID: false", "hostPID: true", 1),
 				"comp/kustomization.yaml": "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\npatches:\n  - path: pid.yaml\n",
 				"comp/pid.yaml":           "apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n  hostPID: true\n",
 				"kustomization.yaml":      "resources:\n  - pod.yaml\ncomponents:\n  - comp\n",
 			},
-			file: "pod.yaml", line: 2, location: ports.MisconfigLocationResource,
+			file: "comp/pid.yaml", line: 6, location: ports.MisconfigLocationField,
 		},
 		{
 			name: "folded inline patch keeps the patch entry and labels it",

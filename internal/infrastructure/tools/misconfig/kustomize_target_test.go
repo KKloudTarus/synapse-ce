@@ -53,6 +53,12 @@ func targetCases() []targetCase {
 			want:  map[string]string{"api": "base/a.yaml:2 resource", "web": "b.yaml:2 resource"},
 		},
 		{
+			name: "a target that selects the label an inner level replaced",
+			files: map[string]string{"pid.yaml": targetPatch, "base/kustomization.yaml": "resources: [a.yaml]\nlabels:\n  - pairs: {app: web}\n",
+				"base/a.yaml": strings.Replace(one["a.yaml"], "hostPID: false", "hostPID: true", 1), "kustomization.yaml": patchedBy("base", "labelSelector: app=api")},
+			want: map[string]string{"api": "base/a.yaml:2 resource"},
+		},
+		{
 			name: "a label an earlier patch changed",
 			files: with(two, "label.yaml", "- op: replace\n  path: /metadata/labels/app\n  value: web\n", "kustomization.yaml",
 				"resources: [a.yaml, b.yaml]\npatches:\n  - path: label.yaml\n    target: {kind: Pod, name: api}\n  - path: pid.yaml\n    target: {labelSelector: app=web}\n"),
@@ -80,6 +86,31 @@ func targetCases() []targetCase {
 			name:  "patchesJson6902 sees the names of its own level",
 			files: with(two, "kustomization.yaml", "namePrefix: dev-\nresources: [a.yaml, b.yaml]\npatchesJson6902:\n  - path: pid.yaml\n    target: {version: v1, kind: Pod, name: dev-a.*}\n"),
 			want:  map[string]string{"dev-api": change},
+		},
+		{
+			name: "a patch that reaches two others",
+			files: with(two, "c.yaml", targetPod("cache", "prod", ""), "last.yaml", targetPatch, "kustomization.yaml", "resources: [a.yaml, b.yaml, c.yaml]\npatches:\n"+
+				"  - path: pid.yaml\n    target: {name: api|web}\n  - path: last.yaml\n    target: {name: c.*}\n"),
+			want: map[string]string{"api": "a.yaml:2 resource", "web": "b.yaml:2 resource", "cache": "last.yaml:3 field"},
+		},
+		{
+			name: "a patch that reaches nothing",
+			files: with(one, "none.yaml", targetPatch, "kustomization.yaml", "resources: [a.yaml]\npatches:\n"+
+				"  - path: pid.yaml\n    target: {kind: Pod}\n  - path: none.yaml\n    target: {kind: Pod, name: none}\n  - path: none.yaml\n    target: {labelSelector: app=none}\n"),
+			want: map[string]string{"api": change},
+		},
+		{
+			name: "a merge patch that uses an earlier name",
+			files: with(map[string]string{"base/a.yaml": one["a.yaml"], "base/kustomization.yaml": "namePrefix: dev-\nresources: [a.yaml]\n"},
+				"b.yaml", targetPod("api", "dev", ""), "merge.yaml", "apiVersion: v1\nkind: Pod\nmetadata:\n  name: api\n  namespace: prod\nspec:\n  hostPID: true\n",
+				"kustomization.yaml", "resources: [base, b.yaml]\npatches:\n  - path: merge.yaml\n"),
+			want: map[string]string{"dev-api": "merge.yaml:7 field"},
+		},
+		{
+			name: "a name that a component changes to the name of another resource",
+			files: with(two, "b.yaml", targetPod("dev-api", "prod", ""), "comp/kustomization.yaml", "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\nnamePrefix: dev-\n",
+				"kustomization.yaml", "components: [comp]\n"+patchedBy("a.yaml, b.yaml", "name: dev-.*", "namespace: prod")),
+			want: map[string]string{"dev-api": "a.yaml:2 resource", "dev-dev-api": "b.yaml:2 resource"},
 		},
 		{
 			name: "a target without a kind beside a generated resource",

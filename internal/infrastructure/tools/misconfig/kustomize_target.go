@@ -66,7 +66,7 @@ func (t *attrTarget) reachesKind(kind string) bool { return matchesPattern(t.kin
 // matches reports whether the target selects r at the current level. A name or namespace may be the one the
 // resource was declared with or the one it has now. known is false when only labels or annotations decide and
 // this reader cannot tell what they are.
-func (t *attrTarget) matches(r *k8sAttrResource, metadataKnown bool) (selected, known bool) {
+func (t *attrTarget) matches(r *k8sAttrResource) (selected, known bool) {
 	_, namespace, name := splitDocKey(r.key)
 	group, version, versioned := strings.Cut(r.apiVersion, "/")
 	if !versioned {
@@ -84,50 +84,30 @@ func (t *attrTarget) matches(r *k8sAttrResource, metadataKnown bool) (selected, 
 	if t.labels == nil && t.annotations == nil {
 		return true, true
 	}
-	if !metadataKnown {
+	if r.metadataChanged {
 		return false, false
 	}
 	return (t.labels == nil || t.labels.Matches(labels.Set(r.labels))) &&
 		(t.annotations == nil || t.annotations.Matches(labels.Set(r.annotations))), true
 }
 
-// selectTargets returns the resources a target certainly selects, or nil when its patch cannot be pinned to
-// one resource. hidden lists the kinds of resources at this level that no file read here declares, with "" for
-// a resource of unknown kind. A target that names one kind and name is pinned to every resource it selects.
-func (a *kustomizeAttribution) selectTargets(t *attrTarget, resources []*k8sAttrResource, hidden []string) []*k8sAttrResource {
-	var selected []*k8sAttrResource
+// selects returns the resources the target may select. pinned is true when it certainly selects those and no
+// other resource of the level: exactly one, or any number for a target that names one kind and name. hidden
+// lists the kinds of the resources at this level that no file read here declares, with "" for an unknown kind.
+func (t *attrTarget) selects(resources []*k8sAttrResource, hidden []string) (reached []*k8sAttrResource, pinned bool) {
+	certain := true
 	for _, r := range resources {
-		ok, known := t.matches(r, a.metadataKnown(r))
-		if !known {
-			return nil
+		selected, known := t.matches(r)
+		if selected || !known {
+			reached = append(reached, r)
 		}
-		if ok {
-			selected = append(selected, r)
-		}
+		certain = certain && known
 	}
 	if t.named {
-		return selected
-	}
-	if len(selected) != 1 {
-		return nil
+		return reached, len(reached) != 0
 	}
 	for _, kind := range hidden {
-		if kind == "" || t.reachesKind(kind) {
-			return nil
-		}
+		certain = certain && kind != "" && !t.reachesKind(kind)
 	}
-	return selected
-}
-
-// metadataKnown reports whether r still has the labels and annotations its file declares.
-func (a *kustomizeAttribution) metadataKnown(r *k8sAttrResource) bool {
-	if r.metadataChanged {
-		return false
-	}
-	for _, amb := range a.ambiguous {
-		if amb.layer.editsMetadata && amb.reaches(r.kind) {
-			return false
-		}
-	}
-	return true
+	return reached, certain && len(reached) == 1
 }

@@ -288,9 +288,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 - **Findings on a Kustomize patch point at the patch when its target names no resource.** A patch whose target
   gives only a kind, a pattern or a selector left its findings on the resource declaration, even when it could
-  reach one resource only. They now point at the patch line. A target that can reach several resources, or whose
-  match is uncertain, keeps the declaration as before. Findings that move to the patch line are stored as new
-  findings on the next scan, and the ones on the old line close.
+  reach one resource only. They now point at the patch line, also when the patch belongs to a component. A target
+  that can reach several resources, or whose match is uncertain, keeps the declaration as before. Findings that
+  move to the patch line are stored as new findings on the next scan, and the ones on the old line close.
 
 - **Kubernetes objects inside a `List` are checked.** A manifest of `kind: List`, which `kubectl get -o yaml`
   writes for several objects, gave no findings and still counted as fully assessed. Each item of a `List`, a

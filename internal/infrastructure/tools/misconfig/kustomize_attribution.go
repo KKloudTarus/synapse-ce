@@ -78,11 +78,13 @@ type k8sJSONOp struct {
 }
 
 type k8sAttrResource struct {
-	key     string
-	kind    string
-	decl    k8sDecl
-	patches []k8sPatchLayer
-	dup     bool // two files declare the same key: neither is a trustworthy origin
+	key      string
+	earlier  []string // the keys it had before each change of name or namespace
+	kind     string
+	decl     k8sDecl
+	patches  []k8sPatchLayer
+	unpinned []k8sPatchLayer // patches that reach it, or may, and that cannot be pinned to one resource
+	dup      bool            // two files declare the same key: neither is a trustworthy origin
 
 	// What a patch target can select on besides kind and the current name and namespace in key.
 	apiVersion                      string
@@ -93,28 +95,13 @@ type k8sAttrResource struct {
 
 // kustomizeAttribution resolves rendered documents and their fields back to authored files.
 type kustomizeAttribution struct {
-	byKey     map[string]*k8sAttrResource
-	ambiguous []k8sAmbiguousPatch
-	reRuns    int // documents re-evaluated with a base block, over the whole render; read by tests
-}
-
-type k8sAmbiguousPatch struct {
-	kind   string      // the kind a patch without a target names, "" when it names none
-	target *attrTarget // the target, when there is one
-	layer  k8sPatchLayer
-}
-
-func (p k8sAmbiguousPatch) reaches(kind string) bool {
-	if p.target != nil {
-		return p.target.reachesKind(kind)
-	}
-	return p.kind == "" || p.kind == kind
+	byKey  map[string]*k8sAttrResource
+	reRuns int // documents re-evaluated with a base block, over the whole render; read by tests
 }
 
 // attrKustomization is the subset of a kustomization file attribution reads. It is separate from
 // kustomizeDoc on purpose: the raw-scan coverage logic must keep reading exactly what it reads today.
 type attrKustomization struct {
-	Kind                  string            `yaml:"kind"`
 	Resources             []string          `yaml:"resources"`
 	Bases                 []string          `yaml:"bases"`
 	Components            []string          `yaml:"components"`
@@ -164,7 +151,7 @@ type attrSelector struct {
 // returns nil when the kustomization cannot be read, so the caller keeps its previous behaviour.
 func buildKustomizeAttribution(root, dir string) *kustomizeAttribution {
 	a := &kustomizeAttribution{byKey: map[string]*k8sAttrResource{}}
-	resources, _, ok := a.collect(root, dir, 0, map[string]bool{})
+	resources, _, ok := a.collect(root, dir, 0, map[string]bool{}, nil, nil)
 	if !ok {
 		return nil
 	}
@@ -191,9 +178,10 @@ func readKustomizationFile(dir string) (string, []byte, bool) {
 	return "", nil, false
 }
 
-// collect returns the resources of one level after its patches and name changes, and the kinds of the resources
-// it holds that no file read here declares ("" when the kind is unknown too).
-func (a *kustomizeAttribution) collect(root, dir string, depth int, visiting map[string]bool) (out []*k8sAttrResource, hidden []string, ok bool) {
+// collect adds one level to the resources in out, applies its patches and name changes to all of them, and returns
+// them. hidden lists the kinds of the resources that no file read here declares, with "" for an unknown kind. A
+// component starts from the resources of the kustomization that includes it, any other level from none.
+func (a *kustomizeAttribution) collect(root, dir string, depth int, visiting map[string]bool, out []*k8sAttrResource, hidden []string) (_ []*k8sAttrResource, _ []string, ok bool) {
 	if depth > maxAttributionDepth || visiting[dir] {
 		return nil, nil, false
 	}
@@ -215,8 +203,7 @@ func (a *kustomizeAttribution) collect(root, dir string, depth int, visiting map
 	}
 	krelSlash := filepath.ToSlash(krel)
 
-	refs := make([]string, 0, len(kd.Resources)+len(kd.Bases)+len(kd.Components))
-	refs = append(append(append(refs, kd.Resources...), kd.Bases...), kd.Components...)
+	refs := slices.Concat(kd.Resources, kd.Bases)
 	for _, ref := range refs {
 		abs, inside := resolveRef(root, dir, ref)
 		if !inside {
@@ -229,7 +216,7 @@ func (a *kustomizeAttribution) collect(root, dir string, depth int, visiting map
 			continue
 		}
 		if info.IsDir() {
-			sub, subHidden, subOK := a.collect(root, abs, depth+1, visiting)
+			sub, subHidden, subOK := a.collect(root, abs, depth+1, visiting, nil, nil)
 			if !subOK {
 				subHidden = []string{""}
 			}
@@ -251,66 +238,60 @@ func (a *kustomizeAttribution) collect(root, dir string, depth int, visiting map
 	if len(kd.HelmCharts)+len(kd.HelmChartInflationGenerator)+len(kd.Generators) != 0 {
 		hidden = append(hidden, "")
 	}
-	// A component's patches also reach the resources of the kustomization that includes it.
-	unseen := hidden
-	if kd.Kind == "Component" {
-		unseen = append(slices.Clone(hidden), "")
+	for _, ref := range kd.Components {
+		if abs, inside := resolveRef(root, dir, ref); inside {
+			if with, withHidden, read := a.collect(root, abs, depth+1, visiting, out, hidden); read {
+				out, hidden = with, withHidden
+				continue
+			}
+		}
+		hidden = append(hidden, "")
+		for _, r := range out {
+			r.metadataChanged = true // by a component that was not read
+		}
 	}
 
-	index := map[string][]*k8sAttrResource{}
-	for _, r := range out {
-		index[r.key] = append(index[r.key], r)
-		// A component changes the resources of this level too, and what it changed is not tracked.
-		r.metadataChanged = r.metadataChanged || len(kd.Components) != 0
+	attach := func(layer k8sPatchLayer, reached []*k8sAttrResource, pinned bool) {
+		for _, r := range reached {
+			r.metadataChanged = r.metadataChanged || layer.editsMetadata
+			if pinned {
+				r.patches = append(r.patches, layer)
+			} else {
+				r.unpinned = append(r.unpinned, layer)
+			}
+		}
 	}
 	apply := func(sel *attrSelector, layer k8sPatchLayer, smpTarget *k8sDoc) {
 		if sel != nil {
 			target, ok := newAttrTarget(*sel)
 			if !ok {
-				a.ambiguous = append(a.ambiguous, k8sAmbiguousPatch{layer: layer})
+				attach(layer, out, false)
 				return
 			}
-			selected := a.selectTargets(target, out, unseen)
-			for _, r := range selected {
-				r.patches = append(r.patches, layer)
-				r.metadataChanged = r.metadataChanged || layer.editsMetadata
-			}
-			if len(selected) == 0 {
-				a.ambiguous = append(a.ambiguous, k8sAmbiguousPatch{target: target, layer: layer})
-			}
+			reached, pinned := target.selects(out, hidden)
+			attach(layer, reached, pinned)
 			return
 		}
-		kind, name, ns := "", "", ""
+		// A patch without a target names one resource, by its current name and namespace or by earlier ones.
+		var kind, key string
 		if smpTarget != nil {
-			kind, name, ns = smpTarget.Kind, smpTarget.Metadata.Name, smpTarget.Metadata.Namespace
+			kind, key = smpTarget.Kind, k8sDocKey(*smpTarget)
 		}
-		if kind == "" || name == "" {
-			a.ambiguous = append(a.ambiguous, k8sAmbiguousPatch{kind: kind, layer: layer})
-			return
-		}
-		// The key a resource carries at this level already includes inner prefixes, which is the name a
-		// patch at this level refers to.
-		matched := false
-		for _, r := range index[kind+"\x00"+k8sNamespace(ns)+"\x00"+name] {
-			r.patches = append(r.patches, layer)
-			r.metadataChanged = r.metadataChanged || layer.editsMetadata
-			matched = true
-		}
-		if !matched && ns == "" {
-			// A patch without a namespace matches the named resource in whatever namespace it has.
-			for _, r := range out {
-				if r.kind == kind && strings.HasSuffix(r.key, "\x00"+name) {
-					r.patches = append(r.patches, layer)
-					r.metadataChanged = r.metadataChanged || layer.editsMetadata
-					matched = true
-				}
+		var named, sameKind []*k8sAttrResource
+		for _, r := range out {
+			if kind != "" && kind != r.kind {
+				continue
+			}
+			sameKind = append(sameKind, r)
+			if key != "" && (key == r.key || slices.Contains(r.earlier, key)) {
+				named = append(named, r)
 			}
 		}
-		if !matched {
-			// It targets a resource this level does not declare: a component's patch applies to its parent's
-			// resources, and a remote base is not read. Whatever it reaches, its fields are not pinned.
-			a.ambiguous = append(a.ambiguous, k8sAmbiguousPatch{kind: kind, layer: layer})
+		if len(named) == 1 {
+			attach(layer, named, true)
+			return
 		}
+		attach(layer, sameKind, false) // a resource that was not read, or several: it may be any of this kind
 	}
 
 	for _, p := range kd.PatchesStrategicMerge {
@@ -327,7 +308,7 @@ func (a *kustomizeAttribution) collect(root, dir string, depth int, visiting map
 	}
 
 	for _, r := range out {
-		r.key = transformedKey(r, kd.Namespace, kd.NamePrefix, kd.NameSuffix)
+		r.rename(kd.Namespace, kd.NamePrefix, kd.NameSuffix)
 		r.metadataChanged = r.metadataChanged || kd.changesMetadata()
 	}
 	// kustomize applies patchesJson6902 last, to the names the level has just given its resources.
@@ -600,17 +581,26 @@ var clusterScopedKinds = map[string]bool{
 	"RuntimeClass": true, "PodSecurityPolicy": true, "CSIDriver": true, "VolumeAttachment": true,
 }
 
-// transformedKey applies one level's namespace and name affixes, which kustomize applies after that level's
-// patches, so patches at a level match the names the resources had before it.
-func transformedKey(r *k8sAttrResource, namespace, prefix, suffix string) string {
+// rename applies one level's namespace and name affixes, which kustomize applies after that level's patches, so
+// patches at a level match the names the resources had before it. Each change leaves an earlier key.
+func (r *k8sAttrResource) rename(namespace, prefix, suffix string) {
 	kind, ns, name := splitDocKey(r.key)
+	change := func() {
+		if key := kind + "\x00" + ns + "\x00" + name; key != r.key {
+			r.earlier = append(r.earlier, r.key)
+			r.key = key
+		}
+	}
 	if namespace != "" && !clusterScopedKinds[kind] {
 		ns = k8sNamespace(namespace)
+		change()
 	}
 	if kind != "Namespace" {
-		name = prefix + name + suffix
+		name = prefix + name
+		change()
+		name += suffix
+		change()
 	}
-	return kind + "\x00" + ns + "\x00" + name
 }
 
 // origin resolves a rendered document to its declaring file and line, for facts that are about the
@@ -668,11 +658,8 @@ func (a *kustomizeAttribution) resolveField(aggRel string) k8sFieldOrigin {
 		if r.dup {
 			return resource()
 		}
-		for _, amb := range a.ambiguous {
-			if !amb.reaches(r.kind) {
-				continue
-			}
-			if _, _, touches := amb.layer.locate(path); touches {
+		for _, p := range r.unpinned {
+			if _, _, touches := p.locate(path); touches {
 				return resource()
 			}
 		}
@@ -701,9 +688,9 @@ func (a *kustomizeAttribution) resolveField(aggRel string) k8sFieldOrigin {
 				}
 			}
 			unpinned := false
-			for _, amb := range a.ambiguous {
+			for _, p := range r.unpinned {
 				for _, src := range sources {
-					if _, ok := amb.layer.touch(src); ok && amb.reaches(r.kind) {
+					if _, ok := p.touch(src); ok {
 						unpinned = true
 					}
 				}

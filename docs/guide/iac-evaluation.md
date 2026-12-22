@@ -303,9 +303,11 @@ A finding on a rendered overlay points at the line that set the value, in the ma
 patch. A patch target is read as Kustomize reads it: group, version, kind, name and namespace are
 patterns over the whole value, and the label and annotation selectors must also match. A target
 that names one kind and one name is followed to that resource. Any other target is followed only
-when it can reach exactly one resource. The finding stays on the resource declaration when the
-target can reach several, when a remote, generated or unreadable resource could match too, or when
-an earlier layer may have changed the labels it selects on.
+when it can reach exactly one resource. It is not followed when it can reach several, when a remote,
+generated or unreadable resource could match too, or when an earlier layer may have changed the
+labels or annotations it selects on. A finding stays on the resource declaration when such a patch
+may reach that resource and sets the same field. The patches of a component are read in the same
+way and also reach the resources of the overlay that includes it.
 
 An input left unrendered is reported, never returned as a clean result:
 
