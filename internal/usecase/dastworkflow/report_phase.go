@@ -22,13 +22,17 @@ const MaxReportPhases = 50
 
 // reportActiveReasons is the closed set of stored active-phase reasons a report may print.
 var reportActiveReasons = map[string]bool{
-	"request_budget":         true,
-	"request_not_authorized": true,
-	"request_failed":         true,
-	"wall_clock":             true,
-	"context_cancelled":      true,
-	"crawl_incomplete":       true,
-	"active_phase_missing":   true,
+	"request_budget":            true,
+	"request_not_authorized":    true,
+	"request_failed":            true,
+	"wall_clock":                true,
+	"context_cancelled":         true,
+	"crawl_incomplete":          true,
+	"active_phase_missing":      true,
+	"certificate_expired":       true,
+	"certificate_not_yet_valid": true,
+	"certificate_mismatched":    true,
+	"certificate_untrusted":     true,
 }
 
 // reportActiveRecord is the sealed active outcome as ActiveScanResult writes it. ActiveScanResult

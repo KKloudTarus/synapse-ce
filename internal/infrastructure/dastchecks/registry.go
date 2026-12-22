@@ -288,7 +288,7 @@ func (e *Evaluator) VerifyProof(p ports.DASTProof) error {
 		if p.Version >= 2 && (p.Observation.Status < 200 || p.Observation.Status >= 300) {
 			return fmt.Errorf("%w: DAST artifact proof records an unserved response", shared.ErrValidation)
 		}
-		if p.Version >= artifactProofVersion && (!servedSuccessfully(p.Observation.Status) || strings.EqualFold(p.Observation.BodySHA256, emptyBodySHA256)) {
+		if p.Version >= artifactProofVersion && (!servedSuccessfully(p.Observation.Status) || !bodyCarried(p.Observation.Method, p.Observation.Status, p.Observation.BodySHA256)) {
 			return fmt.Errorf("%w: DAST artifact proof records an unserved or empty response", shared.ErrValidation)
 		}
 	case "auth-configured-weakness":
