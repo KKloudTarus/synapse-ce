@@ -300,6 +300,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **The egress broker accepts every held sandbox child.** Approved, in-scope recon and DAST runs failed at
+  random with `unauthorized sandbox process`, more often on a loaded host. The broker also looked at
+  bubblewrap's status descriptor, which the child closes early and whose number it then reuses for sockets
+  and directories. The broker no longer looks at it. It still requires the open block pipe, which shows that
+  the tool has not started, and every other check of the process. A DAST verification run that the broker
+  refuses now fails with `egress_refused` instead of `run_failed`.
+
 - **The packaged worker runs tools on Ubuntu 24.04.** `ProtectKernelTunables=true` in
   `synapse-worker.service` and `synapse-worker-sandbox-check.service` made the kernel refuse the
   `/proc` that bubblewrap mounts for every tool run, so the strict sandbox suite failed and the worker
