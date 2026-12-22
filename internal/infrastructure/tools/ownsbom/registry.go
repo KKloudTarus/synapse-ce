@@ -60,6 +60,8 @@ const (
 	// count, so a tree whose lock requires an archive could still read as fully resolved.
 	// 0.31.0: a versioned Go replacement carries its effective module and content checksum
 	// (GoModule.ContentModule). An SBOM cached under 0.30.0 lacks that source on replaced modules.
+	// 0.32.0: Pipfile.lock includes packages pinned in custom categories. An SBOM cached under 0.31.0
+	// lacks them.
 	// 0.33.0: Gemfile.lock components carry the SHA-256 recorded for their exact spec. An SBOM cached
 	// under an earlier version lacks those digests.
 	ownsbomVersion = "ownsbom/0.33.0"
