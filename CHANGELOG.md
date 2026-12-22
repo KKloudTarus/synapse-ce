@@ -300,6 +300,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A worker no longer claims scans with a sandbox that has no resource limits.** The worker's own sandbox
+  runners tried once to enable the delegated cgroup controllers. When the self-check process was still
+  exiting, the kernel refused, every analyzer was then refused too, and a Project analysis ended as
+  succeeded with its checks recorded as failed. The worker now retries as the launch gate does. If a runner
+  still has no limits, the worker logs the reason and does not claim the jobs that need it; an enforcing
+  worker stops with status 3. See `docs/guide/deployment.md`.
+
 - **A short shortage on the host no longer keeps the worker down.** The sandbox self-check treated every
   failure except a timeout as a refusal, so one `Resource temporarily unavailable` stopped
   `synapse-sandbox-check` after a single attempt, and the check unit does not restart. A lack of processes,

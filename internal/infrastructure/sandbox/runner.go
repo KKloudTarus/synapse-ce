@@ -93,6 +93,7 @@ type Runner struct {
 	bwrap                string                // resolved bwrap path
 	systemdRun           string                // resolved systemd-run path, or "" when its fallback is unavailable
 	directCgroupRoot     string                // systemd-delegated cgroup v2 subtree, or "" when unavailable
+	directCgroupErr      error                 // why directCgroupRoot is empty; nil when the direct cgroup works
 	directCgroupRequired bool                  // immutable direct-cgroup policy; never fall back after direct allocation fails
 	memMax               int64                 // default cgroup memory.max
 	pidsMax              int                   // default cgroup pids.max
@@ -317,11 +318,14 @@ func newRunner(timeout time.Duration, maxOut int, memMax int64, pidsMax int, del
 		if probePids <= 0 {
 			probePids = 512
 		}
-		if cg, probeErr := newRunCgroup(cgroupRoot, r.runSeq.Add(1), probeMem, probePids); probeErr == nil {
+		cg, probeErr := newRunCgroup(cgroupRoot, r.runSeq.Add(1), probeMem, probePids)
+		if probeErr == nil {
 			r.directCgroupRoot = cgroupRoot
 			cg.Close()
 		}
+		cgErr = probeErr
 	}
+	r.directCgroupErr = cgErr
 	if sd, err := exec.LookPath("systemd-run"); err == nil && probeSystemdRun(sd) {
 		r.systemdRun = sd
 	}
@@ -332,6 +336,28 @@ func newRunner(timeout time.Duration, maxOut int, memMax int64, pidsMax int, del
 // or verified systemd-run fallback can enforce resource limits, or until ctx expires.
 func NewRunnerReady(ctx context.Context, timeout time.Duration, maxOut int, memMax int64, pidsMax int, interval time.Duration) (*Runner, error) {
 	return newRunnerReady(ctx, timeout, maxOut, memMax, pidsMax, interval, false, NewRunner)
+}
+
+// NewRunnerAwaitingLimits constructs the runner a long-lived process keeps. The first attempt can end
+// without a limiter although the host has one: the bubblewrap self-check may still be leaving the service
+// cgroup, which makes the kernel refuse to enable its controllers. It retries as NewRunnerReady does until
+// ctx expires. If a runner was built but no limiter appeared, it returns that runner: CgroupLimitsEnforced is
+// false, every limited run is refused, and the caller must report it.
+func NewRunnerAwaitingLimits(ctx context.Context, timeout time.Duration, maxOut int, memMax int64, pidsMax int, interval time.Duration) (*Runner, error) {
+	return newRunnerAwaitingLimits(ctx, timeout, maxOut, memMax, pidsMax, interval, NewRunner)
+}
+
+func newRunnerAwaitingLimits(ctx context.Context, timeout time.Duration, maxOut int, memMax int64, pidsMax int, interval time.Duration, construct func(time.Duration, int, int64, int) (*Runner, error)) (*Runner, error) {
+	var last *Runner
+	ready, err := newRunnerReady(ctx, timeout, maxOut, memMax, pidsMax, interval, false, func(timeout time.Duration, maxOut int, memMax int64, pidsMax int) (*Runner, error) {
+		runner, constructErr := construct(timeout, maxOut, memMax, pidsMax)
+		last = runner
+		return runner, constructErr
+	})
+	if err != nil && last != nil {
+		return last, nil
+	}
+	return ready, err
 }
 
 // NewDirectCgroupRunnerReady constructs a runner that requires a direct delegated cgroup v2
@@ -504,6 +530,17 @@ func probeBubblewrap(bwrap string, filter *os.File) error {
 // or the verified systemd-run fallback can apply resource limits on this host.
 func (r *Runner) CgroupLimitsEnforced() bool {
 	return r.directCgroupRoot != "" || r.systemdRun != ""
+}
+
+// CgroupLimitsError reports why no resource limits can be applied, or nil when they can.
+func (r *Runner) CgroupLimitsError() error {
+	if r.CgroupLimitsEnforced() {
+		return nil
+	}
+	if r.directCgroupErr != nil {
+		return fmt.Errorf("no usable systemd-run fallback and no delegated cgroup: %w", r.directCgroupErr)
+	}
+	return errors.New("no delegated cgroup or systemd-run fallback")
 }
 
 // ControlSetIdentity reports the exact sandbox controls guaranteed by this runner.

@@ -261,6 +261,51 @@ func TestNewRunnerReadyAcceptsFallbackOnlyCgroupLimiter(t *testing.T) {
 	}
 }
 
+func TestNewRunnerAwaitingLimitsRetriesABusyCgroup(t *testing.T) {
+	busy := errors.New("enable delegated cgroup controllers: device or resource busy")
+	unlimited := &Runner{directCgroupErr: busy}
+	limited := &Runner{directCgroupRoot: "/sys/fs/cgroup/synapse"}
+	construct := func(attempts *int, results ...*Runner) func(time.Duration, int, int64, int) (*Runner, error) {
+		return func(time.Duration, int, int64, int) (*Runner, error) {
+			*attempts++
+			return results[min(*attempts, len(results))-1], nil
+		}
+	}
+
+	attempts := 0
+	runner, err := newRunnerAwaitingLimits(context.Background(), time.Second, 0, 0, 0, time.Nanosecond, construct(&attempts, unlimited, unlimited, limited))
+	if err != nil || runner != limited || attempts != 3 || runner.CgroupLimitsError() != nil {
+		t.Fatalf("runner = %#v, err = %v after %d attempts, want the limited runner on the third", runner, err, attempts)
+	}
+
+	// The wait ends: the caller gets the runner, which refuses limited runs, and the reason.
+	expired, cancel := context.WithCancel(context.Background())
+	cancel()
+	attempts = 0
+	runner, err = newRunnerAwaitingLimits(expired, time.Second, 0, 0, 0, time.Hour, construct(&attempts, unlimited))
+	if err != nil || runner != unlimited || runner.CgroupLimitsEnforced() || !errors.Is(runner.CgroupLimitsError(), busy) {
+		t.Fatalf("runner = %#v, err = %v, want the unlimited runner with its reason", runner, err)
+	}
+	if _, runErr := runner.Run(context.Background(), ports.ToolSpec{Name: "/bin/true", MemMaxBytes: 1 << 20}); runErr == nil {
+		t.Fatal("a limited run started without a limiter")
+	}
+
+	// A missing sandbox is not a missing limiter: it fails at once, also after an attempt that built a runner.
+	for _, before := range []int{0, 1} {
+		attempts = 0
+		runner, err = newRunnerAwaitingLimits(context.Background(), time.Second, 0, 0, 0, time.Nanosecond, func(time.Duration, int, int64, int) (*Runner, error) {
+			attempts++
+			if attempts <= before {
+				return unlimited, nil
+			}
+			return nil, permanentConstruction(ErrUnavailable)
+		})
+		if runner != nil || !errors.Is(err, ErrUnavailable) || attempts != before+1 {
+			t.Fatalf("runner = %#v, err = %v after %d attempts, want ErrUnavailable at once", runner, err, attempts)
+		}
+	}
+}
+
 func TestNewDirectCgroupRunnerReadyWaitsForDirectDelegatedCgroup(t *testing.T) {
 	fallback := &Runner{systemdRun: "/usr/bin/systemd-run"}
 	direct := &Runner{directCgroupRoot: "/sys/fs/cgroup/synapse"}
