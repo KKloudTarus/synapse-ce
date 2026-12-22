@@ -292,6 +292,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   resolution is partial with `dependency_unresolved`, and `--require-complete` exits 1. Optional
   packages, `link:`, `workspace:` and `file:` references do not count.
 
+- **Project measures count each code-quality issue once.** After a full scan, issues from the
+  code-quality report were counted twice in the issue counts and remediation effort, while the issue list
+  and the gate were correct. Stored analyses keep the inflated numbers, so the first analysis after the
+  upgrade can show a drop that is a correction, not an improvement.
+
 - **Swift raw strings now parse consistently on musl.** Intermittent parse failures
   could cause diagnostics to change between runs on the same file.
 
