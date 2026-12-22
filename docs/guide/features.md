@@ -353,6 +353,13 @@ verifier's runtime probe confirms the hypothesis, the confirmed judgment is proj
 LLM-confirmed hypothesis stays `Kind=sast`). A DAST finding records `reachability = reachable`,
 because the probe demonstrated the sink is actually reachable and exploitable.
 
+The process that runs the probe records the finding, in the name of the person who approved the probe.
+If it stops first, the promotion reconciliation records the finding on its next pass (every
+`SYNAPSE_PROMOTION_RECONCILE_INTERVAL`, and when the API starts). It does so only when the sealed probe
+result named by the verdict confirms that judgment. A finding that cannot be recorded leaves one
+`dast_finding.emit_failed` audit entry per judgment version and reason: `recorder_not_configured` or
+`record_failed`.
+
 The runtime probe never runs unguarded. It executes only through the governed workflow, which
 requires, server-side: the target inside the engagement's authorization scope and window; the
 sandbox with **kernel-enforced egress confinement** (the probe is refused when the host cannot

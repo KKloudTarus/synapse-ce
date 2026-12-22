@@ -979,7 +979,7 @@ rejects private addresses.
 | `SYNAPSE_PROJECT_UPLOAD_DIR` | `data/project-uploads` | Server-owned directory for uploaded project source bundles. With `SYNAPSE_BLOB_ENDPOINT` set, the API also copies each upload to the object store and a worker that lacks the file fetches it here for the analysis; without one, share this directory between the API and every worker. See [deployment](deployment.md#uploaded-project-archives-and-workers-on-other-hosts). |
 | `SYNAPSE_PROJECT_ANALYSIS_COMPLETION_TIMEOUT` | `SYNAPSE_SCAN_TIMEOUT` | Maximum wait for project-analysis completion. The default follows `SYNAPSE_SCAN_TIMEOUT`, which is `10m` unless changed. The wait is one minute when the value that applies is zero or negative. |
 | `SYNAPSE_APPROVAL_SWEEP_INTERVAL` | `1m` | Sweep interval for expired pending approvals. |
-| `SYNAPSE_PROMOTION_RECONCILE_INTERVAL` | `1m` | Interval for deterministic promotion-rule reevaluation. |
+| `SYNAPSE_PROMOTION_RECONCILE_INTERVAL` | `1m` | Interval for deterministic promotion-rule reevaluation and for recording DAST findings that confirmed judgments are missing. |
 
 ### Advisory, NVD, and resolver access
 

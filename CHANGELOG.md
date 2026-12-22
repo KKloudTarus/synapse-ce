@@ -300,6 +300,16 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A judgment that a separate worker confirms now has its DAST finding.** `synapse-worker` confirmed
+  judgments through runtime probes but recorded no finding, so the findings list and every report left
+  out the confirmed endpoint. The worker now records it. The promotion reconciliation, which runs when
+  the API starts and every `SYNAPSE_PROMOTION_RECONCILE_INTERVAL`, records the finding when the worker
+  stopped before it could, and for judgments confirmed before this release. It accepts a code judgment
+  only when the sealed probe result named by its verdict confirms that judgment, and writes no second
+  finding. A finding that cannot be recorded, also because no recorder is configured, leaves one
+  `dast_finding.emit_failed` audit entry with the reason. Upgrade note: the first pass can add findings
+  to existing engagements and, with notifications on, send a finding created event for each.
+
 - **Missing duplication is also told apart from zero in older analyses, Activity and pull request comments.**
   An older analysis imported without a duplication report recorded a density of 0, and Overview and the
   analysis detail card showed it as a measured 0%; they now show it as unavailable, as Measures does. The

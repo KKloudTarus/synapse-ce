@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/judgment"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
 type fakeDASTRecorder struct {
@@ -134,5 +136,74 @@ func TestVerifyRuntimeDASTEmitFailureDoesNotRollback(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("a failed DAST emit must be audited (best-effort, not silent), got %v", audit.actions)
+	}
+}
+
+// A process that confirms without a recorder leaves an audit entry, and a repeated failure adds no other.
+func TestConfirmWithoutRecorderIsAuditedOnce(t *testing.T) {
+	for _, tc := range []struct {
+		action     string
+		capability judgment.Capability
+		claim      judgment.Claim
+		runtime    bool
+	}{
+		{"dast_finding.emit_failed", judgment.CapSAST, sastClaim(), true},
+		{"sast_finding.emit_failed", judgment.CapSAST, sastClaim(), false},
+		{"threat_finding.emit_failed", judgment.CapThreat, judgment.ThreatClaim{Category: judgment.Spoofing}, false},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			svc, _, _, audit := newSvc()
+			verify := svc.Verify
+			if tc.runtime {
+				verify = svc.VerifyRuntime
+			}
+			j, err := svc.Propose(context.Background(), "system:scan", "e1", tc.capability, judgment.SubjectDataFlow, "flow1", tc.claim)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range 3 {
+				if j, err = verify(context.Background(), "human:bob", "e1", j.ID, 85, "observed", j.Version); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var got []ports.AuditEntry
+			for _, e := range audit.entries {
+				if e.Action == tc.action {
+					got = append(got, e)
+				}
+			}
+			if len(got) != 1 || got[0].Actor != "human:bob" || got[0].Target != j.ID.String() || got[0].Metadata["reason"] != "recorder_not_configured" {
+				t.Fatalf("audit entries = %+v, want one for the missing recorder", got)
+			}
+		})
+	}
+}
+
+func TestEmitRuntimeFindingNeedsADistinctConfirmation(t *testing.T) {
+	svc, _, sealer, _ := newSvc()
+	rec := &fakeDASTRecorder{}
+	svc.SetDASTRecorder(rec)
+	j, err := svc.Propose(context.Background(), "system:taint-scan", "e1", judgment.CapSAST, judgment.SubjectDataFlow, "flow1", sastClaim())
+	if err != nil {
+		t.Fatal(err)
+	}
+	confirmed := j
+	confirmed.State, confirmed.EvidenceScore, confirmed.VerifiedBy = judgment.StateConfirmed, 85, "human:bob"
+	self, unnamed := confirmed, confirmed
+	self.VerifiedBy, unnamed.VerifiedBy = self.ProposedBy, ""
+	sealed := len(sealer.kinds)
+	for name, refused := range map[string]judgment.Judgment{"proposed": j, "self-verified": self, "no verifier": unnamed} {
+		if err := svc.EmitRuntimeFinding(context.Background(), refused); !errors.Is(err, shared.ErrValidation) {
+			t.Errorf("%s: err = %v, want ErrValidation", name, err)
+		}
+	}
+	if len(rec.calls) != 0 {
+		t.Fatalf("recorded %d unconfirmed judgments", len(rec.calls))
+	}
+	if err := svc.EmitRuntimeFinding(context.Background(), confirmed); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.calls) != 1 || rec.verifier != "human:bob" || len(sealer.kinds) != sealed {
+		t.Fatalf("calls=%d verifier=%q new seals=%d", len(rec.calls), rec.verifier, len(sealer.kinds)-sealed)
 	}
 }

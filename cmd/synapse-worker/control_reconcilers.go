@@ -40,22 +40,7 @@ func promotionReconcileTask(cfg config.Config, pool *pgxpool.Pool, repo *postgre
 	if !cfg.JudgmentsEnabled {
 		return nil, nil
 	}
-	promotions, err := postgres.NewPromotionStore(pool)
-	if err != nil {
-		return nil, fmt.Errorf("promotion store: %w", err)
-	}
-	findingRepo := postgres.NewFindingRepository(pool)
-	assets := postgres.NewAssetRepository(pool)
-	attackPaths := postgres.NewAttackPathStore(pool)
-	findings, err := newRecorderFindings(cfg, pool, findingRepo, repo, assets, attackPaths, auditLog, clock, ids)
-	if err != nil {
-		return nil, err
-	}
-	graph, err := promotioncompose.New(promotioncompose.Deps{
-		Judgments: postgres.NewJudgmentRepository(pool), Evidence: evidence, Findings: findings, Promotions: promotions,
-		FindingRepo: findingRepo, Engagements: repo, Scopes: repo, AttackPaths: attackPaths, Assets: assets,
-		Detections: postgres.NewDetectionRecordRepository(pool), Audit: auditLog, Clock: clock, IDs: ids, Log: log,
-	})
+	graph, err := newPromotionGraph(cfg, pool, repo, evidence, auditLog, clock, ids, log)
 	if err != nil {
 		return nil, err
 	}
@@ -64,11 +49,35 @@ func promotionReconcileTask(cfg config.Config, pool *pgxpool.Pool, repo *postgre
 	return leaderRepairLoop("promotion reconciliation", graph.Runner, interval, log), nil
 }
 
+// newPromotionGraph composes the judgment lifecycle and its recovery over the PostgreSQL stores.
+func newPromotionGraph(cfg config.Config, pool *pgxpool.Pool, repo *postgres.EngagementRepository, evidence *evidenceuc.Service, auditLog ports.IdempotentAuditLogger, clock ports.Clock, ids ports.IDGenerator, log *slog.Logger) (promotioncompose.Graph, error) {
+	promotions, err := postgres.NewPromotionStore(pool)
+	if err != nil {
+		return promotioncompose.Graph{}, fmt.Errorf("promotion store: %w", err)
+	}
+	findingRepo := postgres.NewFindingRepository(pool)
+	assets := postgres.NewAssetRepository(pool)
+	attackPaths := postgres.NewAttackPathStore(pool)
+	findings, err := newRecorderFindings(cfg, pool, findingRepo, repo, assets, attackPaths, auditLog, clock, ids)
+	if err != nil {
+		return promotioncompose.Graph{}, err
+	}
+	proofs, err := newDASTProofReviewer(evidence)
+	if err != nil {
+		return promotioncompose.Graph{}, err
+	}
+	return promotioncompose.New(promotioncompose.Deps{
+		Judgments: postgres.NewJudgmentRepository(pool), Evidence: evidence, DASTProofs: proofs, Findings: findings, Promotions: promotions,
+		FindingRepo: findingRepo, Engagements: repo, Scopes: repo, AttackPaths: attackPaths, Assets: assets,
+		Detections: postgres.NewDetectionRecordRepository(pool), Audit: auditLog, Clock: clock, IDs: ids, Log: log,
+	})
+}
+
 // newRecorderFindings builds the findings service the judgment service's confirmed recorders write
 // through, with the producers the API attaches to it for those writes: the engagement tenant resolver,
-// the notification outbox and, with fleet assets on, attack-path attribution. The reconciliation path
-// only proposes judgments and never confirms one, so these recorders do not run from the loop; they are
-// attached so the judgment service is the one the API builds.
+// the notification outbox and, with fleet assets on, attack-path attribution. A DAST verification run
+// records through it when it confirms a judgment, and the promotion reconciliation loop when it finds a
+// confirmed judgment without its DAST finding.
 func newRecorderFindings(cfg config.Config, pool *pgxpool.Pool, findingRepo *postgres.FindingRepository, repo *postgres.EngagementRepository, assets *postgres.AssetRepository, attackPaths *postgres.AttackPathStore, auditLog ports.IdempotentAuditLogger, clock ports.Clock, ids ports.IDGenerator) (*findingsuc.Service, error) {
 	findings := findingsuc.NewService(findingRepo, postgres.NewCommentRepository(pool), postgres.NewRetestRepository(pool), auditLog, clock, ids)
 	findings.SetEngagementTenantResolver(repo)
