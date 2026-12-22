@@ -84,7 +84,7 @@ func TestResolveEdges(t *testing.T) {
 		t.Fatalf("expected list and graph, got %v", fr.specs)
 	}
 	for i, s := range fr.specs {
-		wantArgs := [][]string{{"-C", dir, "list", "-m", "-mod=readonly", "-f", "{{.Path}} {{.Version}}", "all"}, {"-C", dir, "mod", "graph"}}
+		wantArgs := [][]string{{"-C", dir, "list", "-m", "-mod=readonly", "-f", "{{.Path}} {{.Version}}{{if .Replace}}\t{{.Replace.Path}}\t{{.Replace.Version}}{{end}}", "all"}, {"-C", dir, "mod", "graph"}}
 		if !slices.Equal(s.Args, wantArgs[i]) || !slices.Equal(s.ReadOnlyPaths, []string{dir}) || s.Workdir != "" || s.EgressPolicy != nil || s.HostNetwork {
 			t.Errorf("unexpected confinement: %+v", s)
 		}
@@ -148,6 +148,9 @@ func TestResolutionFailsWithoutPublishingPartialOutput(t *testing.T) {
 	const list = "app\na v1.0.0\nb v1.0.0\n"
 	for name, fr := range map[string]*fakeRunner{
 		"invalid list":    {list: "app\na v1.0.0\na v1.1.0\n"},
+		"empty replace":   {list: "app\na v1.0.0\t\tv1.0.0\n"},
+		"invalid replace": {list: "app\na v1.0.0\texample.org/b\tnotaversion\n"},
+		"extra field":     {list: "app\na v1.0.0\texample.org/b\tv1.0.0\textra\n"},
 		"invalid graph":   {list: list, result: ports.ToolResult{Stdout: []byte("a@v1.0.0 b@v1.0.0\ninvalid")}},
 		"failed graph":    {list: list, result: ports.ToolResult{ExitCode: 1, Stderr: []byte("private output")}},
 		"truncated graph": {list: list, result: ports.ToolResult{Stdout: []byte("a@v1.0.0 b@v1.0.0\n"), Truncated: true}},

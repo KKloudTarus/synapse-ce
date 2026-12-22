@@ -309,6 +309,50 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `a->reset()` is recorded as unresolved), and an out-of-line definition such as `Foo::Foo() : a_(1) {}`
   is no longer reported as a call to itself.
 
+- **`synapse-cli --push-sbom` sends CycloneDX and image SBOMs name their platform and digests (#1987).**
+  `--push-sbom` posted Synapse's internal SBOM JSON, which the engagement import rejects because it is not
+  CycloneDX, so every push failed. It now sends the same CycloneDX 1.6 document as `--sbom`, and an image
+  scan's `metadata.component` is a `container` with the manifest SHA-256 and `synapse:image:platform`,
+  `synapse:image:digest` and `synapse:image:index_digest` properties. An imported SBOM with a `container` root
+  now marks what that root lists as direct, as it does for an `application`. `--platform all` with `--push-sbom` is
+  refused with exit 2 because an engagement holds one active imported SBOM, and the report under `--platform all`
+  no longer tells the operator to pass `--platform`.
+
+- **SARIF export keeps two redacted secret observations at one path and line distinct (#1995).** A
+  secret finding now records its introducing revision in `properties["synapse.historyRevision"]`, and
+  findings stored before structured source locations recover `file:line` from their `:history` dedup key
+  instead of losing their location. A secret finding's own description no longer fills the shared rule's
+  full description, so redacted match text and author metadata stay out of the rule definition.
+
+- **SAST result accounting honors the configured finding budget and scope (#1994).** A custom finding
+  cap was still reported as 500, so an exact-limit scan read as within the limit and a larger budget read
+  as reached; the report now carries the configured limit. Out-of-scope context files are no longer
+  counted as retained-but-unevaluated inputs, so a complete scoped scan stays complete. A license-only
+  rescan that merges a stored full scan now keeps its `result_accounting` rows and any matching
+  incomplete-scan warning.
+
+- **An active DAST phase stopped by a rejected certificate records the certificate category.** A
+  connection whose TLS certificate the client rejected was counted like a transport failure, so a
+  phase with fewer than five rejected probes completed with no reason and a stopped phase stored
+  `request_failed`. The active phase now stops on the first rejected certificate and records
+  `certificate_expired`, `certificate_not_yet_valid`, `certificate_mismatched` or
+  `certificate_untrusted`, and reports keep those codes after reload instead of printing
+  `unrecognized`. No certificate field, host name or verifier text is stored, and verification
+  policy is unchanged.
+
+- **A version-3 DAST source-map proof recording a `HEAD` response no longer verifies as a published
+  artifact.** `VerifyProof` checked only for a 2xx status and a non-empty body digest, so a hash-valid
+  `sensitive-public-artifact` proof claiming a body that its recorded `HEAD` response cannot carry
+  passed verification while `Evaluate` withheld it. The version-3 check now uses the same
+  `bodyCarried` rule, rejecting the contradiction with `shared.ErrValidation`; the stored record is
+  unchanged, and the legacy v2 path-only-empty and v1 proofs still verify.
+
+- **A license-only scan no longer warns about vulnerability feeds it did not use (#1969).** A stale or
+  unreadable vulnerability-DB marker from a detection source no longer produces a freshness warning in
+  `--mode licenses` or after a failed SBOM producer, while full and vulnerability scans keep the warning.
+  The CLI also omits the semantic-taint "selected but NOT run here" and image-mode SAST-skipped notices
+  in license mode, where those stages are recorded as `not_selected` rather than attempted.
+
 - **The Swift `regex-from-input` compliant example uses a plain string literal.** The rule catalog
   showed `#"^[A-Z]+$"#`, a raw string. The bundled Swift grammar parses raw strings unreliably in some
   CGO builds, so the example intermittently failed the catalog's own syntax check. The example is now
@@ -1509,6 +1553,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 - **Worker package builds check prerequisites before clearing staging output (#2329).** An unsupported
   native Go target or an unusable required tool file leaves the previous staging directory intact.
+
+- **A versioned Go `replace` carries the replacement's recorded content checksum and effective source (#2175).**
+  A Go SBOM now records `GoModule.ContentModule` for a module supplied by a versioned `replace` from another
+  path or version, and a CycloneDX SBOM exports `synapse:go:module-content-h1:module` beside the recorded
+  `h1:` checksum. The `go.sum` checksum for the replacement coordinate is used only when the build selects
+  that replacement. A local or unresolved replacement keeps the checksum and source empty, and a version
+  raised beyond a version-specific replacement takes its own recorded checksum with no source. Selected
+  build lists supply effective replacements, so cached Go SBOMs regenerate after the bump to
+  `ownsbom/0.31.0`.
 
 - **A native worker host built from the package now starts its egress broker (#1559).** Nothing on
   the host set `net.ipv4.ip_forward=1`, which the broker requires, so on the staging AMI the broker hit
