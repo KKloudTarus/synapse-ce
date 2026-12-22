@@ -296,6 +296,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   evaluates: a measured value, including 0, is shown, and the changed-line reason is kept only when the
   analysis did not measure it (no added line ranges, or no line coverage or duplication report).
 
+- **The Project Analysis New Code summary shows changed-line measurements.** Coverage and
+  duplication use the stored New Code values and distinguish a measured zero from missing data.
+
 - **SPDX 2.3 exports retain recorded package dependency relationships.** Required, optional,
   development, test, and provided edges between unambiguously identified packages keep their
   recorded endpoints and relationship types.

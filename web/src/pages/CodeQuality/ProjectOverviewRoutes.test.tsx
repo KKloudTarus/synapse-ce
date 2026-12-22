@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { createMemoryRouter, Outlet, RouterProvider, useParams } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -279,6 +279,31 @@ describe('Project Overview drill-down routes', () => {
     expect(router.state.location.pathname).toBe('/code-quality/projects/synapse')
     expect(await screen.findByText('Quality Gate Failed')).toBeInTheDocument()
     expect(screen.getByRole('combobox', { name: 'Project view' })).toHaveDisplayValue('Overview')
+  })
+
+  it.each<{ name: string; measures: ProjectAnalysis['measures']; coverage: string; duplication: string }>([
+    { name: 'measured', measures: { new_coverage: 100, new_duplication: 50 }, coverage: '100%', duplication: '50%' },
+    { name: 'zero', measures: { new_coverage: 0, new_duplication: 0 }, coverage: '0%', duplication: '0%' },
+    { name: 'missing', measures: {}, coverage: 'Unavailable', duplication: 'Unavailable' },
+  ])('shows $name changed-line metrics in New Code analysis and retains overall metrics', async ({ measures, coverage, duplication }) => {
+    const latest = buildLatestProjectAnalysis()
+    latest.analysis.measures = { ...latest.analysis.measures, ...measures }
+    vi.mocked(api.latestProjectAnalysis).mockResolvedValue(latest)
+    const router = renderProjectRoute('/code-quality/projects/synapse?lens=new-code')
+    fireEvent.click(await screen.findByRole('link', { name: 'View Security details' }))
+
+    async function expectSummary(heading: string, metrics: [string, string][]) {
+      const title = await screen.findByRole('heading', { name: heading })
+      const summary = title.closest('section')!
+      for (const [label, value] of metrics) {
+        const cell = within(summary).getByText(label).parentElement!.parentElement!
+        expect(within(cell).getByText(value)).toBeInTheDocument()
+      }
+    }
+
+    await expectSummary('New Code period', [['New Code Coverage', coverage], ['New Code Duplication', duplication]])
+    await act(async () => { await router.navigate('/code-quality/projects/synapse/analysis?lens=overall') })
+    await expectSummary('Analysis summary', [['Line Coverage', '72.3%'], ['Duplication', '2%']])
   })
 
   it('normalizes invalid Analysis query values with replace and no extra fetch', async () => {
