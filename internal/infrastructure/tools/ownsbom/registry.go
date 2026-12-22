@@ -58,8 +58,11 @@ const (
 	// 0.30.0: a bun.lock workspace's required HTTP(S) archive requests are counted on the document
 	// (BunArchiveOmissions) and disclosed as a source warning. A document cached under 0.29.0 carries no
 	// count, so a tree whose lock requires an archive could still read as fully resolved.
-	// 0.31.0: Pipfile.lock includes packages pinned in custom categories.
-	ownsbomVersion = "ownsbom/0.31.0"
+	// 0.31.0: a versioned Go replacement carries its effective module and content checksum
+	// (GoModule.ContentModule). An SBOM cached under 0.30.0 lacks that source on replaced modules.
+	// 0.32.0: Pipfile.lock includes packages pinned in custom categories. An SBOM cached under 0.31.0
+	// lacks them.
+	ownsbomVersion = "ownsbom/0.32.0"
 	// maxManifestBytes caps a single manifest read so a hostile/corrupt repo cannot OOM the scan with an
 	// absurd file. Real manifests are KB–low-MB; exceeding this is malicious or wrong, so it fails loud.
 	maxManifestBytes = 64 << 20
