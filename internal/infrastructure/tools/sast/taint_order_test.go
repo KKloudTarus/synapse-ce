@@ -3,8 +3,10 @@ package sast
 import (
 	"context"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -51,8 +53,11 @@ func TestFirstVariableUseIsDeterministic(t *testing.T) {
 func TestFirstVariableUseTieBreaksByName(t *testing.T) {
 	vars := map[string]taintState{"user": {SourceLine: 1}, "User": {SourceLine: 2}, "USER": {SourceLine: 3}}
 	for i := 0; i < taintOrderRepeats; i++ {
-		if got, st, _ := firstVariableUse(vars, "exec(user)"); got != "USER" || st.SourceLine != 3 {
+		if got, st, _ := firstVariableUse(vars, `exec("user")`); got != "USER" || st.SourceLine != 3 {
 			t.Fatalf("run %d: got %q (source line %d), want USER (source line 3)", i, got, st.SourceLine)
+		}
+		if got, st, _ := firstVariableUse(vars, "exec(user)"); got != "user" || st.SourceLine != 1 {
+			t.Fatalf("run %d: got %q (source line %d), want the exact-case user (source line 1)", i, got, st.SourceLine)
 		}
 	}
 }
@@ -120,14 +125,39 @@ func TestGuardedTaintEvidenceIsDeterministic(t *testing.T) {
 	}
 }
 
-func TestTaintAncestor(t *testing.T) {
-	// "source" appears only as the origin step's source kind, so it is not an ancestor.
-	st := taintState{Steps: []string{"q<-source@3", "target<-q@4", "parsed.host<-member(target)@5", "h<-destructure(parsed.host)@6"}}
-	for name, want := range map[string]bool{
-		"q": true, "target": true, "parsed.host": true, "h": false, "debug": false, "ta": false, "source": false,
+func TestSharedDefinition(t *testing.T) {
+	sink := taintState{Steps: []string{"q<-source@3", "target<-q@4"}}
+	for _, tc := range []struct {
+		name  string
+		other taintState
+		want  bool
+	}{
+		{"q", taintState{Steps: []string{"q<-source@3"}}, true},
+		{"target", taintState{Steps: []string{"q<-source@3", "target<-q@4", "host<-target@5"}}, true},
+		{"debug", taintState{Steps: []string{"q<-source@3", "debug<-q@5"}}, false},
+		{"target", taintState{Steps: []string{"q<-source@3", "target<-q@2", "host<-target@3"}}, false}, // earlier definition
+		{"source", taintState{Steps: []string{"q<-source@3"}}, false},                                  // source kind, not a variable
+		{"tar", sink, false},
 	} {
-		if got := taintAncestor(name, st); got != want {
-			t.Errorf("taintAncestor(%q) = %v, want %v", name, got, want)
+		if got := sharedDefinition(tc.name, tc.other, sink); got != tc.want {
+			t.Errorf("sharedDefinition(%q, %v) = %v, want %v", tc.name, tc.other.Steps, got, tc.want)
+		}
+	}
+}
+
+func TestCodeUsePosition(t *testing.T) {
+	for _, tc := range []struct {
+		name, line string
+		want       int
+	}{
+		{"url", "fetch(url)", 6}, {"url", "new URL(x)", -1}, {"url", "req.query.url", -1}, {"url", "a?.url || url", 10},
+		{"query", "{ ...query }", 5}, {"$b", "$a.$b", 3}, {"user", `args.get("user")`, -1}, {"user", `d['user'] + user`, 12},
+		{"user", "`/user/${user}`", 9}, {"user", `f"/user/{user}"`, 9}, {"user", `f"{args['user']}"`, -1}, {"$user", `"id=$user"`, 4},
+		{"url", "get({ url: target })", -1}, {"url", "get({ url: url })", 11}, {"url", "get(url=target)", -1}, {"url", "get(url == x)", 4},
+		{"url", "get(a, url => b)", 7}, {"url", "x ? url : b", 4}, {"b", `f("it's", b, "it's")`, 10}, {"", "x", -1},
+	} {
+		if got := codeUsePosition(tc.name, maskQuotedText(tc.line)); got != tc.want {
+			t.Errorf("codeUsePosition(%q, %q) = %d, want %d", tc.name, tc.line, got, tc.want)
 		}
 	}
 }
@@ -206,6 +236,101 @@ func TestGuardEvidenceBelongsToSinkVariableLineage(t *testing.T) {
 			files: flask("    name = request.args.get(\"name\")\n    host = urlparse(name).hostname\n    if not validate(host):\n        abort(400)"),
 			rule:  sqli, confidence: "guarded", want: "guard=line 6: if not validate(host):",
 		},
+		{
+			name:  "variable named like the request property, no guard",
+			files: js("  const query = req.query.q\n  const target = req.query.url", "target"),
+			rule:  ssrf, confidence: "propagated", disposition: "needs-runtime-proof", want: "target assigned from request/source at line 4 reaches sink line 5; path=target<-source@4",
+		},
+		{
+			name:  "guard on a variable named like the request property",
+			files: js("  const query = req.query.q\n  const target = req.query.url\n  if (!validate(query)) return res.status(400).end()", "target"),
+			rule:  ssrf, confidence: "propagated", disposition: "needs-runtime-proof", want: "at line 4 reaches sink line 6; path=target<-source@4",
+		},
+		{
+			name:  "guard on a variable named like the request field",
+			files: js("  const url = req.query.next\n  const target = req.query.url\n  if (!validate(url)) return res.status(400).end()", "target"),
+			rule:  ssrf, confidence: "propagated", disposition: "needs-runtime-proof", want: "at line 4 reaches sink line 6; path=target<-source@4",
+		},
+		{
+			name:  "destructured binding named like the request property, no guard",
+			files: js("  const { query, url } = req.query", "url"),
+			rule:  ssrf, confidence: "propagated", disposition: "needs-runtime-proof", want: "url assigned from request/source at line 3 reaches sink line 4; path=url<-destructured-source@3",
+		},
+		{
+			name:  "guard on a destructured binding named like the request property",
+			files: js("  const { query, url } = req.query\n  if (!validate(query)) return res.status(400).end()", "url"),
+			rule:  ssrf, confidence: "propagated", disposition: "needs-runtime-proof", want: "path=url<-destructured-source@3",
+		},
+		{
+			name:  "guard on a destructured binding named like the body",
+			files: js("  const { body, url } = req.body\n  if (!validate(body)) return res.status(400).end()", "url"),
+			rule:  ssrf, confidence: "propagated", disposition: "needs-runtime-proof", want: "path=url<-destructured-source@3",
+		},
+		{
+			name:  "guard on a host parsed from another value than url",
+			files: js("  const url = req.query.url\n  const callback = req.query.callback\n  const host = new URL(callback).hostname\n  if (!validate(host)) return res.status(400).end()", "url"),
+			rule:  ssrf, confidence: "propagated", disposition: "needs-runtime-proof", want: "url assigned from request/source at line 3 reaches sink line 7; path=url<-source@3",
+		},
+		{
+			name:  "guard on a member parsed from another value than url",
+			files: js("  const url = req.query.url\n  const callback = req.query.callback\n  const seen = {}\n  seen.host = new URL(callback).hostname\n  if (!validate(seen.host)) return res.status(400).end()", "url"),
+			rule:  ssrf, confidence: "propagated", disposition: "needs-runtime-proof", want: "path=url<-source@3",
+		},
+		{
+			name:  "guard on a host parsed from the sink variable beside url",
+			files: js("  const url = req.query.next\n  const target = req.query.target\n  const host = new URL(target).hostname\n  if (!allowedHosts.has(host)) return res.status(400).end()", "target"),
+			rule:  ssrf, confidence: "guarded", want: "guard=line 6: if (!allowedHosts.has(host))",
+		},
+		{
+			name:  "guard whose error message names the sink variable",
+			files: js("  const target = req.query.url\n  const debug = req.query.debug\n  if (!validate(debug)) return res.status(400).send(\"bad target\")", "target"),
+			rule:  ssrf, confidence: "propagated", disposition: "needs-runtime-proof", want: "path=target<-source@3",
+		},
+		{
+			name:  "guard on a variable named like an option of the sink call",
+			files: js("  const method = req.query.method\n  const target = req.query.url\n  if (!validate(method)) return res.status(400).end()", "{ method: 'GET', url: target }"),
+			rule:  ssrf, confidence: "propagated", disposition: "needs-runtime-proof", want: "target assigned from request/source at line 4",
+		},
+		{
+			name:  "guard on the request field before it is assigned",
+			files: js("  if (!validate(req.query.url)) return res.status(400).end()\n  const url = req.query.url", "url"),
+			rule:  ssrf, confidence: "guarded", want: "guard=line 3: if (!validate(req.query.url))",
+		},
+		{
+			name:  "guard on a value parsed before the sink variable is trimmed",
+			files: js("  let target = req.query.url\n  const host = new URL(target).hostname\n  target = target.trim()\n  if (!allowedHosts.has(host)) return res.status(400).end()", "target"),
+			rule:  ssrf, confidence: "guarded", want: "guard=line 6: if (!allowedHosts.has(host))",
+		},
+		{
+			name:  "guard on an earlier value of the sink variable",
+			files: js("  const q = req.query\n  let v = q.debug\n  if (!validate(v)) return res.status(400).end()\n  v = q.url", "v"),
+			rule:  ssrf, confidence: "propagated", disposition: "needs-runtime-proof", want: "path=q<-source@3 -> v<-q@6",
+		},
+		{
+			name:  "guard on a member before another member is assigned",
+			files: js("  const opts = {}\n  opts.url = req.query.url\n  if (!validate(opts.url)) return res.status(400).end()\n  opts.debug = req.query.debug", "opts.url"),
+			rule:  ssrf, confidence: "guarded", want: "guard=line 5: if (!validate(opts.url))",
+		},
+		{
+			name:  "guard on a copy of an earlier value of the sink variable",
+			files: js("  const q = req.query\n  let v = q.debug\n  const debug = v\n  v = q.url\n  if (!validate(debug)) return res.status(400).end()", "v"),
+			rule:  ssrf, confidence: "propagated", disposition: "needs-runtime-proof", want: "path=q<-source@3 -> v<-q@6", absent: "debug",
+		},
+		{
+			name:  "flask guard on a variable named like the string key",
+			files: flask("    user = request.args.get(\"u\")\n    name = request.args.get(\"user\")\n    if not validate(user):\n        abort(400)"),
+			rule:  sqli, confidence: "propagated", disposition: "needs-runtime-proof", want: "name assigned from request/source at line 5 reaches sink line 8; path=name<-source@5",
+		},
+		{
+			name:  "flask guard on a variable named like the form field",
+			files: flask("    form = request.form[\"form\"]\n    name = request.form[\"name\"]\n    if not validate(form):\n        abort(400)"),
+			rule:  sqli, confidence: "propagated", disposition: "needs-runtime-proof", want: "name assigned from request/source at line 5 reaches sink line 8; path=name<-source@5",
+		},
+		{
+			name:  "flask guard on a variable named like the json field",
+			files: flask("    data = request.args.get(\"data\")\n    name = request.data[\"name\"]\n    if not validate(data):\n        abort(400)"),
+			rule:  sqli, confidence: "propagated", disposition: "needs-runtime-proof", want: "name assigned from request/source at line 5 reaches sink line 8; path=name<-source@5",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -231,6 +356,62 @@ func TestGuardEvidenceBelongsToSinkVariableLineage(t *testing.T) {
 			}
 			if !found {
 				t.Fatalf("no %s finding", tc.rule)
+			}
+		})
+	}
+}
+
+// Handlers in one file usually reuse the same names. A guard counts only in the handler whose value it
+// checks, whichever handler comes first.
+func TestGuardEvidenceStaysInItsHandler(t *testing.T) {
+	js := func(path, body string) string {
+		return "router.get(\"" + path + "\", async (req, res) => {\n" + body + "  const r = await fetch(target)\n  res.send(await r.text())\n})\n"
+	}
+	flask := func(path, body string) string {
+		return "@app.get(\"" + path + "\")\ndef " + path[1:] + "(name):\n" + body + "    return cursor.execute(\"SELECT * FROM users WHERE name = '\" + name + \"'\")\n"
+	}
+	const plain = "  const target = req.query.target\n"
+	const derived = "  const target = req.query.url\n  const host = new URL(target).hostname\n  if (!allowedHosts.has(host)) return res.status(400).end()\n"
+	const direct = "  const target = req.query.url\n  if (!validate(target)) return res.status(400).end()\n"
+	const checked = "    if not validate(name):\n        abort(400)\n"
+	const ssrf, sqli = "ssrf-fetch-user-url", "generic-sql-dynamic-execute"
+	for _, tc := range []struct{ name, file, src, rule, first, second string }{
+		{"derived guard first", "routes/proxy.js", js("/a", derived) + js("/b", plain), ssrf,
+			"guard=line 4: if (!allowedHosts.has(host))", "propagated: target assigned from request/source at line 9 reaches sink line 10; path=target<-source@9"},
+		{"derived guard second", "routes/proxy.js", js("/a", plain) + js("/b", derived), ssrf,
+			"propagated: target assigned from request/source at line 2 reaches sink line 3; path=target<-source@2", "guard=line 9: if (!allowedHosts.has(host))"},
+		{"guard on the reused result name", "routes/proxy.js", js("/a", direct) + strings.Replace(js("/b", ""), "fetch(target)", "fetch(config.home)", 1), ssrf,
+			"guard=line 3: if (!validate(target))", "propagated: r assigned from request/source at line 2 reaches sink line 8"},
+		{"direct guard first", "routes/proxy.js", js("/a", direct) + js("/b", plain), ssrf,
+			"guard=line 3: if (!validate(target))", "propagated: target assigned from request/source at line 8 reaches sink line 9; path=target<-source@8"},
+		{"direct guard second", "routes/proxy.js", js("/a", plain) + js("/b", direct), ssrf,
+			"propagated: target assigned from request/source at line 2 reaches sink line 3; path=target<-source@2", "guard=line 8: if (!validate(target))"},
+		{"route parameter guard first", "app.py", flask("/a", checked) + flask("/b", ""), sqli,
+			"guard=line 3: if not validate(name):", "propagated: name assigned from request/source at line 7 reaches sink line 8; path=name<-framework-source@7"},
+		{"route parameter guard second", "app.py", flask("/a", "") + flask("/b", checked), sqli,
+			"propagated: name assigned from request/source at line 2 reaches sink line 3; path=name<-framework-source@2", "guard=line 6: if not validate(name):"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFile(t, root, tc.file, tc.src)
+			got, err := New().AnalyzeSource(context.Background(), root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			evidence := map[int]string{}
+			for _, f := range got {
+				if f.RuleID == tc.rule {
+					evidence[f.Line] = f.DataFlowEvidence
+				}
+			}
+			lines := slices.Sorted(maps.Keys(evidence))
+			if len(lines) != 2 {
+				t.Fatalf("want one %s finding per handler, got %v", tc.rule, evidence)
+			}
+			for i, want := range []string{tc.first, tc.second} {
+				if ev := evidence[lines[i]]; !strings.Contains(ev, want) || strings.HasPrefix(want, "guard=") != strings.HasPrefix(ev, "guarded:") {
+					t.Errorf("handler %d evidence = %q, want %q", i+1, ev, want)
+				}
 			}
 		})
 	}

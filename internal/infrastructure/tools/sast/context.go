@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
@@ -79,6 +81,18 @@ var functionHeaderPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)\b(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\(\s*([A-Za-z_$][\w$]*)`),
 	regexp.MustCompile(`(?i)\b(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?([A-Za-z_$][\w$]*)\s*=>`),
 }
+
+// assignedResultPattern captures a leading "const r =", "r, err :=" or "Response r =".
+var assignedResultPattern = regexp.MustCompile(`^([\w$\s,.:<>\[\]*&?|]*=)[^=>~]`)
+var quotedTextPattern = regexp.MustCompile("\"(?:[^\"\\\\]|\\\\.)*\"|'(?:[^'\\\\]|\\\\.)*'|`(?:[^`\\\\]|\\\\.)*`")
+var interpolationPattern = regexp.MustCompile(`\{[^{}]*\}|\$[A-Za-z_]\w*`)
+
+// labelSuffixPattern matches what follows an object key or a named argument: ":" or a single "=".
+var labelSuffixPattern = regexp.MustCompile(`^(?::|=(?:[^=>~]|$))`)
+
+// requestFieldPattern matches the text up to a field name in a direct request read, such as
+// "req.query.", `request.args.get("` or "params[:".
+var requestFieldPattern = regexp.MustCompile(`(?i)(?:\b(?:req|request|ctx|context|c|r)\.\w[\w.()?]*[.(\[]|\bparams\[:?)["']?$`)
 
 var simpleCallPattern = regexp.MustCompile(`(?i)\b([A-Za-z_$][\w$]*)\s*\(([^)]*)\)`)
 
@@ -746,9 +760,11 @@ func trackDestructuringTaint(line, lower string, lineNo int, tainted, sanitized 
 		return false
 	}
 	if hasSourceCue(lower) {
+		// Looked up before the loop: a binding added for this line must not become its sibling's parent.
+		v, prev, derived := firstCodeUse(tainted, rhs)
 		for _, name := range names {
 			st := taintState{SourceLine: lineNo, LastLine: lineNo, Steps: []string{fmt.Sprintf("%s<-destructured-source@%d", name, lineNo)}}
-			if v, prev, ok := firstVariableUse(tainted, rhs); ok {
+			if derived {
 				st = appendStep(prev, fmt.Sprintf("%s<-destructure(%s)@%d", name, v, lineNo))
 			}
 			if sanitizes(lower) {
@@ -797,7 +813,7 @@ func trackMemberTaint(line, lower string, lineNo int, tainted, sanitized map[str
 	base := accessPathBase(lhs)
 	if hasSourceCue(lower) {
 		st := taintState{SourceLine: lineNo, LastLine: lineNo, Steps: []string{fmt.Sprintf("%s<-member-source@%d", lhs, lineNo)}}
-		if v, prev, ok := firstVariableUse(tainted, rhs); ok {
+		if v, prev, ok := firstCodeUse(tainted, rhs); ok {
 			st = appendStep(prev, fmt.Sprintf("%s<-member(%s)@%d", lhs, v, lineNo))
 		}
 		if sanitizes(lower) {
@@ -1075,7 +1091,8 @@ func propagatedDataFlowEvidence(lines []string, firstLine, sinkIdx int, projectS
 		}
 		lower := strings.ToLower(line)
 		for _, param := range decoratedSourceParams(line) {
-			if _, exists := tainted[param]; !exists {
+			// A later handler that declares the same parameter name starts a new definition.
+			if st, exists := tainted[param]; !exists || st.SourceLine != lineNo {
 				tainted[param] = taintState{
 					SourceLine: lineNo,
 					LastLine:   lineNo,
@@ -1084,7 +1101,7 @@ func propagatedDataFlowEvidence(lines []string, firstLine, sinkIdx int, projectS
 			}
 		}
 		for _, param := range frameworkSourceParamsAt(lines, i, firstLine) {
-			if _, exists := tainted[param.Name]; !exists {
+			if st, exists := tainted[param.Name]; !exists || st.SourceLine != lineNo {
 				tainted[param.Name] = taintState{
 					SourceLine: lineNo,
 					LastLine:   lineNo,
@@ -1099,10 +1116,21 @@ func propagatedDataFlowEvidence(lines []string, firstLine, sinkIdx int, projectS
 			continue
 		}
 		if i == sinkIdx {
+			// The assigned variable receives the sink's result; it does not reach the sink. It is only
+			// reported when nothing else on the line is tracked, and its guards never count.
+			resultOnly := false
+			if m := assignedResultPattern.FindStringSubmatch(raw); m != nil {
+				value := raw[len(m[1]):]
+				_, _, clean := firstVariableUse(sanitized, value)
+				_, _, dirty := firstVariableUse(tainted, value)
+				if resultOnly = !clean && !dirty; !resultOnly {
+					raw = value
+				}
+			}
 			if v, st, ok := firstVariableUse(sanitized, raw); ok {
 				return fmt.Sprintf("sanitized: %s reaches sink line %d after sanitizer/validator cue; path=%s", v, lineNo, strings.Join(st.Steps, " -> ")), "sanitized"
 			}
-			if v, st, ok := firstVariableUse(tainted, raw); ok {
+			if v, st, ok := firstVariableUse(tainted, raw); ok && !resultOnly {
 				if ev := guardedTaintEvidence(lines[:i+1], firstLine, tainted, v, st); ev != "" {
 					return fmt.Sprintf("guarded: %s assigned from request/source at line %d reaches sink line %d after guard cue; guard=%s; path=%s", v, st.SourceLine, lineNo, ev, strings.Join(st.Steps, " -> ")), "guarded"
 				}
@@ -1135,7 +1163,7 @@ func propagatedDataFlowEvidence(lines []string, firstLine, sinkIdx int, projectS
 			}
 			// A source cue such as "url" also matches lines that derive from a tainted variable
 			// (new URL(target)); keep that variable's lineage so its guards stay attributable.
-			if v, prev, ok := firstVariableUse(tainted, rhs); ok {
+			if v, prev, ok := firstCodeUse(tainted, rhs); ok {
 				st = appendStep(prev, fmt.Sprintf("%s<-%s@%d", lhs, v, lineNo))
 			}
 			if sanitizes(lower) {
@@ -1179,17 +1207,18 @@ func propagatedDataFlowEvidence(lines []string, firstLine, sinkIdx int, projectS
 
 // guardedTaintEvidence returns the guard line for the tainted variable whose guard sits closest to
 // the sink (the latest line in the window), ties broken by variable name. Only the sink variable
-// and its ancestors or descendants in the recorded taint steps count: a guard on a sibling read
-// from the same container, or on an unrelated request value, is never reported for the sink.
+// and the variables it was derived from, or that were derived from it, count. The match is per
+// variable, not per property: a guard on one property of a container (validate(q.debug)) still
+// counts for a sink variable read from another property of that container.
 // Ranging over the map and returning the first hit let Go's randomized iteration order pick the
 // reported guard.
 func guardedTaintEvidence(lines []string, firstLine int, tainted map[string]taintState, sinkName string, sink taintState) string {
 	best, bestIdx, bestName := "", -1, ""
 	for v, st := range tainted {
-		if v != sinkName && !taintAncestor(v, sink) && !taintAncestor(sinkName, st) {
+		if v != sinkName && !sharedDefinition(v, st, sink) && !sharedDefinition(sinkName, st, sink) {
 			continue
 		}
-		ev, idx := guardedVariableEvidenceAt(lines, firstLine, v)
+		ev, idx := guardedVariableEvidenceAt(lines, firstLine, v, definitionLine(v, st))
 		if ev == "" {
 			continue
 		}
@@ -1200,38 +1229,42 @@ func guardedTaintEvidence(lines []string, firstLine int, tainted map[string]tain
 	return best
 }
 
-// taintAncestor reports whether st records name as an ancestor: the left side of the origin step,
-// or the parent named by a later step ("x<-name@", "x<-member(name)@"). appendStep keeps the origin
-// step, so the root ancestor survives truncation.
-func taintAncestor(name string, st taintState) bool {
-	for i, step := range st.Steps {
-		if i == 0 {
-			if strings.HasPrefix(step, name+"<-") {
-				return true
-			}
-			continue // the origin step names a source kind ("x<-source@3"), never a parent
-		}
-		if strings.Contains(step, "<-"+name+"@") || strings.Contains(step, "("+name+")@") {
+// sharedDefinition reports whether a and b both passed through the same definition of name. Comparing
+// the step, which carries the line, keeps a reused name from linking two unrelated definitions.
+func sharedDefinition(name string, a, b taintState) bool {
+	for _, step := range a.Steps {
+		if strings.HasPrefix(step, name+"<-") && slices.Contains(b.Steps, step) {
 			return true
 		}
 	}
 	return false
 }
 
-func guardedVariableEvidence(lines []string, firstLine int, variable string) string {
-	ev, _ := guardedVariableEvidenceAt(lines, firstLine, variable)
-	return ev
+// definitionLine returns the line where st first defines name, so that a guard on an earlier value of
+// a reused name does not count. It returns 0, no lower bound, for a container: assigning one more
+// member (opts.b = ...) leaves the members that were checked before it unchanged.
+func definitionLine(name string, st taintState) int {
+	for _, step := range st.Steps {
+		if strings.HasPrefix(step, name+"<-") {
+			if strings.HasPrefix(step, name+"<-container(") {
+				return 0
+			}
+			line, _ := strconv.Atoi(step[strings.LastIndex(step, "@")+1:])
+			return line
+		}
+	}
+	return 0
 }
 
-// guardedVariableEvidenceAt is guardedVariableEvidence plus the index in lines of the guard it
-// found, or -1 when there is none.
-func guardedVariableEvidenceAt(lines []string, firstLine int, variable string) (string, int) {
+// guardedVariableEvidenceAt returns the last guard on variable, whose value is defined at
+// definedAt, and the guard's index in lines, or -1 when there is none.
+func guardedVariableEvidenceAt(lines []string, firstLine int, variable string, definedAt int) (string, int) {
 	if variable == "" {
 		return "", -1
 	}
 	for i := len(lines) - 1; i >= 0; i-- {
 		raw := strings.TrimSpace(lines[i])
-		if commentOnlyLine(raw) || !variableUsedInLine(variable, raw) {
+		if commentOnlyLine(raw) || !guardUsesVariable(variable, raw, firstLine+i >= definedAt) {
 			continue
 		}
 		lower := strings.ToLower(raw)
@@ -1245,6 +1278,17 @@ func guardedVariableEvidenceAt(lines []string, firstLine int, variable string) (
 		}
 	}
 	return "", -1
+}
+
+// guardUsesVariable reports whether line uses name as a variable that is already defined there, or
+// reads the request field of that name (req.query.url for url), which may be checked before name is
+// assigned. The same word in an error message or on another object is not a use.
+func guardUsesVariable(name, line string, defined bool) bool {
+	pos := variableUsePosition(name, line)
+	if pos < 0 {
+		return false
+	}
+	return defined && codeUsePosition(name, maskQuotedText(line)) >= 0 || requestFieldPattern.MatchString(line[:pos])
 }
 
 func hasGuardCue(line string) bool {
@@ -1395,10 +1439,14 @@ func appendStep(st taintState, step string) taintState {
 	return st
 }
 
-// firstVariableUse returns the variable from vars that occurs first in line, ties broken by name.
+// firstVariableUse returns the variable from vars that occurs first in line, ties broken by name. A
+// use in code wins over a property, key, label or string that only shares a variable's name.
 // The order is defined by the line, never by Go's randomized map iteration, so the reported
 // variable, source line, steps and guard are the same on every scan of the same input.
 func firstVariableUse(vars map[string]taintState, line string) (name string, state taintState, ok bool) {
+	if name, state, ok = firstCodeUse(vars, line); ok {
+		return name, state, ok
+	}
 	bestPos := -1
 	for v, st := range vars {
 		pos := variableUsePosition(v, line)
@@ -1410,6 +1458,62 @@ func firstVariableUse(vars map[string]taintState, line string) (name string, sta
 		}
 	}
 	return name, state, ok
+}
+
+// firstCodeUse is firstVariableUse limited to uses that codeUsePosition accepts.
+func firstCodeUse(vars map[string]taintState, line string) (name string, state taintState, ok bool) {
+	bestPos, masked := -1, ""
+	for v, st := range vars {
+		if v == "" || !strings.Contains(line, v) {
+			continue
+		}
+		if masked == "" {
+			masked = maskQuotedText(line)
+		}
+		pos := codeUsePosition(v, masked)
+		if pos >= 0 && (!ok || pos < bestPos || pos == bestPos && v < name) {
+			name, state, bestPos, ok = v, st, pos, true
+		}
+	}
+	return name, state, ok
+}
+
+// codeUsePosition returns the byte offset of the first case-sensitive, whole-word use of name in
+// masked that is not a property (x.name), an object key or a named argument, or -1.
+func codeUsePosition(name, masked string) int {
+	for i := 0; name != "" && i+len(name) <= len(masked); i++ {
+		next := strings.Index(masked[i:], name)
+		if next < 0 {
+			return -1
+		}
+		i += next
+		before, after := masked[:i], masked[i+len(name):]
+		if before != "" && variableIdentifierByte(before[len(before)-1]) || after != "" && variableIdentifierByte(after[0]) {
+			continue
+		}
+		// "...name" spreads the variable, and PHP joins strings with "." before "$name".
+		if strings.HasSuffix(before, ".") && !strings.HasSuffix(before, "..") && name[0] != '$' {
+			continue
+		}
+		before, after = strings.TrimSpace(before), strings.TrimSpace(after)
+		if (before == "" || strings.ContainsAny(before[len(before)-1:], "{,(")) && labelSuffixPattern.MatchString(after) {
+			continue
+		}
+		return i
+	}
+	return -1
+}
+
+// maskQuotedText overwrites string contents in line, except interpolated expressions, and keeps every
+// other byte offset.
+func maskQuotedText(line string) string {
+	return quotedTextPattern.ReplaceAllStringFunc(line, func(quoted string) string {
+		masked := []byte(strings.Repeat(`"`, len(quoted)))
+		for _, loc := range interpolationPattern.FindAllStringIndex(quoted, -1) {
+			copy(masked[loc[0]:], maskQuotedText(quoted[loc[0]:loc[1]]))
+		}
+		return string(masked)
+	})
 }
 
 func hasSourceCue(line string) bool {
