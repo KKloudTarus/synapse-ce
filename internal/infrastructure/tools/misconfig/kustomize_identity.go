@@ -76,21 +76,31 @@ func (r *k8sAttrResource) set(ops []k8sJSONOp) {
 			name = value
 		case "namespace":
 			namespace = value
-		case "labels":
-			r.labels = withPair(r.labels, op.path[2], value)
-		case "annotations":
-			r.annotations = withPair(r.annotations, op.path[2], value)
+		default:
+			r.setPair(op.path[1], op.path[2], value)
 		}
 	}
 	r.rekey(namespace, name)
 }
 
-func withPair(pairs map[string]string, key, value string) map[string]string {
-	if pairs == nil {
-		pairs = map[string]string{}
+// maxKnownPairs is how many labels or annotations of a resource are followed. Every resource holds its own, so many
+// patches that each add one to many resources would take much memory.
+const maxKnownPairs = 64
+
+// setPair gives a label or an annotation, as field says, its value. Behind too many they count as changed.
+func (r *k8sAttrResource) setPair(field, key, value string) {
+	pairs, unknown := &r.labels, &r.changed.labels
+	if field == "annotations" {
+		pairs, unknown = &r.annotations, &r.changed.annotations
 	}
-	pairs[key] = value
-	return pairs
+	if _, has := (*pairs)[key]; !has && len(*pairs) >= maxKnownPairs {
+		*unknown = true
+		return
+	}
+	if *pairs == nil {
+		*pairs = map[string]string{}
+	}
+	(*pairs)[key] = value
 }
 
 // rekey gives the resource its new namespace and name, and records the key it had.
@@ -261,11 +271,11 @@ func (t attrTransformer) markChanged(resources []*k8sAttrResource) bool {
 			case spec.Kind != "" && spec.Kind != r.kind || moves && spec.Path == "metadata/namespace":
 			case t.Kind == "LabelTransformer" && spec.Path == "metadata/labels" && certain && (spec.Create || len(r.labels) != 0):
 				for key, value := range t.Labels {
-					r.labels = withPair(r.labels, key, value)
+					r.setPair("labels", key, value)
 				}
 			case t.Kind == "AnnotationsTransformer" && spec.Path == "metadata/annotations" && certain && (spec.Create || len(r.annotations) != 0):
 				for key, value := range t.Annotations {
-					r.annotations = withPair(r.annotations, key, value)
+					r.setPair("annotations", key, value)
 				}
 			default:
 				edits.add(strings.Split(spec.Path, "/"))

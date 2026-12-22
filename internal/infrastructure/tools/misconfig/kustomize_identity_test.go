@@ -2,6 +2,7 @@ package misconfig
 
 import (
 	"maps"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -101,6 +102,24 @@ func TestKustomizeKeysThatAreCertain(t *testing.T) {
 		tc.change(&r)
 		if got := [3]bool{r.hasKey("Pod\x00prod\x00api"), r.hasKey("Pod\x00prod\x00dev-api"), r.mayHaveKey("Pod\x00prod\x00other")}; got != tc.want {
 			t.Errorf("%s: declared, prefixed and any key %v, want %v", what, got, tc.want)
+		}
+	}
+}
+
+// The labels and annotations of a resource are followed up to a number of them, and are unknown behind it.
+func TestKustomizeKnownPairsAreLimited(t *testing.T) {
+	for _, field := range []string{"labels", "annotations"} {
+		var r k8sAttrResource
+		for i := range maxKnownPairs {
+			r.setPair(field, strconv.Itoa(i), "x")
+		}
+		r.setPair(field, "0", "y")
+		if pairs := map[string]map[string]string{"labels": r.labels, "annotations": r.annotations}[field]; r.changed != (k8sEdits{}) || len(pairs) != maxKnownPairs || pairs["0"] != "y" {
+			t.Errorf("%s: %d pairs, changed %+v", field, len(pairs), r.changed)
+		}
+		r.setPair(field, "more", "x")
+		if want := (k8sEdits{labels: field == "labels", annotations: field == "annotations"}); r.changed != want || len(r.labels)+len(r.annotations) != maxKnownPairs {
+			t.Errorf("%s behind the limit: changed %+v, want %+v", field, r.changed, want)
 		}
 	}
 }
