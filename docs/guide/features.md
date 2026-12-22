@@ -50,9 +50,10 @@ keyword prefilters, per-rule regular expressions, and a Shannon-entropy gate for
 secrets. A value assigned to a credential name is reported when it has at least 16 characters
 and is either letters, digits and base64 punctuation or, like a Django `SECRET_KEY` or a
 WordPress salt, a generated-looking mix with symbols. Templates, environment lookups, URLs and
-password hashes are left out. A key block, PEM or PuTTY, gives one finding. Every match is
-redacted before it is stored, so the raw secret never reaches a log, the evidence ledger, or a
-report.
+password hashes are left out. A registry login in a Docker `config.json`, a `.dockercfg` file
+or a Kubernetes pull secret is reported as `docker-registry-auth`. A key block, PEM or PuTTY,
+gives one finding. Every match is redacted before it is stored, so the raw secret never reaches
+a log, the evidence ledger, or a report.
 
 **Misconfiguration and IaC scanning.** Owned checks over parsed Dockerfiles, Kubernetes
 manifests, Helm charts, Kustomize overlays, Docker Compose, GitHub Actions workflows, Terraform

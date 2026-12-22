@@ -286,6 +286,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Registry logins in Docker configuration files are reported.** The new `docker-registry-auth` rule reads the
+  `auth` values in `config.json`, `.dockercfg` and Kubernetes pull secrets, at any length and without
+  showing any part of them. Before, a short value was only a `generic-high-entropy` finding, which does not
+  fail a scan, and a long one was not reported. Empty and placeholder logins stay unreported. A login
+  gives one finding, so a provider token that was reported from inside an `auth` value, or from the
+  `password` next to it, now appears under this rule.
+
 - **Assigned keys that contain symbols are detected.** `generic-secret` accepted only letters, digits and
   base64 punctuation, so it missed a Django `SECRET_KEY`, the WordPress keys and salts, and generated
   passwords with symbols. It now reports such a value when it looks generated, in quotes or, in

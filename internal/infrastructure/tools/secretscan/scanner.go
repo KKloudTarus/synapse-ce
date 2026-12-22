@@ -104,10 +104,10 @@ func (r *rule) spans(rel, text string, decoded bool) [][2]int {
 	return out
 }
 
-// preview masks a matched value for display. A value with symbols is often a chosen password, so it does not
-// keep its ends the way redactMatch does.
+// preview masks a matched value for display. A value with symbols is often a chosen password and a registry
+// auth value ends in the last characters of one, so neither keeps its ends the way redactMatch does.
 func (r *rule) preview(secret string) string {
-	if r.find != nil && hasSymbol(secret) {
+	if r.id == dockerRegistryAuthRule || r.find != nil && hasSymbol(secret) {
 		return "******"
 	}
 	return redactMatch(secret)
@@ -577,6 +577,7 @@ func (s *Scanner) scanContentScoped(rel string, data []byte, seen map[string]boo
 	text := string(data)
 	var masked []byte // notebook-output-masked view, built once on first demand
 	awsCandidates := make([]awsCandidate, 0, 3)
+	auths := registryAuths(rel, text, false)
 	for i := range s.rules {
 		r := &s.rules[i]
 		// maskComments preserves byte offsets, so a match offset and a line count index either string.
@@ -602,6 +603,9 @@ func (s *Scanner) scanContentScoped(rel string, data []byte, seen map[string]boo
 			}
 			start, end := m[0], m[1]
 			secret := subject[start:end]
+			if r.id != dockerRegistryAuthRule && registryAuthReports(auths, start, end, secret) {
+				continue
+			}
 			if s.allowed(secret, r.allow) {
 				continue
 			}
@@ -648,7 +652,7 @@ func (s *Scanner) scanContentScoped(rel string, data []byte, seen map[string]boo
 	// A secret hidden inside a base64/hex value (a Kubernetes Secret, a base64-wrapped credential) is
 	// invisible to the rules above; the decode pass finds it. It runs on the same comment-masked text so a
 	// secret encoded inside a comment stays masked.
-	if s.scanDecoded(rel, text, original, seen, out, limit, vf, scope) {
+	if s.scanDecoded(rel, text, original, auths, seen, out, limit, vf, scope) {
 		return true
 	}
 	return false
@@ -666,7 +670,7 @@ var (
 // the ENCODED token's line, where a reader edits it. The pass is purely ADDITIVE: a hit requires a real
 // detector (with its distinctive keyword) to fire on the decoded bytes, so a random encoded blob (a hash,
 // an id, minified data) produces nothing. Returns true if the finding limit was reached.
-func (s *Scanner) scanDecoded(rel, text, original string, seen map[string]bool, out *[]ports.SecretRawFinding, limit int, vf *verifyState, scope *valueScope) bool {
+func (s *Scanner) scanDecoded(rel, text, original string, auths []registryAuth, seen map[string]bool, out *[]ports.SecretRawFinding, limit int, vf *verifyState, scope *valueScope) bool {
 	tokens := 0
 	decodedBudget := maxDecodedBytesPerFile
 	consider := func(start int, token string, decode func(string) ([]byte, bool), enc string) bool {
@@ -687,10 +691,16 @@ func (s *Scanner) scanDecoded(rel, text, original string, seen map[string]bool, 
 		if inlineAllow(lineOf(original, start)) {
 			return false // an inline allow on the encoded token's line suppresses it
 		}
+		// The login in a registry auth value is already decided on. A private key inside one is a credential of its
+		// own, and more severe.
+		if registryAuthReports(auths, start, start+len(token), token) && !bytes.Contains(decoded, []byte("PRIVATE KEY")) {
+			return false
+		}
 		// A PEM block's body is masked before the detectors run, so one key carried inside an encoded
 		// value stays one credential rather than one finding per base64 body line. The armour lines stay,
 		// so the private-key rule still sees its header.
 		decodedText := string(maskPEMBlockBodies(decoded))
+		decodedAuths := registryAuths(rel, decodedText, true)
 		line := 1 + strings.Count(text[:start], "\n")
 		for i := range s.rules {
 			r := &s.rules[i]
@@ -712,6 +722,9 @@ func (s *Scanner) scanDecoded(rel, text, original string, seen map[string]bool, 
 				}
 				ds, de := m[0], m[1]
 				secret := decodedText[ds:de]
+				if r.id != dockerRegistryAuthRule && registryAuthReports(decodedAuths, ds, de, secret) {
+					continue
+				}
 				if s.allowed(secret, r.allow) || (r.minEnt > 0 && shannon(secret) < r.minEnt) {
 					continue
 				}
@@ -730,6 +743,11 @@ func (s *Scanner) scanDecoded(rel, text, original string, seen map[string]bool, 
 			}
 		}
 		return false
+	}
+	for _, v := range wrappedPullSecrets(text) {
+		if consider(v.start, v.token, decodeBase64Token, "base64") {
+			return true
+		}
 	}
 	// Cap the candidate enumeration at the token budget so a file packed with encoded-looking runs cannot
 	// force materializing millions of match locations before the per-token cap in consider applies.
@@ -823,9 +841,9 @@ func maskPEMBlockBodies(data []byte) []byte {
 // puttyBodyLineRe matches one line of a PuTTY key body.
 var puttyBodyLineRe = regexp.MustCompile(`^[A-Za-z0-9+/]{1,64}={0,2}$`)
 
-// maskKeyBlockBodies blanks the body of every key block, PEM and PuTTY. A PuTTY key states how many lines each
-// half has, and only the last line of a half is shorter than 64 characters, so masking stops there even when the
-// count is wrong and hides nothing that follows the key.
+// maskKeyBlockBodies blanks the body of every key block: PEM, PuTTY, and a pull secret wrapped over several
+// lines. A PuTTY key states how many lines each half has, and only the last line of a half is shorter than 64
+// characters, so masking stops there even when the count is wrong and hides nothing that follows the key.
 func maskKeyBlockBodies(data []byte) []byte {
 	out := maskPEMBlockBodies(data)
 	blank := func(start, end int) {
@@ -833,6 +851,11 @@ func maskKeyBlockBodies(data []byte) []byte {
 			if out[i] != '\r' && out[i] != '\n' {
 				out[i] = ' '
 			}
+		}
+	}
+	if bytes.Contains(out, []byte(".docker")) {
+		for _, v := range wrappedPullSecrets(string(out)) {
+			blank(v.start, v.end)
 		}
 	}
 	if !bytes.Contains(out, []byte("PuTTY-User-Key-File-")) {
@@ -1779,7 +1802,7 @@ func baseDefaultRules() []rule {
 					assignsWordPressKey(line)
 			},
 			skipValue: func(v string) bool {
-				return !highEntropyTokenRe.MatchString(v) || wordlikePathToken(v) || codecAlphabetToken(v)
+				return !highEntropyTokenRe.MatchString(v) || wordlikePathToken(v) || codecAlphabetToken(v) || encodesRegistryAuth(v)
 			},
 			maskNotebookOutput: true,
 			maskKeyBodies:      true,
@@ -1853,6 +1876,12 @@ func baseDefaultRules() []rule {
 			// No trailing \b: the token body is base64url and may end in '-' or '_', where \b would not
 			// match. The character class is its own right boundary (it stops at a quote/space).
 			re: regexp.MustCompile(`\bdckr_pat_[A-Za-z0-9_-]{20,}`),
+		},
+		{
+			// The value is base64 of user:password, so only its place in the configuration identifies it.
+			id: dockerRegistryAuthRule, category: "Docker", title: "Docker registry credential", severity: shared.SeverityHigh,
+			keywords: []string{"\"auth"},
+			find:     registryAuthSpans,
 		},
 		{
 			id: "stripe-restricted-key", category: "Stripe", title: "Stripe restricted key", severity: shared.SeverityHigh,

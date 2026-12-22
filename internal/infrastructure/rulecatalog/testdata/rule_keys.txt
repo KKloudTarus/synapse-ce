@@ -862,6 +862,7 @@ definednetworking-token
 digitalocean-token
 discord-bot-token
 discord-webhook-url
+docker-registry-auth
 dockerfile-add-instead-of-copy
 dockerfile-add-remote-url
 dockerfile-apk-no-cache
