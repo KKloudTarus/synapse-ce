@@ -1211,6 +1211,8 @@ synapse-cli build-cvss-db <out.jsonl[.gz]> <nvd-*.json[.gz]...>
 
 Converts NVD JSON feeds into a compact local database. Point `SYNAPSE_NVD_CVSS_DB` at the output to
 backfill CVSS scores with no network access and no API rate limit, which suits air-gapped CI.
+The command reports success after it finishes writing and closes the output. An output failure
+exits `3` and can leave an incomplete file.
 
 ### PR decoration
 
