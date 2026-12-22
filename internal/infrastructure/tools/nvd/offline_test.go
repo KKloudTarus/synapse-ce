@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
@@ -33,9 +34,10 @@ func TestBuildDBReturnsOutputErrors(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		repeats int
+		want    string
 	}{
-		{"final flush", 1},
-		{"encode", 64},
+		{"final flush", 1, "flush CVSS database"},
+		{"encode", 64, "write CVSS entry"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			feed := filepath.Join(t.TempDir(), "feed.json")
@@ -46,8 +48,8 @@ func TestBuildDBReturnsOutputErrors(t *testing.T) {
 			for i := range paths {
 				paths[i] = feed
 			}
-			if n, err := BuildDB(paths, failingDBWriter{writeErr}); !errors.Is(err, writeErr) {
-				t.Fatalf("BuildDB returned %d entries, error %v, want %v", n, err, writeErr)
+			if n, err := BuildDB(paths, failingDBWriter{writeErr}); !errors.Is(err, writeErr) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("BuildDB returned %d entries, error %v, want %q wrapping %v", n, err, tc.want, writeErr)
 			}
 		})
 	}

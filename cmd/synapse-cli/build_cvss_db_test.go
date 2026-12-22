@@ -24,6 +24,26 @@ func (w *failAfterGzipHeader) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+func (w *failAfterGzipHeader) Close() error { return nil }
+
+type failingClose struct {
+	io.Writer
+	err error
+}
+
+func (c failingClose) Close() error { return c.err }
+
+func TestBuildCVSSDBDestinationCloseFailure(t *testing.T) {
+	feed := writeCVSSFeed(t)
+	closeErr := errors.New("synthetic close failure")
+	for _, compressed := range []bool{false, true} {
+		_, err := writeCVSSDB([]string{feed}, failingClose{io.Discard, closeErr}, compressed)
+		if !errors.Is(err, closeErr) || exitCodeFor(err) != exitRuntime {
+			t.Errorf("compressed=%t: got %v, want close failure with runtime exit code", compressed, err)
+		}
+	}
+}
+
 func TestBuildCVSSDBGzipCloseFailure(t *testing.T) {
 	feed := writeCVSSFeed(t)
 	writeErr := errors.New("synthetic output failure")
