@@ -317,6 +317,7 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   now marks what that root lists as direct, as it does for an `application`. `--platform all` with `--push-sbom` is
   refused with exit 2 because an engagement holds one active imported SBOM, and the report under `--platform all`
   no longer tells the operator to pass `--platform`.
+
 - **SARIF export keeps two redacted secret observations at one path and line distinct (#1995).** A
   secret finding now records its introducing revision in `properties["synapse.historyRevision"]`, and
   findings stored before structured source locations recover `file:line` from their `:history` dedup key
