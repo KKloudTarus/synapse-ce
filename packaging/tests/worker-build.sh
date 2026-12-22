@@ -38,6 +38,8 @@ export SYNAPSE_SYFT_BIN="$tmp/tool input" SYNAPSE_GRYPE_BIN="$tmp/tool input"
 export SYNAPSE_SUBFINDER_BIN="$tmp/tool input" SYNAPSE_HTTPX_BIN="$tmp/tool input" SYNAPSE_NAABU_BIN="$tmp/tool input"
 : >"$tmp/tool input"
 printf '%s\n' 'existing output' >"$tmp/dist/worker/sentinel"
+ln -s "$tmp/tool input" "$tmp/dist/worker/link"
+ln -s "$tmp/dist/worker/sentinel" "$tmp/link into stage"
 printf '%s\n' 'existing hashes' >"$tmp/dist/worker-tool-hashes"
 
 build() {
@@ -58,14 +60,23 @@ expect_early_failure() {
 }
 
 wrong_platform() { SYNAPSE_ARCH=arm64 build; }
-missing_input() { SYNAPSE_SYFT_BIN='' build; }
+unset_input() { (unset SYNAPSE_SYFT_BIN && build); }
+empty_input() { SYNAPSE_SYFT_BIN='' build; }
 bad_input() { SYNAPSE_NAABU_BIN="$tmp/missing" build; }
+staged_input() { SYNAPSE_NAABU_BIN=dist/worker/sentinel build; }
+staged_link() { SYNAPSE_NAABU_BIN=dist/worker/link build; }
+link_into_stage() { SYNAPSE_NAABU_BIN="$tmp/link into stage" build; }
 
 expect_early_failure 'synapse-ast requires a native Linux arm64 package build' wrong_platform
-expect_early_failure 'set SYNAPSE_SYFT_BIN' missing_input
+expect_early_failure 'set SYNAPSE_SYFT_BIN' unset_input
+expect_early_failure 'set SYNAPSE_SYFT_BIN' empty_input
 expect_early_failure 'SYNAPSE_NAABU_BIN must point to a readable file' bad_input
+expect_early_failure 'SYNAPSE_NAABU_BIN must be outside dist/worker' staged_input
+expect_early_failure 'SYNAPSE_NAABU_BIN must be outside dist/worker' staged_link
+expect_early_failure 'SYNAPSE_NAABU_BIN must be outside dist/worker' link_into_stage
 
-build
+: >"$tmp/-tool"
+SYNAPSE_GRYPE_BIN=-tool build
 test ! -e "$tmp/dist/worker/sentinel"
 test "$(wc -l <"$CALLS")" -eq 8
 grep -Fxq 'dist/worker/synapse-ast' "$CALLS"

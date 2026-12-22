@@ -19,9 +19,16 @@ fi
 : "${SYNAPSE_SUBFINDER_BIN:?set SYNAPSE_SUBFINDER_BIN to the verified pinned Subfinder executable}"
 : "${SYNAPSE_HTTPX_BIN:?set SYNAPSE_HTTPX_BIN to the verified pinned HTTPX executable}"
 : "${SYNAPSE_NAABU_BIN:?set SYNAPSE_NAABU_BIN to the verified pinned Naabu executable}"
+stage=$(realpath -m -- dist)/worker
 for input in SYNAPSE_SYFT_BIN SYNAPSE_GRYPE_BIN SYNAPSE_SUBFINDER_BIN SYNAPSE_HTTPX_BIN SYNAPSE_NAABU_BIN; do
     if [[ ! -f "${!input}" || ! -r "${!input}" ]]; then
         printf '%s must point to a readable file: %s\n' "$input" "${!input}" >&2
+        exit 1
+    fi
+    # The build also clears a link inside the stage, even when its target is elsewhere.
+    parent=$(realpath -- "$(dirname -- "${!input}")")
+    if [[ "$(realpath -- "${!input}")" == "$stage"/* || "$parent/" == "$stage"/* ]]; then
+        printf '%s must be outside dist/worker, which this build clears: %s\n' "$input" "${!input}" >&2
         exit 1
     fi
 done
@@ -34,11 +41,11 @@ done
 
 CGO_ENABLED=1 go build -trimpath -o dist/worker/synapse-ast ./cmd/synapse-ast
 
-install -m 0755 "$SYNAPSE_SYFT_BIN" dist/worker/syft
-install -m 0755 "$SYNAPSE_GRYPE_BIN" dist/worker/grype
-install -m 0755 "$SYNAPSE_SUBFINDER_BIN" dist/worker/subfinder
-install -m 0755 "$SYNAPSE_HTTPX_BIN" dist/worker/httpx
-install -m 0755 "$SYNAPSE_NAABU_BIN" dist/worker/naabu
+install -m 0755 -- "$SYNAPSE_SYFT_BIN" dist/worker/syft
+install -m 0755 -- "$SYNAPSE_GRYPE_BIN" dist/worker/grype
+install -m 0755 -- "$SYNAPSE_SUBFINDER_BIN" dist/worker/subfinder
+install -m 0755 -- "$SYNAPSE_HTTPX_BIN" dist/worker/httpx
+install -m 0755 -- "$SYNAPSE_NAABU_BIN" dist/worker/naabu
 
 # Build-time SHA-256 pins for every packaged binary. The runtime renderer merges them into
 # SYNAPSE_TOOL_HASHES, so the worker's launch gate and sandbox refuse a binary changed after the build.
