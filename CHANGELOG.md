@@ -293,6 +293,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A verifier probe now needs someone other than its proposer to approve it.** The DAST decide route
+  refused a proposer's own approval only for an active scan, so one account holding both the operate
+  and review rights could propose, approve and run a runtime verification probe and end up as the
+  judgment's verifier. A probe proposal now records its proposer. The decide route answers `403` to
+  the proposer's approval, on every retry, and records nothing; the proposer may still deny. The run
+  refuses an approval its proposer decided, or one without a recorded proposer, before the probe is
+  admitted, so no packet leaves. The DAST guide and the console walkthrough describe the same rule.
+  Upgrade note: a probe proposed before this release names no proposer and must be proposed again.
+
 - **The SBOM scan cache no longer reports one source tree's packages for another.** The cache key was file
   metadata (relative path, size, modification time) plus the producer version, so two trees whose files
   shared that metadata, as reproducible archives make them, got whichever inventory was stored first: a
