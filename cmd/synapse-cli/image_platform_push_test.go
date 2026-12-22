@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -81,6 +82,38 @@ func TestPushedSBOMIsCycloneDXWithImageAttribution(t *testing.T) {
 	}
 	if string(pushed) != string(document) {
 		t.Fatal("the pushed body is not the CycloneDX document")
+	}
+}
+
+// The engagement SBOM import accepts only CycloneDX, so a real scan must push the document --sbom writes.
+func TestRunPushSBOMSendsCycloneDX(t *testing.T) {
+	var mu sync.Mutex
+	var pushed []byte
+	_, _, hits := jsonScanWithPush(t,
+		func(server string) pushTarget {
+			return pushTarget{server: server, engagement: "eng-1", token: "tok", sbom: true}
+		},
+		func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			if r.URL.Path == "/api/v1/engagements/eng-1/sbom" {
+				mu.Lock()
+				pushed = body
+				mu.Unlock()
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"accepted":0,"deduplicated":0,"matched_first_party":0,"refused":[],"coverage":[]}`))
+		})
+	if hits["POST /api/v1/engagements/eng-1/sbom"] != 1 {
+		t.Fatalf("the SBOM was not pushed: %v", hits)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	var doc struct {
+		BOMFormat   string `json:"bomFormat"`
+		SpecVersion string `json:"specVersion"`
+	}
+	if err := json.Unmarshal(pushed, &doc); err != nil || doc.BOMFormat != "CycloneDX" || doc.SpecVersion == "" {
+		t.Fatalf("pushed SBOM is not CycloneDX (err %v): %.300s", err, pushed)
 	}
 }
 
