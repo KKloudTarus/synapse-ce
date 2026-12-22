@@ -542,3 +542,42 @@ func TestScanDropsUnresolvedEvidenceWhenEffectiveLicenseExists(t *testing.T) {
 		t.Fatalf("finding = %+v, want Classpath GPL copyleft", out[0])
 	}
 }
+
+// "A/B" is a list without a stated relationship: every part counts, and none is hidden behind the first.
+func TestSlashSeparatedLicensesAreJudgedSeparately(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want map[string]ports.LicenseVerdict
+	}{
+		{"MIT/GPL-3.0-only", map[string]ports.LicenseVerdict{"MIT": ports.LicenseAllow, "GPL-3.0-only": ports.LicenseDeny}},
+		{"GPL-3.0-only / MIT", map[string]ports.LicenseVerdict{"MIT": ports.LicenseAllow, "GPL-3.0-only": ports.LicenseDeny}},
+		{"MIT/Apache-2.0", map[string]ports.LicenseVerdict{"MIT": ports.LicenseAllow, "Apache-2.0": ports.LicenseAllow}},
+		{"MIT/GPL-3.0-only, ISC", map[string]ports.LicenseVerdict{"MIT": ports.LicenseAllow, "GPL-3.0-only": ports.LicenseDeny, "ISC": ports.LicenseAllow}},
+		{`MIT/GPL-3.0-only;link="https://example.org/license"`, map[string]ports.LicenseVerdict{"MIT": ports.LicenseAllow, "GPL-3.0-only": ports.LicenseDeny}},
+		// An unknown part keeps the value whole and unresolved.
+		{"MIT/Custom", map[string]ports.LicenseVerdict{"MIT/Custom": ports.LicenseWarn}},
+		{"https://opensource.org/licenses/MIT", map[string]ports.LicenseVerdict{"MIT": ports.LicenseAllow}},
+		{"https://example.org/mit/apache-2.0", map[string]ports.LicenseVerdict{"https://example.org/mit/apache-2.0": ports.LicenseWarn}},
+		{"MIT OR GPL-3.0-only", map[string]ports.LicenseVerdict{"MIT OR GPL-3.0-only": ports.LicenseAllow}},
+	} {
+		findings, err := New().Scan(context.Background(), &sbom.SBOM{Components: []sbom.Component{{Name: "pkg", Licenses: []sbom.License{{Name: tc.raw}}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]ports.LicenseVerdict{}
+		for _, f := range findings {
+			got[f.License] = f.Verdict
+		}
+		if len(got) != len(tc.want) {
+			t.Errorf("%q: verdicts = %v, want %v", tc.raw, got, tc.want)
+		}
+		for id, verdict := range tc.want {
+			if got[id] != verdict {
+				t.Errorf("%q: verdicts = %v, want %v", tc.raw, got, tc.want)
+			}
+		}
+	}
+	if risk, _ := RiskOf("MIT/GPL-3.0-only"); risk != RiskRestricted {
+		t.Errorf("risk of a slash list = %q, want the strictest part", risk)
+	}
+}

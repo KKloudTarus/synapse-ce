@@ -300,6 +300,16 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **License exports hold only valid SPDX identifiers and expressions.** A Composer choice such as
+  `["proprietary","MIT"]` was exported as the CycloneDX expression `proprietary OR MIT`, which is not
+  valid. It is now `LicenseRef-proprietary OR MIT`, in SPDX 2.3 and 3.0.1 too, and SPDX 2.3 documents
+  define each `LicenseRef-` they use. All three formats now decide what is an SPDX identifier from the SPDX
+  License List 3.29.0: `SSPL-1.0` and other listed licenses keep their identifier, and `BSD` or a custom
+  name never gets one. Two different names never share a `LicenseRef-`; `acme` and `LicenseRef-acme` are
+  the same name. License policy now judges every part of `MIT/GPL-3.0-only`, in any ecosystem, instead of
+  allowing it because of the first one, so `--fail-on medium` or lower can fail on it. The exports keep
+  that value as recorded.
+
 - **Each Gemfile.lock platform build keeps its own dependencies.** The edge parser kept one version per
   gem name, so the last build listed received the dependencies of every build: on the public RubyGems
   Guides lockfile, 48 of 105 declared edges were missing from the export and 3 were invented, such as
