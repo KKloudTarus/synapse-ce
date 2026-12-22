@@ -293,6 +293,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A PHP license scan uses the licenses `composer.lock` records.** Each package now carries the license
+  its lock entry lists, with the lock as the source, in the JSON report and the CycloneDX export. Before,
+  every Composer package read as having no license, so an offline scan warned `No license metadata
+  resolved` even with the data in the scanned file. Several licenses on one package stay a choice
+  (`Apache-2.0 OR MIT`), as Composer defines them. A missing value, or one that is not a string or an
+  array of non-empty strings, still leaves the package without a license. A `proprietary` value keeps
+  that text, policy files it as proprietary, and the CycloneDX export writes it as a license name, not as
+  an SPDX id. The same applies to any value policy cannot resolve. SBOMs cached by an earlier version are
+  regenerated.
 - **Image scans check the Go standard library compiled into each binary.** The installed-package
   catalog read a binary's main module and dependencies but not the Go version in the same build
   information, so standard library advisories never matched: etcd v3.5.7 missed 116 affected records
