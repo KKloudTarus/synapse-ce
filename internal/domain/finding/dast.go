@@ -98,12 +98,22 @@ func (f Finding) FromDASTScan() bool {
 	return f.Kind == KindDAST && !strings.HasPrefix(f.DedupKey, dastProbeKeyPrefix)
 }
 
-// WithUnsupportedProof returns a copy that no longer claims a runtime confirmation, for showing a
-// finding whose stored proof fails review. The result is for presentation and must not be stored.
-func (f Finding) WithUnsupportedProof(explanation string) Finding {
-	f.Title = "Proof not valid: " + strings.TrimPrefix(f.Title, dastConfirmedTitle)
-	f.Description = "An earlier scan recorded this " + f.CWE + " as confirmed at runtime, but the evidence does not support that. " +
-		explanation + " Scan the target again before relying on this finding."
+// WithInvalidProof returns a copy that says the stored proof does not support the finding. The result is
+// for presentation and must not be stored.
+func (f Finding) WithInvalidProof() Finding {
+	return f.withoutConfirmation("Proof not valid: ", "but the evidence does not support that. The stored proof contradicts itself or the claim it was used for.")
+}
+
+// WithUncheckedProof returns a copy that says the confirmation could not be checked, which is not the
+// same as a proof that failed. The result is for presentation and must not be stored.
+func (f Finding) WithUncheckedProof(explanation string) Finding {
+	return f.withoutConfirmation("Proof not available: ", "but that could not be checked. "+explanation)
+}
+
+func (f Finding) withoutConfirmation(label, explanation string) Finding {
+	f.Title = label + strings.TrimPrefix(f.Title, dastConfirmedTitle)
+	f.Description = "An earlier scan recorded this " + f.CWE + " as confirmed at runtime, " + explanation +
+		" Scan the target again before relying on this finding."
 	f.Reachability = "unknown"
 	return f
 }

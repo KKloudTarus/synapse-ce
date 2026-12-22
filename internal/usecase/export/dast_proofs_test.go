@@ -20,7 +20,7 @@ func (r relabelProofs) PresentFindings(_ context.Context, _ shared.ID, in []find
 	}
 	out := make([]finding.Finding, len(in))
 	for i, f := range in {
-		out[i] = f.WithUnsupportedProof("The stored proof cannot be read.")
+		out[i] = f.WithInvalidProof()
 	}
 	return out, nil
 }

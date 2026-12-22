@@ -22,11 +22,16 @@ type nopOnceAudit struct{ nopAudit }
 
 func (nopOnceAudit) RecordOnce(context.Context, ports.AuditEntry) error { return nil }
 
+func TestWorkerShowsReviewedDASTFindings(t *testing.T) {
+	gobinbenchmark.AssertMainCalls(t, "documentReportService.SetDASTProofs", "dastFindings")
+	gobinbenchmark.AssertMainCalls(t, "ticketuc.NewWorkflow", "shownFindings")
+	gobinbenchmark.AssertMainCalls(t, "agenttools.New", "shownFindings")
+}
+
 // A runtime confirmation on the worker is refused when the sealed passive proof behind the judgment
 // contradicts itself, and still applies when that proof is consistent.
 func TestWorkerDASTConfirmationReviewsSealedProof(t *testing.T) {
 	gobinbenchmark.AssertMainCalls(t, "newDASTJudgmentService")
-	gobinbenchmark.AssertMainCalls(t, "newDASTFindingPresenter")
 	const eng = shared.ID("eng-1")
 	ctx := shared.WithTenant(t.Context(), shared.DefaultTenant)
 	audit, clock, ids := nopOnceAudit{}, idgen.SystemClock{}, idgen.RandomID{}

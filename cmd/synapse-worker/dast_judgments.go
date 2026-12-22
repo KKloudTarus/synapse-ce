@@ -35,8 +35,13 @@ func newDASTProofReviewer(evidence *evidenceuc.Service) (*dastworkflowuc.ProofRe
 	return reviewer, nil
 }
 
-// newDASTFindingPresenter gives scheduled documents the same DAST proof review as API reports.
-func newDASTFindingPresenter(judgments ports.JudgmentStore, evidence *evidenceuc.Service) (*dastworkflowuc.FindingPresenter, error) {
+// newDASTFindingPresenter gives scheduled documents, tickets and the agent the same DAST proof review as
+// the API. It only reads evidence, so it needs neither the artifact store nor the chain signer.
+func newDASTFindingPresenter(judgments ports.JudgmentStore, store ports.EvidenceStore, audit ports.AuditLogger, clock ports.Clock, ids ports.IDGenerator) (*dastworkflowuc.FindingPresenter, error) {
+	evidence, err := evidenceuc.NewService(store, nil, audit, clock, ids)
+	if err != nil {
+		return nil, fmt.Errorf("evidence reader: %w", err)
+	}
 	reviewer, err := newDASTProofReviewer(evidence)
 	if err != nil {
 		return nil, err

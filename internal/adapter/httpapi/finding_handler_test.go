@@ -118,7 +118,7 @@ func (r relabelProofs) PresentFindings(_ context.Context, _ shared.ID, in []find
 	}
 	out := make([]finding.Finding, len(in))
 	for i, f := range in {
-		out[i] = f.WithUnsupportedProof("The stored proof cannot be read.")
+		out[i] = f.WithInvalidProof()
 	}
 	return out, nil
 }
@@ -143,6 +143,43 @@ func TestListFindingsShowsReviewedDASTFindings(t *testing.T) {
 	rt.SetDASTProofs(relabelProofs{err: errors.New("store down")})
 	if rec := list(); rec.Code != http.StatusInternalServerError || strings.Contains(rec.Body.String(), "Runtime-confirmed") {
 		t.Errorf("list after a failed review = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// A triage response replaces the listed row in the console, so it carries the reviewed finding too.
+func TestTriageResponsesShowReviewedDASTFindings(t *testing.T) {
+	for name, tc := range map[string]struct {
+		proofs relabelProofs
+		want   string
+	}{
+		"reviewed":      {relabelProofs{}, "Proof not valid: xss"},
+		"review failed": {relabelProofs{err: errors.New("store down")}, "Proof not available: xss"},
+	} {
+		rt, repo := newFindingsRouter()
+		rt.SetDASTProofs(tc.proofs)
+		version := 1
+		repo.byID["f1"] = finding.Finding{ID: "f1", EngagementID: "e1", Kind: finding.KindDAST, CWE: "CWE-79", Title: "Runtime-confirmed: xss", Status: finding.StatusOpen, Version: version}
+		for _, step := range []struct {
+			action string
+			serve  http.HandlerFunc
+			body   string
+		}{
+			{"assignee", rt.setFindingAssignee, `{"assignee":"alice","version":%d}`},
+			{"status", rt.updateFindingStatus, `{"status":"confirmed","version":%d}`},
+			{"retest", rt.recordRetest, `{"outcome":"still_vulnerable","version":%d}`},
+		} {
+			req := asOperator(httptest.NewRequest(http.MethodPost, "/", strings.NewReader(fmt.Sprintf(step.body, repo.byID["f1"].Version))))
+			req.SetPathValue("id", "e1")
+			req.SetPathValue("fid", "f1")
+			rec := httptest.NewRecorder()
+			step.serve(rec, req)
+			if rec.Code/100 != 2 || !strings.Contains(rec.Body.String(), tc.want) || strings.Contains(rec.Body.String(), "Runtime-confirmed") {
+				t.Errorf("%s, %s = %d %s", name, step.action, rec.Code, rec.Body.String())
+			}
+		}
+		if repo.byID["f1"].Title != "Runtime-confirmed: xss" {
+			t.Errorf("stored title = %q", repo.byID["f1"].Title)
+		}
 	}
 }
 

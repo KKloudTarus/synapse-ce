@@ -326,6 +326,12 @@ func main() {
 	evidenceStore := postgres.NewEvidenceStore(pool)
 	auditLog := postgres.NewAuditLog(pool)
 	queue := postgres.NewJobQueue(pool, ids)
+	dastFindings, err := newDASTFindingPresenter(postgres.NewJudgmentRepository(pool), evidenceStore, auditLog, clock, ids)
+	if err != nil {
+		log.Error("DAST finding presenter init failed", "err", err)
+		os.Exit(1)
+	}
+	shownFindings := dastFindings.Reviewed(postgres.NewFindingRepository(pool))
 	if cfg.WorkerProfile == config.WorkerProfileNotifications {
 		// ValidateWorkerProfile already requires an enabled notification plane and a
 		// configured shared vault key. Decode it before starting any claim loop so a
@@ -528,7 +534,7 @@ func main() {
 			log.Error("ticket store init failed", "err", ticketErr)
 			os.Exit(1)
 		}
-		workflow, ticketErr := ticketuc.NewWorkflow(store, integrationStore, integrationService, postgres.NewFindingRepository(pool), repo, postgres.NewNotificationRepository(pool), auditLog, ids, clock)
+		workflow, ticketErr := ticketuc.NewWorkflow(store, integrationStore, integrationService, shownFindings, repo, postgres.NewNotificationRepository(pool), auditLog, ids, clock)
 		if ticketErr != nil {
 			log.Error("ticket workflow init failed", "err", ticketErr)
 			os.Exit(1)
@@ -799,12 +805,7 @@ func main() {
 	// report sources in the all and integrations worker profiles.
 	documentReportRenderer := reportinfra.NewRenderer()
 	documentReportService := reportuc.NewService(repo, findingRepo, postgres.NewRetestRepository(pool), evidenceService, documentReportRenderer, scaService, clock, buildinfo.App())
-	documentDASTFindings, documentDASTErr := newDASTFindingPresenter(postgres.NewJudgmentRepository(pool), evidenceService)
-	if documentDASTErr != nil {
-		log.Error("document DAST finding presenter init failed", "err", documentDASTErr)
-		os.Exit(1)
-	}
-	documentReportService.SetDASTProofs(documentDASTFindings)
+	documentReportService.SetDASTProofs(dastFindings)
 	documentProjectService := projectuc.NewService(postgres.NewProjectRepository(pool), repo, clock, ids, auditLog, !cfg.IsProduction())
 	documentProjectService.SetAnalysisStore(postgres.NewProjectAnalysisStore(pool))
 	documentArtifacts, documentArtifactErr := docpublishuc.NewArtifactBuilder(repo, documentReportService, assessmentCycleStore, assessmentCycleStore, assessmentClosureReportService, documentProjectService, documentReportRenderer)
@@ -1475,7 +1476,7 @@ func main() {
 		for _, t := range recontools.Registry() {
 			reconToolList = append(reconToolList, t)
 		}
-		agentCatalog, cerr := agenttools.New(findingRepo, evidenceStore, reconToolList, auditLog, clock, ids)
+		agentCatalog, cerr := agenttools.New(shownFindings, evidenceStore, reconToolList, auditLog, clock, ids)
 		if cerr != nil {
 			log.Error("agent catalog init failed", "err", cerr)
 			os.Exit(1)

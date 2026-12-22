@@ -19,7 +19,7 @@ func (r relabelProofs) PresentFindings(_ context.Context, _ shared.ID, in []find
 	}
 	out := make([]finding.Finding, len(in))
 	for i, f := range in {
-		out[i] = f.WithUnsupportedProof("The stored proof cannot be read.")
+		out[i] = f.WithInvalidProof()
 	}
 	return out, nil
 }
@@ -42,7 +42,7 @@ func TestReportsShowReviewedDASTFindings(t *testing.T) {
 			}
 		}
 	}
-	if got := text.String(); strings.Contains(got, "Runtime-confirmed") || !strings.Contains(got, "Proof not valid: xss") || !strings.Contains(got, "The stored proof cannot be read.") {
+	if got := text.String(); strings.Contains(got, "Runtime-confirmed") || !strings.Contains(got, "Proof not valid: xss") || !strings.Contains(got, "The stored proof contradicts itself") {
 		t.Errorf("document = %s", got)
 	}
 	if _, _, err := svc.Generate(t.Context(), "t1", "e1"); err != nil {

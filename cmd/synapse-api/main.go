@@ -1335,6 +1335,7 @@ func main() {
 	}
 	reportService.SetDASTProofs(dastFindings)
 	exportService.SetDASTProofs(dastFindings)
+	shownFindings := dastFindings.Reviewed(findingRepo)
 
 	// Report builder formats: deterministic HTML/DOCX renderers consume the
 	// same assembled document; PDF keeps its own typed maroto path.
@@ -1694,6 +1695,7 @@ func main() {
 			os.Exit(1)
 		}
 		ownershipService.SetRunStarter(ownershipWorker)
+		ownershipService.SetDASTProofs(dastFindings)
 		var ownershipReader ports.ToolRunner
 		if scaSandbox != nil {
 			ownershipReader = scaSandbox
@@ -1740,7 +1742,7 @@ func main() {
 			log.Error("ticket store init failed", "err", err)
 			os.Exit(1)
 		}
-		workflow, ticketErr := ticketuc.NewWorkflow(store, integrationStore, integrationService, findingRepo, repo, policy, auditLog, ids, clock)
+		workflow, ticketErr := ticketuc.NewWorkflow(store, integrationStore, integrationService, shownFindings, repo, policy, auditLog, ids, clock)
 		if ticketErr != nil {
 			log.Error("ticket workflow init failed", "err", ticketErr)
 			os.Exit(1)
@@ -2539,7 +2541,7 @@ func main() {
 		log.Error("asset repository does not support business Asset Management")
 		os.Exit(1)
 	}
-	businessAssetService, err := businessassetuc.NewService(businessAssetStore, findingRepo, importedFindingStore, judgmentStore, retestRepo, auditLog, clock, ids)
+	businessAssetService, err := businessassetuc.NewService(businessAssetStore, shownFindings, importedFindingStore, judgmentStore, retestRepo, auditLog, clock, ids)
 	if err != nil {
 		log.Error("business asset service init failed", "err", err)
 		os.Exit(1)
@@ -2836,7 +2838,7 @@ func main() {
 			log.Error("judgment store does not support attack-path reads")
 			os.Exit(1)
 		}
-		attackPathSvc, aerr := attackpathuc.NewService(assetStore, attackPathStore, findingRepo, importedFindingStore, judgments, repo, ap.Limits{
+		attackPathSvc, aerr := attackpathuc.NewService(assetStore, attackPathStore, shownFindings, importedFindingStore, judgments, repo, ap.Limits{
 			MaxLength: cfg.AttackPathMaxLen, MaxPaths: cfg.AttackPathMaxPaths, MaxDuration: cfg.AttackPathWallClock,
 		})
 		if aerr != nil {
@@ -2980,7 +2982,7 @@ func main() {
 		if accuracyRunStore != nil {
 			router.SetAccuracyReader(accuracyRunStore)
 		}
-		if riskStorySvc, rserr := riskstoryuc.NewService(assetStore, findingRepo, attackPathStore, judgmentStore, detectionRecordStore, cfg.FleetCoverageFreshnessTarget, clock.Now); rserr != nil {
+		if riskStorySvc, rserr := riskstoryuc.NewService(assetStore, shownFindings, attackPathStore, judgmentStore, detectionRecordStore, cfg.FleetCoverageFreshnessTarget, clock.Now); rserr != nil {
 			log.Error("risk story assembler init failed", "err", rserr)
 			os.Exit(1)
 		} else {
@@ -3982,7 +3984,7 @@ func main() {
 		for _, t := range recontools.Registry() {
 			reconToolList = append(reconToolList, t)
 		}
-		agentCatalog, cerr := agenttools.New(findingRepo, evidenceStore, reconToolList, auditLog, clock, ids)
+		agentCatalog, cerr := agenttools.New(shownFindings, evidenceStore, reconToolList, auditLog, clock, ids)
 		if cerr != nil {
 			log.Error("agent catalog init failed", "err", cerr)
 			os.Exit(1)
