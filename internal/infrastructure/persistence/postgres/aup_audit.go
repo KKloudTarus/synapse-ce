@@ -82,6 +82,19 @@ var (
 // TestAuditIsTheLastStatementInABoundTransaction guards the rule.
 const auditChainLock = 0x5359_4E41 // "SYNA"
 
+// globalChainHeadSQL reads the head of the global (hash_version = 1) chain. The table also holds one
+// chain per tenant (hash_version = 2), and its rows interleave with global ones by id, so the newest
+// hashed row overall can belong to a tenant chain. Linking a global row to it would make
+// VerifyGlobal, which checks the global chain on its own, report a break that append-only storage
+// cannot repair. With no global row yet, the query returns nothing and the next global row starts the
+// chain with an empty previous hash.
+//
+// The read walks audit_log backwards by id until it meets a global row, so its cost grows with the
+// number of tenant rows written after the newest global one. Global appends only happen on a
+// connection that bypasses row-level security, which the services refuse to start on, so the path
+// is rare; the shared advisory lock still serializes it against tenant appends.
+const globalChainHeadSQL = `SELECT hash FROM audit_log WHERE hash_version = 1 AND hash IS NOT NULL ORDER BY id DESC LIMIT 1`
+
 // scanEntries reads audit rows in result order into entries.
 func scanEntries(rows pgx.Rows) ([]ports.AuditEntry, error) {
 	defer rows.Close()
@@ -435,7 +448,7 @@ func appendAudit(ctx context.Context, tx pgx.Tx, e ports.AuditEntry) error {
 	}
 	var prev *string
 	if err := tx.QueryRow(ctx,
-		`SELECT hash FROM audit_log WHERE hash IS NOT NULL ORDER BY id DESC LIMIT 1`).Scan(&prev); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		globalChainHeadSQL).Scan(&prev); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("audit head: %w", err)
 	}
 	prevHash := ""
@@ -444,8 +457,8 @@ func appendAudit(ctx context.Context, tx pgx.Tx, e ports.AuditEntry) error {
 	}
 	hash := audit.ComputeHash(audit.CurrentHashScheme, prevHash, e.Actor, e.Action, e.Target, e.Metadata, e.At)
 	if _, err := tx.Exec(ctx,
-		`INSERT INTO audit_log (tenant_id, actor, action, target, metadata, created_at, hash, previous_hash, hash_scheme)
-		 VALUES ('', $1, $2, $3, $4, $5, $6, $7, $8)`,
+		`INSERT INTO audit_log (tenant_id, actor, action, target, metadata, hash_version, created_at, hash, previous_hash, hash_scheme)
+		 VALUES ('', $1, $2, $3, $4, 1, $5, $6, $7, $8)`,
 		e.Actor, e.Action, e.Target, string(meta), e.At, hash, prevHash, audit.CurrentHashScheme); err != nil {
 		return fmt.Errorf("insert audit: %w", err)
 	}
@@ -478,7 +491,7 @@ func appendGlobalAuditIdempotent(ctx context.Context, tx pgx.Tx, tenantID string
 	}
 	var prev *string
 	if err := tx.QueryRow(ctx,
-		`SELECT hash FROM audit_log WHERE hash IS NOT NULL ORDER BY id DESC LIMIT 1`).Scan(&prev); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		globalChainHeadSQL).Scan(&prev); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("audit head: %w", err)
 	}
 	prevHash := ""

@@ -15,6 +15,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/dastrunner"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/safety"
 )
 
 // JobKind is the durable job kind for a DAST verification run.
@@ -372,6 +373,11 @@ func (s *Service) FailStrandedJob(ctx context.Context, payload []byte, cause err
 
 func errorCode(err error) string {
 	switch {
+	case errors.Is(err, safety.ErrPendingApproval):
+		// Submit does not re-check the approval, so a run for an undecided action reaches the worker and
+		// the gate refuses it there. Name that cause rather than a generic failure: the approval is not
+		// consumed, and the run can be submitted again once someone decides it.
+		return "approval_pending"
 	case errors.Is(err, shared.ErrForbidden):
 		return "forbidden"
 	case errors.Is(err, shared.ErrValidation):
