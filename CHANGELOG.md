@@ -9,6 +9,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **Paired delivery trials run against live ingress.** `test/livedelivery` starts real `synapse-api`
+  processes in front of one PostgreSQL database, one per peer for the dedicated arm and one for the
+  shared arm, and independently enrolled peer processes that each run `DriveClient` and ship signed
+  telemetry batches. The coordinator reads stored rows after each drain deadline and summarizes the
+  record under the frozen criteria. `deliverybench.TrialSkeleton`, `ClientEvents` and `OwnStored`
+  let a study whose peers run in their own processes build exactly the trials `Summarize` checks.
+
 - **The offline AI triage evaluation reports native decisions by class.** The report counted only
   verified false-positive consensus, so a run whose eight sound verdicts and one missing reply matched
   three of nine labels looked no different from always answering sound. A new `decisions` block replays
