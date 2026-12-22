@@ -100,11 +100,10 @@ func TestSARIFImageAttributionNamesPlatformAndDigest(t *testing.T) {
 				t.Errorf("%s: synapse.imageIndexDigest = %v, want %q", name, got, imagePlatformIndexDigest)
 			}
 		}
-		if !bytes.Contains([]byte(tc.resultRes.Message.Text), []byte(tc.platform)) ||
-			!bytes.Contains([]byte(tc.resultRes.Message.Text), []byte(tc.digest)) {
-			t.Errorf("%s: message %q does not name platform and digest", name, tc.resultRes.Message.Text)
+		if bytes.Contains([]byte(tc.resultRes.Message.Text), []byte(tc.digest)) {
+			t.Errorf("%s: message %q names the build-specific digest", name, tc.resultRes.Message.Text)
 		}
-		wantSuffix := " [" + tc.platform + " @ " + tc.digest + "]"
+		wantSuffix := " [" + tc.platform + "]"
 		if !bytes.HasSuffix([]byte(tc.resultRes.Message.Text), []byte(wantSuffix)) {
 			t.Errorf("%s: message %q does not end with %q", name, tc.resultRes.Message.Text, wantSuffix)
 		}
@@ -120,7 +119,7 @@ func TestSARIFImageAttributionNamesPlatformAndDigest(t *testing.T) {
 		t.Errorf("repeat export fingerprint %q, want %q", sarifFingerprint(repeat), sarifFingerprint(resARM))
 	}
 	// The fingerprint is the scoped hash of the finding's own identity, not an arbitrary value.
-	if want := fingerprintOf("vuln:CVE-2026-0001:openssl:3.0.1\x00image:" + amd64.Digest); sarifFingerprint(resAMD) != want {
+	if want := fingerprintOf("vuln:CVE-2026-0001:openssl:3.0.1\x00platform:linux/amd64"); sarifFingerprint(resAMD) != want {
 		t.Errorf("amd64 fingerprint = %q, want %q", sarifFingerprint(resAMD), want)
 	}
 }
@@ -162,10 +161,10 @@ func TestSARIFImageNilKeepsLegacyBytes(t *testing.T) {
 	}
 }
 
-// TestSARIFImageEmptyDigestKeepsLegacyFingerprint covers the platform-only edge: an image whose
-// manifest digest is unknown keeps the legacy fingerprint (no empty "\x00image:" suffix), omits the
-// digest property, and still names the platform in the properties and the message.
-func TestSARIFImageEmptyDigestKeepsLegacyFingerprint(t *testing.T) {
+// TestSARIFImageEmptyDigestScopesByPlatform covers the platform-only edge: an image whose manifest
+// digest is unknown still scopes the fingerprint by its platform, omits the digest property, and
+// names the platform in the properties and the message.
+func TestSARIFImageEmptyDigestScopesByPlatform(t *testing.T) {
 	t.Parallel()
 	log := buildSARIF(imagePlatformFindings(), "v9", SARIFOptions{Image: imagePlatformFixture("linux", "amd64", "", "")})
 	run, result := log.Runs[0], log.Runs[0].Results[0]
@@ -177,8 +176,8 @@ func TestSARIFImageEmptyDigestKeepsLegacyFingerprint(t *testing.T) {
 			t.Errorf("%s: synapse.imagePlatform = %v, want linux/amd64", name, got)
 		}
 	}
-	if got := sarifFingerprint(result); got != fingerprintOf("vuln:CVE-2026-0001:openssl:3.0.1") {
-		t.Errorf("empty-digest fingerprint = %q, want the legacy sha256(dedup key)", got)
+	if got := sarifFingerprint(result); got != fingerprintOf("vuln:CVE-2026-0001:openssl:3.0.1\x00platform:linux/amd64") {
+		t.Errorf("empty-digest fingerprint = %q, want the platform-scoped hash", got)
 	}
 	if want := " [linux/amd64]"; !bytes.HasSuffix([]byte(result.Message.Text), []byte(want)) {
 		t.Errorf("message %q does not end with %q", result.Message.Text, want)
@@ -205,19 +204,19 @@ func TestSARIFImageWhitespaceDigestKeepsLegacyFingerprint(t *testing.T) {
 			t.Errorf("%s: synapse.imagePlatform = %v, want linux/amd64", name, got)
 		}
 	}
-	if got := sarifFingerprint(result); got != fingerprintOf("vuln:CVE-2026-0001:openssl:3.0.1") {
-		t.Errorf("whitespace-digest fingerprint = %q, want the legacy sha256(dedup key)", got)
+	if got := sarifFingerprint(result); got != fingerprintOf("vuln:CVE-2026-0001:openssl:3.0.1\x00platform:linux/amd64") {
+		t.Errorf("whitespace-digest fingerprint = %q, want the platform-scoped hash", got)
 	}
 	if want := "CVE-2026-0001 in openssl@3.0.1 [linux/amd64]"; result.Message.Text != want {
 		t.Errorf("message = %q, want %q", result.Message.Text, want)
 	}
 	if got := fingerprintPreimage("vuln:CVE-2026-0001:openssl:3.0.1", "   "); got != "vuln:CVE-2026-0001:openssl:3.0.1" {
-		t.Errorf("direct fingerprintPreimage with whitespace digest = %q, want bare key", got)
+		t.Errorf("direct fingerprintPreimage with whitespace platform = %q, want bare key", got)
 	}
 }
 
 // TestSARIFImageDigestOnlyOmitsPlatform covers a digest whose platform is unknown: no platform
-// property, a digest-only message suffix, and a fingerprint scoped by the digest.
+// property, no message suffix, and the legacy fingerprint (nothing to tell platforms apart by).
 func TestSARIFImageDigestOnlyOmitsPlatform(t *testing.T) {
 	t.Parallel()
 	log := buildSARIF(imagePlatformFindings(), "v9", SARIFOptions{Image: imagePlatformFixture("", "", "", "sha256:bb")})
@@ -227,10 +226,10 @@ func TestSARIFImageDigestOnlyOmitsPlatform(t *testing.T) {
 			t.Errorf("%s carries synapse.imagePlatform without OS/architecture", name)
 		}
 	}
-	if want := " [sha256:bb]"; !bytes.HasSuffix([]byte(result.Message.Text), []byte(want)) {
-		t.Errorf("message %q does not end with %q", result.Message.Text, want)
+	if want := "CVE-2026-0001 in openssl@3.0.1"; result.Message.Text != want {
+		t.Errorf("message = %q, want %q", result.Message.Text, want)
 	}
-	if want := fingerprintOf("vuln:CVE-2026-0001:openssl:3.0.1\x00image:sha256:bb"); sarifFingerprint(result) != want {
+	if want := fingerprintOf("vuln:CVE-2026-0001:openssl:3.0.1"); sarifFingerprint(result) != want {
 		t.Errorf("digest-only fingerprint = %q, want %q", sarifFingerprint(result), want)
 	}
 }
@@ -251,7 +250,7 @@ func TestSARIFImageEmptyIndexDigestOmitted(t *testing.T) {
 			t.Errorf("%s: platform/digest properties = %v/%v", name, got, props["synapse.imageDigest"])
 		}
 	}
-	if want := fingerprintOf("vuln:CVE-2026-0001:openssl:3.0.1\x00image:sha256:aa"); sarifFingerprint(result) != want {
+	if want := fingerprintOf("vuln:CVE-2026-0001:openssl:3.0.1\x00platform:linux/amd64"); sarifFingerprint(result) != want {
 		t.Errorf("fingerprint = %q, want %q", sarifFingerprint(result), want)
 	}
 }
@@ -269,20 +268,18 @@ func TestSARIFImageWhitespacePlatformTrimmed(t *testing.T) {
 		"padded fields": {
 			img:      imagePlatformFixture(" linux ", " amd64 ", " v8 ", "sha256:aa"),
 			platform: "linux/amd64/v8",
-			suffix:   " [linux/amd64/v8 @ sha256:aa]",
+			suffix:   " [linux/amd64/v8]",
 		},
 		"whitespace os omits platform": {
-			img:    imagePlatformFixture("   ", "amd64", "", "sha256:aa"),
-			suffix: " [sha256:aa]",
+			img: imagePlatformFixture("   ", "amd64", "", "sha256:aa"),
 		},
 		"whitespace architecture omits platform": {
-			img:    imagePlatformFixture("linux", "   ", "", "sha256:aa"),
-			suffix: " [sha256:aa]",
+			img: imagePlatformFixture("linux", "   ", "", "sha256:aa"),
 		},
 		"whitespace variant has no trailing slash": {
 			img:      imagePlatformFixture("linux", "arm64", "   ", "sha256:aa"),
 			platform: "linux/arm64",
-			suffix:   " [linux/arm64 @ sha256:aa]",
+			suffix:   " [linux/arm64]",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -352,5 +349,27 @@ func TestSARIFImageAllEmptyAttributionOmitted(t *testing.T) {
 	}
 	if got, want := result.PartialFingerprints[sarifFingerprintKey], fingerprintOf("vuln:CVE-2026-0001:openssl:3.0.1"); got != want {
 		t.Errorf("fingerprint = %q, want sha256(dedup key) %q", got, want)
+	}
+}
+
+// TestSARIFImageFingerprintSurvivesRebuild pins the #2452 review: two builds of the same tag have
+// different manifest digests on the same platform, and must give the same fingerprint and message,
+// so approvals and code-scanning state follow the finding across builds. Two platforms still differ.
+func TestSARIFImageFingerprintSurvivesRebuild(t *testing.T) {
+	t.Parallel()
+	export := func(img *sbom.ImageInfo) SARIFResult {
+		return buildSARIF(imagePlatformFindings(), "v9", SARIFOptions{Image: img}).Runs[0].Results[0]
+	}
+	first := export(imagePlatformFixture("linux", "amd64", "", "sha256:aa"))
+	rebuilt := export(imagePlatformFixture("linux", "amd64", "", "sha256:cc"))
+	other := export(imagePlatformFixture("linux", "arm64", "", "sha256:aa"))
+	if sarifFingerprint(first) != sarifFingerprint(rebuilt) {
+		t.Errorf("rebuild changed the fingerprint: %q -> %q", sarifFingerprint(first), sarifFingerprint(rebuilt))
+	}
+	if first.Message.Text != rebuilt.Message.Text {
+		t.Errorf("rebuild changed the message: %q -> %q", first.Message.Text, rebuilt.Message.Text)
+	}
+	if sarifFingerprint(first) == sarifFingerprint(other) {
+		t.Errorf("amd64 and arm64 share fingerprint %q", sarifFingerprint(first))
 	}
 }

@@ -475,12 +475,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 - **SARIF findings and sealed scan evidence name the image platform they were found on (#1987).**
   Image-scan SARIF sets `synapse.imagePlatform`, `synapse.imageDigest` and `synapse.imageIndexDigest` on the
-  run and each result, suffixes result messages with `" [<platform> @ <digest>]"`, and scopes the
-  `synapseFindingKey/v1` fingerprint with the manifest digest so platforms of one image stay distinct on
-  ingest. Sealed scan evidence carries an `image` block with reference, platform and digests. Scans without
-  image metadata keep byte-identical output, and an image scan whose digest is empty keeps the legacy
-  fingerprint; fingerprints of image scans change once, so re-ingesting older image-scan SARIF creates new
-  findings instead of deduplicating.
+  run and each result, suffixes result messages with `" [<platform>]"`, and scopes the
+  `synapseFindingKey/v1` fingerprint with the platform so platforms of one image stay distinct on ingest.
+  The manifest digest stays out of the fingerprint and the message, so a rebuilt image keeps its
+  fingerprints and approvals. Sealed scan evidence carries an `image` block with reference, platform and
+  digests. Scans without image metadata keep byte-identical output, and an image scan whose platform is
+  unknown keeps the legacy fingerprint; fingerprints of image scans change once, not with each build.
 
 - **Swift raw strings now parse consistently on musl.** Intermittent parse failures
   could cause diagnostics to change between runs on the same file.

@@ -73,8 +73,8 @@ func TestSARIFIngestKeepsImagePlatformsDistinct(t *testing.T) {
 	}
 	seen := map[string]string{}
 	wantSuffixes := map[string]bool{
-		" [linux/amd64 @ sha256:aa]":    false,
-		" [linux/arm64/v8 @ sha256:bb]": false,
+		" [linux/amd64]":    false,
+		" [linux/arm64/v8]": false,
 	}
 	for _, imported := range stored {
 		matched := false
@@ -91,7 +91,7 @@ func TestSARIFIngestKeepsImagePlatformsDistinct(t *testing.T) {
 			}
 		}
 		if !matched {
-			t.Errorf("stored message %q does not name its exact platform and digest", imported.Message)
+			t.Errorf("stored message %q does not name its exact platform", imported.Message)
 		}
 		if imported.Fingerprint == "" {
 			t.Fatal("stored finding lost the export's fingerprint")

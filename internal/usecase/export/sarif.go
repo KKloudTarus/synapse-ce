@@ -348,11 +348,13 @@ func securitySeverity(sev shared.Severity) string {
 // every result sharing the value. A key that more than one finding carries therefore gets no fingerprint at
 // all: such a result is still valid, and is told apart by its rule and location instead.
 //
-// imageDigest scopes the hash to the scanned platform when set: the same advisory on two platforms of one
-// multi-arch image is two results with different remediation paths, so it must never share a fingerprint.
-// An empty digest (non-image scans, or an image whose manifest digest is unknown) hashes the bare key, the
-// pre-image behavior, byte for byte.
-func findingFingerprints(findings []finding.Finding, imageDigest string) map[string]string {
+// imagePlatform scopes the hash when set: the same advisory on two platforms of one multi-arch image is
+// two results with different remediation paths, so it must never share a fingerprint. The platform, not
+// the manifest digest, is used: the digest changes with every build, and a fingerprint must stay the same
+// for the same finding across builds so approvals and code-scanning state follow it. An empty platform
+// (non-image scans, or an image whose platform is unknown) hashes the bare key, the pre-image behavior,
+// byte for byte.
+func findingFingerprints(findings []finding.Finding, imagePlatform string) map[string]string {
 	count := make(map[string]int, len(findings))
 	for _, f := range findings {
 		if key := strings.TrimSpace(f.DedupKey); key != "" {
@@ -362,35 +364,35 @@ func findingFingerprints(findings []finding.Finding, imageDigest string) map[str
 	out := make(map[string]string, len(count))
 	for key, n := range count {
 		if n == 1 {
-			sum := sha256.Sum256([]byte(fingerprintPreimage(key, imageDigest)))
+			sum := sha256.Sum256([]byte(fingerprintPreimage(key, imagePlatform)))
 			out[key] = hex.EncodeToString(sum[:])
 		}
 	}
 	return out
 }
 
-// fingerprintPreimage returns the bytes a fingerprint hashes. Only a non-empty digest adds the
+// fingerprintPreimage returns the bytes a fingerprint hashes. Only a non-empty platform adds the
 // platform scope, so legacy (imageless) fingerprints are unchanged.
-func fingerprintPreimage(key, imageDigest string) string {
-	imageDigest = strings.TrimSpace(imageDigest)
-	if imageDigest == "" {
+func fingerprintPreimage(key, imagePlatform string) string {
+	imagePlatform = strings.TrimSpace(imagePlatform)
+	if imagePlatform == "" {
 		return key
 	}
-	return key + "\x00image:" + imageDigest
+	return key + "\x00platform:" + imagePlatform
 }
 
 func buildSARIF(findings []finding.Finding, version string, opts SARIFOptions) *SARIFLog {
 	rules := make([]SARIFRule, 0)
 	seen := map[string]bool{}
 	results := make([]SARIFResult, 0, len(findings))
-	// Image attribution is computed once: the digest scopes fingerprints, and the platform and
+	// Image attribution is computed once: the platform scopes fingerprints, and the platform and
 	// digest(s) are stamped on the run and every result. All empty for a non-image scan.
 	imagePlatform, imageDigest := "", ""
 	if opts.Image != nil {
 		imagePlatform = opts.Image.PlatformString()
 		imageDigest = strings.TrimSpace(opts.Image.Digest)
 	}
-	fingerprints := findingFingerprints(findings, imageDigest)
+	fingerprints := findingFingerprints(findings, imagePlatform)
 
 	for _, f := range findings {
 		p := parseDedup(f.DedupKey)
@@ -542,9 +544,11 @@ func buildSARIF(findings []finding.Finding, version string, opts SARIFOptions) *
 				res.Message.Text = f.Title + " (fixed in " + fix + ")"
 			}
 		}
-		// An image scan names the platform and manifest it was found on, in the message a reader and
-		// the SARIF ingest both see, so two platforms of one image stay two observations end to end.
-		if suffix := imageAttributionSuffix(imagePlatform, imageDigest); suffix != "" {
+		// An image scan names the platform it was found on, in the message a reader and the SARIF ingest
+		// both see, so two platforms of one image stay two observations end to end. The digest stays in
+		// the result properties only: in the message it would change a fingerprintless result's identity
+		// with every build.
+		if suffix := imageAttributionSuffix(imagePlatform); suffix != "" {
 			res.Message.Text += suffix
 		}
 		// Minimal-upgrade remediation (D3.8): the direct dependencies to bump to remove a transitive vuln.
@@ -597,19 +601,13 @@ func buildSARIF(findings []finding.Finding, version string, opts SARIFOptions) *
 	}
 }
 
-// imageAttributionSuffix is the deterministic message marker naming the scanned platform and its
-// manifest digest: " [<platform> @ <digest>]", degraded to the part that is known, and empty (no
-// suffix at all) when neither is set — the pre-image message byte for byte.
-func imageAttributionSuffix(platform, digest string) string {
-	switch {
-	case platform != "" && digest != "":
-		return " [" + platform + " @ " + digest + "]"
-	case platform != "":
-		return " [" + platform + "]"
-	case digest != "":
-		return " [" + digest + "]"
+// imageAttributionSuffix is the deterministic message marker naming the scanned platform,
+// " [<platform>]", and empty when the platform is unknown: the pre-image message byte for byte.
+func imageAttributionSuffix(platform string) string {
+	if platform == "" {
+		return ""
 	}
-	return ""
+	return " [" + platform + "]"
 }
 
 // imageRunProperties returns the run-level properties with the scanned image's identity added.
