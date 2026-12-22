@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/acquire"
@@ -68,30 +69,56 @@ func saveOnAPI(t *testing.T, objects ports.ObjectStore, tenantID, projectID shar
 	return path
 }
 
-func TestWorkerWithoutSharedDirectoryAnalysesUploadedArchive(t *testing.T) {
-	objects := blob.NewMemory()
-	recorded := saveOnAPI(t, objects, "tenant-a", "p-1")
-	// A fresh worker host has not created its upload directory yet.
-	workerDir := filepath.Join(t.TempDir(), "project-uploads")
+// objectBackends returns the in-memory store and, when SYNAPSE_TEST_MINIO_ENDPOINT is set (make
+// docker-up starts an S3-compatible store on :9000), the real S3 adapter the API and worker use.
+func objectBackends(t *testing.T) map[string]ports.ObjectStore {
+	t.Helper()
+	out := map[string]ports.ObjectStore{"memory": blob.NewMemory()}
+	if endpoint := os.Getenv("SYNAPSE_TEST_MINIO_ENDPOINT"); endpoint != "" {
+		remote, err := blob.NewMinIO(context.Background(), blob.Config{Endpoint: endpoint, Bucket: "project-archive-test",
+			AccessKey: os.Getenv("SYNAPSE_TEST_MINIO_ACCESS_KEY"), SecretKey: os.Getenv("SYNAPSE_TEST_MINIO_SECRET_KEY")})
+		if err != nil {
+			t.Fatalf("minio: %v", err)
+		}
+		out["minio"] = remote
+	}
+	return out
+}
 
-	ctx := shared.WithTenant(context.Background(), "tenant-a")
-	ws, err := workerChain(t, objects, workerDir).Acquire(ctx, ports.AcquireRequest{Kind: ports.TargetArchive, Value: recorded})
-	if err != nil {
-		t.Fatalf("acquire: %v", err)
-	}
-	got, err := os.ReadFile(filepath.Join(ws.Dir, "go.mod"))
-	if err != nil || !strings.Contains(string(got), "example.com/upload") {
-		t.Fatalf("workspace go.mod = %q, err = %v", got, err)
-	}
-	if err := ws.Cleanup(); err != nil {
-		t.Fatalf("cleanup: %v", err)
-	}
-	left, err := os.ReadDir(workerDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(left) != 0 {
-		t.Fatalf("fetched archive left in the worker's upload directory: %v", left)
+func TestWorkerWithoutSharedDirectoryAnalysesUploadedArchive(t *testing.T) {
+	for name, objects := range objectBackends(t) {
+		t.Run(name, func(t *testing.T) {
+			tenantID := shared.ID("tenant-" + strings.ReplaceAll(t.Name(), "/", "-") + "-" + time.Now().Format("150405.000000"))
+			recorded := saveOnAPI(t, objects, tenantID, "p-1")
+			t.Cleanup(func() { _ = objects.DeleteObject(context.Background(), Key(tenantID, "p-1", ".zip")) })
+			// A fresh worker host has not created its upload directory yet.
+			workerDir := filepath.Join(t.TempDir(), "project-uploads")
+
+			ctx := shared.WithTenant(context.Background(), tenantID)
+			ws, err := workerChain(t, objects, workerDir).Acquire(ctx, ports.AcquireRequest{Kind: ports.TargetArchive, Value: recorded})
+			if err != nil {
+				t.Fatalf("acquire: %v", err)
+			}
+			got, err := os.ReadFile(filepath.Join(ws.Dir, "go.mod"))
+			if err != nil || !strings.Contains(string(got), "example.com/upload") {
+				t.Fatalf("workspace go.mod = %q, err = %v", got, err)
+			}
+			if err := ws.Cleanup(); err != nil {
+				t.Fatalf("cleanup: %v", err)
+			}
+			left, err := os.ReadDir(workerDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(left) != 0 {
+				t.Fatalf("fetched archive left in the worker's upload directory: %v", left)
+			}
+			// Another tenant naming the same Project cannot read the copy.
+			_, err = workerChain(t, objects, workerDir).Acquire(shared.WithTenant(context.Background(), tenantID+"-other"), ports.AcquireRequest{Kind: ports.TargetArchive, Value: recorded})
+			if !errors.Is(err, shared.ErrValidation) || !strings.Contains(err.Error(), "neither on this host nor in object storage") {
+				t.Fatalf("other tenant: err = %v, want not found", err)
+			}
+		})
 	}
 }
 
