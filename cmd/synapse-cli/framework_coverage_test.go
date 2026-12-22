@@ -24,7 +24,7 @@ func TestPrintedCategoryCoverageUsesStoredMapping(t *testing.T) {
 		{nil, "OWASP-2021 coverage not recorded"},
 	} {
 		stdout, _, err := captureOutput(t, func() error {
-			printReport("sample", &scauc.ScanResult{SBOM: &sbom.SBOM{}, Compliance: &compliance.Report{Frameworks: tc.rows}})
+			printReport("sample", &scauc.ScanResult{SBOM: &sbom.SBOM{}, Compliance: &compliance.Report{Frameworks: tc.rows}}, false)
 			return nil
 		})
 		if err != nil || !strings.Contains(stdout, tc.want) {
@@ -45,7 +45,7 @@ func TestPrintedCategoryCoverageBeforeNewCodeFilter(t *testing.T) {
 	}
 	markComplianceScope(res, len(all))
 	stdout, _, err := captureOutput(t, func() error {
-		printReport("sample", res)
+		printReport("sample", res, false)
 		return nil
 	})
 	if err != nil || !strings.Contains(stdout, "findings (promoted): 0") ||
@@ -93,7 +93,7 @@ func TestPublishedOWASPCoverageInCLIOutputAndStoredRollup(t *testing.T) {
 	printed := func(r *scauc.ScanResult) string {
 		t.Helper()
 		stdout, _, err := captureOutput(t, func() error {
-			printReport("sample", r)
+			printReport("sample", r, false)
 			return nil
 		})
 		if err != nil {
