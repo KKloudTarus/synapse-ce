@@ -26,6 +26,7 @@ import {
   type ProjectCodeLens,
 } from '../../lib/projectAnalysisNavigation'
 import { formatOverviewPercentage } from '../../lib/projectOverviewPresentation'
+import { overallDuplicationDensity } from '../../lib/projectDuplication'
 import type { RatedFindingDimension } from '../../lib/ratedFindingDimensions'
 import type { LatestProjectAnalysis, RatingGap } from '../../lib/types'
 import { ProjectRouteEmpty, useProjectRouteContext } from './CodeQualityProject'
@@ -112,10 +113,7 @@ function LatestAnalysisView({
     snapshot.coverage && snapshot.coverage.totalLines > 0
       ? (100 * snapshot.coverage.coveredLines) / snapshot.coverage.totalLines
       : null
-  const duplication =
-    snapshot.duplication && snapshot.duplication.totalLines > 0
-      ? (100 * snapshot.duplication.duplicatedLines) / snapshot.duplication.totalLines
-      : 0
+  const duplication = overallDuplicationDensity(snapshot)
   const isNewCode = lens === 'new-code'
   const dimension = ratedDimensionForNavigation(focus, lens)
   const navigationKey = `${projectKey}:${analysisRevision}:${lens}:${focus ?? 'none'}`
@@ -182,7 +180,7 @@ function LatestAnalysisView({
           />
           <MetricCell
             label={isNewCode ? 'New Code Duplication' : 'Duplication'}
-            value={isNewCode ? formatChangedLinePercentage(snapshot.measures.new_duplication) : snapshot.duplication ? formatOverviewPercentage(duplication) : 'Unavailable'}
+            value={isNewCode ? formatChangedLinePercentage(snapshot.measures.new_duplication) : duplication === null ? 'Unavailable' : formatOverviewPercentage(duplication)}
             icon={Copy01}
           />
           <MetricCell
