@@ -802,7 +802,8 @@ func builtinRules() []rule {
 			// A value passed through shlex.quote, shlex.join or pipes.quote is one shell token the
 			// shell cannot split or expand, so a command built only from literals and quoted
 			// operands is not injection. skipShellQuotedCommand removes the quoted operands and
-			// re-checks the shape, so an unquoted operand on the same line is still reported.
+			// re-checks the shape, so an unquoted operand on the same line is still reported. A
+			// non-constant executable= or env= keeps the line reported.
 			skipFn: skipShellQuotedCommand,
 		},
 		{

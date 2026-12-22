@@ -206,6 +206,16 @@ The response is the pending approval. A different user decides it with
 different configuration digest and is refused. Credentials are vault references; a request carrying a
 `{{secret:...}}` placeholder or a plaintext value is rejected.
 
+The `target` host must be a DNS name. The scan helper's egress policy pins that name to the
+addresses it resolves to, so a URL whose host is an IP address cannot start. The proposal is refused
+with `400` and "DAST scan target must use a host name, not an IP address" before any approval is
+stored. The rule is the same for IPv4 (`http://203.0.113.50:8000/`), IPv6 (`http://[2001:db8::50]/`,
+with or without a zone, and IPv4-mapped forms) and the numeric IPv4 spellings a URL parser accepts
+(`2130706433`, `0x7f.0.0.1`). To scan a host you only know by address, add a DNS name that resolves
+to it to the engagement scope and scan that name; scope and authorization checks apply to the name
+as usual. A run whose body carries an address target is refused the same way before the helper is
+started.
+
 The run response carries `active.findings`, one entry per sealed proof, with its judgment ID, its
 proof evidence ID, whether the verifier confirmed it, and `verify_error` when it did not.
 

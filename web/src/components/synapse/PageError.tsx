@@ -24,8 +24,12 @@ export const PageError: FC<PageErrorProps> = ({ error, onRetry, className }) => 
         className
       )}
     >
-      <div className="flex w-full items-start gap-3 rounded-xl border border-utility-red-200 bg-utility-red-50 p-4 text-left text-sm text-utility-red-700 dark:border-utility-red-800 dark:bg-utility-red-950/40 dark:text-utility-red-300">
-        <AlertCircle className="size-5 shrink-0 text-utility-red-600 dark:text-utility-red-400 mt-0.5" />
+      {/* The utility tokens change with the theme, so they need no dark variants. */}
+      <div
+        role="alert"
+        className="flex w-full items-start gap-3 rounded-xl border border-utility-red-200 bg-utility-red-50 p-4 text-left text-sm text-utility-red-700"
+      >
+        <AlertCircle className="size-5 shrink-0 text-utility-red-600 mt-0.5" />
         <div className="min-w-0 flex-1 break-words font-medium">
           {truncatedMessage}
         </div>
