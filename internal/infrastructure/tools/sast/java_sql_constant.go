@@ -26,6 +26,17 @@ var javaSQLSinkRe = regexp.MustCompile(`(?i)\b(?:execute(?:Query|Update|LargeUpd
 // javaStringConstantRe captures a `static final String NAME = <expr>;` field declaration on one line.
 var javaStringConstantRe = regexp.MustCompile(`^\s*(?:(?:public|protected|private)\s+)?(?:static\s+final|final\s+static)\s+String\s+([A-Za-z_]\w*)\s*=\s*(.+?);\s*(?://.*)?$`)
 
+// javaUndecidedLexRe matches what Java translates before it reads tokens and javaCodeLines does not: a
+// unicode escape for an ASCII character, which can open or close a comment or a literal or spell a name,
+// and a carriage return inside a line, which ends a `//` comment. Declarations in such a file are not
+// decided. An escaped backslash (`\\u0022`) is not a unicode escape.
+var javaUndecidedLexRe = regexp.MustCompile(`(?:^|[^\\])(?:\\\\)*\\u+00(?:0[9aAcCdD]|[2-7][0-9a-fA-F])|\r.`)
+
+// javaTypedNameRe captures a type and the name it declares, on one line or two: `Name table ->` in a
+// switch label, `Name table when`, `Pair(Name table, int id)`, `instanceof Name table &&`. An arrow before
+// the name is not the end of a generic type.
+var javaTypedNameRe = regexp.MustCompile(`(?:([\w$[:^ascii:]]+)\s+|[^-]>\s*|\]\s*)([A-Za-z_]\w*)\s*(?:[;,):&?]|->|when\b)`)
+
 // javaStringConstants returns the file's `static final String` fields whose initialiser is built only
 // from string literals and other such fields. A name that is also declared or assigned anywhere else in
 // the file (a parameter, a local, a reassignment) is left out, because a use of it may not refer to the
@@ -44,7 +55,7 @@ func javaStringConstants(lines []string) map[string]bool {
 			decls = append(decls, decl{name: m[1], expr: m[2], line: i})
 		}
 	}
-	if len(decls) == 0 {
+	if len(decls) == 0 || javaUndecidedLexRe.MatchString(strings.Join(lines, "\n")) {
 		return nil
 	}
 	declLine := map[string]int{}
@@ -71,9 +82,15 @@ func javaStringConstants(lines []string) map[string]bool {
 	if len(consts) == 0 {
 		return consts
 	}
-	lambdaNames := javaLambdaParamNames(javaCodeLines(lines))
+	code := javaCodeLines(lines)
+	declared := javaLambdaParamNames(code)
+	for _, m := range javaTypedNameRe.FindAllStringSubmatch(strings.Join(code, "\n"), -1) {
+		if !javaNonDeclaringWords[m[1]] {
+			declared[m[2]] = true
+		}
+	}
 	for name := range consts {
-		if javaNameRebound(lines, name, declLine[name]) || javaNameRedeclared(lines, name, declLine[name], lambdaNames) {
+		if declared[name] || javaNameRebound(lines, name, declLine[name]) || javaNameRedeclared(lines, name, declLine[name]) {
 			delete(consts, name)
 		}
 	}
@@ -99,12 +116,9 @@ func javaNameRebound(lines []string, name string, declAt int) bool {
 var javaNonDeclaringWords = map[string]bool{"return": true, "case": true, "yield": true, "throw": true}
 
 // javaNameRedeclared reports whether name is declared with any type on a line other than its constant
-// declaration (`StringBuilder name)`, `List<String> name,`), or is a parameter of any lambda in the file
-// (lambdaNames, from javaLambdaParamNames). Such a declaration shadows the constant inside its scope.
-func javaNameRedeclared(lines []string, name string, declAt int, lambdaNames map[string]bool) bool {
-	if lambdaNames[name] {
-		return true
-	}
+// declaration (`StringBuilder name)`, `List<String> name,`). Such a declaration shadows the constant
+// inside its scope.
+func javaNameRedeclared(lines []string, name string, declAt int) bool {
 	typed := regexp.MustCompile(`(\w+|[>\]])\s+` + regexp.QuoteMeta(name) + `\s*(?:[=;,):]|$)`)
 	for i, line := range lines {
 		if i == declAt || len(line) > maxLineBytes || commentOnlyLine(line) {
@@ -119,41 +133,37 @@ func javaNameRedeclared(lines []string, name string, declAt int, lambdaNames map
 	return false
 }
 
-// javaLambdaWindow bounds how far back from an arrow its parameter list is read. A parameter list never
-// crosses a statement boundary, and none in real code comes near this length, so the bound only keeps
-// adversarial input linear.
-const javaLambdaWindow = 1024
+const javaSpace = " \t\r\n\f"
 
 // javaLambdaParamNames returns the parameter names of every lambda in the file, wherever a name sits in
 // its parameter list and whether or not the list declares types: `(name, id) ->`, `(id, name) ->`,
 // `(final String name, int id) ->`, `name ->`, or a list split across lines. It reads code with literals
 // and comments removed, so an arrow or a name inside a string does not count.
 //
-// The arrow of a switch rule is not a lambda: in `case Name n when eq(table, n) -> 1` or
-// `default -> 0` nothing is declared by the head. A switch-rule arrow is the first arrow at
-// parenthesis depth 0 in a statement that starts with `case` or `default`; a later arrow in the same
-// rule (`case X -> () -> y`) and any arrow inside parentheses (a lambda in a guard or in the rule's
-// body) is a lambda. An old-style `case X:` ends the label, so arrows after it are lambdas.
+// The arrow of a switch rule is not a lambda: `case Name n when eq(table, n) -> 1` only declares n, which
+// javaTypedNameRe finds. A switch-rule arrow is the first arrow at parenthesis depth 0 in a statement that
+// starts with `case` or `default`; a later arrow in the same rule (`case X -> () -> y`) and any arrow
+// inside parentheses (a lambda in a guard or in the rule's body) is a lambda. An old-style `case X:` ends the label, so arrows after it are lambdas.
 //
-// One forward pass over the file, with at most javaLambdaWindow bytes read back per arrow, so the cost is
-// linear in the file size and shared by every constant the caller checks.
+// One forward pass over the file. A parameter list holds no arrow, so each arrow reads back at most to
+// the one before it, and the cost is linear in the file size however long a list is.
 func javaLambdaParamNames(code []string) map[string]bool {
 	text := strings.Join(code, "\n")
 	names := map[string]bool{}
-	segStart := 0        // first byte after the last ';', '{' or '}'
-	depth := 0           // parenthesis depth since segStart
-	seenToken := false   // a non-space byte has been read since segStart
+	afterArrow := 0      // first byte after the last arrow
+	depth := 0           // parenthesis depth since the last ';', '{' or '}'
+	seenToken := false   // a non-space byte has been read since then
 	caseLabel := false   // the statement starts with `case` or `default`
 	labelClosed := false // the statement already passed its switch-rule arrow or a ':' at depth 0
 	for i := 0; i < len(text); i++ {
 		c := text[i]
-		if !seenToken && c != ' ' && c != '\t' && c != '\r' && c != '\n' {
+		if !seenToken && !strings.ContainsRune(javaSpace, rune(c)) {
 			seenToken = true
 			caseLabel = javaKeywordAt(text, i, "case") || javaKeywordAt(text, i, "default")
 		}
 		switch c {
 		case ';', '{', '}':
-			segStart, depth, seenToken, caseLabel, labelClosed = i+1, 0, false, false, false
+			depth, seenToken, caseLabel, labelClosed = 0, false, false, false
 		case '(':
 			depth++
 		case ')':
@@ -171,11 +181,12 @@ func javaLambdaParamNames(code []string) map[string]bool {
 			if caseLabel && depth == 0 && !labelClosed {
 				labelClosed = true // the switch rule's own arrow
 			} else {
-				for _, p := range javaLambdaParams(text[max(segStart, i-javaLambdaWindow):i]) {
+				for _, p := range javaLambdaParams(text[afterArrow:i]) {
 					names[p] = true
 				}
 			}
 			i++
+			afterArrow = i + 1
 		}
 	}
 	return names
@@ -213,7 +224,7 @@ func javaTrailingIdent(s string) string {
 // the parenthesised list that ends head, or the single bare name that ends it. Commas inside generic
 // type arguments (`Map<String, Integer> m`) do not split parameters.
 func javaLambdaParams(head string) []string {
-	head = strings.TrimRight(head, " \t\r\n")
+	head = strings.TrimRight(head, javaSpace)
 	if !strings.HasSuffix(head, ")") {
 		if m := javaTrailingIdent(head); m != "" {
 			return []string{m}
@@ -256,7 +267,7 @@ func javaLambdaParams(head string) []string {
 				continue
 			}
 		}
-		part := strings.TrimRight(strings.TrimSpace(inner[start:i]), "[]. \t\r\n")
+		part := strings.TrimRight(inner[start:i], "[]."+javaSpace)
 		if m := javaTrailingIdent(part); m != "" {
 			names = append(names, m)
 		}
@@ -462,7 +473,7 @@ func javaLocalAssignedConstant(lines []string, at int, name string, consts map[s
 }
 
 // javaCodeLines returns each line with string, character and text-block literals and comments
-// removed, so braces and assignments are read from code only. A literal leaves a space behind.
+// removed, so braces and assignments are read from code only. Each leaves a space behind.
 func javaCodeLines(lines []string) []string {
 	out := make([]string, len(lines))
 	inComment, inTextBlock := false, false
@@ -480,7 +491,7 @@ func javaCodeLines(lines []string) []string {
 			case inTextBlock:
 				if strings.HasPrefix(line[k:], `"""`) {
 					inTextBlock = false
-					k += 2
+					k = len(line) - len(strings.TrimLeft(line[k:], `"`)) - 1 // the block ends at the last quote of the run
 				} else if c == '\\' {
 					k++
 				}
@@ -501,6 +512,7 @@ func javaCodeLines(lines []string) []string {
 				k = len(line)
 			case c == '/' && k+1 < len(line) && line[k+1] == '*':
 				inComment = true
+				b.WriteByte(' ')
 				k++
 			default:
 				b.WriteByte(c)

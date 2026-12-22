@@ -7,77 +7,52 @@ import (
 	"time"
 )
 
-// javaLambdaBudget is a generous wall-clock bound for inputs that took a minute or more when every
-// arrow and every constant re-read the file from its start; the linear pass takes milliseconds.
-const javaLambdaBudget = 2 * time.Second
-
-// adversarialArrows is 64 KiB of `a-> `, one long statement with an arrow every four bytes.
-func adversarialArrows(size int) []string {
-	return strings.Split(strings.Repeat("a-> ", size/4), "\n")
-}
-
-// mappingMethods is about size bytes of ordinary methods that each pass a one-parameter lambda,
-// below five string constants and a constant-only query.
-func mappingMethods(size int) []string {
-	var b strings.Builder
-	b.WriteString("public class Repo {\n")
-	for i := 0; i < 5; i++ {
-		fmt.Fprintf(&b, "    private static final String C%d = \"v%d\";\n", i, i)
+// Scanned files are untrusted, so reading declarations must not grow with the square of the file size.
+// Linear work on these inputs takes seconds at most and quadratic work takes far longer than the limit, which
+// is wide so that a slow machine does not reach it.
+func TestJavaStringConstantsStaysLinear(t *testing.T) {
+	repeat := func(unit string, size int) string { return strings.Repeat(unit, size/len(unit)) }
+	cases := []struct {
+		name      string
+		constants int
+		body      string
+	}{
+		{"arrows on one line, twenty constants", 20, repeat("a-> ", 64<<10)},
+		{"arrows on one line", 1, repeat("a-> ", 1<<20)},
+		{"arrows after a closing parenthesis", 1, repeat("a)-> ", 1<<20)},
+		{"arrows after an open parenthesis", 1, repeat("(a-> ", 1<<20)},
+		{"nested parameter lists", 1, repeat("(", 1<<19) + repeat("a)-> ", 1<<19)},
+		{"one parameter list", 1, "f((" + repeat("a, ", 1<<20) + "a) -> 1);"},
+		{"switch labels", 1, repeat("case Name n when eq(a, n) -> 1;\n", 1<<20)},
+		{"names without a declaration", 1, repeat("a ", 1<<20)},
+		{"text blocks", 1, repeat("f(\"\"\"\n hi\"\"\"\", x -> 1);\n", 1<<20)},
+		{"quotes", 1, repeat("\"", 1<<20)},
+		{"backslashes", 1, repeat("\\", 1<<20)},
 	}
-	for i := 0; b.Len() < size; i++ {
-		fmt.Fprintf(&b, "    List<String> m%d(List<Row> rows) {\n        return rows.stream().map(row -> row.name(%d)).toList();\n    }\n", i, i)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var src strings.Builder
+			for i := range tc.constants {
+				fmt.Fprintf(&src, "    private static final String TABLE%d = \"users\";\n", i)
+			}
+			src.WriteString(tc.body)
+			lines := strings.Split(src.String(), "\n")
+			done := make(chan int, 1)
+			go func() { done <- len(javaStringConstants(lines)) }()
+			select {
+			case got := <-done:
+				if got != tc.constants {
+					t.Fatalf("%d constants recognised, want %d", got, tc.constants)
+				}
+			case <-time.After(time.Minute):
+				t.Fatal("reading the file did not finish in a minute")
+			}
+		})
 	}
-	b.WriteString("    ResultSet q(Statement stmt) throws Exception {\n        return stmt.executeQuery(\"SELECT \" + C0 + C1 + C2 + C3 + C4);\n    }\n}\n")
-	return strings.Split(b.String(), "\n")
 }
 
-// The two inputs from the review: each arrow and each constant used to scan the file from its start,
-// so 64 KiB of `a-> ` with one constant took 62.6 s and 100 KiB of mapping methods with five constants
-// took 77 s. The file is now read once per scan.
-func TestJavaLambdaParameterScanStaysLinear(t *testing.T) {
-	t.Run("adversarial arrows", func(t *testing.T) {
-		lines := append([]string{`    private static final String TABLE = "users";`}, adversarialArrows(64<<10)...)
-		start := time.Now()
-		consts := javaStringConstants(lines)
-		if elapsed := time.Since(start); elapsed > javaLambdaBudget {
-			t.Fatalf("64 KiB of arrows took %s, want under %s", elapsed, javaLambdaBudget)
-		}
-		if !consts["TABLE"] {
-			t.Fatalf("TABLE was dropped although no lambda declares it: %v", consts)
-		}
-	})
-	t.Run("mapping methods with five constants", func(t *testing.T) {
-		lines := mappingMethods(100 << 10)
-		start := time.Now()
-		consts := javaStringConstants(lines)
-		if elapsed := time.Since(start); elapsed > javaLambdaBudget {
-			t.Fatalf("100 KiB of mapping methods took %s, want under %s", elapsed, javaLambdaBudget)
-		}
-		if len(consts) != 5 {
-			t.Fatalf("constants = %v, want C0 to C4", consts)
-		}
-	})
-	t.Run("work grows linearly with the input", func(t *testing.T) {
-		small, large := adversarialArrows(128<<10), adversarialArrows(1<<20)
-		start := time.Now()
-		javaLambdaParamNames(small)
-		smallTook := time.Since(start)
-		start = time.Now()
-		names := javaLambdaParamNames(large)
-		largeTook := time.Since(start)
-		if !names["a"] {
-			t.Fatalf("names = %v, want a", names)
-		}
-		// Eight times the input: a linear pass takes about eight times as long, a quadratic one about
-		// sixty-four. Allow 24x for timer noise on a loaded host.
-		if smallTook > 0 && largeTook > 24*smallTook+50*time.Millisecond {
-			t.Fatalf("1 MiB took %s against %s for 128 KiB: not linear", largeTook, smallTook)
-		}
-	})
-}
-
-// The arrow of a switch rule declares nothing, so a constant named in its label or guard keeps
-// protecting a constant-only query. Lambdas inside the rule still count.
+// A constant named in the label or guard of a switch rule is not a declaration, so a constant-only query
+// stays unreported. Lambdas inside the rule still count.
 func TestJavaSQLSwitchRuleArrowIsNotALambda(t *testing.T) {
 	quiet := []struct {
 		name string

@@ -297,11 +297,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   name.** `(table, id) -> stmt.executeQuery("SELECT name FROM " + table)` beside
   `private static final String table = "users"` was read as the constant and dropped, because only a
   last or single lambda parameter counted as shadowing it. Every parameter in the list now counts,
-  typed or untyped, on one line or across several. Queries built only from literals and constant
-  fields stay unreported, including beside a switch rule whose label or guard names the constant
-  (`case Name n when eq(table, n) -> 1`, `case TABLE -> 1`), because a switch-rule arrow declares
-  nothing. The lambda parameters are read in one pass over the file, so the check stays linear in
-  the file size whatever the number of arrows or constants.
+  typed or untyped, on one line or across several. So does a name declared by an `instanceof` or `case`
+  pattern. Queries built only from literals and constant fields stay unreported, including beside a
+  switch rule whose label or guard names the constant (`case TABLE -> 1`,
+  `case Name n when eq(table, n) -> 1`). A file that writes ASCII characters as unicode escapes, such as
+  `\u002a`, is not checked for constants, so its queries built from a constant are reported.
 
 - **PDF reports state when they cannot draw Chinese, Japanese or Korean text.** The embedded
   Liberation Sans fonts have no glyphs for these scripts, so such characters appear as empty boxes

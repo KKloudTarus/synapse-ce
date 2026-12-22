@@ -2,6 +2,7 @@ package sast
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -113,6 +114,102 @@ func TestJavaSQLConstantQueryBesideUnrelatedLambdasStaysQuiet(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := javaSQLFindings(t, tc.body); len(got) != 0 {
 				t.Fatalf("a query built only from a constant was reported: %v", got)
+			}
+		})
+	}
+}
+
+// javaRepoWithTable is a class with a constant named table and the given members.
+func javaRepoWithTable(members string) string {
+	return "public class Repo {\n    private static final String table = \"users\";\n\n" + members + "\n}\n"
+}
+
+// A pattern declares its name: a query built from that name carries the matched value, not the constant.
+func TestJavaSQLPatternShadowingConstantStaysInjection(t *testing.T) {
+	const query = `stmt.executeQuery("SELECT name FROM " + table)`
+	for name, rule := range map[string]string{
+		"type pattern":                    `case Name table -> ` + query + `;`,
+		"final type pattern":              `case final Name table -> ` + query + `;`,
+		"generic type pattern":            `case Box<Name> table -> ` + query + `;`,
+		"generic type without a space":    `case Box<Name>table -> ` + query + `;`,
+		"array type pattern":              `case Name[] table -> ` + query + `;`,
+		"type name outside ASCII":         `case Mã table -> ` + query + `;`,
+		"record pattern":                  `case Pair(Name table, int id) -> ` + query + `;`,
+		"last name of a record pattern":   `case Pair(int id, var table) -> ` + query + `;`,
+		"nested record pattern":           `case Pair(Pair(Name table, int a), int b) -> ` + query + `;`,
+		"block body":                      "case Name table -> {\n yield " + query + ";\n }",
+		"guarded type pattern":            `case Name table when ready(stmt) -> ` + query + `;`,
+		"guarded by the declared name":    `case Name table when ok(table) -> ` + query + `;`,
+		"instanceof pattern in a guard":   `case Row r when r.id() instanceof Name table -> ` + query + `;`,
+		"type and name on separate lines": "case Name\n table -> " + query + ";",
+		"comment between type and name":   `case Name/* row */table -> ` + query + `;`,
+		"old-style label":                 "case Name table:\n yield " + query + ";",
+		"guarded old-style label":         "case Name table when ready(stmt):\n yield " + query + ";",
+	} {
+		t.Run(name, func(t *testing.T) {
+			src := javaRepoWithTable("    Object all(Statement stmt, Object o) throws Exception {\n        return switch (o) {\n            " +
+				rule + "\n            default -> null;\n        };\n    }")
+			if got := javaSQLFindings(t, src); len(got) == 0 {
+				t.Fatal("a query built from a pattern variable that shadows a constant was not reported")
+			}
+		})
+	}
+	t.Run("instanceof pattern in a condition", func(t *testing.T) {
+		src := javaRepoWithTable("    boolean all(Statement stmt, Object o) throws Exception {\n        return o instanceof Name table && " + query + ".next();\n    }")
+		if got := javaSQLFindings(t, src); len(got) == 0 {
+			t.Fatal("a query built from a pattern variable that shadows a constant was not reported")
+		}
+	})
+}
+
+// A switch label or guard that only uses the constant declares nothing.
+func TestJavaSQLConstantUsedInSwitchLabelStaysQuiet(t *testing.T) {
+	for name, rule := range map[string]string{
+		"constant label":                 `case table -> 1;`,
+		"last of several labels":         `case "a", table -> 1;`,
+		"label on its own line":          "case\n table -> 1;",
+		"label returning the constant":   "case \"a\" -> {\n yield table;\n }",
+		"old-style label":                `case table: yield 1;`,
+		"guard argument":                 `case Name n when eq(table, n) -> 1;`,
+		"last guard argument":            `case Name n when eq(n, table) -> 1;`,
+		"negated guard":                  `case Name n when !(eq(table, n)) -> 1;`,
+		"guard with a block lambda":      `case Name n when any(() -> { return true; }, table) -> 1;`,
+		"guard calling the constant":     `case Name n when table.equals(n.id()) -> 1;`,
+		"guard on a record pattern":      `case Pair(Name a, int b) when eq(a, table) -> 1;`,
+		"constant returned by a lambda":  "case Name n -> f(x ->\n table);",
+		"escaped backslash in a literal": `case "\\u0022" -> 1;`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			src := javaRepoWithTable("    int kind(Object o) {\n        return switch (o) {\n            " + rule +
+				"\n            default -> 0;\n        };\n    }\n\n    ResultSet all(Statement stmt) throws Exception {\n" +
+				"        return stmt.executeQuery(\"SELECT name FROM \" + table);\n    }")
+			if got := javaSQLFindings(t, src); len(got) != 0 {
+				t.Fatalf("a query built only from a constant was reported: %v", got)
+			}
+		})
+	}
+}
+
+// Text that is easy to misread as a comment or a literal must not hide a declaration after it.
+func TestJavaSQLDeclarationAfterUnusualTextStaysInjection(t *testing.T) {
+	// On its own line: a query line that holds an escape itself is always reported.
+	const query = "\n            stmt.executeQuery(\"SELECT name FROM \" + table)"
+	for name, members := range map[string]string{
+		"comment closed by a unicode escape":    "    Fn all(Statement stmt) { /* rows \\u002a/ return (table, id) -> " + query + "; }",
+		"comment closed by a repeated-u escape": "    Fn all(Statement stmt) { /* rows *\\uu002f return (table, id) -> " + query + "; }",
+		"method after an escaped comment end":   "    /* rows \\u002a/\n    ResultSet all(Statement stmt, Name\n            table) throws Exception {\n        return " + query + ";\n    }",
+		"line comment ended by an escape":       "    Fn all(Statement stmt) {\n        // rows \\u000a return (table, id) -> " + query + ";\n    }",
+		"literal closed by a unicode escape":    "    Fn all(Statement stmt) { log(\"rows\\u0022); return (table, id) -> " + query + "; }",
+		"name spelled with a unicode escape":    "    Fn all(Statement stmt) {\n        return (t\\u0061ble, id) -> " + query + ";\n    }",
+		"line comment ended by a return":        "    Fn all(Statement stmt) { // rows\r return (table, id) -> " + query + "; }",
+		"text block that ends in four quotes":   "    Fn all(Statement stmt) {\n        log(\"\"\"\n            hi\"\"\"\"); return (table, id) -> " + query + ";\n    }",
+		"parameter list longer than a kilobyte": "    Fn all(Statement stmt) {\n        return (table, " + strings.Repeat("parameter, ", 200) + "id) -> " + query + ";\n    }",
+		"form feed before the arrow":            "    Fn all(Statement stmt) {\n        return table\f-> " + query + ";\n    }",
+		"comment inside a parameter list":       "    Fn all(Statement stmt) {\n        return/* rows */table -> " + query + ";\n    }",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := javaSQLFindings(t, javaRepoWithTable(members)); len(got) == 0 {
+				t.Fatal("a query built from a name that shadows a constant was not reported")
 			}
 		})
 	}
