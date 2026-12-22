@@ -1,0 +1,229 @@
+package secretscan
+
+import (
+	"path/filepath"
+	"regexp"
+	"strings"
+)
+
+const (
+	sensitiveKey = `(?:api[_-]?key|secret|token|passwd|password|access[_-]?key)[A-Za-z0-9_-]{0,32}`
+	// wordpressKeyName is the set of key and salt constants in wp-config.php.
+	wordpressKeyName = `(?:(?:secure_)?auth|logged_in|nonce)_(?:key|salt)`
+
+	// assignedCredentialKey matches a credential-named key and its separator, up to the value.
+	assignedCredentialKey = `(?:(?:(?:public|private|protected|friend|shared|static|readonly|writable|shadows|overrides|overridable|notinheritable|mustinherit)\s+)*(?:dim|const)\s+)?(?:\[\s*["']?)?` + sensitiveKey + `["']?[ \t]*\]?\$?[ \t]*(?:as[ \t]+[A-Za-z_][A-Za-z0-9_.]*)?[ \t]*["']?[ \t]*\]?[ \t]*[:=]=?\s*`
+	// commentedCredentialKey is the same for a line that begins with a comment marker.
+	commentedCredentialKey = `^[ \t]*(?:#|//|--|;)+[ \t]*["']?[A-Za-z0-9_.\-]{0,32}` + sensitiveKey + `["']?[ \t]*[:=]=?\s*`
+
+	minAssignedValue = 16
+	maxAssignedValue = 256  // also bounds the work per key on a hostile line
+	maxSettingIndent = 1024 // characters before a key with an unquoted value
+)
+
+var (
+	assignedKeyRe = regexp.MustCompile(`(?i)` + assignedCredentialKey +
+		`|\bdefine\(\s*["'](?:[A-Za-z0-9_]{0,32}` + sensitiveKey + `|` + wordpressKeyName + `)["']\s*,\s*` +
+		`|\b` + wordpressKeyName + `["']?[ \t]*[:=]\s*`)
+	commentedKeyRe = regexp.MustCompile(`(?im)` + commentedCredentialKey)
+
+	// templateRe matches a substitution made at deploy or run time, and a value that is only a mask or a name in
+	// brackets.
+	templateRe = regexp.MustCompile(`[$#%]?\{\{.*?\}\}|[$#%]\{[^{}]*\}|\{[\w. -]*\}|<%.*?%>|\$\([^()]*\)|\$(?:env:)?[A-Za-z_]\w*` +
+		`|%\(\w+\)[a-z]|%[-+#0-9.]*[sdvqxfgi]|^(?:%\w+%|@[\w.]+@|<[^<>]*>|\*+)$`)
+	// notRandomValueRe matches structured values that change character class as often as a random one: a URL
+	// or path, a regular expression, ciphertext or a vault reference, a password hash, a digest or fingerprint, and
+	// a version or IP address.
+	notRandomValueRe = regexp.MustCompile(`(?i)://|^(?:~|\$\w+)/|a-z|0-9|\\[dws]|\(\?[:=!<ip]|^(?:enc[\[(]|(?:vault|arn|urn):)|^\$[0-9a-z-]{1,12}\$[./a-z0-9$=,+-]+$` +
+		`|^\{[a-z0-9-]+\}|^(?:pbkdf2|scrypt|bcrypt|argon2|scram|md5|crypt)|sha-?[0-9]{1,3}[:$-]|[0-9]\.[0-9]+\.[0-9]|^(?:[0-9a-f]{2}[:-]){7}`)
+	// callValueRe matches an unquoted value that is a call or an index expression.
+	callValueRe = regexp.MustCompile(`^[A-Za-z_][\w.]*(?:\(.*\)|\[.*\][\w.]*)[;,]?$`)
+)
+
+// assignsWordPressKey reports whether a line sets a WordPress key, which generic-secret reports. It runs for every
+// candidate token of a line, so it does not search the long lines of generated files.
+func assignsWordPressKey(line string) bool {
+	return len(line) <= 2*maxAssignedValue && hasAnyKeyword(line, []string{"auth_key", "auth_salt", "logged_in_", "nonce_"}) &&
+		assignedKeyRe.MatchString(line)
+}
+
+// assignedValues returns a finder for the literals assigned to the keys that key matches.
+func assignedValues(key *regexp.Regexp) func(rel, text string, decoded bool) [][2]int {
+	return func(rel, text string, _ bool) [][2]int {
+		var out [][2]int
+		for _, m := range key.FindAllStringIndex(text, -1) {
+			gap := text[len(strings.TrimRight(text[:m[1]], " \t\r\n")):m[1]]
+			// An unquoted value on the next line is the next setting, not the value of an empty one.
+			bare := unquotedValueFile(rel) && !strings.Contains(gap, "\n") && startsSetting(text, m[0])
+			start, end := literalAt(text, m[1], bare)
+			value := text[start:end]
+			if len(value) < minAssignedValue || len(value) > maxAssignedValue || !hasSymbol(value) ||
+				!randomSymbolValue(value) || bare && callValueRe.MatchString(value) {
+				start, end = plainValueAt(text, m[1])
+			}
+			if start < end {
+				out = append(out, [2]int{start, end})
+			}
+		}
+		return out
+	}
+}
+
+// startsSetting reports whether a key at offset at begins a setting, rather than being part of a quoted string
+// or of a value such as arn:aws:secretsmanager:region.
+func startsSetting(text string, at int) bool {
+	before := text[max(0, at-maxSettingIndent):at]
+	line := strings.LastIndexByte(before, '\n')
+	if line < 0 && at > maxSettingIndent {
+		return false // generated text; looking further back for every key would be quadratic
+	}
+	before = before[line+1:]
+	word := before[strings.LastIndexAny(before, " \t{,")+1:]
+	return !strings.ContainsAny(word, ":=/\"'") && strings.Count(before, `"`)%2 == 0 && strings.Count(before, "'")%2 == 0
+}
+
+// plainValueAt returns the bounds of a value of letters, digits and base64 punctuation at offset at, quoted or
+// not. The value must end at a real boundary, so a longer literal is not cut short.
+func plainValueAt(text string, at int) (int, int) {
+	start := at
+	if start < len(text) && text[start] == '\\' {
+		start++
+	}
+	if start < len(text) && (text[start] == '"' || text[start] == '\'') {
+		start++
+	}
+	end := start
+	for end < len(text) && (charClass(text[end]) != symbolChar || strings.IndexByte("/+=_-", text[end]) >= 0) {
+		end++
+	}
+	bounded := end == len(text) || strings.IndexByte(" \t\r\n\f,;)]}\"'", text[end]) >= 0 ||
+		strings.HasPrefix(text[end:], `\"`) || strings.HasPrefix(text[end:], `\'`)
+	if end-start < minAssignedValue || !bounded {
+		return at, at
+	}
+	return start, end
+}
+
+// literalAt returns the bounds of the literal at offset at: the text between matching quotes, or, when bare is
+// set, the text up to the next whitespace. It returns an empty range when there is no such literal.
+func literalAt(text string, at int, bare bool) (int, int) {
+	escaped := at < len(text) && text[at] == '\\' // a string inside JSON text: \"value\"
+	open := at
+	if escaped {
+		open++
+	}
+	if open >= len(text) || text[open] != '"' && text[open] != '\'' {
+		if !bare {
+			return at, at
+		}
+		end := at
+		for end < len(text) && end-at <= maxAssignedValue && strings.IndexByte(" \t\r\n", text[end]) < 0 {
+			end++
+		}
+		return at, end
+	}
+	quote, start := text[open], open+1
+	for i := start; i < len(text) && i-start <= maxAssignedValue; i++ {
+		switch text[i] {
+		case '\r', '\n':
+			return at, at
+		case '\\':
+			if escaped && i+1 < len(text) && text[i+1] == quote {
+				return start, i
+			}
+			i++
+		case quote:
+			if escaped {
+				return at, at
+			}
+			if i > start && i+1 < len(text) && text[i+1] == quote {
+				i++ // a doubled quote is a quote inside a YAML or VB string
+				continue
+			}
+			return start, i
+		}
+	}
+	return at, at
+}
+
+// unquotedValueFile reports whether an unquoted value in this file is a literal. In program source it is an
+// expression, and minified source is as irregular as a password.
+func unquotedValueFile(rel string) bool {
+	base := strings.ToLower(filepath.Base(rel))
+	switch filepath.Ext(base) {
+	case "", ".sh", ".bash", ".txt":
+		return true
+	}
+	return strings.HasPrefix(base, ".") || strings.HasPrefix(base, "dockerfile") || isConfigFileName(rel)
+}
+
+// hasSymbol reports whether the value has a character that plainValueAt does not accept. A dot alone does
+// not count: it separates the parts of a JWT, a host name, a version and a reference.
+func hasSymbol(value string) bool {
+	for i := 0; i < len(value); i++ {
+		if c := value[i]; charClass(c) == symbolChar && strings.IndexByte("/+=_-.", c) < 0 {
+			return true
+		}
+	}
+	return false
+}
+
+const (
+	lowerChar = iota
+	upperChar
+	digitChar
+	symbolChar
+)
+
+func charClass(c byte) int {
+	switch {
+	case c >= 'a' && c <= 'z':
+		return lowerChar
+	case c >= 'A' && c <= 'Z':
+		return upperChar
+	case c >= '0' && c <= '9':
+		return digitChar
+	}
+	return symbolChar
+}
+
+// randomSymbolValue reports whether a value with symbols looks generated. Entropy does not separate a random
+// value from a sentence of the same length, but a random value changes character class at most positions,
+// while words, paths and expressions keep it for several. An upper-to-lower change is not counted, because every
+// CamelCase word has one.
+func randomSymbolValue(value string) bool {
+	if notRandomValueRe.MatchString(value) {
+		return false
+	}
+	// Only the part outside templates can be a credential. A random value can hold a short "$x" by chance, so up
+	// to a quarter of the value may look like one.
+	if literal := templateRe.ReplaceAllString(value, ""); len(literal)*4 < len(value)*3 {
+		value = literal
+	}
+	if len(value) < minAssignedValue {
+		return false
+	}
+	var seen [4]bool
+	changes := 0
+	for i := 0; i < len(value); i++ {
+		if value[i] < ' ' || value[i] > '~' {
+			return false
+		}
+		class := charClass(value[i])
+		seen[class] = true
+		if i > 0 {
+			if prev := charClass(value[i-1]); prev != class && !(prev == upperChar && class == lowerChar) {
+				changes++
+			}
+		}
+	}
+	switch {
+	case !seen[lowerChar] && !seen[upperChar]:
+		return false
+	case strings.Contains(value, " "): // usually a sentence, so it needs more evidence
+		return len(value) >= 32 && seen[digitChar] && changes*20 >= len(value)*9
+	case !seen[digitChar]: // words joined by punctuation, unless it is mixed throughout
+		return seen[lowerChar] && seen[upperChar] && changes*2 >= len(value)
+	}
+	return changes*10 >= len(value)*3
+}

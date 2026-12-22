@@ -286,6 +286,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Assigned keys that contain symbols are detected.** `generic-secret` accepted only letters, digits and
+  base64 punctuation, so it missed a Django `SECRET_KEY`, the WordPress keys and salts, and generated
+  passwords with symbols. It now reports such a value when it looks generated, in quotes or, in
+  configuration and shell files, without them. Templates, environment lookups, URLs, regular
+  expressions, format strings, password hashes and sentences stay unreported. The finding shows no
+  character of a value with symbols. `commented-credential` follows the same rule. A scan can report
+  credentials that were missed before, which can fail a `--fail-on` gate.
+
 - **High-entropy values on adjacent lines are all reported, and a PuTTY key is reported once.** The
   `generic-high-entropy` rule skipped every second token when tokens stood on consecutive lines, and
   a token that followed another candidate after a single separator. A `.ppk` file also produced a

@@ -56,8 +56,10 @@ type rule struct {
 	keywords []string
 	re       *regexp.Regexp
 	group    int
-	minEnt   float64
-	allow    []*regexp.Regexp // per-rule allow-list (matched against the secret text)
+	// find replaces re for a rule whose value one regular expression cannot delimit.
+	find   func(rel, text string, decoded bool) [][2]int
+	minEnt float64
+	allow  []*regexp.Regexp // per-rule allow-list (matched against the secret text)
 	// lineSkip, when set, drops a match based on the whole line it sits on. It is how a rule tells a
 	// delimiter quoted inside other code from the thing it delimits.
 	lineSkip func(line string) bool
@@ -85,6 +87,32 @@ type rule struct {
 	configFilesOnly bool
 }
 
+// spans returns the byte range of every value this rule matches in text. decoded marks text that came out of
+// an encoded value rather than from the file itself.
+func (r *rule) spans(rel, text string, decoded bool) [][2]int {
+	if r.find != nil {
+		return r.find(rel, text, decoded)
+	}
+	var out [][2]int
+	for _, m := range r.re.FindAllStringSubmatchIndex(text, -1) {
+		if r.group > 0 && len(m) > 2*r.group+1 && m[2*r.group] >= 0 {
+			out = append(out, [2]int{m[2*r.group], m[2*r.group+1]})
+			continue
+		}
+		out = append(out, [2]int{m[0], m[1]})
+	}
+	return out
+}
+
+// preview masks a matched value for display. A value with symbols is often a chosen password, so it does not
+// keep its ends the way redactMatch does.
+func (r *rule) preview(secret string) string {
+	if r.find != nil && hasSymbol(secret) {
+		return "******"
+	}
+	return redactMatch(secret)
+}
+
 // Scanner implements ports.SecretScanner with an owned ruleset.
 type Scanner struct {
 	rules       []rule
@@ -95,20 +123,23 @@ type Scanner struct {
 
 var _ ports.SecretScanner = (*Scanner)(nil)
 
+// placeholderAllow is the global allow-list: placeholders and documentation examples.
+var placeholderAllow = compileAll([]string{
+	`(?i)example`, `(?i)placeholder`, `(?i)changeme`, `(?i)redacted`, `(?i)dummy`,
+	`(?i)your[_-]?(secret|token|key|password)`, `(?i)^x{6,}$`, `(?i)^0+$`,
+	`(?i)sample`, `^\$\{`, `(?i)^<[a-z_]+>$`,
+	// A value that tells the reader to replace it is a template, not a credential. Found on live
+	// code as REPLACE_ME_… and as …-change-in-production-<year>; "changeme" above does not cover
+	// either spelling.
+	`(?i)replace[_-]?(me|this|with)`, `(?i)change[_-]?(this|in[_-]?produc)`,
+	`(?i)^(insert|todo|fixme)`,
+})
+
 // New returns a scanner with the default ruleset.
 func New() *Scanner {
 	return &Scanner{
-		rules: defaultRules(),
-		allow: compileAll([]string{
-			`(?i)example`, `(?i)placeholder`, `(?i)changeme`, `(?i)redacted`, `(?i)dummy`,
-			`(?i)your[_-]?(secret|token|key|password)`, `(?i)^x{6,}$`, `(?i)^0+$`,
-			`(?i)sample`, `^\$\{`, `(?i)^<[a-z_]+>$`,
-			// A value that tells the reader to replace it is a template, not a credential. Found on live
-			// code as REPLACE_ME_… and as …-change-in-production-<year>; "changeme" above does not cover
-			// either spelling.
-			`(?i)replace[_-]?(me|this|with)`, `(?i)change[_-]?(this|in[_-]?produc)`,
-			`(?i)^(insert|todo|fixme)`,
-		}),
+		rules:       defaultRules(),
+		allow:       placeholderAllow,
 		skipDirs:    defaultSkipDirs,
 		openAndRead: openAndReadRegular,
 	}
@@ -565,14 +596,11 @@ func (s *Scanner) scanContentScoped(rel string, data []byte, seen map[string]boo
 		if !hasAnyKeyword(subject, r.keywords) {
 			continue
 		}
-		for _, m := range r.re.FindAllStringSubmatchIndex(subject, -1) {
+		for _, m := range r.spans(rel, subject, false) {
 			if len(*out) >= limit {
 				return true
 			}
 			start, end := m[0], m[1]
-			if r.group > 0 && len(m) > 2*r.group+1 && m[2*r.group] >= 0 {
-				start, end = m[2*r.group], m[2*r.group+1]
-			}
 			secret := subject[start:end]
 			if s.allowed(secret, r.allow) {
 				continue
@@ -610,7 +638,7 @@ func (s *Scanner) scanContentScoped(rel string, data []byte, seen map[string]boo
 				Category:    r.category,
 				Title:       r.title,
 				Severity:    r.severity,
-				Match:       redactMatch(secret),
+				Match:       r.preview(secret),
 				Verified:    verified,
 				Fingerprint: secretFingerprint(secret),
 			})
@@ -678,14 +706,11 @@ func (s *Scanner) scanDecoded(rel, text, original string, seen map[string]bool, 
 			if !hasAnyKeyword(decodedText, r.keywords) {
 				continue
 			}
-			for _, m := range r.re.FindAllStringSubmatchIndex(decodedText, -1) {
+			for _, m := range r.spans(rel, decodedText, true) {
 				if len(*out) >= limit {
 					return true
 				}
 				ds, de := m[0], m[1]
-				if r.group > 0 && len(m) > 2*r.group+1 && m[2*r.group] >= 0 {
-					ds, de = m[2*r.group], m[2*r.group+1]
-				}
 				secret := decodedText[ds:de]
 				if s.allowed(secret, r.allow) || (r.minEnt > 0 && shannon(secret) < r.minEnt) {
 					continue
@@ -696,7 +721,7 @@ func (s *Scanner) scanDecoded(rel, text, original string, seen map[string]bool, 
 				*out = append(*out, ports.SecretRawFinding{
 					File: rel, Line: line, RuleID: r.id, Category: r.category,
 					Title: r.title + " (" + enc + "-encoded)", Severity: r.severity,
-					Match:    redactMatch(secret),
+					Match:    r.preview(secret),
 					Verified: verdict(vf, r.id, secret),
 					// The fingerprint is taken over the DECODED credential, so an encoded copy and a plain
 					// copy of one value share an identity, and history sightings of it collapse to one leak.
@@ -947,13 +972,12 @@ func maskVBComments(data []byte) []byte {
 
 func (s *Scanner) allowed(secret string, ruleAllow []*regexp.Regexp) bool {
 	t := strings.TrimSpace(secret)
-	for _, re := range s.allow {
-		if re.MatchString(t) {
-			return true
-		}
-	}
-	for _, re := range ruleAllow {
-		if re.MatchString(t) {
+	return matchesAny(s.allow, t) || matchesAny(ruleAllow, t)
+}
+
+func matchesAny(patterns []*regexp.Regexp, value string) bool {
+	for _, re := range patterns {
+		if re.MatchString(value) {
 			return true
 		}
 	}
@@ -1149,7 +1173,12 @@ func commentedCredentialLineSkip(line string) bool {
 //     a digit; a name written for a human does not, and in source code an unquoted assignment holds a name
 //     far more often than a literal. A value with any character no identifier can carry, so anything with
 //     /, +, = or -, is exempt from the identifier test and judged on entropy alone.
+//
+// A value with symbols was already judged by randomSymbolValue, which knows more shapes.
 func assignedValueNotCredential(secret string) bool {
+	if hasSymbol(secret) {
+		return false
+	}
 	if wordlikePathToken(secret) {
 		return true
 	}
@@ -1746,7 +1775,8 @@ func baseDefaultRules() []rule {
 			// so a keyword-context secret is never demoted to gate-exempt. Also skip benign high-entropy
 			// contexts (SRI/integrity, digests, checksums) that are public hashes, not credentials.
 			lineSkip: func(line string) bool {
-				return hasAnyKeyword(line, highEntropyDeferKeywords) || lineDeclaresResourcePath(line) || terraformProviderChecksumLine(line)
+				return hasAnyKeyword(line, highEntropyDeferKeywords) || lineDeclaresResourcePath(line) || terraformProviderChecksumLine(line) ||
+					assignsWordPressKey(line)
 			},
 			skipValue: func(v string) bool {
 				return !highEntropyTokenRe.MatchString(v) || wordlikePathToken(v) || codecAlphabetToken(v)
@@ -1756,7 +1786,8 @@ func baseDefaultRules() []rule {
 		},
 		{
 			id: "generic-secret", category: "Generic", title: "Hardcoded secret", severity: shared.SeverityMedium,
-			keywords: []string{"secret", "token", "passwd", "password", "api_key", "apikey", "apiKey", "access_key", "SECRET", "TOKEN", "API_KEY"},
+			keywords: []string{"secret", "token", "passwd", "password", "api_key", "apikey", "apiKey", "access_key", "SECRET", "TOKEN", "API_KEY",
+				"auth_key", "auth_salt", "logged_in_", "nonce_"}, // the last four are in wp-config.php
 			// The key had to be the bare word or a VB [bracketed] keyword, which missed the two
 			// shapes real config files use: camelCase (`cookieSecret: "\u2026"`) and a bracketed
 			// config key (`app.config['SECRET_KEY_HMAC_2'] = "\u2026"`). The keyword may now carry
@@ -1785,8 +1816,9 @@ func baseDefaultRules() []rule {
 			// variable declaration is how a Go program assigns a literal, and the single-character
 			// separator had never matched it. `==` matches too, and a comparison against a literal
 			// credential is a hardcoded credential just the same.
-			re:        regexp.MustCompile(`(?i)(?:(?:(?:public|private|protected|friend|shared|static|readonly|writable|shadows|overrides|overridable|notinheritable|mustinherit)\s+)*(?:dim|const)\s+)?(?:\[\s*["']?)?(?:api[_-]?key|secret|token|passwd|password|access[_-]?key)[A-Za-z0-9_-]{0,32}["']?[ \t]*\]?\$?[ \t]*(?:as[ \t]+[A-Za-z_][A-Za-z0-9_.]*)?[ \t]*["']?[ \t]*\]?[ \t]*[:=]=?\s*\\?["']?([A-Za-z0-9/+=_\-]{16,})(?:\\?["']|\s|$|[,;)\]}])`),
-			group:     1,
+			//
+			// A value with symbols, such as a Django SECRET_KEY, must also look random, see randomSymbolValue.
+			find:      assignedValues(assignedKeyRe),
 			minEnt:    3.5,
 			allow:     compileAll([]string{`(?i)^(true|false|null|none|localhost)$`}),
 			skipValue: assignedValueNotCredential,
@@ -1806,8 +1838,7 @@ func baseDefaultRules() []rule {
 			// in live code, and the two never see the same text: generic-secret reads the masked file.
 			id: "commented-credential", category: "Generic", title: "Credential left in a comment", severity: shared.SeverityMedium,
 			keywords:        []string{"secret", "token", "passwd", "password", "api_key", "apikey", "apiKey", "access_key", "SECRET", "TOKEN", "API_KEY"},
-			re:              regexp.MustCompile(`(?im)^[ \t]*(?:#|//|--|;)+[ \t]*["']?[A-Za-z0-9_.\-]{0,32}(?:api[_-]?key|secret|token|passwd|password|access[_-]?key)[A-Za-z0-9_-]{0,32}["']?[ \t]*[:=]=?\s*\\?["']?([A-Za-z0-9/+=_\-]{16,})(?:\\?["']|\s|$|[,;)\]}])`),
-			group:           1,
+			find:            assignedValues(commentedKeyRe),
 			minEnt:          3.5,
 			allow:           compileAll([]string{`(?i)^(true|false|null|none|localhost)$`}),
 			skipValue:       assignedValueNotCredential,
