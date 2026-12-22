@@ -59,6 +59,19 @@ type ImageInfo struct {
 	UnscannedPlatforms []string `json:"unscanned_platforms,omitempty"`
 }
 
+// PlatformString returns the image platform as os/arch or os/arch/variant. It is
+// empty when the image or its OS/architecture is unknown.
+func (i *ImageInfo) PlatformString() string {
+	if i == nil || i.OS == "" || i.Architecture == "" {
+		return ""
+	}
+	platform := i.OS + "/" + i.Architecture
+	if i.Variant != "" {
+		platform += "/" + i.Variant
+	}
+	return platform
+}
+
 // LayerIndexByDiffID returns the stack index of the layer with the given diff_id,
 // or -1 if no recorded layer matches (e.g. the component carried no layerID, or
 // the image config and SBOM disagree). Pure lookup.

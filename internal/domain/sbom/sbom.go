@@ -157,12 +157,18 @@ type GoModule struct {
 	Requirement string `json:",omitempty"` // original minimum, empty for a selection without a root declaration
 	Indirect    bool   `json:",omitempty"` // the require directive has a // indirect comment
 	Selected    bool
-	// ContentH1 is the h1: module content checksum that the go.sum beside the manifest records for exactly
-	// this path and version. It is a recorded declaration: nothing fetched or hashed the module. It covers
-	// the module's file tree, so it is not a digest of the module zip, an executable or a single file, and a
-	// "/go.mod" checksum never fills it. Empty when go.sum records no content line for this version, when the
-	// line is malformed or contradicted, or when a replace directive builds the module from another source.
+	// ContentH1 is the h1: module content checksum that the go.sum beside the manifest records for the
+	// component's own path and version, or for the ContentModule coordinate when a versioned replace
+	// supplied a different module. It is a recorded declaration: nothing fetched or hashed the module. It
+	// covers the module's file tree, so it is not a digest of the module zip, an executable or a single file,
+	// and a "/go.mod" checksum never fills it. Empty when go.sum records no content line for this version,
+	// when the line is malformed or contradicted, or when a local or unresolved replacement supplies the
+	// module.
 	ContentH1 string `json:",omitempty"`
+	// ContentModule is the effective "<path>@<version>" that ContentH1 hashes when a versioned
+	// replace directive supplied the module from a different path or version. Empty when ContentH1
+	// is empty or applies directly to the component's own path and version.
+	ContentModule string `json:",omitempty"`
 }
 
 // Component is a single dependency / package.
