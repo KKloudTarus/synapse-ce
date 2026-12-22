@@ -1,6 +1,7 @@
 package recon
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
@@ -31,7 +32,7 @@ func TestSubfinderBuildArgsAndParse(t *testing.T) {
 		t.Errorf("binary = %q", spec.Name)
 	}
 	// argv passes the domain as its own token after -d (never concatenated).
-	want := []string{"-silent", "-json", "-d", "example.com"}
+	want := []string{"-silent", "-json", "-stats", "-d", "example.com"}
 	if len(spec.Args) != len(want) {
 		t.Fatalf("args = %v", spec.Args)
 	}
@@ -56,6 +57,81 @@ not-json-banner-line
 	}
 	if res[1].Value != "api.example.com" {
 		t.Errorf("host not lowercased: %q", res[1].Value)
+	}
+}
+
+// statsHeader is the table head subfinder -stats writes; its rows are " %-20s %-10s %10d %10d".
+const statsHeader = "\n Source               Duration      Results     Errors\n────────────────────────────────────────────────────────\n"
+
+func TestSubfinderSourcesAnswered(t *testing.T) {
+	cases := []struct {
+		name       string
+		stdout     string
+		answered   bool
+		reasonHas  []string
+		reasonLack string
+	}{
+		{
+			name:     "a source finished without error and found nothing",
+			stdout:   statsHeader + " crtsh                1.2s                0          0\n hackertarget         800ms               0          1\n",
+			answered: true,
+		},
+		{
+			name:     "a source returned names despite errors",
+			stdout:   statsHeader + " crtsh                1.2s                3          2\n",
+			answered: true,
+		},
+		{
+			name:      "every source ended in an error",
+			stdout:    statsHeader + " alienvault           30s                 0          1\n crtsh                30s                 0          4\n",
+			reasonHas: []string{"none of the 2 passive source(s)", "(alienvault, crtsh)"},
+		},
+		{
+			name: "reason lists at most five sources by name",
+			stdout: statsHeader + " a1  1s  0  1\n a2  1s  0  1\n a3  1s  0  1\n a4  1s  0  1\n a5  1s  0  1\n a6  1s  0  1\n a7  1s  0  1\n" +
+				"\n The following sources were included but skipped...\n\n bevigil\n chaos\n",
+			reasonHas:  []string{"none of the 7 passive source(s)", "(a1, a2, a3, a4, a5 and 2 more)"},
+			reasonLack: "bevigil",
+		},
+		{
+			name:      "no statistics table",
+			stdout:    "",
+			reasonHas: []string{"no source statistics"},
+		},
+		{
+			name:      "only skipped sources",
+			stdout:    "\n The following sources were included but skipped...\n\n bevigil\n chaos\n",
+			reasonHas: []string{"no source statistics"},
+		},
+		{
+			name:      "header and malformed rows do not count",
+			stdout:    statsHeader + " crtsh notaduration 0 0\n crtsh 1s x 0\n crtsh 1s 0 -1\n {\"host\":\"a b c\"}\n",
+			reasonHas: []string{"no source statistics"},
+		},
+		{
+			name:      "a row cannot inject an arbitrary source name",
+			stdout:    statsHeader + " <script>alert(1)</script> 1s 0 0\n",
+			reasonHas: []string{"no source statistics"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			answered, reason := Subfinder{}.SourcesAnswered([]byte(tc.stdout))
+			if answered != tc.answered {
+				t.Fatalf("answered = %v (reason %q), want %v", answered, reason, tc.answered)
+			}
+			if answered && reason != "" {
+				t.Errorf("reason = %q, want none when a source answered", reason)
+			}
+			for _, part := range tc.reasonHas {
+				if !strings.Contains(reason, part) {
+					t.Errorf("reason = %q, want it to contain %q", reason, part)
+				}
+			}
+			if tc.reasonLack != "" && strings.Contains(reason, tc.reasonLack) {
+				t.Errorf("reason = %q, must not name %q", reason, tc.reasonLack)
+			}
+		})
 	}
 }
 

@@ -1298,6 +1298,9 @@ type ScanResult struct {
 	// binary/DB is missing), so a silently-degraded source can't masquerade as "0 vulns / clean".
 	SourceWarnings     []string             `json:"source_warnings,omitempty"`
 	UnreadableCoverage []UnreadableCoverage `json:"unreadable_coverage,omitempty"`
+	// WithheldAdvisories lists every scanned package version named by a record the advisory catalog
+	// withheld, with the record's source identity and how its ranges relate to the version.
+	WithheldAdvisories []ports.WithheldAdvisoryNotice `json:"withheld_advisories,omitempty"`
 	// IaCUnprocessedInputs names each Helm chart and Kustomize overlay the scan's renderer did not process,
 	// with the reason recorded at scan time. It is stored with the result, so reopening the result after a
 	// helper is installed or removed still shows the original coverage. Capped at
@@ -3558,6 +3561,7 @@ func (s *Service) runImportedSBOMPipeline(ctx context.Context, actor string, eng
 	var detectionProvenanceIncomplete bool
 	var detectionReadinessWarn string     // snapshotted readiness verdict (captured once, applied at result build)
 	var detectionReadinessIncomplete bool // true ⇒ no detection source had a usable DB for this scan
+	var withheld []ports.WithheldAdvisoryNotice
 	if opts.scansVulnerabilities() {
 		stage, pct = stageVulns, 55
 		report(stage, pct, trace.snapshot())
@@ -3584,6 +3588,15 @@ func (s *Service) runImportedSBOMPipeline(ctx context.Context, actor string, eng
 			attempt.refreshEngineCoverage()
 			return attempt, readyErr
 		}
+		var withheldWarnings []string
+		var withheldErr error
+		withheld, withheldWarnings, withheldErr = s.withheldAdvisories(ctx, doc)
+		if withheldErr != nil {
+			attempt.recordEngineError("sca", withheldErr)
+			attempt.refreshEngineCoverage()
+			return attempt, withheldErr
+		}
+		srcWarnings = append(srcWarnings, withheldWarnings...)
 		raws = append(raws, srcRaws...)
 		detectionSourceWarnings = srcWarnings
 		step = trace.start(stageVulns, "correlate", "", "Correlate and deduplicate vulnerability findings", map[string]int{"raw_findings": len(raws)})
@@ -3607,11 +3620,8 @@ func (s *Service) runImportedSBOMPipeline(ctx context.Context, actor string, eng
 		vulnerability.SortByRisk(vulns)
 		attachDependencyPaths(doc, vulns)
 		classifyVulns(doc, vulns)
-		if len(srcWarnings) > 0 || detectionReadinessIncomplete || detectionProvenanceIncomplete {
-			attempt.partialEngine("sca", scanrun.ReasonUnavailable, nil)
-		} else {
-			attempt.completeEngine("sca")
-		}
+		attempt.settleVulnerabilityEngine(len(srcWarnings) > 0 || detectionReadinessIncomplete || detectionProvenanceIncomplete, false, withheld)
+		attempt.WithheldAdvisories = withheld
 		attempt.Vulnerabilities = vulns
 	}
 
@@ -3673,6 +3683,7 @@ func (s *Service) runImportedSBOMPipeline(ctx context.Context, actor string, eng
 	}
 	sourceWarnings = append(sourceWarnings, riskUnavailableWarnings(riskUnavailable)...) // a risk feed that could not be read
 	sourceWarnings = append(sourceWarnings, detectionSourceWarnings...)                  // sources skipped by the non-strict degrade policy
+	sourceWarnings = append(sourceWarnings, withheldAdvisoryWarnings(withheld)...)       // catalog records withheld for a scanned package
 	manifest := buildManifest(toolVersions, snap.VulnDBSnapshot, grypeDB, doc)
 	manifest.SBOMSHA256 = record.SHA256
 	result := &ScanResult{
@@ -3705,11 +3716,8 @@ func (s *Service) runImportedSBOMPipeline(ctx context.Context, actor string, eng
 		result.partialEngine("dependency_resolution", scanrun.ReasonDependencyUnresolved, nil)
 	}
 	if opts.scansVulnerabilities() {
-		if len(detectionSourceWarnings) > 0 || detectionReadinessIncomplete || detectionProvenanceIncomplete {
-			result.partialEngine("sca", scanrun.ReasonUnavailable, nil)
-		} else {
-			result.completeEngine("sca")
-		}
+		result.settleVulnerabilityEngine(len(detectionSourceWarnings) > 0 || detectionReadinessIncomplete || detectionProvenanceIncomplete, false, withheld)
+		result.WithheldAdvisories = withheld
 	}
 	if opts.scansLicenses() {
 		result.completeEngine("licenses")
@@ -4302,11 +4310,12 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	// Enrich the SBOM from manifests Syft under-uses: reconstruct
 	// Gemfile.lock dependency edges, recover Maven/Gradle deps Syft can't resolve
 	// from source (added BEFORE detection so they get vuln + license scanned), and
-	// refine scope via pnpm workspace attribution. Best-effort.
+	// refine scope via pnpm workspace attribution. Best-effort: what it left out makes the inventory partial.
+	var enrichmentWarnings []string
 	if s.sbomEnricher != nil {
 		before := countComponents(doc)
 		step = trace.start(stageSBOM, "sbom-enrichment", "manifest-enricher", "Enrich SBOM from manifests", map[string]int{"components": before})
-		s.sbomEnricher.Enrich(ctx, ws.Dir, doc)
+		enrichmentWarnings = s.sbomEnricher.Enrich(ctx, ws.Dir, doc).Warnings
 		trace.succeed(step, "SBOM enrichment completed", map[string]int{"components_before": before, "components": countComponents(doc)})
 	}
 	// Owned standalone-artifact cataloging (.msi product identity) over the workspace dir: the SBOM generator
@@ -4331,10 +4340,10 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	osUnsupportedDistro := ""
 	osApproximateDistro := ""
 	osCatalogFailed := false
-	inventoryPassIncomplete := false
+	inventoryPassIncomplete := len(enrichmentWarnings) > 0
 	// inventoryWarnings carries the cataloging gaps found here into the run's source warnings, which are
 	// assembled further down.
-	var inventoryWarnings []string
+	inventoryWarnings := enrichmentWarnings
 	// goStdlibUnassessed counts Go binaries in the image whose standard library could not be matched because
 	// their build information names no Go release; the vulnerability engine then reports partial coverage.
 	goStdlibUnassessed := 0
@@ -4729,6 +4738,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	var detectionProvenanceIncomplete bool
 	var detectionReadinessWarn string     // snapshotted readiness verdict (captured once, applied at result build)
 	var detectionReadinessIncomplete bool // true ⇒ no detection source had a usable DB for this scan
+	var withheld []ports.WithheldAdvisoryNotice
 	if opts.scansVulnerabilities() && sbomGenErr == nil {
 		stage, pct = stageVulns, 55
 		activeEngine = "sca"
@@ -4756,14 +4766,15 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 		if readyErr != nil {
 			return nil, readyErr
 		}
-		switch {
-		case len(srcWarnings) > 0 || detectionReadinessIncomplete || detectionProvenanceIncomplete:
-			attempt.partialEngine("sca", scanrun.ReasonUnavailable, nil)
-		case goStdlibUnassessed > 0:
-			attempt.partialEngine("sca", scanrun.ReasonAnalysisIncomplete, nil)
-		default:
-			attempt.completeEngine("sca")
+		var withheldWarnings []string
+		var withheldErr error
+		withheld, withheldWarnings, withheldErr = s.withheldAdvisories(ctx, doc)
+		if withheldErr != nil {
+			return nil, withheldErr
 		}
+		srcWarnings = append(srcWarnings, withheldWarnings...)
+		attempt.settleVulnerabilityEngine(len(srcWarnings) > 0 || detectionReadinessIncomplete || detectionProvenanceIncomplete, goStdlibUnassessed > 0, withheld)
+		attempt.WithheldAdvisories = withheld
 		activeEngine = ""
 		raws = append(raws, srcRaws...)
 		detectionSourceWarnings = srcWarnings
@@ -4943,6 +4954,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	}
 	sourceWarnings = append(sourceWarnings, riskUnavailableWarnings(riskUnavailable)...) // a risk feed that could not be read
 	sourceWarnings = append(sourceWarnings, detectionSourceWarnings...)                  // sources skipped by the non-strict degrade policy
+	sourceWarnings = append(sourceWarnings, withheldAdvisoryWarnings(withheld)...)       // catalog records withheld for a scanned package
 	manifest := buildManifest(toolVersions, snap.VulnDBSnapshot, grypeDB, doc)
 	manifest.SourcePackage = publicSourcePackage(req.SourcePackage)
 
@@ -4994,14 +5006,8 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 			result.completeEngine("dependency_resolution")
 		}
 		if opts.scansVulnerabilities() {
-			switch {
-			case len(detectionSourceWarnings) > 0 || detectionReadinessIncomplete || detectionProvenanceIncomplete:
-				result.partialEngine("sca", scanrun.ReasonUnavailable, nil)
-			case goStdlibUnassessed > 0:
-				result.partialEngine("sca", scanrun.ReasonAnalysisIncomplete, nil)
-			default:
-				result.completeEngine("sca")
-			}
+			result.settleVulnerabilityEngine(len(detectionSourceWarnings) > 0 || detectionReadinessIncomplete || detectionProvenanceIncomplete, goStdlibUnassessed > 0, withheld)
+			result.WithheldAdvisories = withheld
 		}
 		if opts.scansLicenses() {
 			result.completeEngine("licenses")
@@ -7753,6 +7759,7 @@ func reportCoverageWarnings(warnings []string, gaps []UnreadableCoverage) []stri
 	var out []string
 	for _, warning := range warnings {
 		if strings.HasPrefix(warning, "the installed-package catalog did not cover ") ||
+			strings.HasPrefix(warning, "Gemfile.lock: ") ||
 			strings.HasPrefix(warning, "infrastructure-as-code scan hit its file cap,") ||
 			warning == stageBudgetWarning("infrastructure-as-code scan") ||
 			warning == stageBudgetWarning("secret scan") ||

@@ -352,10 +352,11 @@ type ProjectSourceArtifactStore interface {
 	CleanupExpired(ctx context.Context, before time.Time) error
 }
 
-// ProjectArchiveStore retains uploaded source archives so a Project can be re-analyzed.
+// ProjectArchiveStore retains uploaded source archives so a Project can be re-analyzed. Save returns
+// the path the Project's source binding records; the tenant scopes any copy kept outside that path.
 type ProjectArchiveStore interface {
-	Save(ctx context.Context, projectID shared.ID, filename string, src io.Reader) (string, error)
-	Delete(ctx context.Context, projectID shared.ID) error
+	Save(ctx context.Context, tenantID, projectID shared.ID, filename string, src io.Reader) (string, error)
+	Delete(ctx context.Context, tenantID, projectID shared.ID) error
 }
 
 type ObjectStore interface {
@@ -2136,6 +2137,7 @@ type SBOMEnrichment struct {
 	ScopesRefined     int      // components re-scoped from workspace attribution (pnpm importers)
 	ChecksumsAttached int      // components given a lockfile integrity digest the generator omitted (npm/pnpm/Cargo/Pipfile)
 	Sources           []string // which manifest parsers contributed (gemfile, pnpm, maven, gradle, checksums)
+	Warnings          []string // what the enricher left out; any entry makes the inventory partial
 }
 
 // SBOMEnricher augments a generator's SBOM from dependency manifests the generator

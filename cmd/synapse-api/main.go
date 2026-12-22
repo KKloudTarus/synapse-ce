@@ -83,6 +83,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/file"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/memory"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/postgres"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/projectarchive"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/reachcache"
 	recontools "github.com/KKloudTarus/synapse-ce/internal/infrastructure/recon"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/report"
@@ -1062,7 +1063,6 @@ func main() {
 	if cfg.DBDSN == "" {
 		integrationService.SetRunLock(memory.NewRunLock())
 	}
-	projectService.SetArchiveStore(file.NewProjectArchiveStore(cfg.ProjectUploadDir, cfg.MaxWorkspaceBytes))
 	qualityGateService := qualitygatesuc.NewService(qualityGateStore, auditLog, clock)
 	qualityGateService.SetMutator(qualityGateMutator)
 	ruleCatalog, catalogErr := rulecatalog.Default()
@@ -1159,6 +1159,15 @@ func main() {
 	}
 	uploadedSources := sourceupload.NewStoreWithRepository(sourceObjects, engagementSourceRepo, 0)
 	engService.SetSourceStore(uploadedSources)
+	// Uploaded Project archives are copied to object storage when it is configured, so a worker on
+	// another host can read them without mounting SYNAPSE_PROJECT_UPLOAD_DIR.
+	projectArchiveObjects := scacompose.ProjectArchiveObjects(cfg, objectStore)
+	projectArchives, err := projectarchive.NewStore(file.NewProjectArchiveStore(cfg.ProjectUploadDir, cfg.MaxWorkspaceBytes), projectArchiveObjects)
+	if err != nil {
+		log.Error("project archive store init failed", "err", err)
+		os.Exit(1)
+	}
+	projectService.SetArchiveStore(projectArchives)
 	// Evidence vault: the one tamper-evident chain + verify-on-read path per engagement.
 	evidenceService, err := evidenceuc.NewService(evidenceStore, blobStore, auditLog, clock, ids)
 	if err != nil {
@@ -1247,7 +1256,11 @@ func main() {
 		log.Error(err.Error())
 		os.Exit(1)
 	}
-	acquirer = acquire.GuardPaths(sourceupload.NewAcquirer(acquirer, uploadedSources), targetFloor)
+	acquirer, err = projectarchive.NewAcquirer(acquire.GuardPaths(sourceupload.NewAcquirer(acquirer, uploadedSources), targetFloor), projectArchiveObjects, cfg.ProjectUploadDir, cfg.MaxWorkspaceBytes)
+	if err != nil {
+		log.Error("project archive acquirer init failed", "err", err)
+		os.Exit(1)
+	}
 	scaService := scauc.NewService(repo, findingRepo, scanRepo, scanResultStore, scanJobStore, scanRunStore, evidenceService, ids, prov, clock, auditLog, shared.Severity(cfg.FindingMinSeverity), cfg.ScanTimeout, acquirer,
 		enry.New(), sbomGen,
 		detectionSources,
@@ -1520,6 +1533,10 @@ func main() {
 		log.Error("recon service init failed", "err", err)
 		os.Exit(1)
 	}
+	// A refusal names the settings that fix it. This API only refuses a capability-sensitive
+	// tool when it would run the tool itself; dispatch-only and queued runs are checked by the
+	// worker that executes them.
+	reconService.SetCapabilityRemediation("run recon on synapse-worker with SYNAPSE_TOOL_EXECUTION_MODE=dispatch-only (or SYNAPSE_RECON_VIA_WORKER=true), or give this API SYNAPSE_SANDBOX_ENABLED=true with CAP_NET_ADMIN and CAP_SYS_ADMIN so its sandbox can enforce scoped egress")
 	if egressLive {
 		// with kernel egress enforcement available, recon runs sandboxed-live –
 		// capability-sensitive tools are permitted (contained) and each run carries a
