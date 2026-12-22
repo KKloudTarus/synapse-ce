@@ -102,6 +102,8 @@ type ParseInput struct {
 	// from here too (PathScope).
 	Root       string
 	workspaces map[npmWorkspace]bool
+	// inputs records a file that a parser opens and SBOMProducerIdentity does not cover. Nil records nothing.
+	inputs *inputRecorder
 }
 
 // PathScope classifies the manifest's scope from the part of Path below Root. Parsers classify through it
@@ -156,9 +158,11 @@ var (
 // only there, so the caller does not store such a document.
 //
 // The identity folds the relative path and SHA-256 of each manifest and each companion file a parser reads beside
-// it (go.sum, package.json, Cargo.toml, Gemfile, pubspec.yaml). The SBOM cache's own key is file metadata only, so
-// without this two trees whose manifests share path, size and modification time, as reproducible archives make
-// them, would share an entry and one tree's packages would be reported for the other.
+// it (go.sum, package.json, Cargo.toml, Gemfile, pubspec.yaml). A lockfile can also name a workspace member that
+// this walk does not reach; generation then sets SBOM.UnkeyedInput and the caller does not store the document.
+// The SBOM cache's own key is file metadata only, so without this two trees whose manifests share path, size and
+// modification time, as reproducible archives make them, would share an entry and one tree's packages would be
+// reported for the other.
 func (r *Registry) SBOMProducerIdentity(ctx context.Context, dir string) (string, bool, error) {
 	cacheable := true
 	var unreadable ports.UnreadablePaths
@@ -319,6 +323,7 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 		parseCtx = withScanPOMFetcher(parseCtx, scanFetcher)
 	}
 	var unreadable ports.UnreadablePaths
+	inputs := &inputRecorder{reached: map[string]bool{}}
 	walkErr := r.walkManifests(ctx, targetRef, &unreadable, false, func(path string, parser EcosystemParser) error {
 		content, err := os.ReadFile(path) // #nosec G304 -- WalkDir entry under the target root, re-verified regular (non-symlink) via Lstat immediately above
 		if err != nil {
@@ -331,7 +336,7 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 			content = decodeManifestText(content)
 		}
 		dir := filepath.Dir(path)
-		pcomps, pdeps, perr := parser.Parse(parseCtx, ParseInput{Dir: dir, Path: path, Content: content, Root: targetRef, workspaces: workspaces})
+		pcomps, pdeps, perr := parser.Parse(parseCtx, ParseInput{Dir: dir, Path: path, Content: content, Root: targetRef, workspaces: workspaces, inputs: inputs})
 		if perr != nil {
 			return fmt.Errorf("parse %s: %w", ports.DisplayPath(relToTarget(targetRef, path)), perr)
 		}
@@ -410,6 +415,7 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 		UnreadableTotal:     unreadable.Total,
 
 		UnresolvedRequiredSelection: notes.hasMissingRequiredSelection(),
+		UnkeyedInput:                inputs.unkeyed,
 	}, nil
 }
 
@@ -546,8 +552,12 @@ func SkipDir(name string) bool {
 // CALLER CONTRACT: pass a fixed basename joined to a registry-derived directory – filepath.Join(in.Dir,
 // "<name>") – NEVER a path derived from manifest CONTENT. The Lstat/size guards block symlinks + oversize
 // but not an in-tree-relative `..`; a future content-derived companion path (e.g. a Maven module ref)
-// must add explicit root containment (filepath.Rel/Clean) before calling this.
+// must add explicit root containment (filepath.Rel/Clean) before calling this. The basename must be one that
+// companionInput lists: any other file is refused, because the cache identity would not cover it.
 func readManifestFile(path string) ([]byte, bool) {
+	if !companionInput(filepath.Base(path)) {
+		return nil, false
+	}
 	fi, err := os.Lstat(path)
 	if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxManifestBytes {
 		return nil, false

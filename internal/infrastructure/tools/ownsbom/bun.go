@@ -67,7 +67,7 @@ type bunLock struct {
 // read; requests keeps the member's own JSON so the archive-omission count can decode only its three
 // dependency maps later. Keeping those maps out of this struct matters: a member whose dependency map is
 // malformed must not make the whole lock unparseable, and the same struct also reads a member's
-// package.json in readBunWorkspaceManifest's caller, where extra typed fields must not fail either.
+// package.json in readMemberManifest's caller, where extra typed fields must not fail either.
 type bunWorkspace struct {
 	Name     string `json:"name"`
 	Version  string `json:"version"`
@@ -159,7 +159,7 @@ func (Bun) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.D
 				if workspace, found := lock.Workspaces[member]; found && workspace.Name == pkgName && filepath.IsLocal(filepath.FromSlash(member)) {
 					if workspace.Version == "" && workspaceRoot != nil {
 						var manifest bunWorkspace
-						if data := readBunWorkspaceManifest(workspaceRoot, filepath.Join(filepath.FromSlash(member), "package.json")); json.Unmarshal(data, &manifest) == nil && manifest.Name == pkgName {
+						if data := in.readMemberManifest(ctx, workspaceRoot, filepath.Join(filepath.FromSlash(member), "package.json")); json.Unmarshal(data, &manifest) == nil && manifest.Name == pkgName {
 							workspace.Version = manifest.Version
 						}
 						lock.Workspaces[member] = workspace
