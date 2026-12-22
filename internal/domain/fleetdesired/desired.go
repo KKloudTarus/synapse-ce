@@ -113,7 +113,7 @@ func validateCapability(capability string) error {
 // canonicalCapabilities reports whether NormalizeCapabilities would return caps unchanged and without
 // error: between 1 and MaxCapabilities entries, each already trimmed, non-empty, valid UTF-8, at most
 // MaxCapabilityLen bytes and free of control characters, in strictly increasing byte order. It is
-// O(total bytes) and allocates nothing.
+// O(total bytes) and allocates nothing for canonical sets.
 func canonicalCapabilities(caps []string) bool {
 	if len(caps) == 0 || len(caps) > MaxCapabilities {
 		return false
