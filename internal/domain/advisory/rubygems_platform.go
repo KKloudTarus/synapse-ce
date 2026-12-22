@@ -53,7 +53,7 @@ func isGemPlatform(s string) bool {
 }
 
 // canonicalGemPlatform folds the spellings Gem::Platform treats as one platform: i686 is x86, jruby is
-// java, and darwin19 is darwin-19.
+// java, darwin19 is darwin-19, and mswin32 without a CPU is x86-mswin32.
 func canonicalGemPlatform(s string) string {
 	m := gemPlatformRE.FindStringSubmatch(strings.ToLower(s))
 	if m == nil {
@@ -63,18 +63,23 @@ func canonicalGemPlatform(s string) string {
 	if os == "jruby" {
 		os = "java"
 	}
+	if cpu == "" && os == "mswin32" {
+		cpu = "x86"
+	}
 	return cpu + "-" + os + "-" + version
 }
 
-// gemEntryCovers reports whether a version an advisory lists can apply to a locked build. An entry
-// without a platform covers every build of its version; "1.16.4-java" covers only the Java build.
+// gemEntryCovers reports whether a version an advisory lists can apply to an inventoried build. An entry
+// without a platform covers every build of its version; "1.16.4-java" does not cover another platform's
+// build. A plain version is covered too: an installed gem or an imported SBOM records no platform, so it
+// may be the listed build.
 func gemEntryCovers(entry, version string) bool {
 	_, listed := splitGemPlatform(entry)
 	if listed == "" {
 		return true
 	}
 	_, locked := splitGemPlatform(version)
-	return canonicalGemPlatform(listed) == canonicalGemPlatform(locked)
+	return locked == "" || canonicalGemPlatform(listed) == canonicalGemPlatform(locked)
 }
 
 // SameGemBuild returns candidate for the platform of the locked version, so an upgrade from

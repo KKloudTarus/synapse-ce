@@ -36,6 +36,20 @@ func TestSplitGemPlatform(t *testing.T) {
 	}
 }
 
+// A word that marks a pre-release is not a CPU name, alone or with a number.
+func TestPrereleaseMarkerIsNotAGemCPU(t *testing.T) {
+	for _, marker := range []string{
+		"a", "alpha", "b", "beta", "c", "canary", "dev", "edge", "hotfix", "next", "nightly", "patch", "post",
+		"pre", "prerelease", "preview", "rc", "snapshot", "test",
+	} {
+		for _, v := range []string{"1.0.0-" + marker + "-linux", "1.0.0-" + marker + "2-java"} {
+			if _, platform := splitGemPlatform(v); platform != "" {
+				t.Errorf("splitGemPlatform(%q) found platform %q, want none", v, platform)
+			}
+		}
+	}
+}
+
 func TestCompareRubyGemsPlatformBuilds(t *testing.T) {
 	for _, platform := range gemPlatformSuffixes {
 		build := func(v string) string { return v + "-" + platform }
@@ -129,9 +143,9 @@ func TestRubyGemsReleaseVersion(t *testing.T) {
 	}
 }
 
-// An advisory entry that names a platform matches only that platform, in any spelling Gem::Platform
-// reads the same way. An entry without a platform matches every build.
-func TestListedGemPlatformMatchesOnlyThatPlatform(t *testing.T) {
+// An advisory entry that names a platform does not match another platform, and matches its own in any
+// spelling Gem::Platform reads the same way. An entry without a platform matches every build.
+func TestListedGemPlatformDoesNotMatchAnother(t *testing.T) {
 	for _, c := range []struct {
 		listed, version string
 		want            bool
@@ -139,12 +153,18 @@ func TestListedGemPlatformMatchesOnlyThatPlatform(t *testing.T) {
 		{"1.16.4-java", "1.16.4-java", true},
 		{"1.16.4-java", "1.16.4-jruby", true},
 		{"v1.16.4-java", "1.16.4-java", true},
-		{"1.16.4-java", "1.16.4", false},
+		{"1.16.4-java", "1.16.4", true}, // the platform is unknown, so it may be the Java build
+		{"1.16.4-java", "1.16.5", false},
+		{"1.16.4-java", "1.16.4-rc1", false},
 		{"1.16.4-java", "1.16.4-x86_64-linux", false},
 		{"1.16.4-java", "1.16.5-java", false},
 		{"1.16-java", "1.16.0-java", true},
 		{"1.16.4-x86_64-linux", "1.16.4-x86_64-linux-musl", false},
 		{"1.16.4-i686-linux", "1.16.4-x86-linux", true},
+		{"1.16.4-mswin32", "1.16.4-x86-mswin32", true},
+		{"1.16.4-x86-mswin32-80", "1.16.4-mswin32-80", true},
+		{"1.16.4-mswin32", "1.16.4-x64-mswin32", false},
+		{"1.16.4-mswin64", "1.16.4-x86-mswin64", false},
 		{"1.16.4-x86_64-darwin19", "1.16.4-x86_64-darwin-19", true},
 		{"1.16.4-x86_64-darwin19", "1.16.4-x86_64-darwin-20", false},
 		{"1.16.4", "1.16.4-java", true},
