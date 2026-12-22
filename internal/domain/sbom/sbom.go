@@ -103,12 +103,14 @@ type SBOM struct {
 	Unreadable      []string `json:"-"`
 	UnreadableTotal int      `json:"-"`
 
-	// UnresolvedRequiredSelection records that the producer recognized a required (direct, nonoptional)
-	// selection of the lock's own project whose selected snapshot the lock does not hold, in THIS
-	// generation. The component the lock would have selected cannot be inventoried, so resolution is a
-	// lower bound even when every component it did read is pinned. The structured bit, not the warning
-	// text, is what the resolution decision reads, so rewording a warning cannot change coverage. Like
-	// Warnings, it belongs to one generation and is never persisted or cached (json:"-").
+	// UnresolvedRequiredSelection records that the producer recognized a package that a lock requires and
+	// the inventory does not hold, in THIS generation: a selection without a snapshot, or a package from
+	// a remote tarball, git or a path that the scan does not read. A pnpm lock whose layout the parser does
+	// not know counts too. The
+	// component the lock would have selected cannot be inventoried, so resolution is a lower bound even
+	// when every component it did read is pinned. The structured bit, not the warning text, is what the
+	// resolution decision reads, so rewording a warning cannot change coverage. Like Warnings, it belongs
+	// to one generation and is never persisted or cached (json:"-").
 	UnresolvedRequiredSelection bool `json:"-"`
 
 	// BunArchiveOmissions counts the dependency requests a bun.lock's workspaces declared as required
@@ -474,6 +476,8 @@ const (
 	ReasonFirstPartyModule    = "first_party_module" // the project's own module
 	ReasonNoVersion           = "no_version"         // version unresolvable (UNKNOWN)
 	ReasonLocalComponent      = "local_component"    // no PURL (local dir / CI action)
+	// ReasonLicenseOnlyInSubfolder: a notice covers only a subfolder; the rest of the package has none.
+	ReasonLicenseOnlyInSubfolder = "license_only_in_subfolder"
 )
 
 // LicenseCoverage summarizes how much of the SBOM has a resolved license.

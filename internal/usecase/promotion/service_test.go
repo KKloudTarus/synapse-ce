@@ -120,7 +120,7 @@ type fakeAttackPathStore struct {
 	bindings []attackpath.Binding
 }
 
-func (s *fakeAttackPathStore) ReplaceBindings(_ context.Context, _, _, _ shared.ID, _ []attackpath.Binding) error {
+func (s *fakeAttackPathStore) ReplaceBindings(_ context.Context, _, _, _ shared.ID, _ []attackpath.Binding, _ ...shared.ID) error {
 	return nil
 }
 func (s *fakeAttackPathStore) ListBindings(_ context.Context, _ shared.ID) ([]attackpath.Binding, error) {

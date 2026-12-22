@@ -191,7 +191,8 @@ var dimensions = map[string]string{
 
 	"engine_coverage": DimensionCoverage, "analysis_coverage": DimensionCoverage,
 	"sast_language_coverage": DimensionCoverage, "unreadable_coverage": DimensionCoverage,
-	"languages": DimensionCoverage, "coverage": DimensionCoverage, "license_coverage": DimensionCoverage,
+	"withheld_advisories": DimensionCoverage,
+	"languages":           DimensionCoverage, "coverage": DimensionCoverage, "license_coverage": DimensionCoverage,
 	"license_coverage_breakdown": DimensionCoverage, "completeness": DimensionCoverage,
 
 	"iac_unprocessed_inputs": DimensionExclusions, "suppressed_findings": DimensionExclusions,
@@ -204,7 +205,7 @@ var dimensions = map[string]string{
 	"source_warnings": DimensionErrors, "risk_unavailable": DimensionErrors, "ai_triage_alerts": DimensionErrors,
 
 	"engine_outcomes": DimensionStatus, "execution_mode": DimensionStatus, "scan_mode": DimensionStatus,
-	"includes_previous_results": DimensionStatus, "debug_events": DimensionStatus,
+	"includes_previous_results": DimensionStatus, "debug_events": DimensionStatus, "gate": DimensionStatus,
 	"ai_triage_telemetry": DimensionStatus,
 
 	"target": DimensionInputs, "source_ref": DimensionInputs, "source_commit": DimensionInputs,

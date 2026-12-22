@@ -1,9 +1,12 @@
 package ownsbom
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"iter"
 	"maps"
 	"path/filepath"
@@ -17,7 +20,7 @@ import (
 )
 
 // Pnpm reads package coordinates from packages and graph nodes from snapshots
-// (v9) or packages (v5/v6).
+// (v9) or packages (v5/v6). A lock can hold two YAML documents (see pnpmDocuments).
 type Pnpm struct{}
 
 func (Pnpm) Ecosystem() string { return "npm" }
@@ -36,6 +39,10 @@ type pnpmDep struct {
 	// /plugin/1.0.0_react@18.2.0). Only such a key needs its own peer snapshot in
 	// a lock without importers; a v6 or v9 peer group collapses as before.
 	legacyPeer bool
+	// source is the lock key of a selection that has no key: a remote tarball, a git commit, a file: path
+	// or a v5 package from a second registry. remote marks the first two.
+	source string
+	remote bool
 }
 
 // Iterate the lock's mappings directly. Decoding a large packages map into a Go
@@ -130,12 +137,49 @@ func pnpmResolveDepKey(name, value string) (key string, legacyPeer bool) {
 	return name + "@" + value, false
 }
 
+// pnpmQueryURL matches the plain URL with a query that pnpm writes in a resolution line
+// (resolution: {tarball: https://host/kit.tgz?id=1}). It is valid YAML, but yaml.v3 rejects the question
+// mark there. Only that line is matched, so quoted text such as a deprecation message is left alone.
+var pnpmQueryURL = regexp.MustCompile(`(?m)(^ +resolution: \{(?:[^'"{}\n]*, )?(?:tarball|repo): )(https?://[^\s,{}']*\?[^\s,{}']*)([,}])`)
+
+// pnpmCommitSegment matches the commit that ends a v5 or v6 git ID. Only a full commit may carry a v5 peer
+// suffix, because a registry package can be named deadbeef_kit.
+var pnpmCommitSegment = regexp.MustCompile(`^(?:[0-9a-f]{7,}$|[0-9a-f]{40}_)`)
+
+// pnpmSource returns the lock key of a resolved value outside the registry, or "" for a registry, link: or
+// workspace: value, and reports whether the source is remote. A v9 lock writes the URL
+// (https://host/kit.tgz, git+ssh://git@host/kit.git#commit), with name@ in front in a key or an alias.
+// A v5 or v6 lock drops the scheme and writes @host/kit.tgz for a tarball and host/owner/kit/commit for
+// git. A registry value there never opens with @, and ends in a version, never in a bare commit.
+func pnpmSource(name, value string, legacy bool) (key string, remote bool) {
+	id, _, _ := strings.Cut(value, "(")
+	if legacy && strings.HasPrefix(id, "@") {
+		return value, true // before the scheme check: @user+token@npm:8080/kit.tgz keeps its port
+	}
+	if before, _, ok := strings.Cut(id, ":"); ok {
+		at := strings.LastIndexByte(before, '@')
+		scheme := before[at+1:]
+		switch scheme {
+		case "link", "workspace", "npm", "runtime":
+			return "", false
+		}
+		if at < 0 && !legacy {
+			value = name + "@" + value
+		}
+		return value, scheme != "file"
+	}
+	if i := strings.LastIndexByte(id, '/'); legacy && i > 0 && !strings.HasPrefix(id, "/@") && pnpmCommitSegment.MatchString(id[i+1:]) {
+		return value, true
+	}
+	return "", false
+}
+
 func pnpmCoordinate(key string) string {
 	coord, _, _ := strings.Cut(key, "(")
 	return coord
 }
 
-func pnpmDeps(node *yaml.Node, field string) []pnpmDep {
+func pnpmDeps(node *yaml.Node, field string, legacy bool) []pnpmDep {
 	var deps []pnpmDep
 	// A v5 lock keeps each importer request in a specifiers map beside the dependency groups.
 	specifiers := pnpmField(node, "specifiers")
@@ -162,55 +206,191 @@ func pnpmDeps(node *yaml.Node, field string) []pnpmDep {
 			deps = append(deps, pnpmDep{local: local, optional: field == "optionalDependencies", name: name, specifier: specifier})
 			continue
 		}
+		if source, remote := pnpmSource(name, value, legacy); source != "" {
+			deps = append(deps, pnpmDep{source: source, remote: remote, optional: field == "optionalDependencies", name: name})
+			continue
+		}
 		if aliased && !strings.HasPrefix(value, "/") && !strings.HasPrefix(value, "npm:") {
 			value = "npm:" + value
 		}
 		if key, legacyPeer := pnpmResolveDepKey(name, value); key != "" {
 			deps = append(deps, pnpmDep{key: key, optional: field == "optionalDependencies", legacyPeer: legacyPeer, name: name, specifier: specifier})
+		} else {
+			// A v5 value from a second registry (host/kit/1.0.0) is its own lock key.
+			deps = append(deps, pnpmDep{source: value, optional: field == "optionalDependencies", name: name})
 		}
 	}
 	return deps
+}
+
+// maxPnpmDocuments is the most documents pnpm writes to one lock.
+const maxPnpmDocuments = 2
+
+// pnpmDocuments splits a lock into the project's document and pnpm's own. pnpm 11 and later can write a
+// first document that locks configDependencies and pnpm itself. The project's document is always the last.
+// A layout pnpm does not write is described in problem, and the returned documents may not be the whole lock.
+func pnpmDocuments(content []byte) (project, tooling *yaml.Node, problem string, err error) {
+	decoder := yaml.NewDecoder(bytes.NewReader(pnpmQueryURL.ReplaceAll(content, []byte("$1'$2'$3"))))
+	var docs []*yaml.Node
+	for {
+		var doc yaml.Node
+		if err := decoder.Decode(&doc); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			return nil, nil, "", fmt.Errorf("parse pnpm-lock.yaml: %w", err)
+		}
+		if len(docs) == maxPnpmDocuments {
+			return nil, nil, "", fmt.Errorf("parse pnpm-lock.yaml: more than %d documents", maxPnpmDocuments)
+		}
+		docs = append(docs, doc.Content[0])
+	}
+	if len(docs) == 0 {
+		return nil, nil, "holds no document", nil
+	}
+	project = docs[len(docs)-1]
+	if pnpmIsTooling(docs[0]) {
+		tooling = docs[0]
+	} else if len(docs) > 1 {
+		problem = "starts with a document that is not pnpm's own"
+	}
+	if pnpmIsTooling(project) || len(docs) > 1 && pnpmField(project, "importers") == nil && pnpmField(project, "packages") == nil {
+		return nil, tooling, "does not end with the project's document", nil
+	}
+	return project, tooling, problem, nil
+}
+
+// pnpmIsTooling reports whether a document is the one pnpm writes for itself: a single "." importer that
+// has configDependencies or packageManagerDependencies and no dependencies of the project.
+func pnpmIsTooling(root *yaml.Node) bool {
+	importers := pnpmField(root, "importers")
+	project := pnpmField(importers, ".")
+	if project == nil || len(importers.Content) != 2 {
+		return false
+	}
+	for _, field := range []string{"dependencies", "devDependencies", "optionalDependencies"} {
+		if pnpmField(project, field) != nil {
+			return false
+		}
+	}
+	return pnpmField(project, "configDependencies") != nil || pnpmField(project, "packageManagerDependencies") != nil
+}
+
+// PnpmProjectDocument returns the document of a pnpm-lock.yaml that holds the project's own dependencies.
+// It fails when the lock cannot be read to its end or has a layout pnpm does not write.
+func PnpmProjectDocument(content []byte) (*yaml.Node, error) {
+	project, _, problem, err := pnpmDocuments(content)
+	if err != nil {
+		return nil, err
+	}
+	if problem != "" {
+		return nil, errors.New("pnpm-lock.yaml " + problem)
+	}
+	return project, nil
+}
+
+// pnpmVersion returns the major lockfileVersion and whether this parser knows its layout. Version 12 has the
+// layout of version 9, and version 13 has another one.
+func pnpmVersion(root *yaml.Node) (major string, known bool) {
+	version := pnpmField(root, "lockfileVersion")
+	if version == nil {
+		return "", false
+	}
+	major, _, _ = strings.Cut(version.Value, ".")
+	return major, slices.Contains([]string{"5", "6", "9", "12"}, major)
 }
 
 func (Pnpm) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.Dependency, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	var doc yaml.Node
-	if err := yaml.Unmarshal(in.Content, &doc); err != nil {
-		return nil, nil, fmt.Errorf("parse pnpm-lock.yaml: %w", err)
+	project, tooling, problem, err := pnpmDocuments(in.Content)
+	if err != nil {
+		return nil, nil, err
 	}
-	if len(doc.Content) == 0 {
-		return nil, nil, nil
+	for _, root := range []*yaml.Node{project, tooling} {
+		if _, known := pnpmVersion(root); !known && root != nil && problem == "" {
+			problem = "has a lockfileVersion this parser does not know"
+		}
 	}
-	root := doc.Content[0]
-	base := in.PathScope()
-	set := newComponentSet()
-	purls := map[string]string{}
-	packages := pnpmField(root, "packages")
-	for spec, row := range pnpmFields(packages) {
+	if problem != "" {
+		producerNotesFrom(ctx).markMissingRequiredSelection()
+		producerNotesFrom(ctx).add("pnpm-lock.yaml " + problem + ", so the inventory can lack packages")
+	}
+	var components []sbom.Component
+	var edges []sbom.Dependency
+	if project != nil {
+		if components, edges, err = pnpmParseProject(ctx, in, project); err != nil {
+			return nil, nil, err
+		}
+	}
+	if tooling != nil {
+		extra, err := pnpmToolingComponents(ctx, in, tooling, components)
+		if err != nil {
+			return nil, nil, err
+		}
+		components = append(components, extra...)
+	}
+	return components, edges, nil
+}
+
+// pnpmToolingComponents lists the packages of pnpm's own document as development dependencies, without
+// edges, because the project's package.json does not declare them as dependencies. A version that the
+// project also uses keeps the project's component.
+func pnpmToolingComponents(ctx context.Context, in ParseInput, root *yaml.Node, project []sbom.Component) ([]sbom.Component, error) {
+	scope := in.PathScope()
+	if scope == sbom.ScopeProduction {
+		scope = sbom.ScopeDevelopment
+	}
+	set, purls, legacy := pnpmPackages(in, root, scope)
+	graph, rows, err := pnpmGraph(root, purls, legacy)
+	if err != nil {
+		return nil, err
+	}
+	pnpmDiscloseMissing(ctx, root, graph, rows, legacy)
+	used := map[string]bool{}
+	for _, c := range project {
+		used[c.PURL] = true
+	}
+	return slices.DeleteFunc(set.components(), func(c sbom.Component) bool { return used[c.PURL] }), nil
+}
+
+// pnpmPackages reads the packages map into components, and maps each name@version to its package URL.
+func pnpmPackages(in ParseInput, root *yaml.Node, scope string) (set *componentSet, purls map[string]string, legacy bool) {
+	set, purls = newComponentSet(), map[string]string{}
+	major, _ := pnpmVersion(root)
+	legacy = major == "5" || major == "6"
+	for spec, row := range pnpmFields(pnpmField(root, "packages")) {
+		// A URL such as https://user:token@10.0.0.5/kit.tgz would otherwise split into a name and a version.
+		if _, remote := pnpmSource("", spec, legacy); remote {
+			continue
+		}
 		name, version, ok := pnpmSpecNameVersion(spec)
 		if !ok {
 			continue
 		}
 		purl := "pkg:npm/" + strings.Replace(name, "@", "%40", 1) + "@" + version
-		c := sbom.Component{Name: name, Version: version, PURL: purl, Location: in.Path, Scope: base}
+		c := sbom.Component{Name: name, Version: version, PURL: purl, Location: in.Path, Scope: scope}
 		if token := pnpmField(pnpmField(row, "resolution"), "integrity"); token != nil {
 			c.Checksums = parseSubresourceIntegrity(token.Value)
 		}
 		set.add(c)
 		purls[name+"@"+version] = purl
 	}
+	return set, purls, legacy
+}
+
+// pnpmGraph reads the dependencies of each listed package by graph key, and of every row by its lock key,
+// for a selection with no graph key.
+func pnpmGraph(root *yaml.Node, purls map[string]string, legacy bool) (graph, rows map[string][]pnpmDep, err error) {
 	snapshots := pnpmField(root, "snapshots")
-	if version := pnpmField(root, "lockfileVersion"); snapshots == nil && version != nil {
-		major, _, _ := strings.Cut(version.Value, ".")
-		if major == "5" || major == "6" {
-			snapshots = packages
-		}
+	if snapshots == nil && legacy {
+		snapshots = pnpmField(root, "packages")
 	}
-	graph := map[string][]pnpmDep{}
+	graph, rows = map[string][]pnpmDep{}, map[string][]pnpmDep{}
 	for spec, row := range pnpmFields(snapshots) {
 		name, version, ok := pnpmSpecNameVersion(spec)
+		deps := append(pnpmDeps(row, "dependencies", legacy), pnpmDeps(row, "optionalDependencies", legacy)...)
+		rows[spec] = deps
 		if !ok || purls[name+"@"+version] == "" {
 			continue
 		}
@@ -223,9 +403,20 @@ func (Pnpm) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.
 		if _, dup := graph[key]; dup {
 			return nil, nil, fmt.Errorf("duplicate pnpm snapshot at line %d", row.Line)
 		}
-		graph[key] = append(pnpmDeps(row, "dependencies"), pnpmDeps(row, "optionalDependencies")...)
+		graph[key] = deps
 	}
-	scopes := pnpmScopes(ctx, root, graph, base)
+	return graph, rows, nil
+}
+
+func pnpmParseProject(ctx context.Context, in ParseInput, root *yaml.Node) ([]sbom.Component, []sbom.Dependency, error) {
+	base := in.PathScope()
+	set, purls, legacy := pnpmPackages(in, root, base)
+	graph, rows, err := pnpmGraph(root, purls, legacy)
+	if err != nil {
+		return nil, nil, err
+	}
+	pnpmDiscloseMissing(ctx, root, graph, rows, legacy)
+	scopes := pnpmScopes(ctx, root, graph, base, legacy)
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
@@ -249,10 +440,10 @@ func (Pnpm) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.
 	components, refs := pnpmSnapshotComponents(in, set.components(), graph, scopes, base)
 	edges := pnpmResolveEdges(graph, purls, refs, scopes, base)
 	owners := pnpmWorkspaceOwners(in, pnpmField(root, "importers"), base)
-	edges = append(edges, pnpmProjectEdges(pnpmProjectRef(in.Dir), ".", pnpmProjectImporter(root), purls, refs, scopes, owners, base, true)...)
+	edges = append(edges, pnpmProjectEdges(pnpmProjectRef(in.Dir), ".", pnpmProjectImporter(root), purls, refs, scopes, owners, base, true, legacy)...)
 	for _, dir := range slices.Sorted(maps.Keys(owners)) {
 		owner := owners[dir]
-		edges = append(edges, pnpmProjectEdges(owner.component.DependencyID(), dir, owner.importer, purls, refs, scopes, owners, base, false)...)
+		edges = append(edges, pnpmProjectEdges(owner.component.DependencyID(), dir, owner.importer, purls, refs, scopes, owners, base, false, legacy)...)
 		components = append(components, owner.component)
 	}
 	return components, edges, nil
@@ -306,7 +497,7 @@ func pnpmManifestIdentity(content []byte) (name, version string) {
 
 // pnpmProjectEdges resolves one importer's declarations to the selected external
 // snapshots and to known local workspace members.
-func pnpmProjectEdges(ref, dir string, project *yaml.Node, purls map[string]string, refs pnpmSnapshotRefs, scopes map[string]string, owners map[string]pnpmWorkspaceOwner, base string, projectRoot bool) []sbom.Dependency {
+func pnpmProjectEdges(ref, dir string, project *yaml.Node, purls map[string]string, refs pnpmSnapshotRefs, scopes map[string]string, owners map[string]pnpmWorkspaceOwner, base string, projectRoot, legacy bool) []sbom.Dependency {
 	if ref == "" || project == nil || scopes == nil {
 		return nil
 	}
@@ -317,7 +508,7 @@ func pnpmProjectEdges(ref, dir string, project *yaml.Node, purls map[string]stri
 		if field == "devDependencies" && base == sbom.ScopeProduction {
 			scope = sbom.ScopeDevelopment
 		}
-		for _, dep := range pnpmDeps(project, field) {
+		for _, dep := range pnpmDeps(project, field, legacy) {
 			target := refs.resolve(dep.key, purls)
 			if dep.local != "" {
 				target = pnpmWorkspaceTarget(dir, dep.local, owners)
@@ -441,9 +632,67 @@ func pnpmGroupEdges(edges []sbom.Dependency, ref string, targets map[string]npmE
 	return edges
 }
 
+// pnpmDiscloseMissing records each package that some importer requires, directly or through other packages,
+// and the inventory cannot hold: a remote tarball or git package, which has no registry identity, and a
+// selection without a snapshot. Only required declarations are followed, so a package behind an optional one
+// is not required, while a package that is optional on one path and required on another is. The note names
+// the declaration of a remote package, never the locator, which can carry credentials.
+func pnpmDiscloseMissing(ctx context.Context, root *yaml.Node, graph, rows map[string][]pnpmDep, legacy bool) {
+	var queue []pnpmDep
+	start := func(importer *yaml.Node) {
+		for _, field := range []string{"dependencies", "devDependencies", "configDependencies", "packageManagerDependencies"} {
+			queue = append(queue, pnpmDeps(importer, field, legacy)...)
+		}
+	}
+	if importers := pnpmField(root, "importers"); importers != nil {
+		for _, importer := range pnpmFields(importers) {
+			start(importer)
+		}
+	} else {
+		start(root)
+	}
+	seen := map[string]bool{}
+	for i := 0; i < len(queue) && ctx.Err() == nil; i++ {
+		dep := queue[i]
+		if dep.optional {
+			continue
+		}
+		if dep.remote {
+			name := dep.name
+			if !validNPMName(name) {
+				name = "a package"
+			}
+			producerNotesFrom(ctx).missingPackage("pnpm-lock.yaml", name, "a remote tarball or git source")
+		}
+		if _, ok := graph[dep.key]; !ok && dep.key != "" {
+			producerNotesFrom(ctx).markMissingRequiredSelection()
+			pnpmNoteMissingSnapshot(ctx, dep)
+		}
+		key, deps := dep.key, graph[dep.key]
+		if dep.source != "" {
+			key, deps = dep.source, rows[dep.source]
+		}
+		if !seen[key] {
+			seen[key] = true
+			queue = append(queue, deps...)
+		}
+	}
+}
+
+func pnpmNoteMissingSnapshot(ctx context.Context, dep pnpmDep) {
+	kind, shown := "dependency", dep.key
+	if dep.optional {
+		kind = "optional dependency"
+	}
+	if strings.Contains(shown, ":") {
+		shown = pnpmCoordinate(shown) // a v9 peer group can hold a URL
+	}
+	producerNotesFrom(ctx).add("pnpm " + kind + " " + shown + " has no matching snapshot, scope unknown")
+}
+
 // A key is queued only when an importer supplies a stronger scope. Even in a
 // cycle a snapshot is expanded at most twice (development, then production).
-func pnpmScopes(ctx context.Context, root *yaml.Node, graph map[string][]pnpmDep, base string) map[string]string {
+func pnpmScopes(ctx context.Context, root *yaml.Node, graph map[string][]pnpmDep, base string, legacy bool) map[string]string {
 	scopes := map[string]string{}
 	var queue []string
 	visit := func(dep pnpmDep, scope string) {
@@ -452,11 +701,7 @@ func pnpmScopes(ctx context.Context, root *yaml.Node, graph map[string][]pnpmDep
 			return
 		}
 		if _, ok := graph[key]; !ok {
-			kind := "dependency"
-			if dep.optional {
-				kind = "optional dependency"
-			}
-			producerNotesFrom(ctx).add("pnpm " + kind + " " + key + " has no matching snapshot, scope unknown")
+			pnpmNoteMissingSnapshot(ctx, dep)
 			scopes[key] = sbom.ScopeUnknown
 			return
 		}
@@ -467,22 +712,13 @@ func pnpmScopes(ctx context.Context, root *yaml.Node, graph map[string][]pnpmDep
 	}
 	// The lock's own location still counts. Within it, each importer's declared
 	// dependency kind is authoritative, including a workspace named "docs".
-	project := pnpmProjectImporter(root)
 	start := func(importer *yaml.Node) {
 		for _, field := range []string{"dependencies", "optionalDependencies", "devDependencies"} {
 			scope := base
 			if field == "devDependencies" && base == sbom.ScopeProduction {
 				scope = sbom.ScopeDevelopment
 			}
-			for _, dep := range pnpmDeps(importer, field) {
-				if importer == project && !dep.optional && dep.key != "" {
-					// A required external selection of the lock's own project that no snapshot row holds leaves
-					// the component the manifest pins outside the inventory. That is a per-generation
-					// structured fact, not a wording detail, so the resolution decision can score it.
-					if _, ok := graph[dep.key]; !ok {
-						producerNotesFrom(ctx).markMissingRequiredSelection()
-					}
-				}
+			for _, dep := range pnpmDeps(importer, field, legacy) {
 				visit(dep, scope)
 			}
 		}

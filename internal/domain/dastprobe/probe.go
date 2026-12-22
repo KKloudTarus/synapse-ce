@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/net/idna"
+
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 )
 
@@ -74,6 +76,55 @@ func ValidateURL(raw string) error {
 		}
 	}
 	return nil
+}
+
+// HostNameRequiredMessage explains why a scan target was refused: the scan helper's egress policy pins
+// a DNS name to the addresses it resolves to, so a URL whose host is an address can be approved
+// but never started.
+const HostNameRequiredMessage = "DAST scan target must use a host name, not an IP address; add a DNS name for the host to the engagement scope and scan that name"
+
+// RequireHostName refuses a scan target whose host is an IP address. It covers IPv4, IPv6
+// (bracketed, with or without a zone, and IPv4-mapped) and the numeric spellings a URL parser
+// accepts for IPv4 (2130706433, 0x7f.1, 0177.0.0.1), so every address form fails the same way
+// at proposal time instead of at run time.
+func RequireHostName(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u == nil || u.Host == "" {
+		return fmt.Errorf("%w: invalid DAST target URL", shared.ErrValidation)
+	}
+	host := u.Hostname()
+	// Scope matching compares the ASCII form, in which full-width digits and dots are an address too.
+	if ascii, err := idna.Lookup.ToASCII(host); err == nil {
+		host = ascii
+	}
+	host = strings.TrimSuffix(host, ".")
+	if host == "" {
+		return fmt.Errorf("%w: invalid DAST target URL", shared.ErrValidation)
+	}
+	if _, err := netip.ParseAddr(host); err == nil || numericHost(host) {
+		return fmt.Errorf("%w: %s", shared.ErrValidation, HostNameRequiredMessage)
+	}
+	return nil
+}
+
+// numericHost reports whether every dot-separated label is a decimal, octal or hexadecimal
+// number. No DNS name has a numeric top-level label, so this never refuses a real host name.
+func numericHost(host string) bool {
+	for _, label := range strings.Split(strings.ToLower(host), ".") {
+		digits := label
+		if strings.HasPrefix(label, "0x") {
+			digits = label[2:]
+		}
+		if digits == "" {
+			return false
+		}
+		for _, r := range digits {
+			if (r < '0' || r > '9') && (r < 'a' || r > 'f' || digits == label) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func ParseURL(raw string) (*url.URL, error) {

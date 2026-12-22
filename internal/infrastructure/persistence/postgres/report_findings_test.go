@@ -306,7 +306,7 @@ var reportParityCases = []struct {
 // The location comparison goes through finding.EqualSourceLocation so Origin, which
 // the structured comparison in sameSourceLocation ignores, must match too.
 func sameReportFinding(a, b finding.Finding) bool {
-	if a.ID != b.ID || a.Title != b.Title || a.Description != b.Description ||
+	if a.ID != b.ID || a.DedupKey != b.DedupKey || a.Title != b.Title || a.Description != b.Description ||
 		a.Severity != b.Severity || a.CVSSVector != b.CVSSVector || a.CWE != b.CWE ||
 		a.Status != b.Status || a.EvidenceScore != b.EvidenceScore || a.KEV != b.KEV ||
 		a.RiskScore != b.RiskScore || a.Priority != b.Priority || a.Kind != b.Kind ||

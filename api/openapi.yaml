@@ -2686,6 +2686,9 @@ paths:
                   measures: {type: object, additionalProperties: {type: number}}
                   coverage: {type: object, nullable: true}
                   duplication: {type: object}
+                  duplication_available:
+                    type: boolean
+                    description: 'True when the analysis measured overall duplication, including a report with no eligible code lines (a measured 0). False when no duplication report was supplied; `duplication` is the zero report in both cases, so read this field to tell them apart.'
                   rating: {type: object}
         "400": {$ref: "#/components/responses/BadRequest"}
         "401": {$ref: "#/components/responses/Unauthorized"}
@@ -13315,7 +13318,7 @@ components:
         engine: {type: string, minLength: 1, maxLength: 64, pattern: "^[a-z][a-z0-9_-]*$"}
         execution: {type: string, enum: [completed, failed, timed_out, cancelled, not_run]}
         coverage: {type: string, enum: [complete, partial, unknown, not_applicable]}
-        reason: {type: string, enum: ["", not_selected, disabled, not_applicable, unavailable, legacy_reporter, deadline_exceeded, budget_exhausted, cancelled, engine_error, upstream_failure, truncated, source_budget, unrendered_charts, dependency_unresolved, analysis_incomplete]}
+        reason: {type: string, enum: ["", not_selected, disabled, not_applicable, unavailable, legacy_reporter, deadline_exceeded, budget_exhausted, cancelled, engine_error, upstream_failure, truncated, source_budget, unrendered_charts, dependency_unresolved, analysis_incomplete, advisory_withheld]}
         required: {type: boolean}
         counts:
           type: object
