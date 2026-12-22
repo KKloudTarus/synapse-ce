@@ -67,6 +67,8 @@ whose lock records no specifier carries no request either.
 
 The CycloneDX dependency row carries only its endpoints (`ref` and `dependsOn`).
 Requests and declarations are in the native JSON result only.
+An [offline measurement](https://github.com/KKloudTarus/synapse-ce/blob/main/docs/evidence/pnpm-direct-requests/README.md)
+reconciles both exports with the pinned frontend lockfile.
 
 ## Maven profiles, version ranges and mirrors
 

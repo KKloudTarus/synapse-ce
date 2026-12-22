@@ -608,6 +608,12 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 	// dropped. omitted is exact until a file is abandoned early or a line or statement limit is hit.
 	evaluated, fileLimitFiles, stoppedFiles, omitted := 0, 0, 0, 0
 	omissionsExact := true
+	inScopeFiles := 0
+	for _, file := range files {
+		if a.fileInScope(file.Rel) {
+			inScopeFiles++
+		}
+	}
 	for _, file := range files {
 		if err := ctx.Err(); err != nil {
 			return ports.SASTSourceReport{}, err
@@ -656,7 +662,7 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 		}
 		truncated = truncated || status.findingsTruncated || status.lineLimitReached || status.statementLimitReached
 	}
-	if evaluated < len(files) {
+	if evaluated < inScopeFiles {
 		omissionsExact = false
 	}
 	if err := ctx.Err(); err != nil {
@@ -683,12 +689,12 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 		EntryCapReached:   entryCapReached,
 		EntryCap:          maxEntries,
 		Unreadable:        unreadable,
-		RetainedFiles:     len(files),
+		RetainedFiles:     inScopeFiles,
 		EvaluatedFiles:    evaluated,
-		NotEvaluatedFiles: len(files) - evaluated,
+		NotEvaluatedFiles: inScopeFiles - evaluated,
 		FileLimitFiles:    fileLimitFiles,
 		StoppedEarlyFiles: stoppedFiles,
-		FindingLimit:      maxFindings,
+		FindingLimit:      budget.Total,
 		OmittedFindings:   omitted,
 		OmissionsExact:    omissionsExact,
 		Languages:         languages.report(a),
