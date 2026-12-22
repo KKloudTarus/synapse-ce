@@ -657,7 +657,7 @@ func (s *Service) execute(ctx context.Context, actor string, runID shared.ID, to
 
 	// Seal whatever output we captured into the evidence chain – even on failure,
 	// the attempt is recorded. A source error on stderr quotes the request URL, which can carry an API key,
-	// so stderr is sealed without URLs and credentials.
+	// so stderr is sealed without URLs and without the credential forms that privacy knows.
 	stderr := privacy.ScrubSecretPatterns(redact.AuditText(string(res.Stderr), nil))
 	output := make([]byte, 0, len(res.Stdout)+len(stderr))
 	output = append(output, res.Stdout...)

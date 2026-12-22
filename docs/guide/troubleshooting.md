@@ -408,8 +408,9 @@ curl -s -H "Authorization: Bearer $SYNAPSE_API_TOKEN" \
 ```
 
 `GET .../recon/runs/{rid}/results` answers `available: false` with reason `not_observed` for such a
-run, and the sealed terminal log holds the table the verdict was read from, with request URLs and
-credentials removed. A run in which at least one source answered and found nothing ends `succeeded` with an
+run, and the sealed terminal log holds the table the verdict was read from. Request URLs and
+credentials in the usual forms (`api_key=`, `X-API-Key`, bearer tokens) are removed from it; other forms, such as
+a basic authorization header, are not. A run in which at least one source answered and found nothing ends `succeeded` with an
 observed count of 0, even when other sources failed: the sources that answered hold no names for the domain,
 and the table shows which ones failed.
 
@@ -417,7 +418,8 @@ A row with 0 results and 0 errors counts as an answer, with exceptions for how s
 table. `builtwith`, `dnsdb` and `virustotal` print `0s 0 0` without an API key although they asked nothing, so
 such a row counts only when it took at least 100 ms. `bevigil`, `c99`, `gitlab`, `hunter` and `shodan` do not
 count all of their request errors, so their empty row never counts. `crtsh` asks the crt.sh database on TCP
-5432 and then its HTTPS API, so with one error it still gave one empty answer.
+5432 and then its HTTPS API, so with one error it still gave one empty answer. A source that reports a used-up
+quota as a normal answer, as `hackertarget` does, also reads as empty.
 
 The scope-derived egress policy (`internal/usecase/egress/policy.go`) compiles only the engagement scope, so it
 allows a source only when that source's hostname is in scope.
