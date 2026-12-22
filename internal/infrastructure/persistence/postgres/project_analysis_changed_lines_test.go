@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/projectanalysis"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/rating"
@@ -88,4 +89,59 @@ func TestProjectAnalysisStoreLatestSkipsChangedLinesAnalyses(t *testing.T) {
 	if _, err := store.Latest(ctx, tenantID, projectID, "main"); !errors.Is(err, shared.ErrNotFound) {
 		t.Fatalf("Latest on an empty branch err=%v, want not found", err)
 	}
+
+	// Finding the latest analysis must not read the payloads of the older ones.
+	const older = 40
+	for i := 1; i <= older; i++ {
+		a := whole
+		a.ID, a.CreatedAt = fmt.Sprintf("older%d-%s", i, suffix), now.Add(-time.Duration(i)*time.Minute)
+		if err := store.SaveWithResult(ctx, a, []byte(`{}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check()
+	if rows := analysisRowsRead(t, pool, latestForProjectsSQL, tenantID.String(), []string{projectID.String()}); rows > 3 {
+		t.Fatalf("read %d of %d analyses, want the newest ones up to the first whole one", rows, older+3)
+	}
+}
+
+// analysisRowsRead runs query and returns how many project_analyses rows it fetched. Index scans are the only
+// choice left to the planner, as they are on a table of production size.
+func analysisRowsRead(t *testing.T, pool *pgxpool.Pool, query string, args ...any) int {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SET LOCAL enable_seqscan=off; SET LOCAL enable_bitmapscan=off; SET LOCAL enable_sort=off`); err != nil {
+		t.Fatal(err)
+	}
+	type node struct {
+		Relation string  `json:"Relation Name"`
+		Rows     float64 `json:"Actual Rows"`
+		Loops    float64 `json:"Actual Loops"`
+		Removed  float64 `json:"Rows Removed by Filter"`
+		Plans    []node  `json:"Plans"`
+	}
+	var plan []struct{ Plan node }
+	if err := tx.QueryRow(ctx, `EXPLAIN (ANALYZE, FORMAT JSON) `+query, args...).Scan(&plan); err != nil {
+		t.Fatal(err)
+	}
+	total := 0
+	var walk func(node)
+	walk = func(n node) {
+		if n.Relation == "project_analyses" {
+			total += int((n.Rows + n.Removed) * n.Loops)
+		}
+		for _, child := range n.Plans {
+			walk(child)
+		}
+	}
+	walk(plan[0].Plan)
+	if total == 0 {
+		t.Fatalf("the plan reads no analysis: %+v", plan)
+	}
+	return total
 }

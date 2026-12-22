@@ -28,7 +28,15 @@ import (
 type ProjectAnalysisStore struct{ pool *pgxpool.Pool }
 
 // wholeProject excludes the analyses Analysis.ChangedLinesOnly reports.
+// It reads the payload, which can be hundreds of kilobytes, so a query that uses it walks an index from the
+// newest analysis and stops at the first match.
 const wholeProject = ` AND NOT payload @> '{"rating":{"gaps":[{"missing":[{"check":"static_analysis","reason":"changed_lines"}]}]}}'`
+
+const latestForProjectsSQL = `SELECT p.project_id, latest.payload FROM unnest($2::text[]) AS p(project_id)
+	CROSS JOIN LATERAL (
+		SELECT payload FROM project_analyses WHERE tenant_id=$1 AND project_id=p.project_id` + wholeProject + `
+		ORDER BY created_at DESC, id COLLATE "C" DESC LIMIT 1
+	) AS latest`
 
 func NewProjectAnalysisStore(pool *pgxpool.Pool) *ProjectAnalysisStore {
 	return &ProjectAnalysisStore{pool: pool}
@@ -103,7 +111,7 @@ func (r *ProjectAnalysisStore) LatestForProjects(ctx context.Context, tenantID s
 	}
 	out := map[shared.ID]projectanalysis.Analysis{}
 	if err := requireTenant(ctx, r.pool, tenantID, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT DISTINCT ON (project_id) project_id, payload FROM project_analyses WHERE tenant_id=$1 AND project_id = ANY($2)`+wholeProject+` ORDER BY project_id, created_at DESC, id COLLATE "C" DESC`, tenantID.String(), ids)
+		rows, err := tx.Query(ctx, latestForProjectsSQL, tenantID.String(), ids)
 		if err != nil {
 			return fmt.Errorf("list latest project analyses: %w", err)
 		}
@@ -162,9 +170,14 @@ func (r *ProjectAnalysisStore) LatestWithResult(ctx context.Context, tenantID, p
 func (r *ProjectAnalysisStore) Latest(ctx context.Context, tenantID, projectID shared.ID, branch string) (projectanalysis.Analysis, error) {
 	var analysis projectanalysis.Analysis
 	if err := requireTenant(ctx, r.pool, tenantID, func(tx pgx.Tx) error {
-		found, err := scanProjectAnalysis(tx.QueryRow(ctx, `SELECT payload FROM project_analyses
-			WHERE tenant_id=$1 AND project_id=$2 AND ($3='' OR branch=$3)`+wholeProject+`
-			ORDER BY created_at DESC, id COLLATE "C" DESC LIMIT 1`, tenantID.String(), projectID.String(), branch))
+		query := `SELECT payload FROM project_analyses WHERE tenant_id=$1 AND project_id=$2` + wholeProject
+		args := []any{tenantID.String(), projectID.String()}
+		if branch != "" {
+			query += ` AND branch=$3`
+			args = append(args, branch)
+		}
+		query += ` ORDER BY created_at DESC, id COLLATE "C" DESC LIMIT 1`
+		found, err := scanProjectAnalysis(tx.QueryRow(ctx, query, args...))
 		if errors.Is(err, pgx.ErrNoRows) {
 			return shared.ErrNotFound
 		}
