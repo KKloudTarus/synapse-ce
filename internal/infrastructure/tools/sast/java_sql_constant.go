@@ -68,8 +68,12 @@ func javaStringConstants(lines []string) map[string]bool {
 			}
 		}
 	}
+	if len(consts) == 0 {
+		return consts
+	}
+	lambdaNames := javaLambdaParamNames(javaCodeLines(lines))
 	for name := range consts {
-		if javaNameRebound(lines, name, declLine[name]) || javaNameRedeclared(lines, name, declLine[name]) {
+		if javaNameRebound(lines, name, declLine[name]) || javaNameRedeclared(lines, name, declLine[name], lambdaNames) {
 			delete(consts, name)
 		}
 	}
@@ -94,20 +98,17 @@ func javaNameRebound(lines []string, name string, declAt int) bool {
 // javaNonDeclaringWords precede a name without declaring it: `return NAME;`, `case NAME:`.
 var javaNonDeclaringWords = map[string]bool{"return": true, "case": true, "yield": true, "throw": true}
 
-// javaNameRedeclared reports whether name is declared with any type or as a lambda parameter on a
-// line other than its constant declaration: `StringBuilder name)`, `List<String> name,`,
-// `name -> ...`, or a name anywhere in a lambda parameter list. Such a declaration shadows the
-// constant inside its scope.
-func javaNameRedeclared(lines []string, name string, declAt int) bool {
-	quoted := regexp.QuoteMeta(name)
-	typed := regexp.MustCompile(`(\w+|[>\]])\s+` + quoted + `\s*(?:[=;,):]|$)`)
-	lambda := regexp.MustCompile(`\b` + quoted + `\s*\)?\s*->`)
+// javaNameRedeclared reports whether name is declared with any type on a line other than its constant
+// declaration (`StringBuilder name)`, `List<String> name,`), or is a parameter of any lambda in the file
+// (lambdaNames, from javaLambdaParamNames). Such a declaration shadows the constant inside its scope.
+func javaNameRedeclared(lines []string, name string, declAt int, lambdaNames map[string]bool) bool {
+	if lambdaNames[name] {
+		return true
+	}
+	typed := regexp.MustCompile(`(\w+|[>\]])\s+` + regexp.QuoteMeta(name) + `\s*(?:[=;,):]|$)`)
 	for i, line := range lines {
 		if i == declAt || len(line) > maxLineBytes || commentOnlyLine(line) {
 			continue
-		}
-		if lambda.MatchString(line) {
-			return true
 		}
 		for _, m := range typed.FindAllStringSubmatch(line, -1) {
 			if !javaNonDeclaringWords[m[1]] {
@@ -115,28 +116,97 @@ func javaNameRedeclared(lines []string, name string, declAt int) bool {
 			}
 		}
 	}
-	return javaLambdaDeclares(javaCodeLines(lines), name)
+	return false
 }
 
-// javaLambdaDeclares reports whether name is a parameter of any lambda in the file, wherever it sits
-// in the parameter list and whether or not the list declares types: `(name, id) ->`,
-// `(id, name) ->`, `(final String name, int id) ->`, or a list split across lines. It reads code with
-// literals and comments removed, so an arrow or a name inside a string does not count.
-func javaLambdaDeclares(code []string, name string) bool {
+// javaLambdaWindow bounds how far back from an arrow its parameter list is read. A parameter list never
+// crosses a statement boundary, and none in real code comes near this length, so the bound only keeps
+// adversarial input linear.
+const javaLambdaWindow = 1024
+
+// javaLambdaParamNames returns the parameter names of every lambda in the file, wherever a name sits in
+// its parameter list and whether or not the list declares types: `(name, id) ->`, `(id, name) ->`,
+// `(final String name, int id) ->`, `name ->`, or a list split across lines. It reads code with literals
+// and comments removed, so an arrow or a name inside a string does not count.
+//
+// The arrow of a switch rule is not a lambda: in `case Name n when eq(table, n) -> 1` or
+// `default -> 0` nothing is declared by the head. A switch-rule arrow is the first arrow at
+// parenthesis depth 0 in a statement that starts with `case` or `default`; a later arrow in the same
+// rule (`case X -> () -> y`) and any arrow inside parentheses (a lambda in a guard or in the rule's
+// body) is a lambda. An old-style `case X:` ends the label, so arrows after it are lambdas.
+//
+// One forward pass over the file, with at most javaLambdaWindow bytes read back per arrow, so the cost is
+// linear in the file size and shared by every constant the caller checks.
+func javaLambdaParamNames(code []string) map[string]bool {
 	text := strings.Join(code, "\n")
-	for from := 0; ; {
-		at := strings.Index(text[from:], "->")
-		if at < 0 {
-			return false
+	names := map[string]bool{}
+	segStart := 0        // first byte after the last ';', '{' or '}'
+	depth := 0           // parenthesis depth since segStart
+	seenToken := false   // a non-space byte has been read since segStart
+	caseLabel := false   // the statement starts with `case` or `default`
+	labelClosed := false // the statement already passed its switch-rule arrow or a ':' at depth 0
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		if !seenToken && c != ' ' && c != '\t' && c != '\r' && c != '\n' {
+			seenToken = true
+			caseLabel = javaKeywordAt(text, i, "case") || javaKeywordAt(text, i, "default")
 		}
-		arrow := from + at
-		from = arrow + 2
-		for _, param := range javaLambdaParams(text[:arrow]) {
-			if param == name {
-				return true
+		switch c {
+		case ';', '{', '}':
+			segStart, depth, seenToken, caseLabel, labelClosed = i+1, 0, false, false, false
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
 			}
+		case ':':
+			if depth == 0 && caseLabel {
+				labelClosed = true
+			}
+		case '-':
+			if i+1 >= len(text) || text[i+1] != '>' {
+				continue
+			}
+			if caseLabel && depth == 0 && !labelClosed {
+				labelClosed = true // the switch rule's own arrow
+			} else {
+				for _, p := range javaLambdaParams(text[max(segStart, i-javaLambdaWindow):i]) {
+					names[p] = true
+				}
+			}
+			i++
 		}
 	}
+	return names
+}
+
+// javaKeywordAt reports whether text holds the keyword word at i, followed by a byte that cannot continue
+// an identifier.
+func javaKeywordAt(text string, i int, word string) bool {
+	if !strings.HasPrefix(text[i:], word) {
+		return false
+	}
+	end := i + len(word)
+	return end == len(text) || !javaIdentByte(text[end])
+}
+
+// javaIdentByte reports whether b can appear in a Java identifier (ASCII letters, digits, '_' and '$').
+func javaIdentByte(b byte) bool {
+	return b == '_' || b == '$' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
+}
+
+// javaTrailingIdent returns the identifier that ends s, or "" when s does not end in one: the name after
+// any modifiers, annotations and type of a lambda parameter.
+func javaTrailingIdent(s string) string {
+	start := len(s)
+	for start > 0 && javaIdentByte(s[start-1]) {
+		start--
+	}
+	if start == len(s) || s[start] >= '0' && s[start] <= '9' {
+		return ""
+	}
+	return s[start:]
 }
 
 // javaLambdaParams returns the parameter names of the lambda whose arrow follows head: the names in
@@ -145,7 +215,7 @@ func javaLambdaDeclares(code []string, name string) bool {
 func javaLambdaParams(head string) []string {
 	head = strings.TrimRight(head, " \t\r\n")
 	if !strings.HasSuffix(head, ")") {
-		if m := javaTrailingIdentRe.FindString(head); m != "" {
+		if m := javaTrailingIdent(head); m != "" {
 			return []string{m}
 		}
 		return nil
@@ -187,17 +257,13 @@ func javaLambdaParams(head string) []string {
 			}
 		}
 		part := strings.TrimRight(strings.TrimSpace(inner[start:i]), "[]. \t\r\n")
-		if m := javaTrailingIdentRe.FindString(part); m != "" {
+		if m := javaTrailingIdent(part); m != "" {
 			names = append(names, m)
 		}
 		start = i + 1
 	}
 	return names
 }
-
-// javaTrailingIdentRe captures the identifier that ends a lambda parameter: the name after any
-// modifiers, annotations and type.
-var javaTrailingIdentRe = regexp.MustCompile(`[A-Za-z_$][\w$]*$`)
 
 // javaConstantExpr reports whether expr is a `+` chain whose every operand is a string literal or a
 // name in consts. Parentheses around the whole chain or an operand are accepted.

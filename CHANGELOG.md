@@ -291,7 +291,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `private static final String table = "users"` was read as the constant and dropped, because only a
   last or single lambda parameter counted as shadowing it. Every parameter in the list now counts,
   typed or untyped, on one line or across several. Queries built only from literals and constant
-  fields stay unreported.
+  fields stay unreported, including beside a switch rule whose label or guard names the constant
+  (`case Name n when eq(table, n) -> 1`, `case TABLE -> 1`), because a switch-rule arrow declares
+  nothing. The lambda parameters are read in one pass over the file, so the check stays linear in
+  the file size whatever the number of arrows or constants.
 - **`packaging/scripts/build-worker-package.sh` stops before it deletes earlier output when `nfpm` is
   missing.** The message names the tool. The packaging and AWS staging checks no longer pipe into
   `grep -q`, which could fail at random or hide a forbidden setting.
