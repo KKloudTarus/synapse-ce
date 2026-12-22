@@ -110,6 +110,9 @@ type OverviewNewCodePeriod struct {
 	FirstAnalysis      bool
 	HasBaseline        bool
 	BaselineAnalysisID *string
+	// AddedChecks and DroppedChecks are the checks only this analysis or only the baseline completed.
+	AddedChecks   []string
+	DroppedChecks []string
 }
 
 type OverviewAnalysis struct {
@@ -331,7 +334,7 @@ func overviewAnalysis(analysis projectanalysis.Analysis) (OverviewAnalysis, erro
 		if previous == "" {
 			return OverviewAnalysis{}, fmt.Errorf("baseline analysis id is required")
 		}
-		period = OverviewNewCodePeriod{HasBaseline: true, BaselineAnalysisID: &previous}
+		period = OverviewNewCodePeriod{HasBaseline: true, BaselineAnalysisID: &previous, AddedChecks: analysis.NewCode.AddedChecks, DroppedChecks: analysis.NewCode.DroppedChecks}
 	}
 	return OverviewAnalysis{
 		ID: id, CreatedAt: analysis.CreatedAt, SourceRef: analysis.SourceRef,

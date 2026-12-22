@@ -77,6 +77,9 @@ func (s *Service) decorateProjectAnalysis(ctx context.Context, analysis projecta
 		}
 		summary += "\n> Not every check completed: " + strings.Join(names, ", ") + ". The counts and grades above are a lower bound.\n"
 	}
+	if note := analysis.NewCode.CheckChangeNote(); note != "" {
+		summary += "\n> Note: " + note + ".\n"
+	}
 	annotations := append([]projectanalysis.Annotation(nil), analysis.Annotations...)
 	fileChanges := append([]projectanalysis.FileChange(nil), analysis.FileChanges...)
 	newIssues := analysis.NewCode.Counts.Total

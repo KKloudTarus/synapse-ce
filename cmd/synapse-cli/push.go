@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -149,11 +150,7 @@ type pushedAnalysis struct {
 	Issues struct {
 		Total int `json:"total"`
 	} `json:"issues"`
-	NewCode struct {
-		Counts struct {
-			Total int `json:"total"`
-		} `json:"counts"`
-	} `json:"new_code"`
+	NewCode projectanalysis.NewCode `json:"new_code"`
 }
 
 // projectResult returns what a Project analysis records for a scan whose local report may be limited to
@@ -526,6 +523,12 @@ func reportPush(w io.Writer, analysis pushedAnalysis, console string) {
 			names[i] = outcome.String()
 		}
 		fmt.Fprintf(w, "synapse-cli: warning: the recorded analysis is incomplete, so its counts and grades are a lower bound: %s\n", strings.Join(names, ", "))
+		if slices.ContainsFunc(missing, func(o rating.CheckOutcome) bool { return o.Check == "structural" || o.Check == "bugs" }) {
+			fmt.Fprintf(w, "synapse-cli: the structural and bug checks run in the synapse-ast helper, which release archives do not contain. Build it with `CGO_ENABLED=1 go install github.com/KKloudTarus/synapse-ce/cmd/synapse-ast@<version of this CLI>` and put it next to synapse-cli or on PATH, or set SYNAPSE_AST_BIN\n")
+		}
+	}
+	if note := analysis.NewCode.CheckChangeNote(); note != "" {
+		fmt.Fprintf(w, "synapse-cli: note: %s\n", note)
 	}
 	fmt.Fprintf(w, "synapse-cli: console: %s\n", console)
 }

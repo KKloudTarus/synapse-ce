@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -37,6 +38,64 @@ func projectPush(t *testing.T, root, baseRef string, baseExplicit bool, respond 
 		t.Fatalf("run: %v\nstderr:\n%s", err, stderr)
 	}
 	return received.Result, stderr
+}
+
+// A stand-in helper keeps the wiring under test on CGO-free builds: it answers each check the way synapse-ast
+// does, with one bug and one structural finding.
+func TestProjectPushRunsTheStructuralAndBugChecks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in helper is a shell script")
+	}
+	t.Setenv("SYNAPSE_DB_DSN", offlineScanDSN(t))
+	t.Setenv("SYNAPSE_DETECTION_SOURCES", "advisory-store")
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "app.py"), []byte("def f():\n    return 1\n    f()\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	helper := func(script string) string {
+		path := filepath.Join(t.TempDir(), "synapse-ast")
+		if err := os.WriteFile(path, []byte("#!/bin/sh\n"+script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	const working = `case "$1" in
+metrics) echo '{"functions":[],"files":[]}' ;;
+bugs) echo '{"bugs":[{"file":"app.py","line":3,"rule":"reliability-unreachable-code","message":"unreachable"}]}' ;;
+quality) echo '{"findings":[{"kind":"reliability","rule":"py-structural-sample","severity":"high","title":"t","description":"d","file":"app.py","line":1}]}' ;;
+*) exit 3 ;;
+esac
+`
+	for name, tc := range map[string]struct {
+		bin, status string
+		findings    int
+	}{
+		"working helper":                  {helper(working), "completed", 2},
+		"missing helper":                  {filepath.Join(root, "no-such-helper"), "unavailable", 0},
+		"helper without a parser backend": {helper("exit 3\n"), "unavailable", 0},
+		"failing helper":                  {helper("exit 1\n"), "failed", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("SYNAPSE_AST_BIN", tc.bin)
+			result, _ := projectPush(t, root, "", false, `{}`)
+			got := map[string]string{}
+			for _, o := range result.CodeQuality.ASTCoverage {
+				got[o.Dimension] = o.Status
+			}
+			if got["structural"] != tc.status || got["bugs"] != tc.status {
+				t.Fatalf("checks=%v, want structural and bugs %s", got, tc.status)
+			}
+			findings := 0
+			for _, f := range result.CodeQuality.Findings {
+				if f.RuleKey == "reliability-unreachable-code" || f.RuleKey == "py-structural-sample" {
+					findings++
+				}
+			}
+			if findings != tc.findings {
+				t.Fatalf("structural and bug findings=%d, want %d", findings, tc.findings)
+			}
+		})
+	}
 }
 
 func TestProjectPushRecordsTheWholeProjectUnlessBaseIsExplicit(t *testing.T) {

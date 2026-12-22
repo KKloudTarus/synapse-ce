@@ -286,6 +286,16 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A pushed Project scan runs the structural and bug checks, or its gate says they are missing.**
+  `synapse-cli scan --project` never ran them and recorded a pass where a server scan of the same source
+  failed. It now runs them through `synapse-ast`. When the helper is missing or fails, and for every push from
+  an older CLI, the analysis is incomplete and the managed gate no longer passes on a condition that depends
+  on them. **Action needed:** the release archives, the CLI image and the GitHub Action do not contain
+  `synapse-ast`, so install it on the CI runner (see the CLI guide). The first push with these checks can
+  report existing problems as new issues, and `--fail-on` reads them too. An analysis whose baseline completed
+  different checks now says so. On a server too, a count condition such as `new_high` no longer passes when one
+  of these checks is missing.
+
 - **A scan limited to changed lines no longer replaces the Project baseline.** `synapse-cli scan --base`
   with `--project` recorded only the findings on changed lines as a full analysis, so the overview showed them
   as the Project total and the next full push reported the whole backlog as new. The server now keeps such a

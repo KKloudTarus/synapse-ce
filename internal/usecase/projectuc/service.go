@@ -1239,7 +1239,7 @@ func (s *Service) recordProjectAnalysis(ctx context.Context, engagementID shared
 		Coverage: analysisCoverage, Duplication: dupPtr, Coupling: couplingPtr, BehavioralHotspots: behavioralPtr, AnalysisTruncated: analysisTruncated, Previous: baseline,
 		ComplexityBaseline: complexityBaseline, ComplexityBaselineReason: complexityBaselineReason,
 		Hotspots: overallHsSummary, NewHotspots: newHsSummary, Snapshot: snapshot,
-		RatingGaps: analysisRatingGaps(result),
+		RatingGaps: analysisRatingGaps(result, origin),
 	})
 	if err != nil {
 		return fmt.Errorf("build project analysis: %w", err)

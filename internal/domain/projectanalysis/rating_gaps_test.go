@@ -23,7 +23,11 @@ func TestRatingGapsQualifyTheGradeAndTheGate(t *testing.T) {
 	structuralUnavailable := []rating.Gap{{Dimension: rating.Maintainability, Missing: []rating.CheckOutcome{
 		{Check: "structural", Status: rating.CheckUnavailable, Reason: "backend_unavailable"},
 	}}}
-	coverageOnly := qualitygate.Gate{Name: "Coverage", Conditions: []qualitygate.Condition{{Metric: qualitygate.MetricNewCritical, Op: qualitygate.OpLE, Threshold: 0}}}
+	newCritical := qualitygate.Gate{Name: "New critical", Conditions: []qualitygate.Condition{{Metric: qualitygate.MetricNewCritical, Op: qualitygate.OpLE, Threshold: 0}}}
+	newSecret := qualitygate.Gate{Name: "New secret", Conditions: []qualitygate.Condition{{Metric: qualitygate.MetricNewSecret, Op: qualitygate.OpLE, Threshold: 0}}}
+	duplicationUnavailable := []rating.Gap{{Dimension: rating.Maintainability, Missing: []rating.CheckOutcome{
+		{Check: "duplication", Status: rating.CheckUnavailable, Reason: "backend_unavailable"},
+	}}}
 	securityOnly := qualitygate.Gate{Name: "Security", Conditions: []qualitygate.Condition{{Metric: qualitygate.MetricSecurityRating, Op: qualitygate.OpLE, Threshold: 1}}}
 	maintainabilityOnly := qualitygate.Gate{Name: "Maintainability", Conditions: []qualitygate.Condition{{Metric: qualitygate.MetricMaintainability, Op: qualitygate.OpLE, Threshold: 1}}}
 	cases := []struct {
@@ -35,7 +39,10 @@ func TestRatingGapsQualifyTheGradeAndTheGate(t *testing.T) {
 	}{
 		{name: "every check ran", wantPassed: true},
 		{name: "unavailable check under a reliability condition", gaps: unavailable, wantIncomplete: true},
-		{name: "unavailable check outside the gate's conditions", gaps: unavailable, gate: coverageOnly, wantPassed: true},
+		{name: "unavailable check outside the gate's conditions", gaps: unavailable, gate: newSecret, wantPassed: true},
+		{name: "unavailable bug check under a finding count", gaps: unavailable, gate: newCritical, wantIncomplete: true},
+		{name: "unrequested bug check under a finding count", gaps: notRequested, gate: newCritical, wantPassed: true},
+		{name: "missing duplication walk under a finding count", gaps: duplicationUnavailable, gate: newCritical, wantPassed: true},
 		{name: "unrequested check qualifies the grade only", gaps: notRequested, wantPassed: true},
 		{name: "failed check under a reliability condition", gaps: failed, wantIncomplete: true},
 		{name: "reliability gap under a security-only gate", gaps: unavailable, gate: securityOnly, wantPassed: true},

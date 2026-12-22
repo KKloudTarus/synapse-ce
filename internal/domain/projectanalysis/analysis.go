@@ -4,7 +4,9 @@ package projectanalysis
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
@@ -67,6 +69,25 @@ type NewCode struct {
 	PreviousID string        `json:"previous_id,omitempty"`
 	Counts     Counts        `json:"counts"`
 	Rating     NewCodeRating `json:"rating"`
+	// AddedChecks completed in this analysis but not in its baseline, so existing problems they find count as
+	// new. DroppedChecks completed only in the baseline, so their issues are absent without being fixed.
+	AddedChecks   []string `json:"added_checks,omitempty"`
+	DroppedChecks []string `json:"dropped_checks,omitempty"`
+}
+
+// CheckChangeNote says how the compared analyses differ in checks, or "" when they do not.
+func (n NewCode) CheckChangeNote() string {
+	var parts []string
+	if len(n.AddedChecks) > 0 {
+		parts = append(parts, "not in the baseline: "+strings.Join(n.AddedChecks, ", ")+" (existing problems they find count as new)")
+	}
+	if len(n.DroppedChecks) > 0 {
+		parts = append(parts, "only in the baseline: "+strings.Join(n.DroppedChecks, ", ")+" (their issues are missing, not fixed)")
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "this analysis and its baseline did not complete the same checks; " + strings.Join(parts, "; ")
 }
 
 // NewCodeRating omits maintainability until Project scans retain changed-line LOC.
@@ -314,6 +335,11 @@ func Build(in Input) (Analysis, error) {
 	if !origin.Valid() {
 		origin = OriginServer
 	}
+	newCode := NewCode{PreviousID: previousID, Counts: newCounts, Rating: NewCodeRating{Security: newRating.Security, Reliability: newRating.Reliability}}
+	if in.Previous != nil {
+		now, before := incompleteChecks(overallRating), incompleteChecks(in.Previous.Rating)
+		newCode.AddedChecks, newCode.DroppedChecks = without(before, now), without(now, before)
+	}
 	analysis := Analysis{
 		ID: in.ID, TenantID: in.TenantID.String(), ProjectID: in.ProjectID.String(),
 		ProjectKey: in.ProjectKey, CreatedAt: in.CreatedAt, Origin: origin, CI: in.CI, SourceRef: in.SourceRef,
@@ -321,7 +347,7 @@ func Build(in Input) (Analysis, error) {
 		Capabilities: in.Capabilities, SourceManifest: in.SourceManifest, SourceBackend: in.SourceBackend, Comparison: in.Comparison, FileChanges: in.FileChanges, Annotations: in.Annotations,
 		Measures: measures, Gate: gate,
 		GateInfo: GateInfo{Key: gateDef.Key, Name: gateName, Source: gateSource}, Issues: counts,
-		InternalIssues: issues, NewCode: NewCode{PreviousID: previousID, Counts: newCounts, Rating: NewCodeRating{Security: newRating.Security, Reliability: newRating.Reliability}},
+		InternalIssues: issues, NewCode: newCode,
 		Delta: buildDelta(counts, measures, overallRating, in.Previous, in.Snapshot, in.ComplexityBaseline, in.ComplexityBaselineReason), Coverage: in.Coverage,
 		Duplication: derefDuplication(in.Duplication), Coupling: in.Coupling, BehavioralHotspots: in.BehavioralHotspots, Rating: overallRating,
 		Hotspots: in.Hotspots, NewHotspots: in.NewHotspots,
@@ -643,6 +669,29 @@ func (a Analysis) SourceBackendOrLocal() string {
 	return a.SourceBackend
 }
 
+// incompleteChecks names the checks behind the grades that did not complete, whatever the reason.
+func incompleteChecks(rep rating.Report) []string {
+	var out []string
+	for _, g := range rep.Gaps {
+		for _, o := range g.Missing {
+			out = append(out, o.Check)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// without returns the entries of a that b lacks.
+func without(a, b []string) []string {
+	var out []string
+	for _, v := range a {
+		if !slices.Contains(b, v) {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
 // ratingGateMetrics maps the gate metrics that read a grade to the graded dimension.
 var ratingGateMetrics = map[string]rating.Dimension{
 	qualitygate.MetricSecurityRating:  rating.Security,
@@ -650,11 +699,22 @@ var ratingGateMetrics = map[string]rating.Dimension{
 	qualitygate.MetricMaintainability: rating.Maintainability,
 }
 
-// gatesUnsupportedRating reports whether the gate holds a condition on a grade whose required check was
-// unavailable or failed. Such a grade is a lower bound, so the gate cannot pass on it. A check that was
-// not requested leaves the grade qualified in the report but does not block the gate.
+// severityCountMetrics count findings of every kind, so a missing bug or structural check lowers them. The
+// secret, vulnerability and hotspot metrics do not read those checks.
+var severityCountMetrics = map[string]bool{
+	qualitygate.MetricNewCritical: true, qualitygate.MetricNewHigh: true, qualitygate.MetricNewMedium: true,
+	qualitygate.MetricNewIssues: true, qualitygate.MetricTotalCritical: true,
+}
+
+// gatesUnsupportedRating reports whether the gate holds a condition on a grade or a finding count whose
+// check was unavailable or failed. Such a value is a lower bound, so the gate cannot pass on it. A check that
+// was not requested leaves the grade qualified in the report but does not block the gate.
 func gatesUnsupportedRating(gate qualitygate.Gate, rep rating.Report) bool {
+	findingsMissing := slices.ContainsFunc(rep.MissingChecks(), func(o rating.CheckOutcome) bool { return o.Check == "bugs" || o.Check == "structural" })
 	for _, c := range gate.Conditions {
+		if findingsMissing && severityCountMetrics[c.Metric] {
+			return true
+		}
 		if dim, ok := ratingGateMetrics[c.Metric]; ok && rep.Unsupported(dim) {
 			return true
 		}

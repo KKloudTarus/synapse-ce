@@ -34,9 +34,11 @@ type projectOverviewAnalysisDTO struct {
 }
 
 type projectOverviewNewCodePeriodDTO struct {
-	FirstAnalysis      bool    `json:"first_analysis"`
-	HasBaseline        bool    `json:"has_baseline"`
-	BaselineAnalysisID *string `json:"baseline_analysis_id"`
+	FirstAnalysis      bool     `json:"first_analysis"`
+	HasBaseline        bool     `json:"has_baseline"`
+	BaselineAnalysisID *string  `json:"baseline_analysis_id"`
+	AddedChecks        []string `json:"added_checks,omitempty"`
+	DroppedChecks      []string `json:"dropped_checks,omitempty"`
 }
 
 type projectOverviewGateDTO struct {
@@ -115,6 +117,8 @@ func projectOverviewDTO(overview projectuc.Overview) projectOverviewResponse {
 				FirstAnalysis:      overview.LatestAnalysis.NewCode.FirstAnalysis,
 				HasBaseline:        overview.LatestAnalysis.NewCode.HasBaseline,
 				BaselineAnalysisID: overview.LatestAnalysis.NewCode.BaselineAnalysisID,
+				AddedChecks:        overview.LatestAnalysis.NewCode.AddedChecks,
+				DroppedChecks:      overview.LatestAnalysis.NewCode.DroppedChecks,
 			},
 			Gaps: overview.LatestAnalysis.Gaps,
 		}

@@ -1938,12 +1938,16 @@ func run(path string, failOn shared.Severity, mode, priority, minConfidence, bas
 	}
 	sca.SetProjectAnalysisCompletionTimeout(cfg.ProjectAnalysisCompletionTimeout)
 	sca.SetProjectComparisonSource(&gitdiff.ComparisonSource{})
+	// A pushed analysis runs the checks a server analysis runs. A missing synapse-ast is recorded as such.
+	astProvider := ast.New(cfg.ASTBin)
 	sca.SetCodeQuality(codequality.New(
 		codeanalysis.New(),
 		codequality.WithDuplication(duplication.New(0)),
 		codequality.WithInventory(codeinventory.New()),
 		codequality.WithCoupling(coupling.New(jsimports.New())),
-		codequality.WithComplexityMetricsOnly(ast.New(cfg.ASTBin)),
+		codequality.WithComplexityMetricsOnly(astProvider),
+		codequality.WithStructuralAnalyzer(astProvider),
+		codequality.WithBugs(astProvider),
 		codequality.WithGitHistory(githistory.New(), cfg.ProjectGitComparisonDepth),
 	))
 	sca.SetGateDecoder(qualityprofile.LoadGateBytes)

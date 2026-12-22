@@ -18,7 +18,10 @@ func TestReportPushTellsAnIncompleteGateFromAFailedOne(t *testing.T) {
 		"incomplete":                 {`{"gate":{"incomplete":true},` + gaps + `}`, []string{" INCOMPLETE;", lowerBound}, []string{"FAILED"}},
 		"proven failure under a cap": {`{"gate":{},` + gaps + `}`, []string{" FAILED;", lowerBound}, nil},
 		"check nobody requested":     {`{"gate":{"passed":true},"rating":{"gaps":[{"dimension":"reliability","missing":[{"check":"bugs","status":"not_requested"}]}]}}`, []string{" PASSED;"}, []string{"lower bound"}},
-		"server without gap fields":  {`{"gate":{"passed":false}}`, []string{" FAILED;"}, []string{"lower bound"}},
+		"missing helper": {`{"gate":{"incomplete":true},"rating":{"gaps":[{"dimension":"reliability","missing":[{"check":"bugs","status":"unavailable","reason":"backend_unavailable"}]}]}}`,
+			[]string{" INCOMPLETE;", "bugs unavailable (backend_unavailable)", "go install github.com/KKloudTarus/synapse-ce/cmd/synapse-ast@", "SYNAPSE_AST_BIN"}, nil},
+		"checks differ from the baseline": {`{"gate":{"passed":true},"new_code":{"added_checks":["bugs"]}}`, []string{" PASSED;", "not in the baseline: bugs"}, []string{"synapse-ast"}},
+		"server without gap fields":       {`{"gate":{"passed":false}}`, []string{" FAILED;"}, []string{"lower bound"}},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
