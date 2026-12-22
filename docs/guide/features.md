@@ -47,8 +47,8 @@ catalog is never served. The cache directory must be operator-owned.
 
 **Secret scanning.** A read-only scan of the workspace flags hardcoded credentials using
 keyword prefilters, per-rule regular expressions, and a Shannon-entropy gate for generic
-secrets. Every match is redacted before it is stored, so the raw secret never reaches a log,
-the evidence ledger, or a report.
+secrets. A key block, PEM or PuTTY, gives one finding. Every match is redacted before it is
+stored, so the raw secret never reaches a log, the evidence ledger, or a report.
 
 **Misconfiguration and IaC scanning.** Owned checks over parsed Dockerfiles, Kubernetes
 manifests, Helm charts, Kustomize overlays, Docker Compose, GitHub Actions workflows, Terraform

@@ -63,11 +63,11 @@ type rule struct {
 	lineSkip func(line string) bool
 	// maskNotebookOutput makes this rule read a notebook with its cell OUTPUTS blanked.
 	maskNotebookOutput bool
-	// maskPEMBodies makes this rule read the file with the BODY of every PEM block blanked. A key block is
+	// maskKeyBodies makes this rule read the file with the BODY of every key block blanked. A key block is
 	// ONE credential, and the private-key rule already reports it at its header; without this, each of the
 	// 49 base64 body lines of an SSH key in an ArgoCD manifest became its own finding, so one key was
 	// reported 50 times where gitleaks reports it once.
-	maskPEMBodies bool
+	maskKeyBodies bool
 	// skipValue drops a match on the matched VALUE rather than on its line, for a shape a regex cannot
 	// express. It exists for the keyword-free entropy rule, whose character class includes "/" and so
 	// reads a URL or asset path as base64.
@@ -559,8 +559,8 @@ func (s *Scanner) scanContentScoped(rel string, data []byte, seen map[string]boo
 			}
 			subject = string(masked)
 		}
-		if r.maskPEMBodies {
-			subject = string(maskPEMBlockBodies([]byte(subject)))
+		if r.maskKeyBodies {
+			subject = string(maskKeyBlockBodies([]byte(subject)))
 		}
 		if !hasAnyKeyword(subject, r.keywords) {
 			continue
@@ -795,6 +795,51 @@ func maskPEMBlockBodies(data []byte) []byte {
 	return out
 }
 
+// puttyBodyLineRe matches one line of a PuTTY key body.
+var puttyBodyLineRe = regexp.MustCompile(`^[A-Za-z0-9+/]{1,64}={0,2}$`)
+
+// maskKeyBlockBodies blanks the body of every key block, PEM and PuTTY. A PuTTY key states how many lines each
+// half has, and only the last line of a half is shorter than 64 characters, so masking stops there even when the
+// count is wrong and hides nothing that follows the key.
+func maskKeyBlockBodies(data []byte) []byte {
+	out := maskPEMBlockBodies(data)
+	blank := func(start, end int) {
+		for i := start; i < end; i++ {
+			if out[i] != '\r' && out[i] != '\n' {
+				out[i] = ' '
+			}
+		}
+	}
+	if !bytes.Contains(out, []byte("PuTTY-User-Key-File-")) {
+		return out
+	}
+	inKey, body := false, 0
+	for start := 0; start < len(out); {
+		end := start
+		for end < len(out) && out[end] != '\n' {
+			end++
+		}
+		line := strings.TrimSpace(string(out[start:end]))
+		name, count, _ := strings.Cut(line, ":")
+		switch {
+		case strings.HasPrefix(line, "PuTTY-User-Key-File-"):
+			inKey, body = true, 0
+		case inKey && (name == "Public-Lines" || name == "Private-Lines"):
+			body, _ = strconv.Atoi(strings.TrimSpace(count))
+		case body > 0 && puttyBodyLineRe.MatchString(line):
+			blank(start, end)
+			body--
+			if len(line) < 64 {
+				body = 0
+			}
+		default:
+			body = 0
+		}
+		start = end + 1
+	}
+	return out
+}
+
 // pemBodyRunMin is the shortest base64 run counted as key body. It sits above every word in the PEM armour
 // ("BEGIN", "PRIVATE", "OPENSSH") so a bare header contributes nothing.
 const pemBodyRunMin = 20
@@ -998,6 +1043,9 @@ func set(items ...string) map[string]bool {
 	}
 	return m
 }
+
+// highEntropyTokenRe is the shape of a complete token for generic-high-entropy.
+var highEntropyTokenRe = regexp.MustCompile(`^[A-Za-z0-9+/_-]{32,64}={0,2}$`)
 
 // highEntropyDeferKeywords are lowercase substrings that, when present on a line, make the keyword-FREE
 // generic-high-entropy rule stand down (matched case-insensitively by hasAnyKeyword). The first group are
@@ -1684,14 +1732,15 @@ func baseDefaultRules() []rule {
 			// of 32-64 chars with Shannon entropy >= 4.5 bits/char, with NO adjacent keyword. The 4.5 floor
 			// sits ABOVE the 4.0 maximum of any hex string, so git SHAs, md5/sha hashes, and hex UUIDs are
 			// excluded by construction; only a base64-alphabet blob (a real token/key shape) can clear it.
-			// The delimiter anchors capture a COMPLETE token, so a fragment of a long minified/base64 blob
-			// (which is neither 32-64 chars nor delimited) does not match. Its hits are QUARANTINED into the
+			// The pattern takes the whole run of token characters and highEntropyTokenRe checks its length, so a
+			// fragment of a long minified/base64 blob does not match. A delimiter is not part of the match: the
+			// next token may need the same one, as on adjacent lines. Its hits are QUARANTINED into the
 			// needs-verify queue (quarantineUnkeyedEntropySecrets), never promoted to a gating finding, so
 			// the residual noise of a keyword-free rule cannot fail a build.
 			id: "generic-high-entropy", category: "Generic", title: "High-entropy string", severity: shared.SeverityMedium,
 			keywords: nil,
-			re:       regexp.MustCompile(`(?:^|[^A-Za-z0-9+/=_-])([A-Za-z0-9+/_-]{32,64}={0,2})(?:[^A-Za-z0-9+/=_-]|$)`),
-			group:    1, minEnt: 4.5,
+			re:       regexp.MustCompile(`[A-Za-z0-9+/=_-]{32,}`),
+			minEnt:   4.5,
 			// This is the KEYWORD-FREE detector. If a secret keyword is on the same line, defer to the
 			// keyword-anchored generic-secret rule (which is PROMOTED/gating) rather than quarantining here,
 			// so a keyword-context secret is never demoted to gate-exempt. Also skip benign high-entropy
@@ -1699,9 +1748,11 @@ func baseDefaultRules() []rule {
 			lineSkip: func(line string) bool {
 				return hasAnyKeyword(line, highEntropyDeferKeywords) || lineDeclaresResourcePath(line) || terraformProviderChecksumLine(line)
 			},
-			skipValue:          func(v string) bool { return wordlikePathToken(v) || codecAlphabetToken(v) },
+			skipValue: func(v string) bool {
+				return !highEntropyTokenRe.MatchString(v) || wordlikePathToken(v) || codecAlphabetToken(v)
+			},
 			maskNotebookOutput: true,
-			maskPEMBodies:      true,
+			maskKeyBodies:      true,
 		},
 		{
 			id: "generic-secret", category: "Generic", title: "Hardcoded secret", severity: shared.SeverityMedium,

@@ -286,6 +286,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **High-entropy values on adjacent lines are all reported, and a PuTTY key is reported once.** The
+  `generic-high-entropy` rule skipped every second token when tokens stood on consecutive lines, and
+  a token that followed another candidate after a single separator. A `.ppk` file also produced a
+  finding for most lines of its public and private halves next to the `putty-private-key` finding.
+  Lists of tokens and wrapped base64 data can show more findings that need verification than before.
+
 - **Judgments backed by a self-contradictory active DAST proof no longer read as confirmed.** The verifier now
   refuses a proof whose response size and body hash disagree on whether the body was empty, or whose
   excerpt cannot come from the recorded body. `GET /judgments` shows an earlier confirmation of such a
