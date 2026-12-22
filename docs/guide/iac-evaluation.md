@@ -282,6 +282,10 @@ produces the same findings. A JSON document is classified at its ROOT: an ARM de
 template carries `apiVersion` and `kind` inside its resources, and claiming it as a
 Kubernetes manifest on that basis sent it to a parser that scanned nothing.
 
+App, init and ephemeral containers are all read. The liveness and readiness probe rules skip a
+container that Kubernetes does not let declare one: an ephemeral container, and an init container
+without `restartPolicy: Always`. An init container with that setting is a sidecar and is checked.
+
 Helm charts and Kustomize overlays carry their security-relevant values in templates and
 patches, so they have to be rendered before the Kubernetes rules can read them. Rendering
 executes untrusted input, so it is off unless a sandbox runner is configured (the API) or

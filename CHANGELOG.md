@@ -286,6 +286,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Plain init containers are no longer asked for health probes.** Kubernetes rejects a liveness or readiness
+  probe on an init container that runs to completion, so `kubernetes-no-liveness-probe` and
+  `kubernetes-no-readiness-probe` could not be fixed there. Both rules still read app containers and sidecars,
+  which are init containers with `restartPolicy: Always`. Every other rule still reads all init containers.
+
 - **Judgments backed by a self-contradictory active DAST proof no longer read as confirmed.** The verifier now
   refuses a proof whose response size and body hash disagree on whether the body was empty, or whose
   excerpt cannot come from the recorded body. `GET /judgments` shows an earlier confirmation of such a

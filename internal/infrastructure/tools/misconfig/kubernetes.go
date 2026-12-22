@@ -168,6 +168,7 @@ type k8sContainer struct {
 	Ports []struct {
 		HostPort int `yaml:"hostPort"`
 	} `yaml:"ports"`
+	RestartPolicy   string         `yaml:"restartPolicy"` // on an init container, Always makes it a sidecar
 	LivenessProbe   map[string]any `yaml:"livenessProbe"`
 	ReadinessProbe  map[string]any `yaml:"readinessProbe"`
 	Env             []k8sEnvVar    `yaml:"env"`
@@ -747,12 +748,13 @@ func k8sHardening(rel string, node *yaml.Node, cres string, docLine int, sc *ctn
 	// A workload with no liveness probe is never restarted when it wedges: the process is up, serves nothing,
 	// and the platform has no way to tell. With no readiness probe the Service sends traffic to a pod that has
 	// not finished starting, so every deployment drops requests.
-	if fieldsAllowed && len(c.LivenessProbe) == 0 {
+	probesAllowed := fieldsAllowed && !scope.plainInit
+	if probesAllowed && len(c.LivenessProbe) == 0 {
 		h("kubernetes-no-liveness-probe", "No liveness probe",
 			"The container declares no livenessProbe, so a process that is running but wedged is never restarted and the platform cannot tell it apart from a healthy one. Declare a livenessProbe that fails when the container cannot do its work.",
 			"livenessProbe", shared.SeverityLow)
 	}
-	if fieldsAllowed && len(c.ReadinessProbe) == 0 {
+	if probesAllowed && len(c.ReadinessProbe) == 0 {
 		h("kubernetes-no-readiness-probe", "No readiness probe",
 			"The container declares no readinessProbe, so its Service routes traffic to it before it has finished starting and every rollout drops requests. Declare a readinessProbe that passes once the container can serve.",
 			"readinessProbe", shared.SeverityLow)

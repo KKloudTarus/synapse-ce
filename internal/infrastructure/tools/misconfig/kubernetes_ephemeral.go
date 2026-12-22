@@ -7,6 +7,9 @@ type k8sContainerScope struct {
 	// ephemeral marks an ephemeral (debug) container. The API forbids resources, probes and ports on one,
 	// so the rules that read those fields are not evaluated for it.
 	ephemeral bool
+	// plainInit marks an init container that runs to completion. The API rejects probes on one, unless
+	// restartPolicy: Always makes it a sidecar.
+	plainInit bool
 	// podUnknown marks a container read without its pod spec (the legacy EphemeralContainers update
 	// object). A pod-level securityContext may still supply runAsNonRoot, runAsUser, runAsGroup or a
 	// seccomp profile, so a setting the container leaves unset is unevaluated, not missing.
@@ -52,7 +55,9 @@ func k8sContainerRefs(doc k8sDoc, spec k8sSpec, node *yaml.Node, docLine int) []
 		containers []k8sContainer
 	}{{"containers", spec.Containers}, {"initContainers", spec.InitContainers}} {
 		for i, loc := range k8sContainerLocs(node, list.key, len(list.containers), docLine) {
-			refs = append(refs, k8sContainerRef{class: "container", container: list.containers[i], node: loc.node, fallback: loc.fallback, pod: spec.SecurityContext})
+			c := list.containers[i]
+			scope := k8sContainerScope{plainInit: list.key == "initContainers" && c.RestartPolicy != "Always"}
+			refs = append(refs, k8sContainerRef{class: "container", container: c, node: loc.node, fallback: loc.fallback, pod: spec.SecurityContext, scope: scope})
 		}
 	}
 	ephemeral, pod, scope := spec.EphemeralContainers, spec.SecurityContext, k8sContainerScope{ephemeral: true}
