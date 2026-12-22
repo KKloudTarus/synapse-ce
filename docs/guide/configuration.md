@@ -886,7 +886,7 @@ and requires the production sandbox. The specialized `integrations`,
 | `SYNAPSE_TOOL_HASHES` | (TOFU) | Authoritative sha256 pins. The sandbox refuses a binary whose hash does not match. |
 | `SYNAPSE_RECON_TIMEOUT` | `3m` | Per-run recon timeout. Also limits each scope of a [cloud posture run](cloud-posture.md#time-limit). |
 | `SYNAPSE_RECON_CONCURRENCY` | `3` | Recon worker pool size. |
-| `SYNAPSE_RECON_ALLOW_CAPABILITY_SENSITIVE` | `false` | Permit tools that need raw sockets. |
+| `SYNAPSE_RECON_ALLOW_CAPABILITY_SENSITIVE` | `false` | Development override: let a process run tools that need raw sockets (`naabu`) without a sandbox that enforces scoped egress. Production does not need it. The process that runs the tool decides: a dispatch-only API queues `naabu` and the worker runs it when its sandbox has the egress broker (`SYNAPSE_EGRESS_BROKER_SOCKET` with the grant authority), or refuses it. An API that runs tools itself needs `SYNAPSE_SANDBOX_ENABLED=true` with `CAP_NET_ADMIN` and `CAP_SYS_ADMIN`. |
 | `SYNAPSE_TOOL_EXECUTION_MODE` | (role default) | Explicit process execution posture: `dispatch-only`, `worker`, or `in-process`. Production `synapse-api` defaults to `dispatch-only` and refuses `in-process`, so untrusted tools run only on `synapse-worker`; `dispatch-only` requires PostgreSQL. Leave unset unless overriding the role default. |
 | `SYNAPSE_RECON_VIA_WORKER` | `false` | Route recon through the durable queue to synapse-worker. Requires PostgreSQL. |
 

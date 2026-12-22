@@ -218,8 +218,9 @@ type Config struct {
 	ReconMaxOutput   int
 	ReconConcurrency int
 	ReconQueueSize   int
-	// ReconAllowCapabilitySensitive permits capability-sensitive tools (naabu – raw
-	// sockets) to run. Default false: they stay behind the sandbox.
+	// ReconAllowCapabilitySensitive is the development override that lets a process run
+	// capability-sensitive tools (naabu, raw sockets) without a sandbox that enforces scoped
+	// egress. Default false. A dispatch-only API does not need it: the worker decides.
 	ReconAllowCapabilitySensitive bool
 	// EvidenceSigningSeed is the ed25519 seed (64 hex chars or base64 of 32 bytes)
 	// used to attest evidence chain heads (non-repudiation). Empty = an ephemeral

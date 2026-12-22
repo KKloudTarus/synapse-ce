@@ -1231,6 +1231,7 @@ func main() {
 	if egressLive {
 		reconService.SetSandboxEnforcement(egresspolicy.Compile)
 	}
+	reconService.SetCapabilityRemediation("give synapse-worker scoped egress: set SYNAPSE_EGRESS_BROKER_SOCKET to the root-owned egress broker and SYNAPSE_EGRESS_GRANT_AUTHORITY_URL with SYNAPSE_EGRESS_GRANT_AUTHORITY_TOKEN")
 	reconService.SetRunLock(postgres.NewLeaseRunLock(pool, ids.NewID().String(), cfg.ReconTimeout+time.Minute))
 	// A delivery that lost its claim cannot write the run (#1559 section 2).
 	reconService.SetClaimFencing(postgres.NewTenantTransactionRunner(pool), queue)
