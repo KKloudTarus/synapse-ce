@@ -293,6 +293,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A gem platform build gets the advisories of its gem version.** `Gemfile.lock` records a platform
+  build as `nokogiri (1.16.5-x86_64-linux)`, and the RubyGems comparator read the platform as a
+  pre-release, so the build sorted below 1.16.5: an advisory fixed in 1.16.5 was reported on it, one
+  introduced in 1.16.5 was missed, and a version listed by name (1.16.4) did not match its builds.
+  The comparator now orders a Bundler platform build (Linux, musl, macOS, Windows and Java names) as
+  its release, so ranges, listed versions and suggested fixes match the plain version, and the OSV
+  source is queried with the release version. A `-` suffix that is not a platform, such as
+  `1.0.0-rc1`, stays a pre-release, and each platform build stays its own component in the inventory.
 - **SPDX 3.0.1 exports carry dependency relationships and declared licenses.** The default SPDX export
   (`GET /api/v1/engagements/{id}/export/spdx`) now has the same package edges as the SPDX 2.3 export of
   the same scan: runtime edges as `dependsOn`, optional and provided edges as `hasOptionalDependency` and
