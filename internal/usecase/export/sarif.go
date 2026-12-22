@@ -672,7 +672,7 @@ func parseSecretHistoryLocation(value string) (site, revision string, isHistory 
 }
 
 // isGitObjectID accepts 7 to 64 hex digits, an abbreviated or full SHA-1 or SHA-256 id. The history
-// scanner only writes full commit ids, so a crafted key cannot put arbitrary text into the export.
+// scanner only writes full commit ids, so a crafted key cannot put arbitrary text into the revision property.
 func isGitObjectID(value string) bool {
 	if len(value) < 7 || len(value) > 64 {
 		return false
