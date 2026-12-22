@@ -1,7 +1,7 @@
 package ownsbom
 
 import (
-	"io"
+	"context"
 	"io/fs"
 	"net/url"
 	"os"
@@ -12,7 +12,6 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
-	"github.com/KKloudTarus/synapse-ce/internal/platform/fssecurity"
 )
 
 type pnpmWorkspaceOwner struct {
@@ -20,23 +19,26 @@ type pnpmWorkspaceOwner struct {
 	importer  *yaml.Node
 }
 
-func pnpmWorkspaceOwners(in ParseInput, importers *yaml.Node, scope string) map[string]pnpmWorkspaceOwner {
+func pnpmWorkspaceOwners(ctx context.Context, in ParseInput, importers *yaml.Node, scope string) (map[string]pnpmWorkspaceOwner, error) {
 	if in.Dir == "" || importers == nil {
-		return nil
+		return nil, nil
 	}
 	root, err := os.OpenRoot(in.Dir)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	defer func() { _ = root.Close() }()
 
 	owners := make(map[string]pnpmWorkspaceOwner)
 	for dir, importer := range pnpmFields(importers) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if dir == "." || !fs.ValidPath(dir) || strings.ContainsAny(dir, ":\\") || !filepath.IsLocal(filepath.FromSlash(dir)) {
 			continue
 		}
 		manifest := filepath.FromSlash(path.Join(dir, "package.json"))
-		content := pnpmReadWorkspaceManifest(root, manifest)
+		content := in.readMemberManifest(ctx, root, manifest)
 		name, version := pnpmManifestIdentity(content)
 		if name == "" || version == "" {
 			continue
@@ -55,24 +57,7 @@ func pnpmWorkspaceOwners(in ParseInput, importers *yaml.Node, scope string) map[
 			},
 		}
 	}
-	return owners
-}
-
-func pnpmReadWorkspaceManifest(root *os.Root, manifest string) []byte {
-	info, err := root.Lstat(manifest)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > maxManifestBytes {
-		return nil
-	}
-	file, err := fssecurity.OpenWalkFile(root, manifest, info)
-	if err != nil {
-		return nil
-	}
-	defer func() { _ = file.Close() }()
-	content, err := io.ReadAll(io.LimitReader(file, maxManifestBytes+1))
-	if err != nil || len(content) > maxManifestBytes {
-		return nil
-	}
-	return decodeManifestText(content)
+	return owners, nil
 }
 
 func pnpmWorkspaceTarget(dir, target string, owners map[string]pnpmWorkspaceOwner) string {

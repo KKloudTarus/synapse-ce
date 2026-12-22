@@ -66,8 +66,8 @@ func TestExportSPDX23MarksDirectDependenciesAndProducer(t *testing.T) {
 	got := exportSPDX23(t, scauc.ScanResult{Target: "app", SBOM: &sbom.SBOM{
 		Source: "syft", GeneratorVersion: "1.18.1",
 		Components: []sbom.Component{
-			{Name: "direct", Version: "1", PURL: "pkg:npm/direct@1"},
-			{Name: "transitive", Version: "1", PURL: "pkg:npm/transitive@1"},
+			{Name: "direct", Version: "1", PURL: "pkg:npm/direct@1", Location: "/w/package-lock.json"},
+			{Name: "transitive", Version: "1", PURL: "pkg:npm/transitive@1", Location: "/w/package-lock.json"},
 		},
 		Dependencies: []sbom.Dependency{
 			{Ref: "app-root", ProjectRoot: true, DependsOn: []string{"pkg:npm/direct@1"}},
