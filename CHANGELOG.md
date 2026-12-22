@@ -316,6 +316,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `bodyCarried` rule, rejecting the contradiction with `shared.ErrValidation`; the stored record is
   unchanged, and the legacy v2 path-only-empty and v1 proofs still verify.
 
+- **Packages pinned in custom Pipenv categories appear in the inventory.** Packages found only
+  in a custom `Pipfile.lock` category carry unknown deployment scope.
+
 - **The Swift `regex-from-input` compliant example uses a plain string literal.** The rule catalog
   showed `#"^[A-Z]+$"#`, a raw string. The bundled Swift grammar parses raw strings unreliably in some
   CGO builds, so the example intermittently failed the catalog's own syntax check. The example is now
