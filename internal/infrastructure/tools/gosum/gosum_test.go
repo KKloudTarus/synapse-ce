@@ -245,3 +245,22 @@ func TestParseReplacementsKeywordWhitespace(t *testing.T) {
 		}
 	}
 }
+
+func TestParseReplacementsDecodesPathsLikeGoMod(t *testing.T) {
+	for name, tc := range map[string]struct{ directive, path, wantH1, wantModule string }{
+		"escaped module path":           {`replace "\x61" => ../local`, "a", "", ""},
+		"escaped target path":           {`replace a => "\x62" v2.0.0`, "a", sumB, "b@v2.0.0"},
+		"raw quoted paths":              {"replace `a` => `b` v2.0.0", "a", sumB, "b@v2.0.0"},
+		"invalid escape in target":      {`replace a => "\q" v2.0.0`, "a", "", ""},
+		"module named replace in block": {"replace (\n\treplace => ../local\n)", "replace", "", ""},
+		"module named replace":          {"replace replace => b v2.0.0", "replace", sumB, "b@v2.0.0"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sums := ContentSums([]byte(tc.path + " v1.0.0 " + sumA + "\nb v2.0.0 " + sumB + "\n"))
+			h1, module := Lookup(sums, ParseReplacements([]byte(tc.directive+"\n")), tc.path, "v1.0.0")
+			if h1 != tc.wantH1 || module != tc.wantModule {
+				t.Errorf("Lookup = (%q, %q), want (%q, %q)", h1, module, tc.wantH1, tc.wantModule)
+			}
+		})
+	}
+}

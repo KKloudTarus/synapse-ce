@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/base64"
+	"strconv"
 	"strings"
 )
 
@@ -89,7 +90,7 @@ func ParseReplacements(gomod []byte) Replacements {
 			inBlock = true
 		case inBlock && line == ")":
 			inBlock = false
-		case len(f) > 1 && f[0] == "replace":
+		case !inBlock && len(f) > 1 && f[0] == "replace":
 			out.add(line[len("replace"):])
 		case inBlock:
 			out.add(line)
@@ -132,44 +133,34 @@ func (r Replacements) add(directive string) {
 	r[path][version] = replacement
 }
 
-// replacementTokens splits a replace directive on whitespace while keeping a quoted path, including one
-// with spaces, in one token. It reports false for an unclosed quote.
+// replacementTokens splits a replace directive on whitespace and decodes a quoted path the way go.mod does,
+// so a path with spaces or escapes stays one token. It reports false for a malformed quote.
 func replacementTokens(s string) ([]string, bool) {
+	const space = " \t\r\n"
 	var out []string
-	for i := 0; i < len(s); {
-		for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n') {
-			i++
-		}
-		if i >= len(s) {
-			break
-		}
-		var token strings.Builder
-		var quote byte
-		for i < len(s) {
-			ch := s[i]
-			if quote != 0 {
-				i++
-				if ch == quote {
-					quote = 0
-					continue
-				}
-				token.WriteByte(ch)
-				continue
+	for s = strings.TrimLeft(s, space); s != ""; s = strings.TrimLeft(s, space) {
+		if s[0] == '"' || s[0] == '`' {
+			quoted, err := strconv.QuotedPrefix(s)
+			if err != nil {
+				return nil, false
 			}
-			if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
-				break
+			token, err := strconv.Unquote(quoted)
+			if err != nil {
+				return nil, false
 			}
-			i++
-			if ch == '"' || ch == '`' {
-				quote = ch
-				continue
-			}
-			token.WriteByte(ch)
+			out = append(out, token)
+			s = s[len(quoted):]
+			continue
 		}
-		if quote != 0 {
+		end := strings.IndexAny(s, space)
+		if end < 0 {
+			end = len(s)
+		}
+		if strings.ContainsAny(s[:end], "\"`") {
 			return nil, false
 		}
-		out = append(out, token.String())
+		out = append(out, s[:end])
+		s = s[end:]
 	}
 	return out, true
 }
