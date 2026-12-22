@@ -300,6 +300,19 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Assigned keys with symbols are reported as secrets (#2384).** `generic-secret` now also reads a quoted
+  value of 20 or more characters that contains symbols, such as a Django `SECRET_KEY`, a generated database
+  password, and WordPress keys and salts written as `define('AUTH_KEY', '…')`. Placeholders, templates,
+  environment lookups and text with more than two spaces stay unreported.
+- **Docker registry logins are reported as `docker-registry-auth` (#2385).** An `auth` value in a Docker
+  `config.json`, a `.dockercfg` or a Kubernetes pull secret that decodes to a user and a password is a
+  high-severity finding whatever its length. Empty, placeholder and template values are not reported.
+  Values found by the decode pass now also go through each rule's value check.
+- **High-entropy tokens on adjacent lines are each reported, and a PuTTY key once (#2387).** The
+  `generic-high-entropy` pattern used up the line break the next line's match needed, so only every
+  second adjacent line was reported. A `.ppk` file now gives only its `putty-private-key` finding, not
+  extra findings on its public and private lines.
+
 - **Missing duplication is also told apart from zero in older analyses, Activity and pull request comments.**
   An older analysis imported without a duplication report recorded a density of 0, and Overview and the
   analysis detail card showed it as a measured 0%; they now show it as unavailable, as Measures does. The

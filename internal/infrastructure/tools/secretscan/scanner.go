@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"unicode/utf8"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
@@ -72,6 +73,10 @@ type rule struct {
 	// express. It exists for the keyword-free entropy rule, whose character class includes "/" and so
 	// reads a URL or asset path as base64.
 	skipValue func(secret string) bool
+	// symbolRe is a second pattern for the same rule, read with symbolSkipValue instead of skipValue. It
+	// exists for generic-secret, whose value class stops at the first symbol.
+	symbolRe        *regexp.Regexp
+	symbolSkipValue func(secret string) bool
 	// scanComments makes this rule read the file WITH its comments intact. Comments are blanked for
 	// every other rule, because a generic or keyword-anchored pattern fires constantly on documentation
 	// and example values. A provider rule whose unique prefix IS the signal has the opposite problem: a
@@ -565,55 +570,63 @@ func (s *Scanner) scanContentScoped(rel string, data []byte, seen map[string]boo
 		if !hasAnyKeyword(subject, r.keywords) {
 			continue
 		}
-		for _, m := range r.re.FindAllStringSubmatchIndex(subject, -1) {
-			if len(*out) >= limit {
-				return true
-			}
-			start, end := m[0], m[1]
-			if r.group > 0 && len(m) > 2*r.group+1 && m[2*r.group] >= 0 {
-				start, end = m[2*r.group], m[2*r.group+1]
-			}
-			secret := subject[start:end]
-			if s.allowed(secret, r.allow) {
+		for _, pat := range []struct {
+			re   *regexp.Regexp
+			skip func(string) bool
+		}{{r.re, r.skipValue}, {r.symbolRe, r.symbolSkipValue}} {
+			if pat.re == nil {
 				continue
 			}
-			if r.skipValue != nil && r.skipValue(secret) {
-				continue
+			for _, m := range pat.re.FindAllStringSubmatchIndex(subject, -1) {
+				if len(*out) >= limit {
+					return true
+				}
+				start, end := m[0], m[1]
+				if r.group > 0 && len(m) > 2*r.group+1 && m[2*r.group] >= 0 {
+					start, end = m[2*r.group], m[2*r.group+1]
+				}
+				secret := subject[start:end]
+				if s.allowed(secret, r.allow) {
+					continue
+				}
+				if pat.skip != nil && pat.skip(secret) {
+					continue
+				}
+				if r.lineSkip != nil && r.lineSkip(lineOf(subject, start)) {
+					continue
+				}
+				if inlineAllow(lineOf(original, start)) {
+					continue // an inline "synapse:allow" / "gitleaks:allow" annotation suppresses this line
+				}
+				if r.minEnt > 0 && shannon(secret) < r.minEnt {
+					continue
+				}
+				line := 1 + strings.Count(subject[:start], "\n")
+				if !scope.claim(seen, r.id+":"+rel+":"+strconv.Itoa(line), secret) {
+					continue
+				}
+				// Active verification (opt-in) runs here, where the plaintext is still in scope, and only the
+				// verdict is kept; the value is redacted into Match immediately after. verdict is a no-op
+				// (SecretUnknown) on the deterministic path.
+				verified := ports.SecretUnknown
+				findingIndex := len(*out)
+				if isAWSGroupedRule(r.id) {
+					awsCandidates = append(awsCandidates, awsCandidate{ruleID: r.id, secret: secret, line: line, index: findingIndex})
+				} else {
+					verified = verdict(vf, r.id, secret)
+				}
+				*out = append(*out, ports.SecretRawFinding{
+					File:        rel,
+					Line:        line,
+					RuleID:      r.id,
+					Category:    r.category,
+					Title:       r.title,
+					Severity:    r.severity,
+					Match:       redactMatch(secret),
+					Verified:    verified,
+					Fingerprint: secretFingerprint(secret),
+				})
 			}
-			if r.lineSkip != nil && r.lineSkip(lineOf(subject, start)) {
-				continue
-			}
-			if inlineAllow(lineOf(original, start)) {
-				continue // an inline "synapse:allow" / "gitleaks:allow" annotation suppresses this line
-			}
-			if r.minEnt > 0 && shannon(secret) < r.minEnt {
-				continue
-			}
-			line := 1 + strings.Count(subject[:start], "\n")
-			if !scope.claim(seen, r.id+":"+rel+":"+strconv.Itoa(line), secret) {
-				continue
-			}
-			// Active verification (opt-in) runs here, where the plaintext is still in scope, and only the
-			// verdict is kept; the value is redacted into Match immediately after. verdict is a no-op
-			// (SecretUnknown) on the deterministic path.
-			verified := ports.SecretUnknown
-			findingIndex := len(*out)
-			if isAWSGroupedRule(r.id) {
-				awsCandidates = append(awsCandidates, awsCandidate{ruleID: r.id, secret: secret, line: line, index: findingIndex})
-			} else {
-				verified = verdict(vf, r.id, secret)
-			}
-			*out = append(*out, ports.SecretRawFinding{
-				File:        rel,
-				Line:        line,
-				RuleID:      r.id,
-				Category:    r.category,
-				Title:       r.title,
-				Severity:    r.severity,
-				Match:       redactMatch(secret),
-				Verified:    verified,
-				Fingerprint: secretFingerprint(secret),
-			})
 		}
 	}
 	verifyAWSPairs(vf, out, awsCandidates)
@@ -687,7 +700,7 @@ func (s *Scanner) scanDecoded(rel, text, original string, seen map[string]bool, 
 					ds, de = m[2*r.group], m[2*r.group+1]
 				}
 				secret := decodedText[ds:de]
-				if s.allowed(secret, r.allow) || (r.minEnt > 0 && shannon(secret) < r.minEnt) {
+				if s.allowed(secret, r.allow) || (r.minEnt > 0 && shannon(secret) < r.minEnt) || (r.skipValue != nil && r.skipValue(secret)) {
 					continue
 				}
 				if !scope.claim(seen, r.id+":"+enc+":"+rel+":"+strconv.Itoa(line), secret) {
@@ -782,6 +795,10 @@ func maskPEMBlockBodies(data []byte) []byte {
 		case strings.Contains(line, "-----BEGIN"):
 			inBody = true // the header line itself is preserved
 		case strings.Contains(line, "-----END"):
+			inBody = false
+		case strings.HasPrefix(line, "PuTTY-User-Key-File-"):
+			inBody = true // a .ppk has no END line: its fields and body run to the next empty line
+		case inBody && strings.TrimSpace(line) == "":
 			inBody = false
 		case inBody:
 			for i := start; i < end; i++ {
@@ -1120,6 +1137,35 @@ func assignedValueNotCredential(secret string) bool {
 		}
 	}
 	return !hasDigit
+}
+
+// symbolValueNotCredential drops a quoted value that the symbol-aware generic-secret pattern should not
+// report: one without symbols (plain generic-secret's case), prose (more than two spaces, which a
+// generated key almost never has and a sentence always does), and templates or placeholders.
+func symbolValueNotCredential(v string) bool {
+	if strings.Count(v, " ") > 2 || credentialValuePlaceholder(v) || embeddedTemplateRe.MatchString(v) {
+		return true
+	}
+	return !strings.ContainsFunc(v, func(c rune) bool {
+		return !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("/+=_-. ", c))
+	})
+}
+
+// embeddedTemplateRe matches a complete substitution inside a value: ${VAR}, {{ var }}, %(name)s, #{expr} or
+// <% code %>. Only the whole construct counts, because a generated key holds "%(" or "${" by chance.
+var embeddedTemplateRe = regexp.MustCompile(`\$\{[A-Za-z_][^}]*\}|\{\{[^}]*\}\}|%\([A-Za-z_][A-Za-z0-9_]*\)[sdr]|#\{[^}]*\}|<%[^%]*%>`)
+
+// dockerAuthCredential reports whether a Docker config "auth" value is base64 of "user:password" with
+// both parts present.
+func dockerAuthCredential(v string) bool {
+	raw, err := base64.StdEncoding.DecodeString(v)
+	if err != nil {
+		if raw, err = base64.RawStdEncoding.DecodeString(v); err != nil {
+			return false
+		}
+	}
+	user, password, ok := strings.Cut(string(raw), ":")
+	return ok && user != "" && password != "" && utf8.ValidString(password)
 }
 
 // nextAssignmentRe matches an identifier immediately followed by "=": the shape of another assignment, not
@@ -1690,8 +1736,10 @@ func baseDefaultRules() []rule {
 			// the residual noise of a keyword-free rule cannot fail a build.
 			id: "generic-high-entropy", category: "Generic", title: "High-entropy string", severity: shared.SeverityMedium,
 			keywords: nil,
-			re:       regexp.MustCompile(`(?:^|[^A-Za-z0-9+/=_-])([A-Za-z0-9+/_-]{32,64}={0,2})(?:[^A-Za-z0-9+/=_-]|$)`),
-			group:    1, minEnt: 4.5,
+			// Multi-line mode: the trailing boundary consumes the line break, so without it a token on the
+			// very next line had no boundary left to start with and every second adjacent line was missed.
+			re:    regexp.MustCompile(`(?m)(?:^|[^A-Za-z0-9+/=_-])([A-Za-z0-9+/_-]{32,64}={0,2})(?:[^A-Za-z0-9+/=_-]|$)`),
+			group: 1, minEnt: 4.5,
 			// This is the KEYWORD-FREE detector. If a secret keyword is on the same line, defer to the
 			// keyword-anchored generic-secret rule (which is PROMOTED/gating) rather than quarantining here,
 			// so a keyword-context secret is never demoted to gate-exempt. Also skip benign high-entropy
@@ -1705,7 +1753,7 @@ func baseDefaultRules() []rule {
 		},
 		{
 			id: "generic-secret", category: "Generic", title: "Hardcoded secret", severity: shared.SeverityMedium,
-			keywords: []string{"secret", "token", "passwd", "password", "api_key", "apikey", "apiKey", "access_key", "SECRET", "TOKEN", "API_KEY"},
+			keywords: []string{"secret", "token", "passwd", "password", "api_key", "apikey", "apiKey", "access_key", "SECRET", "TOKEN", "API_KEY", "auth_key", "nonce_key", "logged_in_key", "salt"},
 			// The key had to be the bare word or a VB [bracketed] keyword, which missed the two
 			// shapes real config files use: camelCase (`cookieSecret: "\u2026"`) and a bracketed
 			// config key (`app.config['SECRET_KEY_HMAC_2'] = "\u2026"`). The keyword may now carry
@@ -1740,6 +1788,12 @@ func baseDefaultRules() []rule {
 			allow:     compileAll([]string{`(?i)^(true|false|null|none|localhost)$`}),
 			skipValue: assignedValueNotCredential,
 			lineSkip:  clientPublicVariableLine,
+			// A generated key with symbols (Django's SECRET_KEY, WordPress's keys and salts, most password
+			// generators) never matched the value class above. This pattern reads a QUOTED value, so the quote
+			// delimits it, and admits define('NAME', 'value') through the comma separator. A value without
+			// symbols is left to the pattern above.
+			symbolRe:        regexp.MustCompile(`(?i)(?:api[_-]?key|secret|token|passwd|password|access[_-]?key|auth[_-]?key|nonce[_-]?key|logged[_-]?in[_-]?key|salt)[A-Za-z0-9_-]{0,32}["']?[ \t]*(?:[:=]=?|,)[ \t]*["']([^"'\\\r\n]{20,128})["']`),
+			symbolSkipValue: symbolValueNotCredential,
 		},
 		{
 			// A credential in a COMMENT is still a credential in the repository: it is in the history, it is
@@ -1765,6 +1819,17 @@ func baseDefaultRules() []rule {
 			configFilesOnly: true,
 		},
 		// ── additional distinctive-prefix provider tokens (near-zero false positive: the unique prefix is the signal) ──
+		{
+			// A registry login in a Docker config is base64 of "user:password" under "auth". Its length is
+			// whatever the password makes it, so no entropy or length bar applies; the value must decode to a
+			// user and a non-empty password instead. config.json nests it under "auths", the legacy .dockercfg
+			// does not, and a Kubernetes pull secret carries either file base64-encoded (the decode pass).
+			id: "docker-registry-auth", category: "Docker", title: "Docker registry credential", severity: shared.SeverityHigh,
+			keywords:  []string{`"auth"`},
+			re:        regexp.MustCompile(`"auth"\s*:\s*"([^"\s]*)"`),
+			group:     1,
+			skipValue: func(v string) bool { return !dockerAuthCredential(v) },
+		},
 		{
 			id: "dockerhub-pat", category: "Docker", title: "Docker Hub personal access token", severity: shared.SeverityHigh,
 			keywords: []string{"dckr_pat_"},
