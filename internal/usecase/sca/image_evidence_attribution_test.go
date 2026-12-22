@@ -219,5 +219,48 @@ func imagePlatformEvidence(os, arch, variant, digest string) *sbom.ImageInfo {
 	}
 }
 
+// TestScanEvidenceWhitespaceImagePlatformTrimmed covers padded and whitespace-only platform
+// fields: the sealed evidence trims each component like SARIF, omitting an unknown platform
+// instead of sealing a fake "/amd64" or a trailing slash.
+func TestScanEvidenceWhitespaceImagePlatformTrimmed(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		img      *sbom.ImageInfo
+		platform string
+	}{
+		"padded fields": {
+			img:      imagePlatformEvidence(" linux ", " amd64 ", " v8 ", "sha256:aa"),
+			platform: "linux/amd64/v8",
+		},
+		"whitespace os omits platform": {
+			img: imagePlatformEvidence("   ", "amd64", "", "sha256:aa"),
+		},
+		"whitespace architecture omits platform": {
+			img: imagePlatformEvidence("linux", "   ", "", "sha256:aa"),
+		},
+		"whitespace variant has no trailing slash": {
+			img:      imagePlatformEvidence("linux", "arm64", "   ", "sha256:aa"),
+			platform: "linux/arm64",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			content, err := scanEvidenceContent("operator", time.Unix(100, 0).UTC(), evidenceResult(tc.img))
+			if err != nil {
+				t.Fatal(err)
+			}
+			payload, _ := decodeEvidenceImage(t, content)
+			if payload.Image == nil {
+				t.Fatalf("image block omitted entirely: %s", content)
+			}
+			if payload.Image.Platform != tc.platform {
+				t.Errorf("image.platform = %q, want %q", payload.Image.Platform, tc.platform)
+			}
+			if tc.platform == "" && strings.Contains(string(content), `"platform"`) {
+				t.Errorf("unknown platform was sealed instead of omitted: %s", content)
+			}
+		})
+	}
+}
+
 // compile-time guard that the evidence use case is still wired the way the seal path expects.
 var _ = evidenceuc.Service{}

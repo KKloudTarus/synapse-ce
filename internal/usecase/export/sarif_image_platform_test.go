@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
@@ -252,5 +253,104 @@ func TestSARIFImageEmptyIndexDigestOmitted(t *testing.T) {
 	}
 	if want := fingerprintOf("vuln:CVE-2026-0001:openssl:3.0.1\x00image:sha256:aa"); sarifFingerprint(result) != want {
 		t.Errorf("fingerprint = %q, want %q", sarifFingerprint(result), want)
+	}
+}
+
+// TestSARIFImageWhitespacePlatformTrimmed covers padded, whitespace-only and variant-only
+// platform metadata: each field trims before emptiness is checked, so a fake platform is never
+// reported and a padded platform matches the trimmed sealed-evidence form.
+func TestSARIFImageWhitespacePlatformTrimmed(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		img      *sbom.ImageInfo
+		platform string
+		suffix   string
+	}{
+		"padded fields": {
+			img:      imagePlatformFixture(" linux ", " amd64 ", " v8 ", "sha256:aa"),
+			platform: "linux/amd64/v8",
+			suffix:   " [linux/amd64/v8 @ sha256:aa]",
+		},
+		"whitespace os omits platform": {
+			img:    imagePlatformFixture("   ", "amd64", "", "sha256:aa"),
+			suffix: " [sha256:aa]",
+		},
+		"whitespace architecture omits platform": {
+			img:    imagePlatformFixture("linux", "   ", "", "sha256:aa"),
+			suffix: " [sha256:aa]",
+		},
+		"whitespace variant has no trailing slash": {
+			img:      imagePlatformFixture("linux", "arm64", "   ", "sha256:aa"),
+			platform: "linux/arm64",
+			suffix:   " [linux/arm64 @ sha256:aa]",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			log := buildSARIF(imagePlatformFindings(), "v9", SARIFOptions{Image: tc.img})
+			run, result := log.Runs[0], log.Runs[0].Results[0]
+			for where, props := range map[string]map[string]any{"run": run.Properties, "result": result.Properties} {
+				got, has := props["synapse.imagePlatform"]
+				if tc.platform == "" {
+					if has {
+						t.Errorf("%s carries synapse.imagePlatform = %v, want omitted", where, got)
+					}
+				} else if got != tc.platform {
+					t.Errorf("%s: synapse.imagePlatform = %v, want %q", where, got, tc.platform)
+				}
+			}
+			if want := "CVE-2026-0001 in openssl@3.0.1" + tc.suffix; result.Message.Text != want {
+				t.Errorf("message = %q, want %q", result.Message.Text, want)
+			}
+		})
+	}
+}
+
+// TestSARIFImageAllEmptyAttributionOmitted covers a non-nil ImageInfo whose attribution fields
+// are all empty: the run properties key disappears from the JSON rather than serializing {},
+// result properties gain no synapse.image* key, the message has no suffix and the fingerprint
+// stays the bare legacy dedup-key hash.
+func TestSARIFImageAllEmptyAttributionOmitted(t *testing.T) {
+	t.Parallel()
+	img := &sbom.ImageInfo{Reference: "registry.example/app:1"}
+	data, err := MarshalSARIF(imagePlatformFindings(), "v9", SARIFOptions{Image: img})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte(`"properties":{}`)) {
+		t.Errorf("export serializes an empty properties object: %s", data)
+	}
+	var doc struct {
+		Runs []struct {
+			Properties *map[string]any `json:"properties"`
+			Results    []struct {
+				Properties map[string]any `json:"properties"`
+				Message    struct {
+					Text string `json:"text"`
+				} `json:"message"`
+				PartialFingerprints map[string]string `json:"partialFingerprints"`
+			} `json:"results"`
+		} `json:"runs"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Runs) != 1 || len(doc.Runs[0].Results) != 1 {
+		t.Fatalf("unexpected shape: %s", data)
+	}
+	run := doc.Runs[0]
+	if run.Properties != nil {
+		t.Errorf("run properties = %v, want the key omitted", *run.Properties)
+	}
+	result := run.Results[0]
+	for key := range result.Properties {
+		if strings.HasPrefix(key, "synapse.image") {
+			t.Errorf("result properties carry %q for an all-empty image", key)
+		}
+	}
+	if want := "CVE-2026-0001 in openssl@3.0.1"; result.Message.Text != want {
+		t.Errorf("message = %q, want %q (no attribution suffix)", result.Message.Text, want)
+	}
+	if got, want := result.PartialFingerprints[sarifFingerprintKey], fingerprintOf("vuln:CVE-2026-0001:openssl:3.0.1"); got != want {
+		t.Errorf("fingerprint = %q, want sha256(dedup key) %q", got, want)
 	}
 }
