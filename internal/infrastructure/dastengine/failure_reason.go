@@ -32,6 +32,10 @@ type certificateRejection struct{ reason string }
 
 func (e certificateRejection) Error() string { return "DAST certificate rejected: " + e.reason }
 
+// CertificateFailureReason returns the fixed certificate code so the active phase can keep the
+// category without importing this package.
+func (e certificateRejection) CertificateFailureReason() string { return e.reason }
+
 // certificateFailureReason names the certificate category of a rejected TLS connection, or returns
 // "" when err is not a certificate verification failure. It reads only the error's type, the
 // x509 reason enum and, for a validity failure, the certificate's start date, so no certificate
