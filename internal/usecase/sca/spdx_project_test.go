@@ -384,6 +384,18 @@ func TestSPDXCommentNamesPackageTypesWithoutProjectEdges(t *testing.T) {
 	}
 }
 
+// A lockfile that can record direct dependencies is still named when it recorded none, such as a pnpm-lock.yaml
+// without a package.json beside it.
+func TestSPDXCommentNamesALockfileWithoutAnyProjectEdge(t *testing.T) {
+	doc := &sbom.SBOM{Source: "ownsbom", Components: []sbom.Component{
+		{Name: "react", Version: "18.0.0", PURL: "pkg:npm/react@18.0.0", Location: "/w/pnpm-lock.yaml"},
+	}}
+	got := buildSPDX(doc, "app", time.Unix(0, 0).UTC())
+	if gaps := spdxCommentGaps(got.CreationInfo.Comment); gaps != "npm" {
+		t.Errorf("comment names %q, want npm (comment %q)", gaps, got.CreationInfo.Comment)
+	}
+}
+
 // exportImported imports a CycloneDX document whose subject is component and returns its three SBOM exports.
 func exportImported(t *testing.T, component string) map[string][]byte {
 	t.Helper()
