@@ -234,7 +234,14 @@ as OpenVEX; it is not a general-purpose CSAF advisory publisher.
 Import a client-supplied CycloneDX SBOM as the engagement inventory. Export the retained SBOM
 as CycloneDX 1.6 JSON, SPDX 3.0.1 JSON-LD, or SPDX 2.3 JSON from the engagement export menu.
 The API defaults to SPDX 3.0.1. Use `GET /api/v1/engagements/{id}/export/spdx?version=2.3`
-for SPDX 2.3.
+for SPDX 2.3. The SPDX 2.3 document describes one package for the scanned project. The project
+`CONTAINS` every inventoried package and `DEPENDS_ON` the packages its manifests declare (a
+development or test declaration becomes `DEV_DEPENDENCY_OF` or `TEST_DEPENDENCY_OF` the project), so a
+direct dependency differs from a transitive one. When the stored graph records no project-level
+dependency, as with an imported document that has no dependency row for its subject,
+`creationInfo.comment` says so. An empty inventory exports the project alone, with `packages` and
+`relationships` as arrays. `creationInfo.creators` names Synapse plus the tool that produced the
+stored inventory: Syft when the scan used it, or the generator an imported document declares.
 SPDX is export-only; it is not an accepted SBOM import format.
 
 ## Bounded AI analysis (optional)
