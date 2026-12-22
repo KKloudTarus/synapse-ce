@@ -419,13 +419,17 @@ Rules that apply to `--platform`:
 The exit code is 0 when no finding meets the `--fail-on` threshold and, when enabled, `--require-complete` finds complete required-engine coverage. See
 [Exit codes](#exit-codes) for the full contract, which distinguishes a gate result from a usage error.
 
-When a pnpm lock's own project declares a direct, nonoptional external package whose exact alias and
-peer snapshot the lock does not hold, the inventory keeps the packages it could read but
-`dependency_resolution` reports `partial` with `dependency_unresolved`, even when every retained
-version is pinned. The per-generation flag is independent of warning text, so rewording a warning
-cannot change coverage; optional-only declarations, local workspace links and misses owned only by
-another importer do not trigger it. `--require-complete` then exits 1, while the default gate and the
-retained license decisions stay unchanged.
+When a pnpm lock requires an external package whose exact alias and peer snapshot the lock does not hold,
+as a direct dependency of any importer or through other packages, the inventory keeps the packages it
+could read but `dependency_resolution` reports `partial` with `dependency_unresolved`, even when every
+retained version is pinned. `--require-complete` then exits 1, while the default gate and the retained
+license decisions stay unchanged. The per-generation flag is independent of warning text, so rewording a
+warning cannot change coverage. Local workspace links and packages reached only through optional
+dependencies, such as builds for another platform, do not trigger it. A missing optional package is still
+named in `source_warnings`.
+
+`source_warnings` are part of the text and `--json` reports. CycloneDX has no field for them, so `--sbom`
+prints them on stderr, for a complete scan too.
 
 ### Push results to the console
 
@@ -493,11 +497,32 @@ replaces with a registry version, and the archive is never fetched. Because requ
 incomplete, `--require-complete` exits `1`; with `--sbom` the coverage summary and warning go to
 stderr. The default exit code is unchanged.
 
+pnpm 11 and later can write two YAML documents to `pnpm-lock.yaml`: one for pnpm itself and
+`configDependencies`, then one for the project. The project's packages, edges and scopes come from the last
+document. The packages of the first document are installed too, so the inventory lists them as development
+dependencies, without edges. A lock that cannot be read to its end, or that holds more than two documents,
+fails the inventory. A lock with another document layout, without the project's document, or with a `lockfileVersion` other than 5, 6, 9 or 12 is
+reported as `partial` with `dependency_unresolved` and a warning. This includes the experimental version 13
+format of pnpm 12.
+
 A `pnpm-lock.yaml` that requires a remote tarball or a git-hosted package is reported the same way, for a
 direct or transitive dependency of any importer, development dependencies included. `source_warnings`
 carries `pnpm-lock.yaml requires NAME from a remote tarball or git source, which the inventory does not
 list`, with the declared name and never the URL. A package reached only through optional dependencies does
 not count, nor do `link:`, `workspace:` and `file:` references.
+
+A `Gemfile.lock` or `Pipfile.lock` package that does not come from the package registry is never listed as
+the registry package with the same name. Development packages count like the others.
+
+| Source | Report |
+| --- | --- |
+| Git or other version control, an archive URL, a Bundler plugin source | `source_warnings` names the package, and dependency resolution is `partial` with `dependency_unresolved` |
+| A path that the scan does not read: outside the scanned folder, not a folder, not there, or below a skipped folder such as `vendor` | The same |
+| Another folder of the scanned project | One warning per lock names the packages, and coverage does not change |
+| The folder of the lock itself, such as `PATH` with `remote: .` | Nothing, because it is the project |
+
+The warnings never carry the URL or path. The dependencies of these packages are in the lock too, so they are
+listed as usual.
 
 ### Engines the CLI does not run
 

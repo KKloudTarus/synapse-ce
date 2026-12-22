@@ -291,6 +291,34 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   found" and no "No engagements yet". When a later refresh fails, the page keeps the list that last
   loaded and says it may be out of date, with a Retry button. An account with no engagements still
   sees the empty state.
+- **PDF finding titles keep a 2 mm gap before the status column.** A title line that filled its
+  column used to end 0.27 pt from the status, so a row read as `ssti-arithmeticopen`. Titles now wrap
+  inside the column minus the gap, and an unbroken identifier is split to the same narrower width,
+  so no characters are lost and the first row still stays with the table header.
+
+- **`Gemfile.lock` and `Pipfile.lock` packages from git, a URL or a local path are disclosed.** They were
+  missing without a warning while coverage read complete, and a `Pipfile.lock` entry with both a source and a
+  version was listed as the PyPI package with that name. A warning now names each package without its URL or
+  path, dependency resolution is partial, and `--require-complete` exits 1. The project's own entry, such as
+  `PATH remote: .`, does not count. A package from another folder of the scanned project is named without
+  changing coverage.
+
+- **A required pnpm package that is missing from its lock makes dependency coverage partial at any depth.** Only
+  a direct dependency of the lock's own project did. A package that another package or another workspace
+  member requires now counts too, and `--require-complete` exits 1. Missing optional packages do not count.
+  `scan --sbom` now prints the source warnings of a complete scan on stderr, as `--json` does. Before, it
+  dropped the warnings of every parser.
+
+- **Every document of a `pnpm-lock.yaml` is read.** pnpm 11 and 12 can write a first YAML document for pnpm
+  itself and for `configDependencies`. Only that document was read, so the project's own dependencies were
+  missing while coverage read complete. The project's packages are now listed as in a lock with one document,
+  and the packages of the first document are listed as development dependencies. A lock with an unknown
+  layout or `lockfileVersion` reports partial dependency coverage.
+
+- **A DAST finding whose stored proof fails review is no longer shown as runtime-confirmed.** The
+  console lists, new tickets, PDF, HTML, DOCX, SARIF and the agent tools now title it `Proof not valid:`
+  or `Proof not available:` and say why. The stored finding, judgment and proof are unchanged.
+
 - **`packaging/scripts/build-worker-package.sh` stops before it deletes earlier output when `nfpm` is
   missing.** The message names the tool. The packaging and AWS staging checks no longer pipe into
   `grep -q`, which could fail at random or hide a forbidden setting.
