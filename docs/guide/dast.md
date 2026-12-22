@@ -265,7 +265,8 @@ Each guard below is enforced in code and covered by a test.
 - **Judgments.** Each sealed proof becomes a proposed `CapDAST` judgment from `system:dast-engine`.
   The verifier, `system:dast-verifier`, reloads the sealed record and re-derives the check's
   predicate from it: the hash, the closed payload template, the parameter the payload was sent in,
-  the redaction of sibling values, and the check-specific condition. Only a proof that passes is
+  the redaction of sibling values, that each excerpt can come from the recorded response body, and
+  the check-specific condition. Only a proof that passes is
   confirmed through `dastverifier`. A proof that fails stays a proposed judgment and never projects to
   a finding. The proposer never confirms its own claim. The verifier checks the sealed record for
   consistency; it does not replay the request, so a compromised helper could still forge a

@@ -286,6 +286,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Judgments backed by a self-contradictory active DAST proof no longer read as confirmed.** The verifier now
+  refuses a proof whose response size and body hash disagree on whether the body was empty, or whose
+  excerpt cannot come from the recorded body. `GET /judgments` shows an earlier confirmation of such a
+  proof as `unsupported`, and a new one is refused. Stored judgments and sealed proofs are unchanged.
+  Findings already created from them stay open and still read as runtime-confirmed in reports.
+
 - **Project measures count each code-quality issue once.** After a full scan, issues from the
   code-quality report were counted twice in the issue counts and remediation effort, while the issue list
   and the gate were correct. Stored analyses keep the inflated numbers, so the first analysis after the

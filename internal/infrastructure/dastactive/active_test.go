@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -444,6 +445,36 @@ func TestVerifierRejectsTamperedProofs(t *testing.T) {
 			p.Location = LocationQuery
 			return rehash(p)
 		},
+		"excerpt from an empty body": func() ports.DASTActiveProof {
+			p := copyEx(byCheck[dastcheck.ActiveXSSReflected])
+			p.Exchanges[0].BodyBytes, p.Exchanges[0].BodySHA256 = 0, emptyBodySHA256
+			return rehash(p)
+		},
+		"zero bytes with another digest": func() ports.DASTActiveProof {
+			p := copyEx(byCheck[dastcheck.ActiveXSSReflected])
+			p.Exchanges[0].BodyBytes = 0
+			return rehash(p)
+		},
+		"empty digest with a body size": func() ports.DASTActiveProof {
+			p := copyEx(byCheck[dastcheck.ActiveSSTI])
+			p.Exchanges[1].BodySHA256 = emptyBodySHA256
+			return rehash(p)
+		},
+		"contradiction in a baseline": func() ports.DASTActiveProof {
+			p := copyEx(byCheck[dastcheck.ActiveSQLiError])
+			p.Exchanges[0].BodyBytes = 0
+			return rehash(p)
+		},
+		"excerpt longer than the body": func() ports.DASTActiveProof {
+			p := copyEx(byCheck[dastcheck.ActiveSQLiError])
+			p.Exchanges[1].BodyBytes = minBodyBytes(p.Exchanges[1].Excerpt) - 1
+			return rehash(p)
+		},
+		"excerpt from a 204 response": func() ports.DASTActiveProof {
+			p := copyEx(byCheck[dastcheck.ActiveXSSReflected])
+			p.Exchanges[0].Status = 204
+			return rehash(p)
+		},
 		"payload in another parameter": func() ports.DASTActiveProof {
 			p := byCheck[dastcheck.ActiveXSSReflected]
 			p.Parameter = "other"
@@ -598,5 +629,45 @@ func TestRunRequiresRedactorAndValidNonce(t *testing.T) {
 	}
 	if _, err := Run(context.Background(), plan, Discovery{}, nil, Options{Base: base, Redact: testRedact}); err == nil || errors.Is(err, context.Canceled) {
 		t.Fatalf("nil sender err=%v", err)
+	}
+}
+
+// Redaction and UTF-8 repair can make an excerpt longer than the body it came from, and the excerpt
+// window can cut a placeholder in two. None of that is a contradiction.
+func TestVerifierAcceptsExcerptsGrownByRedaction(t *testing.T) {
+	bodies := []string{"", "k=a ", "k=a k=b k=c ", "\xff \xfe ", "https://u@h/ ", "crawled1 ", strings.Repeat("k=a ", 200)}
+	for n := 460; n < 560; n++ {
+		bodies = append(bodies, "k=a"+strings.Repeat("x", n), "crawled1"+strings.Repeat("x", n), "https://u@"+strings.Repeat("x", n))
+	}
+	secret := regexp.MustCompile(`k=[a-z]`)
+	base := &url.URL{Scheme: "https", Host: "app.test"}
+	grown := 0
+	for _, around := range bodies {
+		for _, page := range []func(q string) string{
+			func(q string) string { return around + q },
+			func(q string) string { return q + around },
+		} {
+			outcome, err := Run(t.Context(), ports.DASTActivePlan{CheckIDs: []string{dastcheck.ActiveXSSReflected}},
+				Discovery{Points: []Point{{Method: "GET", Endpoint: "https://app.test/s", Location: LocationQuery, Param: "q", Values: url.Values{"q": {"tea"}, "sid": {"crawled1"}}}}},
+				func(_ context.Context, r Request) (Response, error) {
+					u, err := url.Parse(r.URL)
+					if err != nil {
+						return Response{}, err
+					}
+					return Response{Status: 200, Header: http.Header{"Content-Type": {"text/html"}}, Body: []byte(page(u.Query().Get("q")))}, nil
+				}, Options{Base: base, Redact: func(s string) string { return redact.String(secret.ReplaceAllString(s, "k=[REDACTED]"), nil) }})
+			if err != nil || len(outcome.Proofs) != 1 {
+				t.Fatalf("body %.20q: proofs=%d err=%v", around, len(outcome.Proofs), err)
+			}
+			if err := (Verifier{}).VerifyActiveProof(outcome.Proofs[0]); err != nil {
+				t.Errorf("body %.20q (%d bytes): %v", around, len(around), err)
+			}
+			if ex := outcome.Proofs[0].Exchanges[0]; len(ex.Excerpt) > ex.BodyBytes {
+				grown++
+			}
+		}
+	}
+	if grown == 0 {
+		t.Fatal("no excerpt grew past its body, so the test proves nothing")
 	}
 }
