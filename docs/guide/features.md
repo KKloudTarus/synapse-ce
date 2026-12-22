@@ -77,8 +77,8 @@ runs owned catalogers over it, so a shipped artifact is inventoried even without
 - **Installed binaries.** Go build information embedded in ELF, PE, and Mach-O binaries, and
   Python dist-info and egg-info metadata, become `pkg:golang` and `pkg:pypi` components. The Go
   version a binary was built with becomes a `pkg:golang/stdlib` component at that release, matched
-  against Go standard library advisories; a development, custom or missing Go version is disclosed
-  as not assessed and leaves vulnerability coverage partial.
+  against Go standard library advisories; a development, custom (vendor-patched
+  included) or missing Go version is disclosed as not assessed and leaves vulnerability coverage partial.
 - **Image config hardening.** An owned check over the image config and build history flags a
   container that runs as root (no `USER`, or an explicit root/uid-0), a credential baked into an
   environment variable, and a sensitive build command (a remote script piped to a shell, or an
@@ -245,6 +245,12 @@ dependency, as with an imported document that has no dependency row for its subj
 `creationInfo.comment` says so. An empty inventory exports the project alone, with `packages` and
 `relationships` as arrays. `creationInfo.creators` names Synapse plus the tool that produced the
 stored inventory: Syft when the scan used it, or the generator an imported document declares.
+The SPDX 3.0.1 export carries the same package dependency edges as SPDX 2.3, with development
+and test edges as lifecycle-scoped relationships, and one declared license expression per package that
+has a recorded license. A license value that is not a resolved SPDX identifier is written as a
+`LicenseRef-`. The export asserts no concluded license, gives no license relationship to a package
+without a recorded license, and leaves out an edge whose endpoint does not identify one exported
+package; the document `comment` counts those omissions.
 SPDX is export-only; it is not an accepted SBOM import format.
 
 ## Bounded AI analysis (optional)

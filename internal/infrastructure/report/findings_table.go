@@ -20,6 +20,11 @@ import (
 // fills the column would end against the status text ("ssti-arithmeticopen").
 const findingTitleGap = 2.0
 
+// findingRowGap is the space, in millimetres, below every finding row. A row is as tall as
+// its wrapped title, so without it a title's continuation lines sit exactly one line pitch
+// from the next finding and a reader cannot see where one finding ends.
+const findingRowGap = 1.5
+
 func addFindingTable(m core.Maroto, measure *columnMeasurer, findings []finding.Finding) {
 	for i, f := range findings {
 		title := f.Title
@@ -30,10 +35,10 @@ func addFindingTable(m core.Maroto, measure *columnMeasurer, findings []finding.
 			title += "  [KEV]"
 		}
 		detail := &findingTableRow{Row: row.New().Add(
-			text.NewCol(2, string(f.Severity), props.Text{Size: 8, Style: fontstyle.Bold, Color: sevColor(f.Severity)}),
-			text.NewCol(6, measure.fitInset(title, 6, 8, findingTitleGap), props.Text{Size: 8, Right: findingTitleGap}),
-			text.NewCol(2, statusText(f.Status), props.Text{Size: 8}),
-			text.NewCol(2, fmt.Sprintf("%.2f", f.RiskScore), props.Text{Size: 8, Align: align.Right}),
+			text.NewCol(2, string(f.Severity), props.Text{Size: 8, Style: fontstyle.Bold, Color: sevColor(f.Severity), Bottom: findingRowGap}),
+			text.NewCol(6, measure.fitInset(title, 6, 8, findingTitleGap), props.Text{Size: 8, Right: findingTitleGap, Bottom: findingRowGap}),
+			text.NewCol(2, statusText(f.Status), props.Text{Size: 8, Bottom: findingRowGap}),
+			text.NewCol(2, fmt.Sprintf("%.2f", f.RiskScore), props.Text{Size: 8, Align: align.Right, Bottom: findingRowGap}),
 		)}
 		if i == 0 {
 			detail.prefix = []core.Row{

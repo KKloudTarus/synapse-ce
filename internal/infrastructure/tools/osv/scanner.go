@@ -111,7 +111,7 @@ func (s *Scanner) Scan(ctx context.Context, doc *sbom.SBOM) ([]vulnerability.Raw
 			items = append(items, item{compIdx: i, name: identity.Package, ecosystem: identity.Ecosystem})
 			continue
 		}
-		items = append(items, item{compIdx: i, purl: c.PURL})
+		items = append(items, item{compIdx: i, purl: queryPURL(c.PURL)})
 	}
 	if len(items) == 0 {
 		return nil, nil
@@ -427,7 +427,7 @@ type osvRange struct {
 func osvToRaw(comp sbom.Component, v osvVuln) vulnerability.RawFinding {
 	identity := sbom.IdentityFromComponent(comp)
 	matchedAffected := matchingAffected(identity, comp.PURL, v.Affected)
-	fixedVersions, rejectedFixedVersions := validatedFixedVersions(identity, matchedAffected)
+	fixedVersions, rejectedFixedVersions, unresolvedFixedVersions := validatedFixedVersions(identity, matchedAffected)
 	out := vulnerability.RawFinding{
 		Source:                "osv",
 		AdvisoryID:            vulnerability.PreferCVE(v.ID, v.Aliases),
@@ -439,12 +439,17 @@ func osvToRaw(comp sbom.Component, v osvVuln) vulnerability.RawFinding {
 		PackagePURL:           comp.PURL,
 		FixedVersions:         fixedVersions,
 		RejectedFixedVersions: rejectedFixedVersions,
-		Description:           firstNonEmpty(v.Summary, v.Details),
+		// Fixes the matching contract cannot order against this build stay apart from rejected ones.
+		UnresolvedFixedVersions: unresolvedFixedVersions,
+		Description:             firstNonEmpty(v.Summary, v.Details),
 	}
 	if len(fixedVersions) > 0 {
 		out.FixedVersion = fixedVersions[0]
 		out.FixState = "fixed"
 	}
+	// Mark a match that rests only on a bound the matching contract cannot order, as the owned store does, so
+	// a reader can separate it from a supported match whichever source reported it.
+	out.MatchUnresolved = matchUnresolved(identity, matchedAffected)
 	// Pick a CVSS vector – prefer v3.x (scoreable) for the base score.
 	var v3vec string
 	for _, sev := range v.Severity {
@@ -540,9 +545,43 @@ func packagePURL(value string) string {
 	return value
 }
 
-func validatedFixedVersions(identity sbom.ComponentIdentity, affected []osvAffected) ([]string, []string) {
+// osvAdvisoryRanges converts one OSV affected block's ranges to the domain form. A "limit" caps the range:
+// without it a fix at or past the cap reads as still affected. The limit itself is a range bound, never a fix.
+func osvAdvisoryRanges(current osvAffected) []advisory.Range {
+	out := make([]advisory.Range, 0, len(current.Ranges))
+	for _, osvRange := range current.Ranges {
+		converted := advisory.Range{Type: strings.ToUpper(strings.TrimSpace(osvRange.Type))}
+		for _, event := range osvRange.Events {
+			converted.Events = append(converted.Events, advisory.Event{
+				Introduced: event["introduced"], Fixed: event["fixed"], LastAffected: event["last_affected"], Limit: event["limit"],
+			})
+		}
+		out = append(out, converted)
+	}
+	return out
+}
+
+// matchUnresolved reports whether the matched blocks include the installed version only through a bound
+// the matching contract cannot order (advisory.Advisory.MatchUnresolved).
+func matchUnresolved(identity sbom.ComponentIdentity, affected []osvAffected) bool {
+	if identity.Status != sbom.IdentityResolved || len(affected) == 0 {
+		return false
+	}
+	value := advisory.Advisory{}
+	for _, current := range affected {
+		value.Affected = append(value.Affected, advisory.AffectedPackage{
+			Ecosystem: identity.Ecosystem, Package: identity.Package,
+			Ranges: osvAdvisoryRanges(current), Versions: current.Versions,
+		})
+	}
+	return value.MatchUnresolved(identity.Ecosystem, identity.Package, identity.Version, "")
+}
+
+// validatedFixedVersions splits the published fixes into valid, rejected and unresolved ones. An unresolved
+// fix is one the matching contract cannot order against the installed build (advisory.FixRelation).
+func validatedFixedVersions(identity sbom.ComponentIdentity, affected []osvAffected) ([]string, []string, []string) {
 	if identity.Status != sbom.IdentityResolved {
-		return nil, nil
+		return nil, nil, nil
 	}
 	ranges := make([]advisory.Range, 0)
 	candidates := make([]string, 0)
@@ -562,9 +601,14 @@ func validatedFixedVersions(identity sbom.ComponentIdentity, affected []osvAffec
 	}
 	valid := map[string]bool{}
 	rejected := map[string]bool{}
+	unresolved := map[string]bool{}
 	for _, candidate := range candidates {
 		candidate = strings.TrimSpace(candidate)
-		comparison, comparable := advisory.CompareVersions(identity.Ecosystem, identity.Version, candidate)
+		comparison, comparable, ordered := advisory.FixRelation(identity.Ecosystem, identity.Version, candidate)
+		if candidate != "" && comparable && !ordered {
+			unresolved[candidate] = true
+			continue
+		}
 		if candidate == "" || !comparable || comparison >= 0 || advisory.Affected(identity.Ecosystem, candidate, ranges, nil) {
 			if candidate != "" {
 				rejected[candidate] = true
@@ -573,7 +617,7 @@ func validatedFixedVersions(identity sbom.ComponentIdentity, affected []osvAffec
 		}
 		valid[candidate] = true
 	}
-	return sortedKeys(valid), sortedKeys(rejected)
+	return sortedKeys(valid), sortedKeys(rejected), sortedKeys(unresolved)
 }
 
 func sortedKeys(values map[string]bool) []string {
@@ -694,4 +738,30 @@ func sevRank(s shared.Severity) int {
 	default:
 		return 0
 	}
+}
+
+// queryPURL is the versioned PURL sent to OSV for a component. A Bundler platform build is inventoried as
+// pkg:gem/<name>@<version>-<platform> so each build keeps its own node and checksum, but OSV orders a gem
+// version with Gem::Version, which reads the platform as a pre-release: "1.16.5-x86_64-linux" sorts below
+// 1.16.5 and picks up advisories fixed in 1.16.5. The gem is queried by its release version instead, so a
+// platform build gets the same advisories as the plain version. Every other PURL is sent unchanged.
+func queryPURL(purl string) string {
+	const gemPrefix = "pkg:gem/"
+	if !strings.HasPrefix(purl, gemPrefix) {
+		return purl
+	}
+	at := strings.LastIndexByte(purl, '@')
+	if at < len(gemPrefix) {
+		return purl
+	}
+	end := len(purl)
+	if i := strings.IndexAny(purl[at:], "?#"); i >= 0 {
+		end = at + i
+	}
+	version := purl[at+1 : end]
+	release := advisory.RubyGemsReleaseVersion(version)
+	if release == version {
+		return purl
+	}
+	return purl[:at+1] + release + purl[end:]
 }
