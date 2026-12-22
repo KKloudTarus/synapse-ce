@@ -46,3 +46,14 @@ snapshots:
 		t.Errorf("second pass refined %d scopes", second.ScopesRefined)
 	}
 }
+
+func TestPnpmScopesReadTheProjectDocument(t *testing.T) {
+	const tooling = "---\nlockfileVersion: '9.0'\nimporters:\n  .:\n    configDependencies: {}\n"
+	const project = "---\nlockfileVersion: '9.0'\nimporters:\n  .:\n    devDependencies: {compiler: {version: 1.0.0}}\n"
+	if got := parsePnpmScopes([]byte(tooling + project)); len(got) != 1 || got["compiler@1.0.0"] != sbom.ScopeDevelopment {
+		t.Errorf("scopes %v, want compiler@1.0.0 as a development dependency", got)
+	}
+	if got := parsePnpmScopes([]byte(tooling)); got != nil {
+		t.Errorf("a lock without the project's document gave scopes %v", got)
+	}
+}
