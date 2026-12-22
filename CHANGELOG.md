@@ -293,6 +293,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Equal code gets the same cognitive complexity in every language.** An `else if` chain scored 6 in
+  JavaScript, TypeScript, and Rust, 5 in Swift, and 3 in Python, and a plain `else` added nothing in
+  Java, Go, C, C++, C#, Scala, and Kotlin. Every grammar now adds 1 for each `else if` and for the final
+  `else`, and keeps the branch bodies at the nesting depth of the leading `if`. Python `elif` bodies no
+  longer nest one level too deep. Python `match` counts once rather than once per `case`. Ruby `if`,
+  `while`, `when`, `rescue`, and similar keywords are no longer counted twice, in cognitive and in
+  cyclomatic complexity. C# `foreach` loops and `switch` expressions, Scala `&&` / `||`, Ruby and PHP `and` / `or`, and Ruby statement modifiers now
+  count. Remaining language differences are listed in the code quality guide. The first analysis after
+  upgrading shows the change as a cognitive delta on unchanged code; that delta is the correction.
 - **A subfinder search that reached no source no longer reads as an empty result.** Subfinder asks
   public passive sources and never contacts the target, so under a scope-derived egress policy or a
   network-isolated sandbox every source fails and the tool still exits 0 with no names. The run used
