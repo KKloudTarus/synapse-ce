@@ -29,6 +29,12 @@ type Service struct {
 	notify   bool
 	mode     string
 	runtime  ports.OwnershipRunStarter
+	proofs   dastProofPresenter
+}
+
+// dastProofPresenter relabels DAST findings whose sealed proof does not support them.
+type dastProofPresenter interface {
+	PresentFindings(ctx context.Context, engagementID shared.ID, findings []finding.Finding) ([]finding.Finding, error)
 }
 
 func NewService(repo ports.OwnershipRepository, read ports.OwnershipReader, findings ports.FindingRepository, tx ports.TenantTransactionRunner, audit ports.AuditLogger, clock ports.Clock, ids ports.IDGenerator, mode string, notify bool) (*Service, error) {
@@ -40,6 +46,9 @@ func NewService(repo ports.OwnershipRepository, read ports.OwnershipReader, find
 
 // SetRunStarter is composition-time wiring, alongside production worker support.
 func (s *Service) SetRunStarter(runtime ports.OwnershipRunStarter) { s.runtime = runtime }
+
+// SetDASTProofs wires the review of stored DAST proofs into the inbox. nil lists titles as stored.
+func (s *Service) SetDASTProofs(p dastProofPresenter) { s.proofs = p }
 
 type Capability struct {
 	Enabled          bool   `json:"enabled"`
@@ -409,7 +418,34 @@ func (s *Service) Inbox(ctx context.Context, actor string, f ports.OwnershipInbo
 		return ports.OwnershipInboxPage{}, err
 	}
 	f.MemberID = shared.ID(actor)
-	return s.read.OwnershipInbox(ctx, f)
+	page, err := s.read.OwnershipInbox(ctx, f)
+	if err != nil {
+		return ports.OwnershipInboxPage{}, err
+	}
+	if s.proofs == nil {
+		return page, nil
+	}
+	byEngagement := map[shared.ID][]int{}
+	for i, item := range page.Items {
+		if item.Kind == string(finding.KindDAST) {
+			byEngagement[item.EngagementID] = append(byEngagement[item.EngagementID], i)
+		}
+	}
+	for engagementID, rows := range byEngagement {
+		stored := make([]finding.Finding, len(rows))
+		for i, row := range rows {
+			item := page.Items[row]
+			stored[i] = finding.Finding{ID: item.ID, EngagementID: engagementID, Kind: finding.KindDAST, Title: item.Title, CWE: item.CWE, DedupKey: item.DedupKey}
+		}
+		shown, err := s.proofs.PresentFindings(ctx, engagementID, stored)
+		if err != nil {
+			return ports.OwnershipInboxPage{}, fmt.Errorf("review DAST proofs in the ownership inbox: %w", err)
+		}
+		for i, row := range rows {
+			page.Items[row].Title = shown[i].Title
+		}
+	}
+	return page, nil
 }
 func (s *Service) Current(ctx context.Context, actor string, eng, id shared.ID) (ports.OwnershipCurrent, error) {
 	if !validID(eng) || !validID(id) {

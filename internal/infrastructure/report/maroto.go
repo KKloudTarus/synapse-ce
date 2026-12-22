@@ -376,8 +376,15 @@ func newColumnMeasurer(m core.Maroto) (*columnMeasurer, error) {
 // gains line breaks only, and no character is dropped or replaced. Words that already fit are
 // left unchanged.
 func (c *columnMeasurer) fit(s string, cols int, size float64) string {
+	return c.fitInset(s, cols, size, 0)
+}
+
+// fitInset is fit for a column whose text keeps inset millimetres clear of its right edge.
+// It must match the Right padding passed to maroto for that column, so a split word and
+// maroto's own wrapping agree on the usable width.
+func (c *columnMeasurer) fitInset(s string, cols int, size, inset float64) string {
 	c.pdf.SetFont(reportFontFamily, "", size)
-	width := c.content * float64(cols) / 12
+	width := c.content*float64(cols)/12 - inset
 	words := strings.Split(s, " ")
 	changed := false
 	for i, word := range words {

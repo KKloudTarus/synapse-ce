@@ -11,10 +11,9 @@ import (
 	"strconv"
 	"strings"
 
-	"gopkg.in/yaml.v3"
-
 	"github.com/KKloudTarus/synapse-ce/internal/domain/jsresolution"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/ownsbom"
 )
 
 // Importer context is what turns a multi-version ambiguity into a deterministic identity. When a
@@ -319,7 +318,8 @@ func parsePnpmImporters(data []byte, out *importerResolutions) bool {
 		Packages        map[string]any         `yaml:"packages"`
 		Snapshots       map[string]any         `yaml:"snapshots"`
 	}{}
-	if err := yaml.Unmarshal(data, &lock); err != nil {
+	root, err := ownsbom.PnpmProjectDocument(data)
+	if err != nil || root.Decode(&lock) != nil {
 		return false
 	}
 
