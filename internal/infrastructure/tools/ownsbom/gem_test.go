@@ -64,6 +64,38 @@ CHECKSUMS
 	}
 }
 
+func TestGemfileLockChecksumRowForms(t *testing.T) {
+	a, b, sha512 := strings.Repeat("a", 64), strings.Repeat("b", 64), "sha512="+strings.Repeat("c", 128)
+	for _, tc := range []struct{ name, row, want string }{
+		{"other algorithm after", "  fixture (1.0.0) sha256=" + a + "," + sha512, a},
+		{"other algorithm before", "  fixture (1.0.0) " + sha512 + ",sha256=" + a, a},
+		{"repeated digest", "  fixture (1.0.0) sha256=" + a + ",sha256=" + a, a},
+		{"conflict within one row", "  fixture (1.0.0) sha256=" + a + ",sha256=" + b, ""},
+		{"no SHA-256", "  fixture (1.0.0) " + sha512, ""},
+		{"no digest", "  fixture (1.0.0)", ""},
+		{"empty digest", "  fixture (1.0.0) sha256=", ""},
+		{"not hexadecimal", "  fixture (1.0.0) sha256=" + strings.Repeat("z", 64), ""},
+		{"unexpected trailing field", "  fixture (1.0.0) sha256=" + a + " extra", ""},
+		{"no parentheses", "  fixture sha256=" + a, ""},
+		{"other platform", "  fixture (1.0.0-java) sha256=" + a, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lock := "GEM\n  specs:\n    fixture (1.0.0)\n\nCHECKSUMS\n" + tc.row + "\n"
+			components, _, err := (Gem{}).Parse(t.Context(), ParseInput{Path: "Gemfile.lock", Content: []byte(lock)})
+			if err != nil || len(components) != 1 {
+				t.Fatalf("components %+v, error %v", components, err)
+			}
+			var want []sbom.Checksum
+			if tc.want != "" {
+				want = []sbom.Checksum{{Algorithm: "SHA256", Value: tc.want}}
+			}
+			if !reflect.DeepEqual(components[0].Checksums, want) {
+				t.Errorf("checksums = %v, want %v", components[0].Checksums, want)
+			}
+		})
+	}
+}
+
 const gemfileLockFixture = `GEM
   remote: https://rubygems.org/
   specs:

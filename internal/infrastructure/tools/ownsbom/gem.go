@@ -50,7 +50,8 @@ func (Gem) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.D
 			inChecksums = trimmed == "CHECKSUMS"
 			inSpecs, specIndent = false, -1
 		case inChecksums:
-			if ref, digest, ok := gemLockChecksum(trimmed); ok {
+			ref, digests := gemLockChecksums(trimmed)
+			for _, digest := range digests {
 				if previous, present := checksums[ref]; present && digest != previous {
 					checksums[ref] = "" // Conflicting declarations establish no single checksum.
 				} else {
@@ -86,26 +87,26 @@ func (Gem) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.D
 	return components, nil, nil
 }
 
-// Bundler records sha256=<hex> after the exact locked spec, including its platform suffix.
-func gemLockChecksum(line string) (ref, digest string, ok bool) {
+// gemLockChecksums reads the valid SHA-256 digests from a CHECKSUMS row. Bundler writes a comma-separated
+// <algorithm>=<digest> list after the exact locked spec, including its platform suffix.
+func gemLockChecksums(line string) (ref string, digests []string) {
 	end := strings.LastIndexByte(line, ')')
 	if end < 0 {
-		return "", "", false
+		return "", nil
 	}
 	name, version, valid := parseGemSpec(line[:end+1])
-	if !valid {
-		return "", "", false
-	}
 	fields := strings.Fields(line[end+1:])
-	if len(fields) != 1 {
-		return "", "", false
+	if !valid || len(fields) != 1 {
+		return "", nil
 	}
-	value, present := strings.CutPrefix(fields[0], "sha256=")
-	if !present || len(value) != 64 {
-		return "", "", false
+	for _, entry := range strings.Split(fields[0], ",") {
+		if value, present := strings.CutPrefix(entry, "sha256="); present {
+			if _, digest, ok := sbom.CanonicalHexDigest("SHA256", value); ok {
+				digests = append(digests, digest)
+			}
+		}
 	}
-	_, digest, ok = sbom.CanonicalHexDigest("SHA256", value)
-	return "pkg:gem/" + name + "@" + version, digest, ok
+	return "pkg:gem/" + name + "@" + version, digests
 }
 
 // parseGemSpec parses a `name (version)` spec line. A version containing a space or comma is a dependency
