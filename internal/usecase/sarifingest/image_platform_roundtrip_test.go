@@ -72,9 +72,26 @@ func TestSARIFIngestKeepsImagePlatformsDistinct(t *testing.T) {
 		t.Fatalf("stored %d findings, want the two platforms", len(stored))
 	}
 	seen := map[string]string{}
+	wantSuffixes := map[string]bool{
+		" [linux/amd64 @ sha256:aa]":    false,
+		" [linux/arm64/v8 @ sha256:bb]": false,
+	}
 	for _, imported := range stored {
-		if !strings.Contains(imported.Message, "@ sha256:aa") && !strings.Contains(imported.Message, "@ sha256:bb") {
-			t.Errorf("stored message %q does not name its platform digest", imported.Message)
+		matched := false
+		for suffix := range wantSuffixes {
+			if strings.Contains(imported.Message, suffix) {
+				if matched {
+					t.Errorf("stored message %q carries more than one platform suffix", imported.Message)
+				}
+				if wantSuffixes[suffix] {
+					t.Errorf("stored message %q repeats suffix %q", imported.Message, suffix)
+				}
+				wantSuffixes[suffix] = true
+				matched = true
+			}
+		}
+		if !matched {
+			t.Errorf("stored message %q does not name its exact platform and digest", imported.Message)
 		}
 		if imported.Fingerprint == "" {
 			t.Fatal("stored finding lost the export's fingerprint")
@@ -87,6 +104,11 @@ func TestSARIFIngestKeepsImagePlatformsDistinct(t *testing.T) {
 			t.Errorf("%s and %s share the cross-import identity %q", other, imported.Message, identity)
 		}
 		seen[identity] = imported.Message
+	}
+	for suffix, found := range wantSuffixes {
+		if !found {
+			t.Errorf("no stored message carries suffix %q", suffix)
+		}
 	}
 
 	// Re-ingesting the SAME arm64 document deduplicates by document digest, as before.

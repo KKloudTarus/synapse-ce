@@ -7504,11 +7504,17 @@ func scanEvidenceContent(actor string, now time.Time, result *ScanResult) ([]byt
 	// non-image scans keep sealing byte-identical evidence and empty fields stay out (omitempty).
 	var image *scanEvidenceImage
 	if result.Image != nil {
-		image = &scanEvidenceImage{
-			Reference:   result.Image.Reference,
-			Platform:    result.Image.PlatformString(),
-			Digest:      result.Image.Digest,
-			IndexDigest: result.Image.IndexDigest,
+		reference := strings.TrimSpace(result.Image.Reference)
+		platform := strings.TrimSpace(result.Image.PlatformString())
+		digest := strings.TrimSpace(result.Image.Digest)
+		indexDigest := strings.TrimSpace(result.Image.IndexDigest)
+		if reference != "" || platform != "" || digest != "" || indexDigest != "" {
+			image = &scanEvidenceImage{
+				Reference:   reference,
+				Platform:    platform,
+				Digest:      digest,
+				IndexDigest: indexDigest,
+			}
 		}
 	}
 	return json.Marshal(scanEvidencePayload{

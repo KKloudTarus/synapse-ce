@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
@@ -181,6 +182,37 @@ func TestSARIFImageEmptyDigestKeepsLegacyFingerprint(t *testing.T) {
 	}
 	if want := " [linux/amd64]"; !bytes.HasSuffix([]byte(result.Message.Text), []byte(want)) {
 		t.Errorf("message %q does not end with %q", result.Message.Text, want)
+	}
+}
+
+// TestSARIFImageWhitespaceDigestKeepsLegacyFingerprint covers whitespace-only manifest and index
+// digests: they trim to empty, so the fingerprint stays the bare legacy key, both digest properties
+// are omitted, and the message carries only the clean platform suffix.
+func TestSARIFImageWhitespaceDigestKeepsLegacyFingerprint(t *testing.T) {
+	t.Parallel()
+	img := imagePlatformFixture("linux", "amd64", "", "   ")
+	img.IndexDigest = "   "
+	log := buildSARIF(imagePlatformFindings(), "v9", SARIFOptions{Image: img})
+	run, result := log.Runs[0], log.Runs[0].Results[0]
+	for name, props := range map[string]map[string]any{"run": run.Properties, "result": result.Properties} {
+		if _, has := props["synapse.imageDigest"]; has {
+			t.Errorf("%s carries synapse.imageDigest for a whitespace digest", name)
+		}
+		if _, has := props["synapse.imageIndexDigest"]; has {
+			t.Errorf("%s carries synapse.imageIndexDigest for a whitespace digest", name)
+		}
+		if got := props["synapse.imagePlatform"]; got != "linux/amd64" {
+			t.Errorf("%s: synapse.imagePlatform = %v, want linux/amd64", name, got)
+		}
+	}
+	if got := sarifFingerprint(result); got != fingerprintOf("vuln:CVE-2026-0001:openssl:3.0.1") {
+		t.Errorf("whitespace-digest fingerprint = %q, want the legacy sha256(dedup key)", got)
+	}
+	if want := "CVE-2026-0001 in openssl@3.0.1 [linux/amd64]"; result.Message.Text != want {
+		t.Errorf("message = %q, want %q", result.Message.Text, want)
+	}
+	if got := fingerprintPreimage("vuln:CVE-2026-0001:openssl:3.0.1", "   "); got != "vuln:CVE-2026-0001:openssl:3.0.1" {
+		t.Errorf("direct fingerprintPreimage with whitespace digest = %q, want bare key", got)
 	}
 }
 

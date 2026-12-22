@@ -372,6 +372,7 @@ func findingFingerprints(findings []finding.Finding, imageDigest string) map[str
 // fingerprintPreimage returns the bytes a fingerprint hashes. Only a non-empty digest adds the
 // platform scope, so legacy (imageless) fingerprints are unchanged.
 func fingerprintPreimage(key, imageDigest string) string {
+	imageDigest = strings.TrimSpace(imageDigest)
 	if imageDigest == "" {
 		return key
 	}

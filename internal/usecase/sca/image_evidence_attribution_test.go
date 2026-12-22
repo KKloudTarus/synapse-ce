@@ -147,6 +147,49 @@ func TestScanEvidencePartialImageFieldsOmitEmpty(t *testing.T) {
 	}
 }
 
+// TestScanEvidenceWhitespaceImageDigestsTrimmed covers whitespace-only digest fields: they are
+// trimmed away rather than sealed as if present, matching the SARIF attribution of the same image.
+func TestScanEvidenceWhitespaceImageDigestsTrimmed(t *testing.T) {
+	t.Parallel()
+	img := evidenceImageFixture()
+	img.Digest, img.IndexDigest = "   ", "   "
+
+	content, err := scanEvidenceContent("operator", time.Unix(100, 0).UTC(), evidenceResult(img))
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := decodeEvidenceImage(t, content)
+	if payload.Image == nil {
+		t.Fatal("whitespace-digest image lost its block")
+	}
+	if payload.Image.Reference != img.Reference || payload.Image.Platform != "linux/arm64/v8" {
+		t.Errorf("image identity = %+v, want reference and platform preserved", payload.Image)
+	}
+	if payload.Image.Digest != "" || payload.Image.IndexDigest != "" {
+		t.Errorf("whitespace digests sealed as present: %+v", payload.Image)
+	}
+	if strings.Contains(string(content), `"digest"`) || strings.Contains(string(content), `"index_digest"`) {
+		t.Errorf("whitespace digest fields are not omitted: %s", content)
+	}
+}
+
+// TestScanEvidenceAllEmptyImageOmitsBlock covers a non-nil image whose fields are all empty: the
+// sealed payload must omit the image key entirely rather than serialize "image":{}.
+func TestScanEvidenceAllEmptyImageOmitsBlock(t *testing.T) {
+	t.Parallel()
+	content, err := scanEvidenceContent("operator", time.Unix(100, 0).UTC(), evidenceResult(&sbom.ImageInfo{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, raw := decodeEvidenceImage(t, content)
+	if payload.Image != nil {
+		t.Fatalf("all-empty image sealed a block: %s", content)
+	}
+	if _, has := raw["image"]; has {
+		t.Fatalf("all-empty image sealed an image key: %s", content)
+	}
+}
+
 // TestScanEvidenceImageChangesTheSeal: changing the scanned platform must change the sealed bytes,
 // so a swapped platform manifest is detectable in the evidence chain.
 func TestScanEvidenceImageChangesTheSeal(t *testing.T) {
