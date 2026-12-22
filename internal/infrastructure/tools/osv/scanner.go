@@ -427,7 +427,7 @@ type osvRange struct {
 func osvToRaw(comp sbom.Component, v osvVuln) vulnerability.RawFinding {
 	identity := sbom.IdentityFromComponent(comp)
 	matchedAffected := matchingAffected(identity, comp.PURL, v.Affected)
-	fixedVersions, rejectedFixedVersions := validatedFixedVersions(identity, matchedAffected)
+	fixedVersions, rejectedFixedVersions, unresolvedFixedVersions := validatedFixedVersions(identity, matchedAffected)
 	out := vulnerability.RawFinding{
 		Source:                "osv",
 		AdvisoryID:            vulnerability.PreferCVE(v.ID, v.Aliases),
@@ -439,12 +439,17 @@ func osvToRaw(comp sbom.Component, v osvVuln) vulnerability.RawFinding {
 		PackagePURL:           comp.PURL,
 		FixedVersions:         fixedVersions,
 		RejectedFixedVersions: rejectedFixedVersions,
-		Description:           firstNonEmpty(v.Summary, v.Details),
+		// Fixes the matching contract cannot order against this build stay apart from rejected ones.
+		UnresolvedFixedVersions: unresolvedFixedVersions,
+		Description:             firstNonEmpty(v.Summary, v.Details),
 	}
 	if len(fixedVersions) > 0 {
 		out.FixedVersion = fixedVersions[0]
 		out.FixState = "fixed"
 	}
+	// Mark a match that rests only on a bound the matching contract cannot order, as the owned store does, so
+	// a reader can separate it from a supported match whichever source reported it.
+	out.MatchUnresolved = matchUnresolved(identity, matchedAffected)
 	// Pick a CVSS vector – prefer v3.x (scoreable) for the base score.
 	var v3vec string
 	for _, sev := range v.Severity {
@@ -540,9 +545,43 @@ func packagePURL(value string) string {
 	return value
 }
 
-func validatedFixedVersions(identity sbom.ComponentIdentity, affected []osvAffected) ([]string, []string) {
+// osvAdvisoryRanges converts one OSV affected block's ranges to the domain form. A "limit" caps the range:
+// without it a fix at or past the cap reads as still affected. The limit itself is a range bound, never a fix.
+func osvAdvisoryRanges(current osvAffected) []advisory.Range {
+	out := make([]advisory.Range, 0, len(current.Ranges))
+	for _, osvRange := range current.Ranges {
+		converted := advisory.Range{Type: strings.ToUpper(strings.TrimSpace(osvRange.Type))}
+		for _, event := range osvRange.Events {
+			converted.Events = append(converted.Events, advisory.Event{
+				Introduced: event["introduced"], Fixed: event["fixed"], LastAffected: event["last_affected"], Limit: event["limit"],
+			})
+		}
+		out = append(out, converted)
+	}
+	return out
+}
+
+// matchUnresolved reports whether the matched blocks include the installed version only through a bound
+// the matching contract cannot order (advisory.Advisory.MatchUnresolved).
+func matchUnresolved(identity sbom.ComponentIdentity, affected []osvAffected) bool {
+	if identity.Status != sbom.IdentityResolved || len(affected) == 0 {
+		return false
+	}
+	value := advisory.Advisory{}
+	for _, current := range affected {
+		value.Affected = append(value.Affected, advisory.AffectedPackage{
+			Ecosystem: identity.Ecosystem, Package: identity.Package,
+			Ranges: osvAdvisoryRanges(current), Versions: current.Versions,
+		})
+	}
+	return value.MatchUnresolved(identity.Ecosystem, identity.Package, identity.Version, "")
+}
+
+// validatedFixedVersions splits the published fixes into valid, rejected and unresolved ones. An unresolved
+// fix is one the matching contract cannot order against the installed build (advisory.FixRelation).
+func validatedFixedVersions(identity sbom.ComponentIdentity, affected []osvAffected) ([]string, []string, []string) {
 	if identity.Status != sbom.IdentityResolved {
-		return nil, nil
+		return nil, nil, nil
 	}
 	ranges := make([]advisory.Range, 0)
 	candidates := make([]string, 0)
@@ -562,9 +601,14 @@ func validatedFixedVersions(identity sbom.ComponentIdentity, affected []osvAffec
 	}
 	valid := map[string]bool{}
 	rejected := map[string]bool{}
+	unresolved := map[string]bool{}
 	for _, candidate := range candidates {
 		candidate = strings.TrimSpace(candidate)
-		comparison, comparable := advisory.CompareVersions(identity.Ecosystem, identity.Version, candidate)
+		comparison, comparable, ordered := advisory.FixRelation(identity.Ecosystem, identity.Version, candidate)
+		if candidate != "" && comparable && !ordered {
+			unresolved[candidate] = true
+			continue
+		}
 		if candidate == "" || !comparable || comparison >= 0 || advisory.Affected(identity.Ecosystem, candidate, ranges, nil) {
 			if candidate != "" {
 				rejected[candidate] = true
@@ -573,7 +617,7 @@ func validatedFixedVersions(identity sbom.ComponentIdentity, affected []osvAffec
 		}
 		valid[candidate] = true
 	}
-	return sortedKeys(valid), sortedKeys(rejected)
+	return sortedKeys(valid), sortedKeys(rejected), sortedKeys(unresolved)
 }
 
 func sortedKeys(values map[string]bool) []string {

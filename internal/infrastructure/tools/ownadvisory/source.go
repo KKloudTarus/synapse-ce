@@ -139,6 +139,9 @@ func (s *Source) Scan(ctx context.Context, doc *sbom.SBOM) ([]vulnerability.RawF
 			if conflict, ok := a.RangeDisagreement(matched.Ecosystem, matched.Package, matched.Version, architecture); ok {
 				rf.Description = appendSentence(rf.Description, conflict.Sentence())
 			}
+			// A match that rests only on a bound the contract cannot order is kept, because such a bound never
+			// clears a version, but it is marked so a reader can separate it from a supported match.
+			rf.MatchUnresolved = a.MatchUnresolved(matched.Ecosystem, matched.Package, matched.Version, architecture)
 		}
 		out = append(out, rf)
 	}
@@ -307,7 +310,7 @@ func rawFinding(a advisory.Advisory, c sbom.Component, fixed string, symbols []s
 		}
 	}
 	componentArch := decodePURLSegment(purlQualifier(c.PURL, "arch"))
-	fixedVersions, rejectedFixedVersions := ownedFixedVersions(a, remediationIdentity, componentArch, fixed)
+	fixedVersions, rejectedFixedVersions, unresolvedFixedVersions := ownedFixedVersions(a, remediationIdentity, componentArch, fixed)
 	rf := vulnerability.RawFinding{
 		Source:                sourceName,
 		AdvisoryID:            vulnerability.PreferCVE(a.ID, a.Aliases),
@@ -321,7 +324,10 @@ func rawFinding(a advisory.Advisory, c sbom.Component, fixed string, symbols []s
 		CVSSScore:             a.CVSSScore,
 		FixedVersions:         fixedVersions,
 		RejectedFixedVersions: rejectedFixedVersions,
-		Description:           a.Summary,
+		// UnresolvedFixedVersions keeps a fix the contract cannot order against this build apart from a
+		// rejected one, so correlation reports an undecidable order instead of invalid advisory data.
+		UnresolvedFixedVersions: unresolvedFixedVersions,
+		Description:             a.Summary,
 		// Exploitation-risk signals projected onto the corpus advisory (D1.3): carry them so an OFFLINE scan
 		// orders findings by KEV/EPSS without the live network enricher (which still runs online and raises).
 		KEV:             a.KEV,
@@ -390,7 +396,11 @@ func coherentPURLIdentity(c sbom.Component) (sbom.ComponentIdentity, bool) {
 
 const maxRemediationVersionComparisons = 100_000
 
-func ownedFixedVersions(value advisory.Advisory, identity sbom.ComponentIdentity, architecture, fallback string) ([]string, []string) {
+// ownedFixedVersions validates the advisory's fix candidates against the installed version. It returns the
+// valid fixes, the rejected ones (not newer, still affected, or unparseable) and the unresolved ones: fixes
+// whose order against the installed build the matching contract cannot decide, such as a PyPI build
+// "1.0+abd" against the fix "1.0+abc.10". An unresolved fix is neither offered nor called invalid.
+func ownedFixedVersions(value advisory.Advisory, identity sbom.ComponentIdentity, architecture, fallback string) ([]string, []string, []string) {
 	candidates := []string{fallback}
 	ranges := make([]advisory.Range, 0)
 	versionSets := make([][]string, 0)
@@ -409,16 +419,21 @@ func ownedFixedVersions(value advisory.Advisory, identity sbom.ComponentIdentity
 	}
 	valid := map[string]bool{}
 	rejected := map[string]bool{}
+	unresolved := map[string]bool{}
 	pending := map[string]bool{}
 	for _, candidate := range candidates {
 		candidate = strings.TrimSpace(candidate)
 		if candidate == "" {
 			continue
 		}
-		if pending[candidate] || rejected[candidate] {
+		if pending[candidate] || rejected[candidate] || unresolved[candidate] {
 			continue
 		}
-		comparison, comparable := advisory.CompareVersions(identity.Ecosystem, identity.Version, candidate)
+		comparison, comparable, ordered := advisory.FixRelation(identity.Ecosystem, identity.Version, candidate)
+		if comparable && !ordered {
+			unresolved[candidate] = true
+			continue
+		}
 		if !comparable || comparison >= 0 || advisory.Affected(identity.Ecosystem, candidate, ranges, nil) {
 			rejected[candidate] = true
 			continue
@@ -431,7 +446,7 @@ func ownedFixedVersions(value advisory.Advisory, identity sbom.ComponentIdentity
 		for candidate := range pending {
 			rejected[candidate] = true
 		}
-		return nil, sortedVersionKeys(rejected)
+		return nil, sortedVersionKeys(rejected), sortedVersionKeys(unresolved)
 	}
 	for candidate := range pending {
 		stillAffected := false
@@ -447,7 +462,7 @@ func ownedFixedVersions(value advisory.Advisory, identity sbom.ComponentIdentity
 		}
 		valid[candidate] = true
 	}
-	return sortedVersionKeys(valid), sortedVersionKeys(rejected)
+	return sortedVersionKeys(valid), sortedVersionKeys(rejected), sortedVersionKeys(unresolved)
 }
 
 func sortedVersionKeys(values map[string]bool) []string {
