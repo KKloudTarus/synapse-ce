@@ -44,6 +44,10 @@ describe('ProjectActivityView', () => {
     expect(within(trend).getByText(metric === 'Line coverage' ? '75.0%' : '25.0%')).toBeInTheDocument()
     expect(screen.queryByText(/^(Improving|Regressing|Unchanged)$/)).not.toBeInTheDocument()
 
+    rerender(<ProjectActivityView analyses={[measured, unmeasured]} />)
+    expect(within(screen.getByLabelText(`${metric} trend`)).queryByText('0.0%')).not.toBeInTheDocument()
+    expect(screen.queryByText(/^(Improving|Regressing|Unchanged)$/)).not.toBeInTheDocument()
+
     rerender(<ProjectActivityView analyses={[measuredZero, measured]} />)
     expect(within(screen.getByLabelText(`${metric} trend`)).getByText('0.0%')).toBeInTheDocument()
     expect(screen.getByText(metric === 'Line coverage' ? 'Regressing' : 'Improving')).toBeInTheDocument()
