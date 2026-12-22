@@ -1321,6 +1321,20 @@ func main() {
 	}
 	reportRenderer := report.NewRenderer()
 	reportService := reportuc.NewService(repo, findingRepo, retestRepo, evidenceService, reportRenderer, scaService, clock, buildinfo.App())
+	// Findings, reports and SARIF hold stored DAST confirmations to the current proof checks, also
+	// when the judgment routes are off.
+	dastProofReviewer, err := dastworkflowuc.NewProofReviewer(evidenceService, dastchecks.NewEvaluator(), dastactive.Verifier{})
+	if err != nil {
+		log.Error("dast proof reviewer init failed", "err", err)
+		os.Exit(1)
+	}
+	dastFindings, err := dastworkflowuc.NewFindingPresenter(judgmentStore, dastProofReviewer)
+	if err != nil {
+		log.Error("dast finding presenter init failed", "err", err)
+		os.Exit(1)
+	}
+	reportService.SetDASTProofs(dastFindings)
+	exportService.SetDASTProofs(dastFindings)
 
 	// Report builder formats: deterministic HTML/DOCX renderers consume the
 	// same assembled document; PDF keeps its own typed maroto path.
@@ -1606,6 +1620,7 @@ func main() {
 		os.Exit(1)
 	}
 	router := httpapi.NewRouter(log, auth, engService, scaService, aupService, findingsService, exportService, reportService, evidenceService, reconService, logBroker, transferService, auditService, vexService, usersService, credentialsService)
+	router.SetDASTProofs(dastFindings)
 	if cfg.InboundWebhooksEnabled {
 		if databasePool == nil || reconQueue == nil || cfg.VaultMasterKey == "" {
 			log.Error("inbound webhooks require PostgreSQL and SYNAPSE_VAULT_MASTER_KEY")
@@ -2630,11 +2645,6 @@ func main() {
 		// The judgment list re-verifies the sealed proof behind each confirmed DAST judgment,
 		// so a confirmation stored before a verifier check existed is presented against that check.
 		// Confirming a DAST judgment runs the same review and fails without it.
-		dastProofReviewer, rerr := dastworkflowuc.NewProofReviewer(evidenceService, dastchecks.NewEvaluator(), dastactive.Verifier{})
-		if rerr != nil {
-			log.Error("dast proof reviewer init failed", "err", rerr)
-			os.Exit(1)
-		}
 		judgmentSvc.SetProofReviewer(dastProofReviewer)
 		router.SetJudgments(judgmentSvc)
 		// Automated LLM judgment-verifier: when SYNAPSE_VERIFIER_MODEL names a model DIFFERENT from the

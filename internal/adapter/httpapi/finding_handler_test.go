@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -107,6 +108,42 @@ func newFindingsRouter() (*Router, *findRepoFake) {
 	_ = engRepo.Create(context.Background(), &engdom.Engagement{ID: shared.ID("e1"), Status: engdom.StatusActive})
 	engSvc := enguc.NewService(engRepo, clock, engIDs{}, &fakeAudit{})
 	return &Router{log: discardLog(), findings: svc, eng: engSvc}, repo
+}
+
+type relabelProofs struct{ err error }
+
+func (r relabelProofs) PresentFindings(_ context.Context, _ shared.ID, in []finding.Finding) ([]finding.Finding, error) {
+	if r.err != nil {
+		return nil, r.err
+	}
+	out := make([]finding.Finding, len(in))
+	for i, f := range in {
+		out[i] = f.WithUnsupportedProof("The stored proof cannot be read.")
+	}
+	return out, nil
+}
+
+func TestListFindingsShowsReviewedDASTFindings(t *testing.T) {
+	rt, repo := newFindingsRouter()
+	repo.byID["f1"] = finding.Finding{ID: "f1", EngagementID: "e1", Kind: finding.KindDAST, CWE: "CWE-79", Title: "Runtime-confirmed: xss"}
+	list := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/engagements/e1/findings", nil)
+		req.SetPathValue("id", "e1")
+		rec := httptest.NewRecorder()
+		rt.listFindings(rec, req)
+		return rec
+	}
+	rt.SetDASTProofs(relabelProofs{})
+	if rec := list(); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "Runtime-confirmed") || !strings.Contains(rec.Body.String(), "Proof not valid: xss") {
+		t.Errorf("list = %d %s", rec.Code, rec.Body.String())
+	}
+	if repo.byID["f1"].Title != "Runtime-confirmed: xss" {
+		t.Errorf("stored title = %q", repo.byID["f1"].Title)
+	}
+	rt.SetDASTProofs(relabelProofs{err: errors.New("store down")})
+	if rec := list(); rec.Code != http.StatusInternalServerError || strings.Contains(rec.Body.String(), "Runtime-confirmed") {
+		t.Errorf("list after a failed review = %d %s", rec.Code, rec.Body.String())
+	}
 }
 
 func TestCVSSEndpoint(t *testing.T) {

@@ -19,10 +19,27 @@ func newDASTJudgmentService(store analysisuc.Store, evidence *evidenceuc.Service
 	if err != nil {
 		return nil, fmt.Errorf("judgment service: %w", err)
 	}
+	reviewer, err := newDASTProofReviewer(evidence)
+	if err != nil {
+		return nil, err
+	}
+	svc.SetProofReviewer(reviewer)
+	return svc, nil
+}
+
+func newDASTProofReviewer(evidence *evidenceuc.Service) (*dastworkflowuc.ProofReviewer, error) {
 	reviewer, err := dastworkflowuc.NewProofReviewer(evidence, dastchecks.NewEvaluator(), dastactive.Verifier{})
 	if err != nil {
 		return nil, fmt.Errorf("proof reviewer: %w", err)
 	}
-	svc.SetProofReviewer(reviewer)
-	return svc, nil
+	return reviewer, nil
+}
+
+// newDASTFindingPresenter gives scheduled documents the same DAST proof review as API reports.
+func newDASTFindingPresenter(judgments ports.JudgmentStore, evidence *evidenceuc.Service) (*dastworkflowuc.FindingPresenter, error) {
+	reviewer, err := newDASTProofReviewer(evidence)
+	if err != nil {
+		return nil, err
+	}
+	return dastworkflowuc.NewFindingPresenter(judgments, reviewer)
 }

@@ -25,6 +25,14 @@ type findingView struct {
 	Reachability *export.ReachabilityEvidence `json:"reachability_evidence,omitempty"`
 }
 
+// dastProofPresenter relabels DAST findings whose sealed proof does not support them.
+type dastProofPresenter interface {
+	PresentFindings(ctx context.Context, engagementID shared.ID, findings []finding.Finding) ([]finding.Finding, error)
+}
+
+// SetDASTProofs wires the review of stored DAST proofs into the findings list. nil lists them as stored.
+func (rt *Router) SetDASTProofs(p dastProofPresenter) { rt.dastProofs = p }
+
 // listFindings returns the findings for an engagement (highest risk first), each annotated with the
 // suspected-FP flag and its curated compliance controls.
 func (rt *Router) listFindings(w http.ResponseWriter, r *http.Request) {
@@ -37,6 +45,12 @@ func (rt *Router) listFindings(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, rt.log, err)
 		return
+	}
+	if rt.dastProofs != nil {
+		if list, err = rt.dastProofs.PresentFindings(r.Context(), shared.ID(id), list); err != nil {
+			writeError(w, rt.log, err)
+			return
+		}
 	}
 	fp := rt.suspectedFP(r.Context(), shared.ID(id))
 	js, reachAvailable := rt.reachabilityJudgments(r.Context(), shared.ID(id))

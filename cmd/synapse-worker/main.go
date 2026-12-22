@@ -799,6 +799,12 @@ func main() {
 	// report sources in the all and integrations worker profiles.
 	documentReportRenderer := reportinfra.NewRenderer()
 	documentReportService := reportuc.NewService(repo, findingRepo, postgres.NewRetestRepository(pool), evidenceService, documentReportRenderer, scaService, clock, buildinfo.App())
+	documentDASTFindings, documentDASTErr := newDASTFindingPresenter(postgres.NewJudgmentRepository(pool), evidenceService)
+	if documentDASTErr != nil {
+		log.Error("document DAST finding presenter init failed", "err", documentDASTErr)
+		os.Exit(1)
+	}
+	documentReportService.SetDASTProofs(documentDASTFindings)
 	documentProjectService := projectuc.NewService(postgres.NewProjectRepository(pool), repo, clock, ids, auditLog, !cfg.IsProduction())
 	documentProjectService.SetAnalysisStore(postgres.NewProjectAnalysisStore(pool))
 	documentArtifacts, documentArtifactErr := docpublishuc.NewArtifactBuilder(repo, documentReportService, assessmentCycleStore, assessmentCycleStore, assessmentClosureReportService, documentProjectService, documentReportRenderer)

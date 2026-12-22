@@ -286,6 +286,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A DAST finding whose stored proof fails review is no longer shown as runtime-confirmed.** The
+  findings list, PDF, HTML, DOCX and SARIF now title it `Proof not valid:` and say why. The stored
+  finding, judgment and proof are unchanged.
+
 - **A pnpm lock that requires a remote tarball or git package reports partial dependency coverage.** The
   package was missing from the inventory while coverage read complete, or was listed with its URL as the
   package name, credentials included. A warning now names the dependency without its URL, dependency

@@ -218,6 +218,11 @@ stored `State` stays `confirmed` and the sealed proof is never rewritten, so a c
 before a verifier check existed is held to that check on read. A field an older proof version does
 not record, such as header capture on a version 1 proof, stays unknown and does not fail the review.
 
+The findings list, PDF, HTML, DOCX and SARIF run the same review on findings created from a DAST scan.
+When no confirmed judgment behind a finding has a valid proof, the title starts with `Proof not valid:`
+instead of `Runtime-confirmed:`, and the description says why. The finding keeps its severity and status
+and still counts in the report. Nothing stored changes. Scan the target again, or close the finding.
+
 Runtime verification can confirm a SAST hypothesis with a safe probe, but only inside scope and window,
 only with kernel-enforced egress confinement, and only after explicit human approval.
 
