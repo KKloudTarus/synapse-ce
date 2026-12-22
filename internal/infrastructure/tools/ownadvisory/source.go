@@ -146,100 +146,20 @@ func (s *Source) Scan(ctx context.Context, doc *sbom.SBOM) ([]vulnerability.RawF
 		out = append(out, rf)
 	}
 	for _, c := range doc.Components {
-		// 1) Package-key matching against OSV/distro ecosystems.
-		eco := osvEcosystem(purlType(c.PURL))
-		if eco == "" {
-			// OS-package PURL (deb/apk/rpm): derive the release-versioned OSV ecosystem
-			// ("Debian:9", "Alpine:v3.18") from the distro qualifier (Epic B).
-			eco = sbom.DistroEcosystemForComponent(c)
-		}
-		// For rpm components, fold the PURL "epoch=" qualifier into the version and percent-decode it so it
-		// matches the feed's canonical EVR (the RedHat CSAF feed does the same). Decoding is idempotent for an
-		// already-decoded version and guards against a producer that carries the encoded PURL version verbatim
-		// (e.g. a module build's "%2B"). An AppStream module build's stream is a parallel version line, so it is
-		// excluded from the linear-range distro matcher (the feed emits no modular range either); it can still
-		// match via CPE below. Other ecosystems compare the version as-is.
-		matchVersion := c.Version
-		distroPackageMatchable := true
-		if purlType(c.PURL) == "rpm" {
-			matchVersion = rpmCanonicalEVR(decodePURLSegment(c.Version), decodePURLSegment(purlQualifier(c.PURL, "epoch")))
-			if isModularEVR(matchVersion) {
-				distroPackageMatchable = false
+		// 1) Package-key matching against OSV/distro ecosystems, over every key the component is looked up by.
+		for _, lookup := range packageLookups(c) {
+			advs, err := s.store.ByPackage(ctx, lookup.ecosystem, lookup.name)
+			if err != nil {
+				return nil, err
 			}
-		}
-		if distroPackageMatchable && eco != "" && c.Name != "" && sbom.IsResolvedVersion(c.Version) {
-			// The component's own architecture, from the PURL "arch=" qualifier. It is decoded for the same
-			// reason the version is, and it gates architecture-scoped affected blocks in MatchDetails. An
-			// absent qualifier stays empty, which cannot satisfy an architecture-scoped block: we would be
-			// unable to prove the installed package is inside the vendor's architecture set, and assuming it
-			// is would reintroduce the cross-architecture over-match. Architecture-blind sources carry no
-			// constraint at all and keep matching exactly as before.
-			componentArch := decodePURLSegment(purlQualifier(c.PURL, "arch"))
-			// matchName queries the store for (ecosystem, name) and emits any advisory that hits version.
-			matchName := func(lookupEco, name, version string) error {
-				advs, err := s.store.ByPackage(ctx, lookupEco, name)
-				if err != nil {
-					return err
+			for _, a := range advs {
+				if a.Withdrawn {
+					continue
 				}
-				for _, a := range advs {
-					if a.Withdrawn {
-						continue
-					}
-					// MatchDetails (not Match + AffectedSymbolsFor) so the finding carries ONLY the symbols of the
-					// affected blocks that actually match this version.
-					if affected, fixed, symbols := a.MatchDetails(lookupEco, name, version, componentArch); affected {
-						emit(a, c, fixed, symbols, &sbom.ComponentIdentity{Ecosystem: lookupEco, Package: name, Version: version}, componentArch)
-					}
-				}
-				return nil
-			}
-			lookupEcosystems := []string{eco}
-			if exact := redHatMinorEcosystem(c.PURL); exact != "" && exact != eco {
-				// Red Hat VEX relationships can be minor-scoped even though the normal distro ecosystem remains
-				// major-scoped. Query the exact release first, then the major key for compatible bounded data.
-				lookupEcosystems = append([]string{exact}, lookupEcosystems...)
-			}
-			for _, lookupEco := range lookupEcosystems {
-				name := canonicalName(lookupEco, c.Name)
-				if lookupEco == "Maven" {
-					purlIdentity, coherent := coherentPURLIdentity(c)
-					if !coherent || purlIdentity.Ecosystem != "Maven" {
-						continue
-					}
-					name = purlIdentity.Package
-				}
-				if err := matchName(lookupEco, name, matchVersion); err != nil {
-					return nil, err
-				}
-			}
-			// A Debian/Ubuntu security advisory is keyed by the SOURCE package (one openssl advisory covers
-			// the libssl1.1, libcrypto1.1, … binaries built from it), so a binary package never matches it by
-			// its own name. Also match the binary by its source-package name, which Syft records in the deb
-			// PURL "upstream=" qualifier as "<source>" or "<source>@<version>". Match against the SOURCE
-			// version when the qualifier carries one: a binNMU gives the binary a "<src>+bN" version while the
-			// source stays "<src>", and the advisory ranges are in source-version space, so using the binary
-			// version could cross a nonzero introduced/fixed boundary the source does not (a false result).
-			// Fall back to the binary version only for a name-only upstream (Syft omits the version when they
-			// are equal). The emit map dedups a binary+source double hit.
-			//
-			// apk is the same shape: Alpine's secdb is keyed by the ORIGIN package (one openssl advisory
-			// covers libcrypto3 and libssl3), the apk DB records it in the "o" field, and the origin carries no
-			// separate version because every subpackage of an origin ships the origin's version. Not rpm: its
-			// upstream is a source-RPM filename needing NEVRA parsing, and the owned RedHat CSAF feed is
-			// binary-keyed.
-			if t := purlType(c.PURL); t == "deb" || t == "apk" {
-				name := canonicalName(eco, c.Name)
-				// Decode the qualifier BEFORE splitting: PURL encodes the name/version "@" separator as %40
-				// (and an epoch ":" as %3A), so "openssl%401.1.1k" decodes to "openssl@1.1.1k" first.
-				upstreamName, upstreamVer, _ := strings.Cut(decodePURLSegment(purlQualifier(c.PURL, "upstream")), "@")
-				if src := canonicalName(eco, strings.TrimSpace(upstreamName)); src != "" && src != name {
-					srcVersion := matchVersion
-					if v := strings.TrimSpace(upstreamVer); v != "" {
-						srcVersion = v // the source version, in the space the source-keyed advisory ranges use
-					}
-					if err := matchName(eco, src, srcVersion); err != nil {
-						return nil, err
-					}
+				// MatchDetails (not Match + AffectedSymbolsFor) so the finding carries ONLY the symbols of the
+				// affected blocks that actually match this version.
+				if affected, fixed, symbols := a.MatchDetails(lookup.ecosystem, lookup.name, lookup.version, lookup.architecture); affected {
+					emit(a, c, fixed, symbols, &sbom.ComponentIdentity{Ecosystem: lookup.ecosystem, Package: lookup.name, Version: lookup.version}, lookup.architecture)
 				}
 			}
 		}

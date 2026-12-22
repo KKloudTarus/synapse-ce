@@ -305,6 +305,35 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   entry order, and lockfiles without platform builds keep their edges. When a dependency links to the
   first of several builds, the scan warns and reports partial inventory coverage. One scan adds at most
   100,000 edges by linking to every build. The rule is in the scan coverage guide.
+- **PDF reports state when they cannot draw Chinese, Japanese or Korean text.** The embedded
+  Liberation Sans fonts have no glyphs for these scripts, so such characters appear as empty boxes
+  while the text layer still extracts correctly. The security report and the document artifact PDF
+  now check every text they draw against the fonts' cmap tables and, when a character is missing,
+  add a rendering note under the title. The note names the scripts and up to ten findings with an
+  affected title. In the security report it also points to the HTML and DOCX exports. A character
+  above U+FFFF, such as an emoji, no longer stops the PDF: it is written as a code such as
+  `\U0001f600` and disclosed. Tabs, line breaks and the ideographic space are drawn as plain spaces.
+  A report whose text the fonts draw keeps the same bytes; no font was added.
+
+- **`scan` discloses test-scope findings without a severity.** They stay exempt from `--fail-on`, but
+  they left no trace: no notice, and zero in every `gate` count. They are now counted in
+  `gate.background_exempt` and in the test-scope notice, like a rated finding. Exit codes are unchanged.
+
+- **Image scans no longer match a vendor Go toolchain as the upstream release.** Text after the Go
+  version was ignored, so `go1.21.3 (Red Hat 1.21.3-4.el9_4)` was matched as upstream 1.21.3 with
+  complete coverage. Only an experiment suffix is accepted now, including the `go1.27.3-X:arenas` form;
+  any other suffix is listed as not assessed. A Go binary that records no Go version is now also listed
+  as not assessed, and its modules count as not read, where it used to read as clean.
+
+- **A scan discloses advisory records the catalog withheld.** An import that could not merge a record,
+  such as one joining two CVE identities, printed it once on stderr and dropped it. A later offline scan
+  of a package that record covers reported complete coverage with the finding missing. The import now
+  keeps the record by source and record id. A scan of a package version it names lists it in
+  `withheld_advisories` with a source warning. When the record's ranges include the version or cannot
+  be evaluated for it, the `sca` engine is partial with `advisory_withheld` and `--require-complete`
+  exits 1. Scans of other packages are unchanged, and a later import that merges the record clears the
+  notice. Migration `0294` adds the `advisory_withheld_records` and `advisory_withheld_packages` tables.
+
 - **Private Python builds get the fix their lineage publishes.** A PyPI fix such as `1.0+abc.10` is now
   ordered against the installed build with the same local-version rules that match the range, so
   `1.0+abc.2` reports `FIX_AVAILABLE` instead of `ADVISORY_DATA_INVALID`. When the order cannot be decided,

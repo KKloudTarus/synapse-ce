@@ -200,6 +200,16 @@ failures clear the inventory's confidence, mark the `inventory` engine's coverag
 partial with `analysis_incomplete`, and add a source warning. The components that
 were cataloged are kept and still match advisories.
 
+## Withheld advisory records
+
+An advisory import withholds a record it cannot merge, for example one that joins two CVE
+identities, and keeps it by source and record id. A scan of a package version the record
+names lists it in `withheld_advisories` and adds a source warning. When the record's ranges
+include the version or cannot be evaluated for it, the `sca` engine's coverage is partial
+with `advisory_withheld`. A version the ranges exclude keeps complete coverage. A later
+import that merges the record clears the notice. [CLI](cli.md#advisory-sync-optional-owned-store) describes the
+import side.
+
 ## Go build metadata and dependency resolution
 
 A Go executable carries build metadata that lists every module linked into it, each at
