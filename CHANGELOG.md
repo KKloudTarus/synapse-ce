@@ -363,6 +363,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   do not count, nor does an archive that a root `overrides` or `resolutions` entry replaces with a
   registry version. The producer is now `ownsbom/0.30.0`, so an SBOM cached under 0.29.0 is regenerated.
 
+- **Project Activity shows incomplete quality gates as incomplete.** The timeline row and its
+  expanded gate evidence now show the same status.
+
 - **C/C++ reachability keeps member calls and aliased names it can tie to a declared type.** The source
   scanner reported only `ns::f(` and `new ns::T`, so `ns::T obj; obj.method()`, `ptr->method()` after
   `auto ptr = new ns::T`, a `std::unique_ptr<ns::T>` receiver, `namespace a = ns; a::f()`, `using ns::f; f()`
