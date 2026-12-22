@@ -301,6 +301,71 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   refuses an approval its proposer decided, or one without a recorded proposer, before the probe is
   admitted, so no packet leaves. The DAST guide and the console walkthrough describe the same rule.
   Upgrade note: a probe proposed before this release names no proposer and must be proposed again.
+- **A dispatch-only API accepts `naabu` and leaves the sandbox decision to the worker.** The API refused
+  every `naabu` run with 403 unless its own process had a sandbox, which a dispatch-only API never
+  builds, so a deployment with a confined worker could only run `naabu` through the development override
+  `SYNAPSE_RECON_ALLOW_CAPABILITY_SENSITIVE`. When runs go to the durable queue, the API now checks scope
+  and live recon and queues the run; the worker refuses it at the authorize stage when its own sandbox
+  cannot enforce scoped egress. An API that runs tools itself without that sandbox still refuses. Each
+  refusal names the settings that fix it for that process: `SYNAPSE_TOOL_EXECUTION_MODE=dispatch-only`
+  or a sandbox with `CAP_NET_ADMIN` and `CAP_SYS_ADMIN` on the API, and `SYNAPSE_EGRESS_BROKER_SOCKET`
+  with the egress grant authority on the worker.
+- **The engagement guide and the console now state the authorization window's two-minute tolerance.** The
+  execution guard accepts a run from 2 minutes before the start until 2 minutes after the end to allow for clock
+  differences, but nothing said so, and the Settings note only read "±2 min skew". The Governed assessments guide,
+  the create form and the Settings window editor now say when traffic really stops, and a docs test keeps the
+  stated number equal to `engagement.AuthorizationClockSkew`.
+- **The C rule `c:null-pointer-dereference` no longer reports writing zero through a pointer.** It
+  searched the function text for `p = 0`, which also matched `*p = 0`, `s->p = 0` and `gap = 0` when the
+  dereferenced pointer was `p`, so `void reset(int *flag) { *flag = 0; }` was a high-severity finding that
+  failed the managed gate. The rule now reads the syntax tree and counts only an assignment or
+  declaration that sets that exact variable to `0`, `NULL`, `nullptr` or a cast of one. `int *p = 0;
+  return *p;` and the `NULL` form are still reported.
+
+- **Joining the lockfiles that pin one package version no longer slows down with their number, and the kept
+  checksum no longer depends on folder order.** Each further lockfile copied and sorted the whole list of
+  paths: 4,000 `Gemfile.lock` files with the same 100 gems took over two minutes and now take seconds. When
+  two lockfiles record different digests for one version, a third one that repeats either digest no longer
+  brings it back. Two Python lockfiles (`Pipfile.lock`, `poetry.lock`) that list the same hashes in another
+  order keep a checksum: the smallest of the recorded hashes. A pnpm workspace member that two lockfiles cover
+  lists its `package.json` once. The producer version is now `ownsbom/0.38.0`, so SBOMs cached under an earlier
+  version are regenerated.
+
+- **PDF reports state when they cannot draw Chinese, Japanese or Korean text.** The embedded
+  Liberation Sans fonts have no glyphs for these scripts, so such characters appear as empty boxes
+  while the text layer still extracts correctly. The security report and the document artifact PDF
+  now check every text they draw against the fonts' cmap tables and, when a character is missing,
+  add a rendering note under the title. The note names the scripts and up to ten findings with an
+  affected title. In the security report it also points to the HTML and DOCX exports. A character
+  above U+FFFF, such as an emoji, no longer stops the PDF: it is written as a code such as
+  `\U0001f600` and disclosed. Tabs, line breaks and the ideographic space are drawn as plain spaces.
+  A report whose text the fonts draw keeps the same bytes; no font was added.
+
+- **`scan` discloses test-scope findings without a severity.** They stay exempt from `--fail-on`, but
+  they left no trace: no notice, and zero in every `gate` count. They are now counted in
+  `gate.background_exempt` and in the test-scope notice, like a rated finding. Exit codes are unchanged.
+
+- **Image scans no longer match a vendor Go toolchain as the upstream release.** Text after the Go
+  version was ignored, so `go1.21.3 (Red Hat 1.21.3-4.el9_4)` was matched as upstream 1.21.3 with
+  complete coverage. Only an experiment suffix is accepted now, including the `go1.27.3-X:arenas` form;
+  any other suffix is listed as not assessed. A Go binary that records no Go version is now also listed
+  as not assessed, and its modules count as not read, where it used to read as clean.
+
+- **A scan discloses advisory records the catalog withheld.** An import that could not merge a record,
+  such as one joining two CVE identities, printed it once on stderr and dropped it. A later offline scan
+  of a package that record covers reported complete coverage with the finding missing. The import now
+  keeps the record by source and record id. A scan of a package version it names lists it in
+  `withheld_advisories` with a source warning. When the record's ranges include the version or cannot
+  be evaluated for it, the `sca` engine is partial with `advisory_withheld` and `--require-complete`
+  exits 1. Scans of other packages are unchanged, and a later import that merges the record clears the
+  notice. Migration `0294` adds the `advisory_withheld_records` and `advisory_withheld_packages` tables.
+
+- **Private Python builds get the fix their lineage publishes.** A PyPI fix such as `1.0+abc.10` is now
+  ordered against the installed build with the same local-version rules that match the range, so
+  `1.0+abc.2` reports `FIX_AVAILABLE` instead of `ADVISORY_DATA_INVALID`. When the order cannot be decided,
+  as for `1.0` or `1.0+abd` against that fix, the finding reports `FIX_ORDER_UNRESOLVED`, lists the fix in
+  `UnresolvedFixedVersions`, and sets `MatchUnresolved` with a sentence in the description. A fix that is
+  really older is still rejected. Both the stored advisory source and the live OSV path apply the rule.
 - **A SAST guard on one member of a request container no longer covers another member.**
   `if (!validate(q.debug))` used to mark `fetch(q.url)` as `guarded`. A guard now counts for a sink
   that reads members of a container only when it checks one of those members or the whole container
@@ -338,7 +403,7 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   its lockfile is one of those locations. The package and its vulnerabilities are still counted once.
   npm, pnpm, Yarn and Bun are covered. A checksum one lockfile records is kept whichever lockfile is
   read first, and dropped when two locks record different digests. The producer version is now
-  `ownsbom/0.36.0`, so SBOMs cached under an earlier version are regenerated.
+  `ownsbom/0.37.0`, so SBOMs cached under an earlier version are regenerated.
 - **A gem platform build gets the advisories of its gem version.** `Gemfile.lock` records a platform
   build as `nokogiri (1.16.5-x86_64-linux)`, and the RubyGems comparator read the platform as a
   pre-release, so the build sorted below 1.16.5: an advisory fixed in 1.16.5 was reported on it, one

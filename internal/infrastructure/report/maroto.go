@@ -53,7 +53,7 @@ func (Renderer) Render(_ context.Context, eng *engagement.Engagement, findings [
 	if err != nil {
 		return nil, err
 	}
-	m := maroto.New(cfg)
+	m := &drawableMaroto{Maroto: maroto.New(cfg)}
 	// A hair of footer space keeps float drift from starting a page early and leaving a blank page.
 	if err := m.RegisterFooter(row.New(0.001)); err != nil {
 		return nil, fmt.Errorf("register PDF footer: %w", err)
@@ -76,6 +76,7 @@ func (Renderer) Render(_ context.Context, eng *engagement.Engagement, findings [
 		sub = "Client: " + eng.Client + "  ·  " + sub
 	}
 	m.AddRow(6, text.NewCol(12, sub, props.Text{Size: 9, Align: align.Center, Color: gray()}))
+	m.placeNote(findings, true)
 
 	// Engagement summary – who the report is for + the testing window, up front so the
 	// deliverable reads as a client report.
@@ -229,7 +230,7 @@ func (Renderer) Render(_ context.Context, eng *engagement.Engagement, findings [
 		}
 		if len(insight.CoverageWarnings) == 0 {
 			if insight.CompletenessNote != "" {
-				m.AddAutoRow(text.NewCol(12, pdfCoverageText(insight.CompletenessNote), props.Text{Size: 9, Color: gray()}))
+				m.AddAutoRow(text.NewCol(12, insight.CompletenessNote, props.Text{Size: 9, Color: gray()}))
 			}
 		} else if err := addCoverageNotes(m, append([]string{insight.CompletenessNote}, insight.CoverageWarnings...)); err != nil {
 			return nil, err
@@ -322,12 +323,11 @@ func addCoverageNotes(m core.Maroto, notes []string) error {
 	}
 	style := props.Text{Size: size, Color: gray()}
 	for _, note := range notes {
-		note = pdfCoverageText(note)
 		start, lastSpace := 0, -1
 		var used float64
 		for i := 0; i < len(note); {
 			ch, n := utf8.DecodeRuneInString(note[i:])
-			glyphWidth := font.GetStringWidth(note[i : i+n])
+			glyphWidth := font.GetStringWidth(pdfText(note[i : i+n]))
 			if ch == '\n' || (i > start && used+glyphWidth > width) {
 				end := i
 				if ch != '\n' && lastSpace > start {
@@ -375,8 +375,8 @@ func newColumnMeasurer(m core.Maroto) (*columnMeasurer, error) {
 // fit returns s with every space-separated word that is wider than a cols-of-12 column split
 // into pieces that each fit, joined by single spaces. Each piece except the last fills the
 // column up to the next glyph, so maroto places every inserted space at a line end: the text
-// gains line breaks only, and no character is dropped or replaced. Words that already fit are
-// left unchanged.
+// gains line breaks only, and no character is dropped or replaced except white space the font
+// lacks. Words that already fit are left unchanged.
 func (c *columnMeasurer) fit(s string, cols int, size float64) string {
 	return c.fitInset(s, cols, size, 0)
 }
@@ -385,12 +385,13 @@ func (c *columnMeasurer) fit(s string, cols int, size float64) string {
 // It must match the Right padding passed to maroto for that column, so a split word and
 // maroto's own wrapping agree on the usable width.
 func (c *columnMeasurer) fitInset(s string, cols int, size, inset float64) string {
+	s = plainSpaces(s)
 	c.pdf.SetFont(reportFontFamily, "", size)
 	width := c.content*float64(cols)/12 - inset
 	words := strings.Split(s, " ")
 	changed := false
 	for i, word := range words {
-		if word == "" || c.pdf.GetStringWidth(word) <= width {
+		if word == "" || c.pdf.GetStringWidth(pdfText(word)) <= width {
 			continue
 		}
 		words[i] = strings.Join(c.splitWord(word, width), " ")
@@ -409,7 +410,7 @@ func (c *columnMeasurer) splitWord(word string, width float64) []string {
 	start := 0
 	for i := 0; i < len(word); {
 		_, n := utf8.DecodeRuneInString(word[i:])
-		if i > start && c.pdf.GetStringWidth(word[start:i+n]) > width {
+		if i > start && c.pdf.GetStringWidth(pdfText(word[start:i+n])) > width {
 			pieces = append(pieces, word[start:i])
 			start = i
 		}
