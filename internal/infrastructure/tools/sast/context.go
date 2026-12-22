@@ -72,6 +72,37 @@ type frameworkSourceParam struct {
 var sourceAssignmentPattern = regexp.MustCompile(`(?i)\b(?:const|let|var)?\s*([A-Za-z_$][\w$]*)\s*(?::=|=)\s*.*(req\.(body|query|params)|request\.(args|form|data|GET|POST)|r\.URL\.Query|FormValue|PostFormValue|c\.(Query|Param|PostForm)|\$_(GET|POST|REQUEST)|params\[|args\.|input\.|context\.(args|params)|ctx\.(args|params)|url\b|filename\b|originalname\b)`)
 
 var assignmentPattern = regexp.MustCompile(`(?i)\b(?:const|let|var)?\s*([A-Za-z_$][\w$]*)\s*(?::=|=)\s*(.+)$`)
+
+// assignmentMatch returns the assignmentPattern match for line, or nil when the matched name is a
+// keyword argument inside a call (validate(name=debug)) or a default parameter: those bind nothing in
+// the enclosing scope. An assignment expression (check(name := value)) still binds the name.
+func assignmentMatch(line string) []string {
+	loc := assignmentPattern.FindStringSubmatchIndex(line)
+	if loc == nil {
+		return nil
+	}
+	masked := maskQuotedText(line)
+	depth := 0
+	for _, c := range masked[:loc[2]] {
+		switch c {
+		case '(':
+			depth++
+		case ')':
+			depth--
+		}
+	}
+	if depth > 0 && !strings.HasPrefix(strings.TrimLeft(line[loc[3]:], " \t"), ":=") {
+		return nil
+	}
+	m := make([]string, len(loc)/2)
+	for i := range m {
+		if loc[2*i] >= 0 {
+			m[i] = line[loc[2*i]:loc[2*i+1]]
+		}
+	}
+	return m
+}
+
 var destructuringAssignmentPattern = regexp.MustCompile(`(?i)\b(?:const|let|var)\s*\{(.+)}\s*=\s*(.+)$`)
 var memberAssignmentPattern = regexp.MustCompile(`(?i)\b([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*|\[['"][^'"]+['"]\]))\s*(?::=|=)\s*(.+)$`)
 
@@ -591,7 +622,7 @@ func callerToCurrentWrapperEvidence(lines []string, firstLine, sinkIdx int) stri
 		if trackMemberTaint(line, lower, lineNo, tainted, sanitized) {
 			continue
 		}
-		m := assignmentPattern.FindStringSubmatch(line)
+		m := assignmentMatch(line)
 		if len(m) >= 3 {
 			lhs := strings.TrimSpace(m[1])
 			rhs := strings.TrimSpace(m[2])
@@ -711,7 +742,7 @@ func trackTaintAssignment(raw, lower string, lineNo int, tainted, sanitized map[
 	if trackMemberTaint(line, lower, lineNo, tainted, sanitized) {
 		return
 	}
-	m := assignmentPattern.FindStringSubmatch(line)
+	m := assignmentMatch(line)
 	if len(m) < 3 {
 		return
 	}
@@ -1146,7 +1177,7 @@ func propagatedDataFlowEvidence(lines []string, firstLine, sinkIdx int, projectS
 			}
 			continue
 		}
-		m := assignmentPattern.FindStringSubmatch(line)
+		m := assignmentMatch(line)
 		if len(m) < 3 {
 			continue
 		}
@@ -1210,18 +1241,34 @@ func propagatedDataFlowEvidence(lines []string, firstLine, sinkIdx int, projectS
 
 // guardedTaintEvidence returns the guard line for the tainted variable whose guard sits closest to
 // the sink (the latest line in the window), ties broken by variable name. Only the sink variable
-// and the variables it was derived from, or that were derived from it, count. The match is per
-// variable, not per property: a guard on one property of a container (validate(q.debug)) still
-// counts for a sink variable read from another property of that container.
+// and the variables it was derived from, or that were derived from it, count. When the sink reads
+// members of a container (fetch(q.url)), a guard on that container counts only when it checks one of
+// those members or the whole container (validate(q.url), validate(q)), not a sibling (validate(q.debug)).
 // Ranging over the map and returning the first hit let Go's randomized iteration order pick the
 // reported guard.
 func guardedTaintEvidence(lines []string, firstLine int, tainted map[string]taintState, sinkName string, sink taintState) string {
+	var sinkProps []string
+	if len(lines) > 0 {
+		sinkLine := strings.TrimSpace(lines[len(lines)-1])
+		// A sink that reads the name only as a member of another value (config.debug) does not use the
+		// variable, so no guard on the variable can protect it.
+		if variableUsePosition(sinkName, sinkLine) >= 0 && codeUsePosition(sinkName, maskQuotedText(sinkLine)) < 0 {
+			return ""
+		}
+		if props, bare := memberReads(sinkName, sinkLine); !bare {
+			sinkProps = props
+		}
+	}
 	best, bestIdx, bestName := "", -1, ""
 	for v, st := range tainted {
 		if v != sinkName && !sharedDefinition(v, st, sink) && !sharedDefinition(sinkName, st, sink) {
 			continue
 		}
-		ev, idx := guardedVariableEvidenceAt(lines, firstLine, v, definitionLine(v, st))
+		var props []string
+		if v == sinkName {
+			props = sinkProps
+		}
+		ev, idx := guardedVariableEvidenceAt(lines, firstLine, v, definitionLine(v, st), props)
 		if ev == "" {
 			continue
 		}
@@ -1261,16 +1308,30 @@ func definitionLine(name string, st taintState) int {
 
 // guardedVariableEvidenceAt returns the last guard on variable, whose value is defined at
 // definedAt, and the guard's index in lines, or -1 when there is none.
-func guardedVariableEvidenceAt(lines []string, firstLine int, variable string, definedAt int) (string, int) {
+func guardedVariableEvidenceAt(lines []string, firstLine int, variable string, definedAt int, sinkProps []string) (string, int) {
 	if variable == "" {
 		return "", -1
 	}
 	for i := len(lines) - 1; i >= 0; i-- {
 		raw := strings.TrimSpace(lines[i])
-		if commentOnlyLine(raw) || !guardUsesVariable(variable, raw, firstLine+i >= definedAt) {
+		if commentOnlyLine(raw) {
 			continue
 		}
-		lower := strings.ToLower(raw)
+		code, checked := guardLineParts(raw)
+		defined := firstLine+i >= definedAt
+		if !guardUsesVariable(variable, checked, defined) {
+			continue
+		}
+		if !defined && definitionReadsOtherField(lines, firstLine, definedAt, variable) {
+			continue
+		}
+		if len(sinkProps) > 0 {
+			props, bare := memberReads(variable, checked)
+			if !bare && !slices.ContainsFunc(props, func(p string) bool { return slices.Contains(sinkProps, p) }) {
+				continue
+			}
+		}
+		lower := strings.ToLower(code)
 		if strings.Contains(lower, "if ") || strings.Contains(lower, "if(") ||
 			strings.Contains(lower, "unless ") || strings.Contains(lower, "return") ||
 			strings.Contains(lower, "throw") || strings.Contains(lower, "abort") ||
@@ -1283,6 +1344,64 @@ func guardedVariableEvidenceAt(lines []string, firstLine int, variable string, d
 	return "", -1
 }
 
+// memberReads returns the members of name that line reads (q.url, q?.url, q["url"], q.get("url"))
+// and whether line also uses name whole: bare, indexed by a non-literal, or through another method.
+// A guard on a member checks that member only, while a guard on the whole value checks every member.
+func memberReads(name, line string) (props []string, bare bool) {
+	masked := maskQuotedText(line)
+	for i := 0; name != "" && i+len(name) <= len(masked); i++ {
+		next := strings.Index(masked[i:], name)
+		if next < 0 {
+			break
+		}
+		i += next
+		end := i + len(name)
+		if i > 0 && (variableIdentifierByte(masked[i-1]) || masked[i-1] == '.') || end < len(masked) && variableIdentifierByte(masked[end]) {
+			continue
+		}
+		if m := memberReadPattern.FindStringSubmatch(line[end:]); m != nil {
+			prop := m[1]
+			if prop == "" {
+				prop = m[2]
+			}
+			if prop == "" {
+				prop = m[3]
+			}
+			props = append(props, strings.ToLower(prop))
+			continue
+		}
+		bare = true
+	}
+	return props, bare
+}
+
+// memberReadPattern matches a member read right after a name: .url or ?.url (not a method call),
+// ["url"] or ['url'], and .get("url"), the dictionary and map lookup.
+var memberReadPattern = regexp.MustCompile(`^(?:\??\.([A-Za-z_$][\w$]*)\b(?:\s*[^\s(\w$]|\s*$)|\[\s*["']([^"']+)["']\s*\]|\.get\(\s*["']([^"']+)["']\s*[,)])`)
+
+// definitionReadsOtherField reports whether variable, defined at definedAt, is read from a request field
+// with another name (url = req.query.other). A guard on req.query.url before that line then checks a
+// different value than the one the variable holds.
+func definitionReadsOtherField(lines []string, firstLine, definedAt int, variable string) bool {
+	idx := definedAt - firstLine
+	if idx < 0 || idx >= len(lines) {
+		return false
+	}
+	m := assignmentMatch(strings.TrimSpace(lines[idx]))
+	if len(m) < 3 || strings.TrimSpace(m[1]) != variable || !requestAccessPattern.MatchString(m[2]) {
+		return false
+	}
+	lower, name := strings.ToLower(m[2]), strings.ToLower(variable)
+	for _, same := range []string{"." + name, "\"" + name + "\"", "'" + name + "'"} {
+		if i := strings.Index(lower, same); i >= 0 && (i+len(same) == len(lower) || !variableIdentifierByte(lower[i+len(same)])) {
+			return false
+		}
+	}
+	return true
+}
+
+var requestAccessPattern = regexp.MustCompile(`(?i)\b(?:req|request|ctx|context|c|r)\.\w`)
+
 // guardUsesVariable reports whether line uses name as a variable that is already defined there, or
 // reads the request field of that name (req.query.url for url), which may be checked before name is
 // assigned. The same word in an error message or on another object is not a use.
@@ -1292,6 +1411,80 @@ func guardUsesVariable(name, line string, defined bool) bool {
 		return false
 	}
 	return defined && codeUsePosition(name, maskQuotedText(line)) >= 0 || requestFieldPattern.MatchString(line[:pos])
+}
+
+// guardConditionKeyword finds the keyword that opens a guard's condition: a leading if, elif or unless,
+// or the postfix form that Python and Ruby put after the rejected statement (abort(400) unless ok?(x)).
+var guardConditionKeyword = regexp.MustCompile(`(?i)(?:^|[^\w$.])(?:if|elif|unless)\b`)
+
+// guardLineParts splits a guard line into its code without comments and the expression the guard
+// checks. A comment on the guard line or the statement it runs when it rejects the request can name a
+// variable without checking it, so only the checked expression says which variable is guarded. A line
+// without a condition keyword (the rest of a condition split over two lines) is checked whole.
+func guardLineParts(line string) (code, checked string) {
+	masked := maskQuotedText(line)
+	end := guardCommentStart(masked)
+	code, masked = line[:end], masked[:end]
+	if block := strings.Index(masked, "/*"); block >= 0 {
+		closeAt := strings.Index(masked[block+2:], "*/")
+		blank := len(masked) - block
+		if closeAt >= 0 {
+			blank = closeAt + 4
+		}
+		code = code[:block] + strings.Repeat(" ", blank) + code[block+blank:]
+		masked = masked[:block] + strings.Repeat(" ", blank) + masked[block+blank:]
+	}
+	loc := guardConditionKeyword.FindStringIndex(masked)
+	if loc == nil {
+		return code, code
+	}
+	start := loc[1]
+	for start < len(masked) && (masked[start] == ' ' || masked[start] == '\t') {
+		start++
+	}
+	if start < len(masked) && masked[start] == '(' {
+		depth := 0
+		for i := start; i < len(masked); i++ {
+			switch masked[i] {
+			case '(':
+				depth++
+			case ')':
+				if depth--; depth == 0 {
+					return code, code[start : i+1]
+				}
+			}
+		}
+		return code, code[start:]
+	}
+	depth := 0
+	for i := start; i < len(masked); i++ {
+		switch masked[i] {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			depth--
+		case ':':
+			if depth == 0 && (i+1 >= len(masked) || masked[i+1] != '=') {
+				return code, code[start:i]
+			}
+		}
+	}
+	return code, code[start:]
+}
+
+// guardCommentStart returns the offset where a trailing comment starts in masked, or len(masked). A
+// "//" or "#" counts only after a space or at the start, so a regular expression that ends in an
+// escaped slash, a URL scheme and a private member (this.#x) are left alone.
+func guardCommentStart(masked string) int {
+	for i := 0; i < len(masked); i++ {
+		if i > 0 && masked[i-1] != ' ' && masked[i-1] != '\t' {
+			continue
+		}
+		if masked[i] == '#' || strings.HasPrefix(masked[i:], "//") {
+			return i
+		}
+	}
+	return len(masked)
 }
 
 func hasGuardCue(line string) bool {
