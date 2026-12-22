@@ -30,9 +30,10 @@ type sealedProofLookup interface {
 }
 
 // ProofReviewer re-reads the sealed passive proof behind a confirmed DAST judgment each time the
-// judgment is read. It only reads: the stored judgment and the signed proof stay byte-for-byte as
-// sealed, and a failed review changes how the judgment is presented, never what is stored. A
-// judgment confirmed before the verifier gained a check is therefore held to that check on read.
+// judgment is read, and before it is confirmed. It only reads: the stored judgment and the signed
+// proof stay byte-for-byte as sealed, and a failed review changes how the judgment is presented or
+// refuses its confirmation, never what is stored. A judgment confirmed before the verifier gained a
+// check is therefore held to that check on read.
 type ProofReviewer struct {
 	evidence sealedProofLookup
 	verifier ports.DASTProofVerifier

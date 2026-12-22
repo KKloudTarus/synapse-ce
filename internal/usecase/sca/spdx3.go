@@ -139,20 +139,22 @@ func buildSPDX3(doc *sbom.SBOM, target string, created time.Time) spdx3Doc {
 		name = "synapse-sbom"
 	}
 	const ciID = "_:creationInfo"
+	const creatorID = spdx3IRIBase + "agent:synapse"
 	ci := spdx3CreationInfo{
 		Type:        "CreationInfo",
 		ID:          ciID,
 		SpecVersion: spdx3SpecVersion,
 		Created:     created.Format(time.RFC3339),
-		CreatedBy:   []string{spdx3IRIBase + "agent:synapse"},
+		CreatedBy:   []string{creatorID},
 	}
+	creator := spdx3Agent{Type: "SoftwareAgent", SpdxID: creatorID, CreationInfo: ciID, Name: "Synapse"}
 	docID := spdx3IRIBase + "doc:" + spdxSlug(name) + "-" + hash12(name+created.Format(time.RFC3339))
 
 	graph := []any{ci}
 
 	var pkgIDs []string
 	var pkgs []any
-	var agentIDs []string
+	agentIDs := []string{creatorID}
 	var agents []any
 	if doc != nil {
 		comps := append([]sbom.Component(nil), doc.Components...)
@@ -202,16 +204,21 @@ func buildSPDX3(doc *sbom.SBOM, target string, created time.Time) spdx3Doc {
 		}
 	}
 
+	rootIDs := pkgIDs
+	if len(rootIDs) == 0 {
+		rootIDs = []string{creatorID} // a collection with elements needs at least one root
+	}
 	graph = append(graph, spdx3Document{
 		Type:               "SpdxDocument",
 		SpdxID:             docID,
 		CreationInfo:       ciID,
 		Name:               name,
 		ProfileConformance: []string{"core", "software"},
-		RootElement:        pkgIDs,
+		RootElement:        rootIDs,
 		Element:            append(append([]string(nil), pkgIDs...), agentIDs...),
 	})
 	graph = append(graph, pkgs...)
+	graph = append(graph, creator)
 	graph = append(graph, agents...)
 	if len(pkgIDs) > 0 {
 		graph = append(graph, spdx3Relationship{
