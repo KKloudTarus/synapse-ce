@@ -129,4 +129,17 @@ func TestLicensesOnlyMergeKeepsResultAccounting(t *testing.T) {
 			t.Fatalf("merged accounting = %+v, want [%+v]", current.ResultAccounting, row)
 		}
 	})
+
+	t.Run("incomplete warning not stored is not carried", func(t *testing.T) {
+		previous := ScanResult{
+			ScanMode:         ScanModeVulnerabilities,
+			SourceWarnings:   []string{"static analysis results incomplete: a different summary"},
+			ResultAccounting: []ResultAccounting{overLimitIncomplete},
+		}
+		current := &ScanResult{ScanMode: ScanModeLicenses, ExecutionMode: ScanModeLicenses}
+		mergeCachedScanResult(current, previous, ScanOptions{Mode: ScanModeLicenses})
+		if len(current.SourceWarnings) != 0 {
+			t.Fatalf("merged warnings = %v, want none: the stored scan never warned with this summary", current.SourceWarnings)
+		}
+	})
 }
