@@ -65,7 +65,12 @@ func (Renderer) Render(_ context.Context, eng *engagement.Engagement, findings [
 
 	// Title block.
 	m.AddRow(16, text.NewCol(12, "Security Assessment Report", props.Text{Size: 20, Style: fontstyle.Bold, Align: align.Center}))
-	m.AddRow(8, text.NewCol(12, nonEmpty(eng.Name, "Untitled engagement"), props.Text{Size: 13, Style: fontstyle.Bold, Align: align.Center}))
+	// The name row grows when the name wraps, so a long name pushes the subtitle down
+	// instead of printing over it. A one-line name keeps the original 8 mm row.
+	m.AddRows(minHeightRow{
+		Row: row.New().Add(text.NewCol(12, nonEmpty(eng.Name, "Untitled engagement"), props.Text{Size: 13, Style: fontstyle.Bold, Align: align.Center, Bottom: titleNameGap})),
+		min: 8,
+	})
 	sub := "Generated " + at.Format("2006-01-02 15:04 UTC") + "  ·  Synapse " + version
 	if eng.Client != "" {
 		sub = "Client: " + eng.Client + "  ·  " + sub
@@ -445,6 +450,20 @@ func sectionWithFirstValue(m core.Maroto, title string, cols ...core.Col) {
 
 // sectionStart gives Maroto one height to paginate while rendering each row at
 // its own position. Later section rows can still break across pages normally.
+// titleNameGap is the space, in millimetres, kept under a wrapped engagement name before
+// the subtitle line.
+const titleNameGap = 1.0
+
+// minHeightRow is an auto row that is never shorter than min millimetres.
+type minHeightRow struct {
+	core.Row
+	min float64
+}
+
+func (r minHeightRow) GetHeight(provider core.Provider, cell *entity.Cell) float64 {
+	return max(r.min, r.Row.GetHeight(provider, cell))
+}
+
 type sectionStart struct {
 	core.Row
 	prefix []core.Row

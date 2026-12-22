@@ -1671,6 +1671,37 @@ type ComponentLicenseAudit struct {
 	Source             string               `json:"source"`
 	Confidence         string               `json:"confidence"`
 	UnknownReason      string               `json:"unknown_reason"`
+	// Notices lists the license files behind this row with the folder each one covers. A notice
+	// with a scope applies only to that folder of the package, not to the package as a whole.
+	Notices []LicenseNotice `json:"notices,omitempty"`
+}
+
+// LicenseNotice is one license file recorded for a component: its workspace path and, for a
+// notice below the package root, the folder it covers.
+type LicenseNotice struct {
+	License string `json:"license"`
+	Path    string `json:"path"`
+	Scope   string `json:"scope,omitempty"`
+}
+
+// licenseNotices returns the recorded license files for one license value, or every recorded
+// file when value is empty.
+func licenseNotices(c sbom.Component, value string) []LicenseNotice {
+	var out []LicenseNotice
+	for _, e := range c.LicenseEvidence {
+		if e.Source != sbom.LicenseSourceLicenseFile || e.Path == "" {
+			continue
+		}
+		license := e.Value
+		if e.Expression != "" {
+			license = e.Expression
+		}
+		if value != "" && e.Value != value && e.Expression != value {
+			continue
+		}
+		out = append(out, LicenseNotice{License: license, Path: e.Path, Scope: e.Scope})
+	}
+	return out
 }
 
 type LicenseCoverageBreakdown struct {
@@ -1942,6 +1973,7 @@ func buildComponentLicenseAudit(doc *sbom.SBOM, findings []ports.LicenseFinding)
 				Source:             c.LicenseSource,
 				Confidence:         c.LicenseConfidence,
 				UnknownReason:      c.UnknownReason,
+				Notices:            licenseNotices(c, ""),
 			})
 			continue
 		}
@@ -1994,6 +2026,7 @@ func buildComponentLicenseAudit(doc *sbom.SBOM, findings []ports.LicenseFinding)
 				Source:             source,
 				Confidence:         c.LicenseConfidence,
 				UnknownReason:      c.UnknownReason,
+				Notices:            licenseNotices(c, rawLicense),
 			})
 		}
 	}

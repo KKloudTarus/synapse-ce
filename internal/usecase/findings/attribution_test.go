@@ -44,7 +44,7 @@ func (a *projectionAttributor) Record(_ context.Context, _, assetID, _, _ shared
 	return nil
 }
 
-func (a *projectionAttributor) RecordTargets(_ context.Context, _ shared.ID, assetID, _, _ shared.ID, _ asset.EdgeConfidence, targets []attackpath.FindingTarget) error {
+func (a *projectionAttributor) RecordTargets(_ context.Context, _ shared.ID, assetID, _, _ shared.ID, _ asset.EdgeConfidence, targets []attackpath.FindingTarget, _ ...shared.ID) error {
 	if assetID != a.asset {
 		return shared.ErrNotFound
 	}
