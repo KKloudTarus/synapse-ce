@@ -286,6 +286,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Bundler inventories retain recorded artifact checksums.** SBOM exports carry the SHA-256
+  checksum recorded for the exact gem version and platform in `Gemfile.lock`.
+
 - **The Project Overview New Code tiles show measured coverage and duplication.** The New Code lens
   always reported Coverage and Duplications as "Changed-line metrics are not available", even when the
   analysis measured `new_coverage` and `new_duplication`, so the same screen showed a measured 50% in the
