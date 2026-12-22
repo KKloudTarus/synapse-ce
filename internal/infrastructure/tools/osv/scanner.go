@@ -111,7 +111,7 @@ func (s *Scanner) Scan(ctx context.Context, doc *sbom.SBOM) ([]vulnerability.Raw
 			items = append(items, item{compIdx: i, name: identity.Package, ecosystem: identity.Ecosystem})
 			continue
 		}
-		items = append(items, item{compIdx: i, purl: c.PURL})
+		items = append(items, item{compIdx: i, purl: queryPURL(c.PURL)})
 	}
 	if len(items) == 0 {
 		return nil, nil
@@ -694,4 +694,30 @@ func sevRank(s shared.Severity) int {
 	default:
 		return 0
 	}
+}
+
+// queryPURL is the versioned PURL sent to OSV for a component. A Bundler platform build is inventoried as
+// pkg:gem/<name>@<version>-<platform> so each build keeps its own node and checksum, but OSV orders a gem
+// version with Gem::Version, which reads the platform as a pre-release: "1.16.5-x86_64-linux" sorts below
+// 1.16.5 and picks up advisories fixed in 1.16.5. The gem is queried by its release version instead, so a
+// platform build gets the same advisories as the plain version. Every other PURL is sent unchanged.
+func queryPURL(purl string) string {
+	const gemPrefix = "pkg:gem/"
+	if !strings.HasPrefix(purl, gemPrefix) {
+		return purl
+	}
+	at := strings.LastIndexByte(purl, '@')
+	if at < len(gemPrefix) {
+		return purl
+	}
+	end := len(purl)
+	if i := strings.IndexAny(purl[at:], "?#"); i >= 0 {
+		end = at + i
+	}
+	version := purl[at+1 : end]
+	release := advisory.RubyGemsReleaseVersion(version)
+	if release == version {
+		return purl
+	}
+	return purl[:at+1] + release + purl[end:]
 }

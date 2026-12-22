@@ -167,6 +167,22 @@ func (a *Analysis) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// OverallDuplication reports the analysis's overall duplicated-lines density and whether it was measured.
+// The persisted Duplication report cannot tell a missing report from one with no eligible code lines (both
+// store as the zero report), so presence comes from the gate snapshot, which records duplication_density
+// only when a report was supplied. A report with eligible lines is measured even when the snapshot lacks
+// the key, as analyses stored before the snapshot followed that rule did. Every surface that shows overall
+// duplication (gate, Overview, analysis detail) reads this one answer.
+func (a Analysis) OverallDuplication() (density float64, measured bool) {
+	if a.Duplication.TotalLines > 0 {
+		return a.Duplication.Density(), true
+	}
+	if value, ok := a.Measures[qualitygate.MetricDuplicationPct]; ok {
+		return value, true
+	}
+	return 0, false
+}
+
 // Branch is the normalized branch/tag this analysis was produced on. It falls back to the CI-reported
 // branch, and is empty for a legacy analysis that recorded neither.
 func (a Analysis) Branch() string {

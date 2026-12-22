@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
@@ -30,6 +31,8 @@ type spdxDoc struct {
 type spdxCreation struct {
 	Created  string   `json:"created"`
 	Creators []string `json:"creators"`
+	// Comment states a limit of the stored inventory that a reader cannot see from the document itself.
+	Comment string `json:"comment,omitempty"`
 }
 
 type spdxPackage struct {
@@ -108,19 +111,27 @@ func buildSPDX(doc *sbom.SBOM, target string, created time.Time) spdxDoc {
 		DocumentNamespace: "https://synapse.local/spdx/" + spdxSlug(name) + "-" + hash12(name+created.Format(time.RFC3339)),
 		CreationInfo: spdxCreation{
 			Created:  created.Format(time.RFC3339),
-			Creators: []string{"Tool: synapse", "Tool: syft"},
+			Creators: spdxCreators(doc),
 		},
+		// The schema requires arrays here, so an empty inventory exports [] rather than null.
+		Packages:      []spdxPackage{},
+		Relationships: []spdxRelation{},
 	}
-	if doc == nil {
-		return out
+	var comps []sbom.Component
+	var dependencies []sbom.Dependency
+	var subject *sbom.Component
+	if doc != nil {
+		comps = append(comps, doc.Components...)
+		dependencies = doc.Dependencies
+		subject = doc.DeclaredSubject
 	}
-	comps := append([]sbom.Component(nil), doc.Components...)
 	sort.SliceStable(comps, func(i, j int) bool {
 		if comps[i].Name != comps[j].Name {
 			return comps[i].Name < comps[j].Name
 		}
 		return comps[i].Version < comps[j].Version
 	})
+	rootID := ""
 	refs := make(map[string]string, len(comps))
 	for i, c := range comps {
 		id := fmt.Sprintf("SPDXRef-Package-%d-%s", i, hash12(c.Name+"@"+c.Version+c.PURL))
@@ -131,44 +142,147 @@ func buildSPDX(doc *sbom.SBOM, target string, created time.Time) spdxDoc {
 				refs[ref] = id
 			}
 		}
-		lic := spdxLicense(c)
-		pkg := spdxPackage{
-			SPDXID:           id,
-			Name:             c.Name,
-			VersionInfo:      c.Version,
-			DownloadLocation: "NOASSERTION",
-			LicenseDeclared:  lic,
-			LicenseConcluded: lic,
+		if c.MetadataSubject && rootID == "" {
+			rootID = id // an imported document's own subject is the project
 		}
-		// Resolve via SupplierOr (not the raw field) so the export derives the supplier from the PURL namespace
-		// for producers/merge paths that leave Supplier empty (e.g. the JVM resolver tree) – matching the scorer.
-		if sup := sbom.SupplierOr(c.Supplier, c.PURL); sup != "" { // NTIA supplier element; SPDX form "Organization: <name>"
-			pkg.Supplier = "Organization: " + sup
+		out.Packages = append(out.Packages, spdxPackageOf(c, id))
+	}
+	if rootID == "" {
+		root := spdxProjectPackage(name, subject)
+		rootID = root.SPDXID
+		if subject != nil {
+			if ref := subject.DependencyID(); ref != "" {
+				if _, taken := refs[ref]; !taken {
+					refs[ref] = rootID
+				}
+			}
 		}
-		pkg.Checksums = spdxChecksums(c)
-		if c.PURL != "" {
-			pkg.ExternalRefs = []spdxExtRef{{
-				ReferenceCategory: "PACKAGE-MANAGER",
-				ReferenceType:     "purl",
-				ReferenceLocator:  c.PURL,
-			}}
+		out.Packages = append([]spdxPackage{root}, out.Packages...)
+	}
+	// The document describes the project. The project contains every inventoried package and depends on
+	// the packages its manifests declare, so a direct dependency differs from a transitive one.
+	out.Relationships = append(out.Relationships, spdxRelation{
+		SPDXElementID:      "SPDXRef-DOCUMENT",
+		RelationshipType:   "DESCRIBES",
+		RelatedSPDXElement: rootID,
+	})
+	for _, pkg := range out.Packages {
+		if pkg.SPDXID == rootID {
+			continue
 		}
-		out.Packages = append(out.Packages, pkg)
 		out.Relationships = append(out.Relationships, spdxRelation{
-			SPDXElementID:      "SPDXRef-DOCUMENT",
-			RelationshipType:   "DESCRIBES",
-			RelatedSPDXElement: id,
+			SPDXElementID:      rootID,
+			RelationshipType:   "CONTAINS",
+			RelatedSPDXElement: pkg.SPDXID,
 		})
 	}
-	out.Relationships = append(out.Relationships, spdxDependencyRelationships(doc.Dependencies, refs)...)
+	edges, direct := spdxDependencyRelationships(dependencies, refs, rootID)
+	out.Relationships = append(out.Relationships, edges...)
+	if len(comps) > 0 && !direct {
+		out.CreationInfo.Comment = spdxNoDirectDependencies
+	}
 	return out
 }
 
+// spdxNoDirectDependencies explains an inventory whose graph names no project-level edge, such as an
+// imported document without a dependency row for its subject.
+const spdxNoDirectDependencies = "The stored inventory records no direct dependencies of the project, " +
+	"so a package the project contains may be a direct or a transitive dependency."
+
+// spdxPackageOf renders one inventory component.
+func spdxPackageOf(c sbom.Component, id string) spdxPackage {
+	lic := spdxLicense(c)
+	pkg := spdxPackage{
+		SPDXID:           id,
+		Name:             c.Name,
+		VersionInfo:      c.Version,
+		DownloadLocation: "NOASSERTION",
+		LicenseDeclared:  lic,
+		LicenseConcluded: lic,
+	}
+	// Resolve via SupplierOr (not the raw field) so the export derives the supplier from the PURL namespace
+	// for producers/merge paths that leave Supplier empty (e.g. the JVM resolver tree) – matching the scorer.
+	if sup := sbom.SupplierOr(c.Supplier, c.PURL); sup != "" { // NTIA supplier element; SPDX form "Organization: <name>"
+		pkg.Supplier = "Organization: " + sup
+	}
+	pkg.Checksums = spdxChecksums(c)
+	if c.PURL != "" {
+		pkg.ExternalRefs = []spdxExtRef{{
+			ReferenceCategory: "PACKAGE-MANAGER",
+			ReferenceType:     "purl",
+			ReferenceLocator:  c.PURL,
+		}}
+	}
+	return pkg
+}
+
+// spdxProjectPackage is the scanned project. An imported document's declared subject supplies its name and
+// version; otherwise the scan target names it. Its licenses are not part of the inventory.
+func spdxProjectPackage(name string, subject *sbom.Component) spdxPackage {
+	root := spdxPackage{
+		SPDXID:           "SPDXRef-Project-" + hash12(name),
+		Name:             name,
+		DownloadLocation: "NOASSERTION",
+		LicenseDeclared:  "NOASSERTION",
+		LicenseConcluded: "NOASSERTION",
+	}
+	if subject != nil {
+		if subject.Name != "" {
+			root.Name = subject.Name
+		}
+		root.VersionInfo = subject.Version
+		if subject.PURL != "" {
+			root.ExternalRefs = []spdxExtRef{{ReferenceCategory: "PACKAGE-MANAGER", ReferenceType: "purl", ReferenceLocator: subject.PURL}}
+		}
+	}
+	return root
+}
+
+// spdxCreators names Synapse, which writes every document, plus the external producer of the stored
+// inventory when one made it: Syft when the scan selected it, or the generator an imported document
+// declares. The owned producer is Synapse itself, so its inventories name only Synapse.
+func spdxCreators(doc *sbom.SBOM) []string {
+	creators := []string{"Tool: synapse"}
+	if doc == nil {
+		return creators
+	}
+	switch doc.Source {
+	case "syft":
+		creators = append(creators, spdxTool("syft", doc.GeneratorVersion))
+	case "imported-cyclonedx":
+		name, version, _ := strings.Cut(doc.GeneratorVersion, "/")
+		if name = spdxToolText(name); name != "" && !strings.EqualFold(name, "synapse") {
+			creators = append(creators, spdxTool(name, version))
+		}
+	}
+	return creators
+}
+
+// spdxTool renders an SPDX tool creator, "Tool: name-version", or "Tool: name" when the version is unknown.
+func spdxTool(name, version string) string {
+	if version = spdxToolText(version); version != "" {
+		return "Tool: " + spdxToolText(name) + "-" + version
+	}
+	return "Tool: " + spdxToolText(name)
+}
+
+// spdxToolText keeps a generator string from an imported document on one line: control characters are
+// dropped and runs of white space become one space.
+func spdxToolText(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
+	return strings.Join(strings.Fields(s), " ")
+}
+
 // spdxDependencyRelationships translates only recorded edges whose endpoints each identify one exported
-// package. An edge that is both optional and scoped carries one relationship per classification.
-func spdxDependencyRelationships(dependencies []sbom.Dependency, refs map[string]string) []spdxRelation {
+// package. A manifest's synthetic project row starts at root. An edge that is both optional and scoped
+// carries one relationship per classification. direct reports whether any edge starts at root.
+func spdxDependencyRelationships(dependencies []sbom.Dependency, refs map[string]string, root string) (relationships []spdxRelation, direct bool) {
 	seen := make(map[spdxRelation]bool)
-	var relationships []spdxRelation
 	add := func(from, relationshipType, to string) {
 		relation := spdxRelation{SPDXElementID: from, RelationshipType: relationshipType, RelatedSPDXElement: to}
 		if !seen[relation] {
@@ -178,6 +292,9 @@ func spdxDependencyRelationships(dependencies []sbom.Dependency, refs map[string
 	}
 	for _, row := range dependencies {
 		parent := refs[row.Ref]
+		if row.ProjectRoot && row.Ref != "" {
+			parent = root
+		}
 		if parent == "" {
 			continue
 		}
@@ -198,6 +315,9 @@ func spdxDependencyRelationships(dependencies []sbom.Dependency, refs map[string
 			if child == "" || child == parent {
 				continue
 			}
+			if parent == root {
+				direct = true
+			}
 			if len(classified) == 0 {
 				add(parent, "DEPENDS_ON", child)
 			}
@@ -216,7 +336,7 @@ func spdxDependencyRelationships(dependencies []sbom.Dependency, refs map[string
 		}
 		return a.RelationshipType < b.RelationshipType
 	})
-	return relationships
+	return relationships, direct
 }
 
 // spdxChecksums renders a component's integrity digests as SPDX 2.3 checksums: the legacy SHA1 field plus any

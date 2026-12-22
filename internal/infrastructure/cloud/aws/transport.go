@@ -54,6 +54,14 @@ func awsOperation(request *http.Request) string {
 		return "GetBucketPolicyStatus"
 	case request.URL.Query().Has("encryption"):
 		return "GetBucketEncryption"
+	case request.URL.Query().Has("publicAccessBlock"):
+		return "GetPublicAccessBlock"
+	case request.URL.Query().Has("acl"):
+		return "GetBucketAcl"
+	case request.URL.Query().Has("ownershipControls"):
+		return "GetBucketOwnershipControls"
+	case request.URL.Path == accountBlockPath:
+		return "GetAccountPublicAccessBlock"
 	case request.Method == http.MethodGet && request.URL.Path == "/":
 		return "ListBuckets"
 	default:
