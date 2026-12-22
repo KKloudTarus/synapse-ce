@@ -300,14 +300,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   on them. **Action needed:** the release archives, the CLI image and the GitHub Action do not contain
   `synapse-ast`, so install it on the CI runner (see the CLI guide). The first push with these checks can
   report existing problems as new issues, and `--fail-on` reads them too. An analysis whose baseline completed
-  different checks now says so, also on the Overview, Analysis and Activity pages. On a server too, a count condition such as `new_high` no longer passes when one
-  of these checks is missing.
+  different checks now says so, also on the Overview, Analysis and Activity pages. On a server too, a count
+  condition such as `new_high` no longer passes when one of these checks is missing.
 
 - **A scan limited to changed lines no longer replaces the Project baseline.** `synapse-cli scan --base`
   with `--project` recorded only the findings on changed lines as a full analysis, so the overview showed them
   as the Project total and the next full push reported the whole backlog as new. The server now keeps such a
-  result in the history as partial: Activity marks it and leaves it out of the trend, it is never a baseline, does not change the overview, measures, issue or
-  hotspot lists, and its gate fails on what it proves or reports incomplete. In a pull-request pipeline without
+  result in the history as partial. Activity marks it and leaves it out of the trend. It is never a baseline,
+  does not change the overview, measures, issue or hotspot lists, and its gate fails on what it proves or
+  reports incomplete. In a pull-request pipeline without
   `--base`, the CLI now sends the full result and scopes only its local report, so whole-Project gate
   conditions apply to pull requests as well. The server cannot recognize a changed-lines result from an older
   CLI, so upgrade the CLI in pipelines that use `--base`.
@@ -318,7 +319,6 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   analysis as incomplete, the gate reports incomplete instead of passed, and the overview says the counts are
   a lower bound. A condition the findings already fail still fails the gate. Server scans, worker scans and
   CLI pushes behave the same, and the CLI prints `INCOMPLETE` with the check that stopped.
-
 
 - **A scan discloses advisory records the catalog withheld.** An import that could not merge a record,
   such as one joining two CVE identities, printed it once on stderr and dropped it. A later offline scan

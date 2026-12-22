@@ -31,9 +31,9 @@ describe('rating gap presentation', () => {
     expect(describeRatingGap(notRequested)).toBe('This grade counts only the checks that ran. Missing: structural check not requested.')
   })
 
-  it('says that a truncated check stopped at a limit', () => {
+  it('calls a check that covered part of its input incomplete', () => {
     const capped: RatingGap = { dimension: 'security', missing: [{ check: 'static_analysis', status: 'failed', reason: 'truncated' }] }
-    expect(describeRatingGap(capped)).toBe('This grade counts only the checks that ran. Missing: static analysis stopped at a limit.')
+    expect(describeRatingGap(capped)).toBe('This grade counts only the checks that ran. Missing: static analysis incomplete.')
   })
 
   it('treats only unavailable and failed checks as an incomplete grade', () => {

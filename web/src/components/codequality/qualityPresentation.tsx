@@ -243,7 +243,7 @@ export function describeRatingGap(gap: RatingGap): string {
 
 function describeMissingChecks(gaps: RatingGap[]): string {
   const parts = gaps.flatMap((gap) => gap.missing).map((m) => {
-    if (m.reason === 'truncated') return `${checkLabel(m.check)} stopped at a limit`
+    if (m.reason === 'truncated') return `${checkLabel(m.check)} incomplete`
     const status = ratingCheckStatusLabels[m.status] ?? m.status.replaceAll('_', ' ')
     return m.reason ? `${checkLabel(m.check)} ${status} (${m.reason.replaceAll('_', ' ')})` : `${checkLabel(m.check)} ${status}`
   })

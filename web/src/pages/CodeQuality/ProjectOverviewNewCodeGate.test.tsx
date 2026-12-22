@@ -80,7 +80,7 @@ describe('Project Overview failed new-code gate conditions', () => {
     vi.mocked(api.projectOverview).mockResolvedValue(overview)
     renderProjectRoute('/code-quality/projects/synapse')
     expect(await screen.findByText(/lower bound/)).toHaveTextContent(
-      'Not every check completed: structural check unavailable (not requested); static analysis stopped at a limit. The counts and grades below are a lower bound.',
+      'Not every check completed: structural check unavailable (not requested); static analysis incomplete. The counts and grades below are a lower bound.',
     )
   })
 
