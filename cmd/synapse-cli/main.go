@@ -338,19 +338,33 @@ func runBuildCVSSDB(out string, inputs []string) error {
 	if err != nil {
 		return fmt.Errorf("create %s: %w", out, err)
 	}
-	defer func() { _ = f.Close() }()
-	var w io.Writer = f
-	if strings.HasSuffix(strings.ToLower(out), ".gz") {
-		gz := gzip.NewWriter(f)
-		defer func() { _ = gz.Close() }()
-		w = gz
-	}
-	n, err := nvd.BuildDB(paths, w)
+	n, err := writeCVSSDB(paths, f, strings.HasSuffix(strings.ToLower(out), ".gz"))
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "synapse-cli: built CVSS DB %s – %d CVE entries from %d file(s)\n", out, n, len(paths))
 	return nil
+}
+
+// writeCVSSDB writes the database and closes destination, returning the first error.
+func writeCVSSDB(paths []string, destination io.WriteCloser, compressed bool) (n int, err error) {
+	defer func() {
+		if closeErr := destination.Close(); err == nil && closeErr != nil {
+			err = fmt.Errorf("close CVSS database: %w", closeErr)
+		}
+	}()
+	if !compressed {
+		return nvd.BuildDB(paths, destination)
+	}
+	gz := gzip.NewWriter(destination)
+	n, err = nvd.BuildDB(paths, gz)
+	if err != nil {
+		return n, err
+	}
+	if err := gz.Close(); err != nil {
+		return n, fmt.Errorf("finish gzip CVSS database: %w", err)
+	}
+	return n, nil
 }
 
 func runInventory(dir string) error {
