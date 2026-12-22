@@ -149,11 +149,21 @@ type Service struct {
 	evidence     ports.ReportEvidenceProvider // optional; nil disables the image-exhibits section
 	renderer     ports.ReportRenderer
 	insight      ports.ReportInsightProvider
-	judgments    judgmentReader // optional; ACCEPTED risk-narrative + correlation judgments → insight tokens
+	judgments    judgmentReader     // optional; ACCEPTED risk-narrative + correlation judgments → insight tokens
+	proofs       dastProofPresenter // optional; DAST findings are shown against their sealed proof
 	clock        ports.Clock
 	version      string
 	docRenderers map[string]ports.DocRenderer
 }
+
+// dastProofPresenter relabels DAST findings whose sealed proof does not support them.
+// *dastworkflow.FindingPresenter satisfies it.
+type dastProofPresenter interface {
+	PresentFindings(ctx context.Context, engagementID shared.ID, findings []finding.Finding) ([]finding.Finding, error)
+}
+
+// SetDASTProofs wires the review of stored DAST proofs. nil shows DAST findings as stored.
+func (s *Service) SetDASTProofs(p dastProofPresenter) { s.proofs = p }
 
 // NewService wires the report service. insight/retests/evidence may each be nil – the
 // report then omits the corresponding sections (scan-level executive sections, the
@@ -204,6 +214,11 @@ func (s *Service) load(ctx context.Context, tenantID, engagementID shared.ID) (l
 	}
 	if err != nil {
 		return loaded{}, fmt.Errorf("load findings: %w", err)
+	}
+	if s.proofs != nil {
+		if findings, err = s.proofs.PresentFindings(ctx, engagementID, findings); err != nil {
+			return loaded{}, fmt.Errorf("review DAST proofs: %w", err)
+		}
 	}
 	var insight ports.ReportInsight
 	if s.insight != nil {
