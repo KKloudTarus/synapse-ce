@@ -3,25 +3,48 @@ package manifest
 import (
 	"bufio"
 	"bytes"
+	"slices"
 	"strings"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 )
 
-// parseGemfileLockEdges reconstructs the RubyGems dependency graph from a
-// Gemfile.lock. Syft catalogs gems as a flat component list with no edges, so
-// dependency paths are missing for Ruby; this rebuilds them from the lockfile's
-// GEM > specs section, where each gem lists its direct dependencies indented
-// beneath it. Edges are keyed by PURL (pkg:gem/<name>@<version>) to match Syft's
-// component identities so they connect in the graph.
+// gemRubyPlatform is the platform of a gem build whose locked version carries no platform suffix: the
+// generic build Bundler installs when no platform-specific build matches.
+const gemRubyPlatform = "ruby"
+
+// gemBuild is one locked build of a gem: the full locked version as written (for example
+// "1.19.5-x86_64-linux-musl") and the platform it was built for.
+type gemBuild struct {
+	version  string
+	platform string
+}
+
+// parseGemfileLockEdges reconstructs the RubyGems dependency graph from a Gemfile.lock. Syft catalogs gems as
+// a flat component list with no edges, so dependency paths are missing for Ruby; this rebuilds them from the
+// lockfile's GEM > specs section, where each gem build lists its direct dependencies indented beneath it.
+// Edges are keyed by PURL (pkg:gem/<name>@<locked version>) to match the component identities, which keep the
+// platform suffix of a platform build, so they connect in the graph.
+//
+// Each build keeps its own dependencies: `nokogiri (1.19.5-x86_64-linux-musl)` and the source build
+// `nokogiri (1.19.5)` are separate nodes, and only the build that lists `mini_portile2` depends on it.
+//
+// A dependency names a gem, not a build. When that gem has several locked builds, the edge goes to exactly
+// one of them, chosen in this order:
+//  1. the build for the same platform as the dependent build;
+//  2. otherwise the generic `ruby` build (no platform suffix);
+//  3. otherwise, when the gem has a single build, that build;
+//  4. otherwise every build of the gem, because the lockfile does not say which one the dependent build
+//     resolves to.
+//
+// The result does not depend on the order of entries in the lockfile: dependents and their targets are both
+// sorted, and duplicate entries merge.
 func parseGemfileLockEdges(data []byte) []sbom.Dependency {
-	versions := map[string]string{} // gem name -> resolved version
-	type spec struct {
-		name string
-		deps []string // dependency gem names
-	}
-	var specs []*spec
-	var cur *spec
+	builds := map[string][]gemBuild{}      // gem name -> its locked builds
+	depsOf := map[string]map[string]bool{} // build PURL -> dependency gem names
+	buildOf := map[string]gemBuild{}       // build PURL -> build
+	nameOf := map[string]string{}          // build PURL -> gem name
+	var cur string                         // PURL of the build whose dependencies are being read
 
 	sc := bufio.NewScanner(bytes.NewReader(data))
 	sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
@@ -32,64 +55,101 @@ func parseGemfileLockEdges(data []byte) []sbom.Dependency {
 		// Section transitions: a non-indented, non-empty line ends the GEM/specs block.
 		if line != "" && !strings.HasPrefix(line, " ") {
 			inSpecs = line == "GEM"
-			cur = nil
+			cur = ""
 			continue
 		}
 		if !inSpecs {
 			continue
 		}
 		if trimmed == "specs:" {
-			cur = nil
+			cur = ""
 			continue
 		}
-		indent := countIndent(line)
-		switch indent {
-		case 4: // a gem spec: " name (version)"
+		switch countIndent(line) {
+		case 4: // a gem build: "    name (version[-platform])"
 			name, ver, ok := parseGemSpecLine(trimmed)
 			if !ok {
-				cur = nil
+				cur = ""
 				continue
 			}
-			versions[name] = ver
-			cur = &spec{name: name}
-			specs = append(specs, cur)
-		case 6: // a dependency of the current gem: " depname (constraint)"
-			if cur == nil {
+			cur = gemPURL(name, ver)
+			if _, seen := buildOf[cur]; !seen {
+				b := gemBuild{version: ver, platform: gemPlatform(ver)}
+				buildOf[cur] = b
+				nameOf[cur] = name
+				builds[name] = append(builds[name], b)
+				depsOf[cur] = map[string]bool{}
+			}
+		case 6: // a dependency of the current build: "      depname (constraint)"
+			if cur == "" {
 				continue
 			}
-			dep := depName(trimmed)
-			if dep != "" {
-				cur.deps = append(cur.deps, dep)
+			if dep := depName(trimmed); dep != "" {
+				depsOf[cur][dep] = true
 			}
 		}
 	}
 
-	purl := func(name string) string {
-		v := versions[name]
-		if v == "" {
-			return ""
-		}
-		return "pkg:gem/" + name + "@" + v
+	refs := make([]string, 0, len(depsOf))
+	for ref := range depsOf {
+		refs = append(refs, ref)
 	}
-	out := make([]sbom.Dependency, 0, len(specs))
-	for _, s := range specs {
-		ref := purl(s.name)
-		if ref == "" {
-			continue
-		}
-		seen := map[string]bool{ref: true}
-		var on []string
-		for _, d := range s.deps {
-			if p := purl(d); p != "" && !seen[p] {
-				seen[p] = true
-				on = append(on, p)
+	slices.Sort(refs)
+	out := make([]sbom.Dependency, 0, len(refs))
+	for _, ref := range refs {
+		from := buildOf[ref]
+		targets := map[string]bool{}
+		for dep := range depsOf[ref] {
+			for _, b := range resolveGemBuild(builds[dep], from.platform) {
+				if p := gemPURL(dep, b.version); p != ref {
+					targets[p] = true
+				}
 			}
 		}
-		if len(on) > 0 {
-			out = append(out, sbom.Dependency{Ref: ref, DependsOn: on})
+		if len(targets) == 0 {
+			continue
 		}
+		on := make([]string, 0, len(targets))
+		for p := range targets {
+			on = append(on, p)
+		}
+		slices.Sort(on)
+		out = append(out, sbom.Dependency{Ref: ref, DependsOn: on})
 	}
 	return out
+}
+
+// resolveGemBuild picks the build(s) of a dependency that a build for platform links to, following the order
+// documented on parseGemfileLockEdges. An unlocked dependency (no builds) yields nothing.
+func resolveGemBuild(candidates []gemBuild, platform string) []gemBuild {
+	if len(candidates) == 0 {
+		return nil
+	}
+	for _, b := range candidates {
+		if b.platform == platform {
+			return []gemBuild{b}
+		}
+	}
+	for _, b := range candidates {
+		if b.platform == gemRubyPlatform {
+			return []gemBuild{b}
+		}
+	}
+	return candidates
+}
+
+// gemPlatform returns the platform a locked version was built for: the text after the first "-", or "ruby"
+// for a version without a platform suffix. RubyGems versions never contain "-" (a prerelease is written with
+// a dot), so the first "-" starts the platform.
+func gemPlatform(version string) string {
+	if _, platform, ok := strings.Cut(version, "-"); ok && platform != "" {
+		return platform
+	}
+	return gemRubyPlatform
+}
+
+func gemPURL(name, version string) string {
+	return "pkg:gem/" + name + "@" + version
 }
 
 func countIndent(line string) int {
