@@ -2,6 +2,7 @@ package misconfig
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/labels"
@@ -64,8 +65,8 @@ func matchesPattern(re *regexp.Regexp, values ...string) bool {
 func (t *attrTarget) reachesKind(kind string) bool { return matchesPattern(t.kind, kind) }
 
 // matches reports whether the target selects r at the current level. A name or namespace may be the one the
-// resource was declared with or the one it has now. known is false when only labels or annotations decide and
-// this reader cannot tell what they are.
+// resource was declared with or the one it has now. known is false when this reader cannot tell what decides: the
+// labels or annotations, or a name or namespace that something else may have changed.
 func (t *attrTarget) matches(r *k8sAttrResource) (selected, known bool) {
 	_, namespace, name := splitDocKey(r.key)
 	group, version, versioned := strings.Cut(r.apiVersion, "/")
@@ -77,37 +78,45 @@ func (t *attrTarget) matches(r *k8sAttrResource) (selected, known bool) {
 		// What kustomize compares for a cluster-scoped kind.
 		namespace, declaredNamespace = "_non_namespaceable_", "_non_namespaceable_"
 	}
+	// kustomize matches the key it recorded first, or the one the resource has now when it recorded none.
+	recorded := len(r.earlier) != 0 || !r.changed.name && !r.changed.namespace
+	id := func(re *regexp.Regexp, declared, current string, changed bool) (selected, known bool) {
+		if re == nil || recorded && re.MatchString(declared) {
+			return true, true
+		}
+		return !changed && re.MatchString(current), !changed
+	}
+	named, nameKnown := id(t.name, r.declaredName, name, r.changed.name)
+	placed, placeKnown := id(t.namespace, declaredNamespace, namespace, r.changed.namespace)
 	if !matchesPattern(t.group, group) || !matchesPattern(t.version, version) || !matchesPattern(t.kind, r.kind) ||
-		!matchesPattern(t.name, r.declaredName, name) || !matchesPattern(t.namespace, declaredNamespace, namespace) {
+		nameKnown && !named || placeKnown && !placed {
 		return false, true
 	}
-	if t.labels == nil && t.annotations == nil {
-		return true, true
+	if t.labels != nil && !r.changed.labels && !t.labels.Matches(labels.Set(r.labels)) ||
+		t.annotations != nil && !r.changed.annotations && !t.annotations.Matches(labels.Set(r.annotations)) {
+		return false, true
 	}
-	if r.metadataChanged {
-		return false, false
-	}
-	return (t.labels == nil || t.labels.Matches(labels.Set(r.labels))) &&
-		(t.annotations == nil || t.annotations.Matches(labels.Set(r.annotations))), true
+	known = nameKnown && placeKnown && (t.labels == nil || !r.changed.labels) && (t.annotations == nil || !r.changed.annotations)
+	return known, known
 }
 
-// selects returns the resources the target may select. pinned is true when it certainly selects those and no
-// other resource of the level: exactly one, or any number for a target that names one kind and name. hidden
-// lists the kinds of the resources at this level that no file read here declares, with "" for an unknown kind.
-func (t *attrTarget) selects(resources []*k8sAttrResource, hidden []string) (reached []*k8sAttrResource, pinned bool) {
-	certain := true
+// selects returns the resources the target reaches. The pinned ones are those it certainly selects, when it selects
+// no other resource of the level: exactly one, or any number for a target that names one kind and name. The others
+// it may select. hidden lists the kinds of the resources at this level that no file read here declares, with "" for
+// an unknown kind.
+func (t *attrTarget) selects(resources []*k8sAttrResource, hidden []string) (pinned, unpinned []*k8sAttrResource) {
 	for _, r := range resources {
-		selected, known := t.matches(r)
-		if selected || !known {
-			reached = append(reached, r)
+		if selected, known := t.matches(r); selected {
+			pinned = append(pinned, r)
+		} else if !known {
+			unpinned = append(unpinned, r)
 		}
-		certain = certain && known
 	}
 	if t.named {
-		return reached, len(reached) != 0
+		return pinned, unpinned
 	}
-	for _, kind := range hidden {
-		certain = certain && kind != "" && !t.reachesKind(kind)
+	if len(pinned) == 1 && len(unpinned) == 0 && !slices.ContainsFunc(hidden, func(kind string) bool { return kind == "" || t.reachesKind(kind) }) {
+		return pinned, nil
 	}
-	return reached, certain && len(reached) == 1
+	return nil, slices.Concat(pinned, unpinned)
 }

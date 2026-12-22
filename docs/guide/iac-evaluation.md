@@ -312,10 +312,13 @@ that names one kind and one name is followed to that resource. Any other target 
 when it can reach exactly one resource. It is not followed when it can reach several, when a remote,
 generated or unreadable resource could match too, or when an earlier layer may have changed the
 labels or annotations it selects on. A finding stays on the resource declaration when such a patch
-may reach that resource and sets the same field. It also stays there when a patch was not read, or when
-a patch, a replacement or a transformer may have changed the resource's name or namespace, because later
-targets select on them. The patches of a component are read in the same
-way and also reach the resources of the overlay that includes it.
+may reach that resource and sets the same field. It also stays there when a patch that reaches the resource was not read. When a patch, a replacement or a
+transformer may have changed the name or namespace of a resource, a later patch that selects on it is
+not followed to that resource, and the finding stays on the declaration when two such resources may have
+exchanged their names. A transformer that is not one of the built-in ones for labels, annotations,
+images, replicas, names, namespaces, patches or replacements may change anything, so findings behind it
+stay on the declaration. The patches of a component are read in the same way and also reach the resources
+of the overlay that includes it.
 
 An input left unrendered is reported, never returned as a clean result:
 

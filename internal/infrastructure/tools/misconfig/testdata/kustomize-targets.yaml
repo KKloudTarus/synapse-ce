@@ -357,6 +357,36 @@ a namespace that an inner replacement changed: |
       - image: c:1.0
         name: c
       hostPID: true
+a namespace that an inner replacement took from one of two: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: false
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
 a namespace that an inner transformer changed: |
     apiVersion: v1
     kind: Pod
@@ -429,6 +459,156 @@ a patch that reaches two others: |
       - image: c:1.0
         name: c
       hostPID: true
+a patch transformer: |
+    apiVersion: v1
+    kind: Service
+    metadata:
+      labels:
+        app: back
+      name: front
+      namespace: prod
+    spec:
+      ports:
+      - port: 80
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a prefix transformer that gives a resource the name of another: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: dev-api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      labels: {}
+      name: dev-dev-api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a replacement of a name in a file: |
+    apiVersion: v1
+    kind: Service
+    metadata:
+      labels:
+        app: back
+      name: back
+      namespace: prod
+    spec:
+      ports:
+      - port: 80
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a replacement of the name of another kind: |
+    apiVersion: v1
+    kind: Service
+    metadata:
+      labels:
+        app: back
+      name: back
+      namespace: prod
+    spec:
+      ports:
+      - port: 80
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
 a replacement that leaves the name alone: |
     apiVersion: v1
     kind: Pod
@@ -438,6 +618,88 @@ a replacement that leaves the name alone: |
       labels:
         app: api
       name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a replacement that rejects the other resources: |
+    apiVersion: v1
+    kind: Service
+    metadata:
+      labels:
+        app: back
+      name: back
+      namespace: prod
+    spec:
+      ports:
+      - port: 80
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a replacement transformer for the name of another kind: |
+    apiVersion: v1
+    kind: Service
+    metadata:
+      labels:
+        app: back
+      name: back
+      namespace: prod
+    spec:
+      ports:
+      - port: 80
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
       namespace: prod
     spec:
       containers:
@@ -475,6 +737,174 @@ a target without a kind beside a generated resource: |
       labels:
         app: api
       name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a transformer that may change anything: |
+    apiVersion: v1
+    kind: Service
+    metadata:
+      labels:
+        app: back
+      name: front
+      namespace: prod
+    spec:
+      ports:
+      - port: 80
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a transformer that prefixes another kind: |
+    apiVersion: v1
+    kind: Service
+    metadata:
+      labels:
+        app: back
+      name: dev-front
+      namespace: prod
+    spec:
+      ports:
+      - port: 80
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a transformer that sets the namespace the resources have: |
+    apiVersion: v1
+    kind: Service
+    metadata:
+      labels:
+        app: back
+      name: front
+      namespace: prod
+    spec:
+      ports:
+      - port: 80
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a transformer written in the kustomization: |
+    apiVersion: v1
+    kind: Service
+    metadata:
+      annotations:
+        team: core
+      labels:
+        app: back
+      name: front
+      namespace: prod
+    spec:
+      ports:
+      - port: 80
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+        team: core
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+        team: core
+      labels:
+        app: web
+      name: web
       namespace: prod
     spec:
       containers:
@@ -779,6 +1209,50 @@ the name before an inner prefix: |
     spec:
       containers:
       - image: c:1.0
+        name: c
+      hostPID: true
+transformers that change no name: |
+    apiVersion: v1
+    kind: Service
+    metadata:
+      labels:
+        app: back
+        team: core
+      name: front
+      namespace: prod
+    spec:
+      ports:
+      - port: 80
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+        team: core
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+        team: core
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
         name: c
       hostPID: true
 version: |

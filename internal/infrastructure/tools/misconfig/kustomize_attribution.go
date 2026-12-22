@@ -68,10 +68,17 @@ type k8sPatchLayer struct {
 	lineOffset int  // added to node lines when the patch is inline text inside the kustomization file
 	entryLine  int  // the kustomization line that holds an inline patch whose own lines are not recoverable
 	lineless   bool // an inline patch in a folded scalar: the file is known, the line inside it is not
-	// editsMetadata marks a patch that may change labels or annotations, and editsIdentity one that may change the
-	// name or namespace. Later targets can select on them.
-	editsMetadata, editsIdentity bool
+	edits      k8sEdits
 }
+
+// k8sPatchList is a list of patches, the last one first. Resources that the same patches reach share it.
+type k8sPatchList struct {
+	*k8sPatchLayer
+	before *k8sPatchList
+}
+
+// k8sEdits names the parts of a resource that later targets can select on.
+type k8sEdits struct{ labels, annotations, name, namespace bool }
 
 type k8sJSONOp struct {
 	path  []string
@@ -81,19 +88,20 @@ type k8sJSONOp struct {
 
 type k8sAttrResource struct {
 	key      string
-	earlier  []string // the keys it had before each change of name or namespace
+	earlier  []string // the keys it certainly had before, the declared one first
 	kind     string
 	decl     k8sDecl
-	patches  []k8sPatchLayer
-	unpinned []k8sPatchLayer // patches that reach it, or may, and that cannot be pinned to one resource
-	dup      bool            // two files declare the same key: neither is a trustworthy origin
-	unsure   bool            // a patch or component was not read, or something may have renamed or moved it out of reach of later targets
+	patches  *k8sPatchList
+	unpinned *k8sPatchList // patches that reach it, or may, and that cannot be pinned to one resource
+	dup      bool          // another resource declares the same key or may have taken it: neither is a trustworthy origin
+	unsure   bool          // a patch, transformer or component that may change any field of it was not read
+
+	changed k8sEdits // what may have changed in a way that key, labels and annotations do not follow
 
 	// What a patch target can select on besides kind and the current name and namespace in key.
 	apiVersion                      string
 	declaredName, declaredNamespace string
 	labels, annotations             map[string]string
-	metadataChanged                 bool // something may have changed labels or annotations since the declaration
 }
 
 // kustomizeAttribution resolves rendered documents and their fields back to authored files.
@@ -115,44 +123,29 @@ type attrKustomization struct {
 	NamePrefix            string            `yaml:"namePrefix"`
 	NameSuffix            string            `yaml:"nameSuffix"`
 
-	// Only the presence of these is read. They add resources no file declares, or change labels and annotations.
-	ConfigMapGenerator          []yaml.Node       `yaml:"configMapGenerator"`
-	SecretGenerator             []yaml.Node       `yaml:"secretGenerator"`
-	HelmCharts                  []yaml.Node       `yaml:"helmCharts"`
-	HelmChartInflationGenerator []yaml.Node       `yaml:"helmChartInflationGenerator"`
-	Generators                  []yaml.Node       `yaml:"generators"`
-	Labels                      []yaml.Node       `yaml:"labels"`
-	CommonLabels                yaml.Node         `yaml:"commonLabels"`
-	CommonAnnotations           yaml.Node         `yaml:"commonAnnotations"`
-	Transformers                []yaml.Node       `yaml:"transformers"`
-	Replacements                []attrReplacement `yaml:"replacements"`
-}
+	Labels []struct {
+		Pairs map[string]string `yaml:"pairs"`
+	} `yaml:"labels"`
+	CommonLabels      map[string]string `yaml:"commonLabels"`
+	CommonAnnotations map[string]string `yaml:"commonAnnotations"`
 
-// changesMetadata reports whether this level may change the labels or annotations of its resources.
-func (kd attrKustomization) changesMetadata() bool {
-	return len(kd.Labels) != 0 || !kd.CommonLabels.IsZero() || !kd.CommonAnnotations.IsZero() ||
-		len(kd.Transformers) != 0 || len(kd.Replacements) != 0
-}
+	// Only the presence of these is read. They add resources no file declares.
+	ConfigMapGenerator          []yaml.Node `yaml:"configMapGenerator"`
+	SecretGenerator             []yaml.Node `yaml:"secretGenerator"`
+	HelmCharts                  []yaml.Node `yaml:"helmCharts"`
+	HelmChartInflationGenerator []yaml.Node `yaml:"helmChartInflationGenerator"`
+	Generators                  []yaml.Node `yaml:"generators"`
 
-// changesIdentity reports whether this level may change a name or namespace in a way this reader does not follow.
-func (kd attrKustomization) changesIdentity() bool {
-	for _, replacement := range kd.Replacements {
-		if replacement.Path != "" {
-			return true
-		}
-		for _, target := range replacement.Targets {
-			if len(target.FieldPaths) == 0 || slices.ContainsFunc(target.FieldPaths, func(p string) bool { return strings.HasPrefix(p, "metadata.name") }) {
-				return true // without a field path the name is replaced
-			}
-		}
-	}
-	return len(kd.Transformers) != 0
+	Transformers []yaml.Node       `yaml:"transformers"`
+	Replacements []attrReplacement `yaml:"replacements"`
 }
 
 type attrReplacement struct {
 	Path    string `yaml:"path"`
 	Targets []struct {
-		FieldPaths []string `yaml:"fieldPaths"`
+		Select     attrSelector   `yaml:"select"`
+		Reject     []attrSelector `yaml:"reject"`
+		FieldPaths []string       `yaml:"fieldPaths"`
 	} `yaml:"targets"`
 }
 
@@ -192,6 +185,7 @@ func buildKustomizeAttribution(ctx context.Context, root, dir string) *kustomize
 		}
 		a.byKey[r.key] = r
 	}
+	markTakenKeys(resources)
 	return a
 }
 
@@ -274,24 +268,36 @@ func (a *kustomizeAttribution) collect(ctx context.Context, root, dir string, de
 		}
 		hidden = append(hidden, "")
 		for _, r := range out {
-			r.metadataChanged, r.unsure = true, true // by a component that was not read
+			r.unsure = true // by a component that was not read
+			r.mark(k8sEdits{true, true, true, true}, false)
 		}
 	}
 
-	unread := func() { // a patch that was not read may have changed any resource of this level
-		for _, r := range out {
+	unread := func(sel *attrSelector) { // a patch that was not read may have changed any field of what it reaches
+		reached := out
+		if sel != nil {
+			if target, ok := newAttrTarget(*sel); ok {
+				pinned, unpinned := target.selects(out, hidden)
+				reached = slices.Concat(pinned, unpinned)
+			}
+		}
+		for _, r := range reached {
 			r.unsure = true
 		}
 	}
+	linesKnown := true
 	attach := func(layer k8sPatchLayer, reached []*k8sAttrResource, pinned bool) {
+		longer := map[*k8sPatchList]*k8sPatchList{}
 		for _, r := range reached {
-			r.metadataChanged = r.metadataChanged || layer.editsMetadata
-			r.unsure = r.unsure || layer.editsIdentity
-			if pinned {
-				r.patches = append(r.patches, layer)
-			} else {
-				r.unpinned = append(r.unpinned, layer)
+			r.mark(layer.edits, true)
+			list := &r.unpinned
+			if pinned && linesKnown {
+				list = &r.patches
 			}
+			if longer[*list] == nil {
+				longer[*list] = &k8sPatchList{&layer, *list}
+			}
+			*list = longer[*list]
 		}
 	}
 	apply := func(sel *attrSelector, layer k8sPatchLayer, smpTarget *k8sDoc) {
@@ -301,8 +307,9 @@ func (a *kustomizeAttribution) collect(ctx context.Context, root, dir string, de
 				attach(layer, out, false)
 				return
 			}
-			reached, pinned := target.selects(out, hidden)
-			attach(layer, reached, pinned)
+			pinned, unpinned := target.selects(out, hidden)
+			attach(layer, pinned, true)
+			attach(layer, unpinned, false)
 			return
 		}
 		// A patch without a target names one resource, by its current name and namespace or by earlier ones.
@@ -310,18 +317,24 @@ func (a *kustomizeAttribution) collect(ctx context.Context, root, dir string, de
 		if smpTarget != nil {
 			kind, key = smpTarget.Kind, k8sDocKey(*smpTarget)
 		}
-		var named, sameKind []*k8sAttrResource
+		var named, changed, sameKind []*k8sAttrResource
 		for _, r := range out {
 			if kind != "" && kind != r.kind {
 				continue
 			}
 			sameKind = append(sameKind, r)
-			if key != "" && (key == r.key || slices.Contains(r.earlier, key)) {
+			if key != "" && r.hasKey(key) {
 				named = append(named, r)
+			} else if key != "" && r.mayHaveKey(key) {
+				changed = append(changed, r)
 			}
 		}
 		if len(named) == 1 {
 			attach(layer, named, true)
+			return
+		}
+		if len(named) == 0 && len(changed) != 0 {
+			attach(layer, changed, false)
 			return
 		}
 		attach(layer, sameKind, false) // a resource that was not read, or several: it may be any of this kind
@@ -329,24 +342,46 @@ func (a *kustomizeAttribution) collect(ctx context.Context, root, dir string, de
 
 	for _, p := range kd.PatchesStrategicMerge {
 		if !a.addPatch(ctx, root, dir, krelSlash, nil, attrPatchTarget{Path: p}, apply) {
-			unread()
+			unread(nil)
 		}
 	}
 	for i, p := range kd.Patches {
 		if !a.addPatch(ctx, root, dir, krelSlash, inlinePatchValueNode(&knode, "patches", i), p, apply) {
-			unread()
+			unread(p.Target)
 		}
 	}
 
 	for _, r := range out {
 		r.rename(kd.Namespace, kd.NamePrefix, kd.NameSuffix)
-		r.metadataChanged = r.metadataChanged || kd.changesMetadata()
-		r.unsure = r.unsure || kd.changesIdentity()
+		r.label(kd)
 	}
-	// kustomize applies patchesJson6902 last, to the names the level has just given its resources.
+	// kustomize applies patchesJson6902 after that, to the names the level has just given its resources.
 	for i, p := range kd.PatchesJSON6902 {
 		if !a.addPatch(ctx, root, dir, krelSlash, inlinePatchValueNode(&knode, "patchesJson6902", i), p, apply) {
-			unread()
+			unread(p.Target)
+		}
+	}
+	// Replacements come after the patches of a level, and transformers last.
+	markReplaced(ctx, root, dir, kd.Replacements, out)
+	linesKnown = false
+	for _, entry := range kd.Transformers {
+		transformers, complete := readTransformers(ctx, root, dir, entry.Value)
+		for _, t := range transformers {
+			switch {
+			case t.APIVersion != "builtin":
+				complete = false
+			case t.Kind == "PatchTransformer":
+				if !a.addPatch(ctx, root, dir, krelSlash, nil, t.attrPatchTarget, apply) {
+					unread(t.Target)
+				}
+			case t.Kind == "ReplacementTransformer":
+				markReplaced(ctx, root, dir, t.Replacements, out)
+			case !t.markChanged(out):
+				complete = false
+			}
+		}
+		if !complete {
+			unread(nil)
 		}
 	}
 	return out, hidden, true
@@ -362,7 +397,7 @@ func (a *kustomizeAttribution) addPatch(ctx context.Context, root, dir, krel str
 		}
 		layers, complete := patchLayersInFile(ctx, root, abs)
 		for _, layer := range layers {
-			layer.layer.editsIdentity = layer.layer.editsIdentity || p.Options["allowNameChange"]
+			layer.layer.edits.name = layer.layer.edits.name || p.Options["allowNameChange"]
 			apply(p.Target, layer.layer, layer.smpTarget)
 		}
 		return complete
@@ -371,7 +406,7 @@ func (a *kustomizeAttribution) addPatch(ctx context.Context, root, dir, krel str
 		if !ok {
 			return false
 		}
-		layer.editsIdentity = layer.editsIdentity || p.Options["allowNameChange"]
+		layer.edits.name = layer.edits.name || p.Options["allowNameChange"]
 		if entry != nil && entry.Style == yaml.LiteralStyle {
 			layer.lineOffset = entry.Line // a literal block starts on the line after its indicator
 		} else {
@@ -468,12 +503,7 @@ func patchFromNode(steps *nodeSteps, node *yaml.Node, file string) (k8sPatchLaye
 	}
 	switch root.Kind {
 	case yaml.SequenceNode:
-		var ops []k8sJSONOp
-		editsMetadata, editsIdentity := false, false
-		edits := func(path []string) {
-			editsMetadata = editsMetadata || len(path) == 0 || path[0] == "metadata"
-			editsIdentity = editsIdentity || len(path) == 0 || path[0] == "metadata" && (len(path) == 1 || path[1] == "name" || path[1] == "namespace")
-		}
+		layer := k8sPatchLayer{file: file}
 		for _, item := range root.Content {
 			if item.Kind != yaml.MappingNode {
 				continue
@@ -486,18 +516,18 @@ func patchFromNode(steps *nodeSteps, node *yaml.Node, file string) (k8sPatchLaye
 					verb = item.Content[i+1].Value
 				case "path":
 					op.path = splitPointer(item.Content[i+1].Value)
-					edits(op.path)
+					layer.edits.add(op.path)
 				case "from":
-					edits(splitPointer(item.Content[i+1].Value))
+					layer.edits.add(splitPointer(item.Content[i+1].Value))
 				case "value":
 					op.value = item.Content[i+1]
 				}
 			}
 			if verb == "add" || verb == "replace" || verb == "copy" || verb == "move" {
-				ops = append(ops, op)
+				layer.ops = append(layer.ops, op)
 			}
 		}
-		return k8sPatchLayer{file: file, ops: ops, editsMetadata: editsMetadata, editsIdentity: editsIdentity}, nil, true
+		return layer, nil, true
 	case yaml.MappingNode:
 		// Only the identity is decoded, so a patch whose spec does not fit the rules' shape is still applied.
 		var id struct {
@@ -509,27 +539,33 @@ func patchFromNode(steps *nodeSteps, node *yaml.Node, file string) (k8sPatchLaye
 		}
 		doc := k8sDoc{Kind: id.Kind}
 		doc.Metadata.Name, doc.Metadata.Namespace = id.Metadata.Name, id.Metadata.Namespace
-		return k8sPatchLayer{file: file, smp: root, editsMetadata: mergeEditsMetadata(steps, root)}, &doc, true
+		return k8sPatchLayer{file: file, smp: root, edits: mergeEdits(steps, root)}, &doc, true
 	}
 	return k8sPatchLayer{}, nil, false
 }
 
-// mergeEditsMetadata reports whether a strategic-merge patch carries more metadata than the name and namespace
-// it is matched by, or a directive that replaces or deletes instead of merging. It says so too when the steps ran out.
-func mergeEditsMetadata(steps *nodeSteps, root *yaml.Node) bool {
-	if mappingValue(steps, root, "$patch") != nil {
-		return true
-	}
+// mergeEdits returns what a strategic-merge patch may change besides the name and namespace it is matched by. A
+// directive replaces or deletes instead of merging, so it may change both labels and annotations. So may anything
+// when the steps ran out.
+func mergeEdits(steps *nodeSteps, root *yaml.Node) (edits k8sEdits) {
 	metadata := resolveAlias(mappingValue(steps, root, "metadata"))
-	if metadata == nil || metadata.Kind != yaml.MappingNode {
-		return steps.spent()
-	}
-	for i := 0; i+1 < len(metadata.Content); i += 2 {
-		if key := metadata.Content[i].Value; key != "name" && key != "namespace" {
-			return true
+	if metadata != nil && metadata.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(metadata.Content); i += 2 {
+			switch metadata.Content[i].Value {
+			case "name", "namespace":
+			case "labels":
+				edits.labels = true
+			case "annotations":
+				edits.annotations = true
+			default:
+				edits.labels, edits.annotations = true, true
+			}
 		}
 	}
-	return steps.spent()
+	if mappingValue(steps, root, "$patch") != nil || steps.spent() {
+		edits.labels, edits.annotations = true, true
+	}
+	return edits
 }
 
 func splitPointer(p string) []string {
@@ -645,7 +681,9 @@ func (r *k8sAttrResource) rename(namespace, prefix, suffix string) {
 	kind, ns, name := splitDocKey(r.key)
 	change := func() {
 		if key := kind + "\x00" + ns + "\x00" + name; key != r.key {
-			r.earlier = append(r.earlier, r.key)
+			if !r.changed.name && !r.changed.namespace {
+				r.earlier = append(r.earlier, r.key)
+			}
 			r.key = key
 		}
 	}
@@ -710,7 +748,7 @@ func (a *kustomizeAttribution) resolveField(ctx context.Context, aggRel string) 
 		if r.dup || r.unsure {
 			return resource()
 		}
-		for _, p := range r.unpinned {
+		for p := r.unpinned; p != nil; p = p.before {
 			if _, _, touches := p.locate(steps, path); touches {
 				return resource()
 			}
@@ -738,18 +776,18 @@ func (a *kustomizeAttribution) resolveField(ctx context.Context, aggRel string) 
 			if !inBase {
 				baseLine = blockLine
 			}
-			var writers []k8sPatchLayer
+			var writers []*k8sPatchLayer
 			var lines []int
-			for _, p := range r.patches {
+			for p := r.patches; p != nil; p = p.before {
 				for _, src := range sources {
 					if line, ok := p.touch(steps, src); ok {
-						writers, lines = append(writers, p), append(lines, line)
+						writers, lines = append(writers, p.k8sPatchLayer), append(lines, line)
 						break
 					}
 				}
 			}
 			unpinned := false
-			for _, p := range r.unpinned {
+			for p := r.unpinned; p != nil; p = p.before {
 				for _, src := range sources {
 					if _, ok := p.touch(steps, src); ok {
 						unpinned = true
@@ -780,8 +818,7 @@ func (a *kustomizeAttribution) resolveField(ctx context.Context, aggRel string) 
 			}
 			return resource()
 		}
-		for i := len(r.patches) - 1; i >= 0; i-- {
-			p := r.patches[i]
+		for p := r.patches; p != nil; p = p.before {
 			line, val, ok := p.locate(steps, path)
 			if !ok {
 				continue
@@ -848,7 +885,7 @@ func sameScalar(a, b *yaml.Node) bool {
 
 // touch reports whether a patch layer writes at path or anywhere beneath it, and the line that does. A JSON
 // 6902 operation that adds into a block touches the block even though its pointer is longer.
-func (p k8sPatchLayer) touch(steps *nodeSteps, path []pathSeg) (int, bool) {
+func (p *k8sPatchLayer) touch(steps *nodeSteps, path []pathSeg) (int, bool) {
 	if line, _, ok := p.locate(steps, path); ok {
 		return line, true
 	}
@@ -917,7 +954,7 @@ func childPath(p []pathSeg, key string) []pathSeg {
 }
 
 // locate finds the path inside one patch layer and returns the line of the key or item that sets it.
-func (p k8sPatchLayer) locate(steps *nodeSteps, path []pathSeg) (int, *yaml.Node, bool) {
+func (p *k8sPatchLayer) locate(steps *nodeSteps, path []pathSeg) (int, *yaml.Node, bool) {
 	if p.smp != nil {
 		return locatePath(steps, p.smp, path, 0)
 	}

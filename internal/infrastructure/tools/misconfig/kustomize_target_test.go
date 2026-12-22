@@ -34,6 +34,10 @@ func targetCases() []targetCase {
 	otherGroup := strings.Replace(targetPod("web", "prod", ""), "apiVersion: v1", "apiVersion: example.com/v2", 1)
 	plain := strings.Replace(targetPod("api", "", ""), "  namespace: \n", "", 1)
 	const change = "pid.yaml:3 field"
+	// A Pod that a patch changes, one that keeps its declaration, and a Service.
+	beside := with(two, "b.yaml", strings.Replace(two["b.yaml"], "hostPID: false", "hostPID: true", 1), "s.yaml", service)
+	named := patchedBy("a.yaml, b.yaml, s.yaml", "kind: Pod", "name: api")
+	untouched := map[string]string{"api": change, "web": "b.yaml:9 field"}
 	return []targetCase{
 		{name: "kind alone", files: with(one, "kustomization.yaml", patchedBy("a.yaml", "kind: Pod")), want: map[string]string{"api": change}},
 		{name: "kind and name", files: with(one, "kustomization.yaml", patchedBy("a.yaml", "kind: Pod", "name: api")), want: map[string]string{"api": change}},
@@ -58,7 +62,7 @@ func targetCases() []targetCase {
 			name: "a target that selects the label an inner level replaced",
 			files: map[string]string{"pid.yaml": targetPatch, "base/kustomization.yaml": "resources: [a.yaml]\nlabels:\n  - pairs: {app: web}\n",
 				"base/a.yaml": strings.Replace(one["a.yaml"], "hostPID: false", "hostPID: true", 1), "kustomization.yaml": patchedBy("base", "labelSelector: app=api")},
-			want: map[string]string{"api": "base/a.yaml:2 resource"},
+			want: map[string]string{"api": "base/a.yaml:9 field"},
 		},
 		{
 			name: "a label an earlier patch changed",
@@ -157,6 +161,69 @@ func targetCases() []targetCase {
 			want:  map[string]string{"api": "base/pid.yaml:3 field"},
 		},
 		{
+			name: "transformers that change no name",
+			files: with(beside, "t.yaml", builtin("LabelTransformer", "labels: {team: core}\nfieldSpecs:\n  - {path: metadata/labels, create: true}\n")+"---\n"+
+				builtin("ImageTagTransformer", "imageTag: {name: c, newTag: '2.0'}\nfieldSpecs:\n  - {path: 'spec/containers[]/image'}\n"), "kustomization.yaml", "transformers: [t.yaml]\n"+named),
+			want: untouched,
+		},
+		{
+			name:  "a transformer written in the kustomization",
+			files: with(beside, "kustomization.yaml", "transformers:\n  - |-\n    "+strings.ReplaceAll(builtin("AnnotationsTransformer", "annotations: {team: core}\nfieldSpecs:\n  - {path: metadata/annotations, create: true}"), "\n", "\n    ")+"\n"+named),
+			want:  untouched,
+		},
+		{
+			name:  "a transformer that sets the namespace the resources have",
+			files: with(beside, "t.yaml", strings.Replace(builtin("NamespaceTransformer", "fieldSpecs:\n  - {path: metadata/namespace, create: true}\n"), "name: t", "name: t, namespace: prod", 1), "kustomization.yaml", "transformers: [t.yaml]\n"+named),
+			want:  untouched,
+		},
+		{
+			name:  "a transformer that prefixes another kind",
+			files: with(beside, "t.yaml", builtin("PrefixTransformer", "prefix: dev-\nfieldSpecs:\n  - {path: metadata/name, kind: Service}\n"), "kustomization.yaml", "transformers: [t.yaml]\n"+named),
+			want:  untouched,
+		},
+		{
+			name:  "a prefix transformer that gives a resource the name of another",
+			files: with(two, "b.yaml", strings.Replace(targetPod("dev-api", "prod", ""), "false", "true", 1), "t.yaml", builtin("PrefixTransformer", "prefix: dev-\nfieldSpecs:\n  - {path: metadata/name}\n"), "kustomization.yaml", "transformers: [t.yaml]\n"+patchedBy("a.yaml, b.yaml", "name: api")),
+			want:  map[string]string{"dev-api": "b.yaml:2 resource", "dev-dev-api": "kustomization.yaml:1 render"},
+		},
+		{
+			name:  "a patch transformer",
+			files: with(beside, "off.yaml", strings.Replace(targetPatch, "true", "false", 1), "t.yaml", builtin("PatchTransformer", "path: off.yaml\ntarget: {name: api}\n")+"---\n"+strings.Replace(builtin("PatchTransformer", "path: pid.yaml\ntarget: {name: api}\n"), "name: t", "name: u", 1), "kustomization.yaml", "transformers: [t.yaml]\n"+named),
+			want:  map[string]string{"api": "a.yaml:2 resource", "web": "b.yaml:9 field"},
+		},
+		{
+			name:  "a transformer that may change anything",
+			files: with(beside, "t.yaml", builtin("PatchJson6902Transformer", "path: pid.yaml\ntarget: {version: v1, kind: Pod, name: api}\n"), "kustomization.yaml", "transformers: [t.yaml]\n"+named),
+			want:  map[string]string{"api": "a.yaml:2 resource", "web": "b.yaml:2 resource"},
+		},
+		{
+			name:  "a replacement of the name of another kind",
+			files: with(beside, "kustomization.yaml", replaceName("{kind: Service}", "")+named),
+			want:  untouched,
+		},
+		{
+			name:  "a replacement of a name in a file",
+			files: with(beside, "r.yaml", strings.TrimPrefix(replaceName("{kind: Service}", ""), "replacements:\n"), "kustomization.yaml", "replacements: [{path: r.yaml}]\n"+named),
+			want:  untouched,
+		},
+		{
+			name:  "a replacement transformer for the name of another kind",
+			files: with(beside, "t.yaml", builtin("ReplacementTransformer", replaceName("{kind: Service}", "")), "kustomization.yaml", "transformers: [t.yaml]\n"+named),
+			want:  untouched,
+		},
+		{
+			name:  "a replacement that rejects the other resources",
+			files: with(beside, "kustomization.yaml", replaceName("{version: v1}", "        reject: [{name: api}, {kind: Pod, name: web}]\n")+named),
+			want:  untouched,
+		},
+		{
+			name: "a namespace that an inner replacement took from one of two",
+			files: with(map[string]string{"pid.yaml": targetPatch}, "base/a.yaml", targetPod("api", "prod", "app: web"), "base/b.yaml", targetPod("web", "prod", "app: api"), "base/kustomization.yaml", "resources: [a.yaml, b.yaml]\nreplacements:\n"+
+				"  - source: {kind: Pod, name: api, fieldPath: metadata.labels.app}\n    targets:\n      - {select: {kind: Pod, name: api}, fieldPaths: [metadata.namespace]}\n",
+				"kustomization.yaml", "namespace: prod\nresources: [base]\npatches:\n  - path: pid.yaml\n    target: {namespace: prod}\n"),
+			want: map[string]string{"web": "base/b.yaml:2 resource"},
+		},
+		{
 			name: "a missing namespace behind a prefix", rule: noNamespace,
 			files: map[string]string{"a.yaml": plain, "labels.yaml": relabel("other"), "kustomization.yaml": "namePrefix: dev-\nresources: [a.yaml]\npatches:\n  - path: labels.yaml\n    target: {kind: Pod}\n"},
 			want:  map[string]string{"dev-api": "a.yaml:3 field"},
@@ -172,6 +239,18 @@ func targetCases() []targetCase {
 			want:  map[string]string{"api": "a.yaml:2 resource"},
 		},
 	}
+}
+
+// service is a resource without findings of the rule these cases look at.
+const service = "apiVersion: v1\nkind: Service\nmetadata:\n  name: front\n  namespace: prod\n  labels: {app: back}\nspec: {ports: [{port: 80}]}\n"
+
+// replaceName is a replacement that names a Service after its label, with more lines for its target.
+func replaceName(sel, more string) string {
+	return "replacements:\n  - source: {kind: Service, fieldPath: metadata.labels.app}\n    targets:\n      - select: " + sel + "\n" + more + "        fieldPaths: [metadata.name]\n"
+}
+
+func builtin(kind, more string) string {
+	return "apiVersion: builtin\nkind: " + kind + "\nmetadata: {name: t}\n" + more
 }
 
 const noNamespace = "kubernetes-default-namespace"
@@ -261,6 +340,26 @@ func TestKustomizeTargetRendersMatchTheBinary(t *testing.T) {
 	}
 	if committed, err := os.ReadFile(targetRenders); err != nil || string(committed) != string(body) {
 		t.Errorf("%s is stale (%v); the renders are now:\n%s", targetRenders, err, body)
+	}
+}
+
+// Resources that the same patches reach share one list of them, so many patches over many resources stay cheap.
+func TestKustomizePatchListsAreShared(t *testing.T) {
+	root := t.TempDir()
+	writeTree(t, root, map[string]string{"all.yaml": targetPod("a", "prod", "") + "---\n" + targetPod("b", "prod", "") + "---\n" + targetPod("c", "prod", ""), "l.yaml": relabel("x"), "pid.yaml": targetPatch,
+		"kustomization.yaml": "resources: [all.yaml]\npatches:\n" + strings.Repeat("  - {path: l.yaml, target: {kind: Pod}}\n", 5) + "  - {path: pid.yaml, target: {kind: Pod, name: c}}\n"})
+	a := buildKustomizeAttribution(t.Context(), root, root)
+	lists := map[*k8sPatchList]bool{}
+	for _, r := range a.byKey {
+		for p := r.unpinned; p != nil; p = p.before {
+			lists[p] = true
+		}
+		if pinned := r.patches != nil; pinned != (r.declaredName == "c") {
+			t.Errorf("%s has a patch of its own: %v", r.declaredName, pinned)
+		}
+	}
+	if len(lists) != 5 {
+		t.Errorf("%d entries for five patches over three resources", len(lists))
 	}
 }
 
