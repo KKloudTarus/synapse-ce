@@ -67,7 +67,16 @@ const (
 	// 0.34.0: a pnpm lock that requires a remote tarball or git package discloses it as a source warning and
 	// partial resolution, and never lists its URL as a package. An SBOM cached under 0.33.0 can read as
 	// fully resolved, or carry that URL.
-	ownsbomVersion = "ownsbom/0.34.0"
+	// 0.35.0: a pnpm lock with two YAML documents is read to its end. An SBOM cached under 0.34.0 can hold
+	// only the packages of pnpm's own document. A required pnpm package without a snapshot makes resolution
+	// partial at any depth. A package that Gemfile.lock or Pipfile.lock takes from git, a URL or a path is
+	// disclosed, and never listed as the registry package with the same name.
+	// 0.36.0: composer.lock components carry the licenses the lock records, with the lock as their source.
+	// An SBOM cached under 0.35.0 lists those packages without a license.
+	// 0.37.0: a package version pinned by several lockfiles lists every one of them, and keeps a checksum one
+	// of them recorded whatever the walk order (it is dropped only when two locks disagree). An SBOM cached
+	// under an earlier version names only the first lockfile walked.
+	ownsbomVersion = "ownsbom/0.37.0"
 	// maxManifestBytes caps a single manifest read so a hostile/corrupt repo cannot OOM the scan with an
 	// absurd file. Real manifests are KB–low-MB; exceeding this is malicious or wrong, so it fails loud.
 	maxManifestBytes = 64 << 20
@@ -333,6 +342,10 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 			id := c.DependencyID()
 			if i, dup := index[id]; dup {
 				comps[i].MergeLicenseData(c)
+				// Every lockfile that pins this version owns the finding, so all of them are kept, sorted, whichever
+				// directory the walk reached first.
+				comps[i].Locations = mergeLocations(comps[i], c)
+				comps[i].Checksums = mergeChecksums(comps[i].Checksums, c.Checksums)
 				// A nested go.mod can sort before the root and declare the same
 				// release indirectly. The build list resolves the root requirement.
 				if c.GoModule != nil && path == filepath.Join(targetRef, "go.mod") {
