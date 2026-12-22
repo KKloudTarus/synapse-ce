@@ -304,8 +304,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `auth` values in `config.json`, `.dockercfg` and Kubernetes pull secrets, at any length and without
   showing any part of them. Before, a short value was only a `generic-high-entropy` finding, which does not
   fail a scan, and a long one was not reported. Empty and placeholder logins stay unreported. A login
-  gives one finding, so a provider token that was reported from inside an `auth` value, or from the
-  `password` next to it, now appears under this rule.
+  gives one finding of this rule. A token of a known provider or a private key inside it is still reported
+  by its own rule. The new findings have high severity, so they can fail a `--fail-on` gate, and a
+  suppression of `generic-high-entropy` no longer covers these values.
 
 - **Assigned keys that contain symbols are detected.** `generic-secret` accepted only letters, digits and
   base64 punctuation, so it missed a Django `SECRET_KEY`, the WordPress keys and salts, and generated

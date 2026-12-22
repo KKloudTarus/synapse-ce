@@ -489,7 +489,7 @@ func (s *Scanner) scanFiles(ctx context.Context, root string, limits scanLimits,
 		if isBinary(data) {
 			return nil
 		}
-		if s.scanContent(filepath.ToSlash(path), data, seen, &report.Findings, limits.findings, vf) {
+		if s.scanContent(ctx, filepath.ToSlash(path), data, seen, &report.Findings, limits.findings, vf) {
 			report.Truncated = true
 			return fs.SkipAll
 		}
@@ -531,8 +531,8 @@ func stableFileSnapshot(before, after fs.FileInfo, bytesRead int64) bool {
 		before.Size() == after.Size() && before.ModTime().Equal(after.ModTime()) && after.Size() == bytesRead
 }
 
-func (s *Scanner) scanContent(rel string, data []byte, seen map[string]bool, out *[]ports.SecretRawFinding, limit int, vf *verifyState) bool {
-	return s.scanContentScoped(rel, data, seen, out, limit, vf, nil)
+func (s *Scanner) scanContent(ctx context.Context, rel string, data []byte, seen map[string]bool, out *[]ports.SecretRawFinding, limit int, vf *verifyState) bool {
+	return s.scanContentScoped(ctx, rel, data, seen, out, limit, vf, nil)
 }
 
 // valueScope widens the cross-file dedup key with an opaque per-value identity. The history scan uses it:
@@ -567,7 +567,8 @@ func (v *valueScope) claim(seen map[string]bool, base, secret string) bool {
 	return true
 }
 
-func (s *Scanner) scanContentScoped(rel string, data []byte, seen map[string]bool, out *[]ports.SecretRawFinding, limit int, vf *verifyState, scope *valueScope) bool {
+// scanContentScoped returns true when it stopped early: at the finding limit, or because ctx was cancelled.
+func (s *Scanner) scanContentScoped(ctx context.Context, rel string, data []byte, seen map[string]bool, out *[]ports.SecretRawFinding, limit int, vf *verifyState, scope *valueScope) bool {
 	// Blank comment regions (VB, #-family, //-and-/* */-family) before the rules run, so a secret that
 	// lives only in a comment is not reported as a live finding. Offsets/newlines are preserved.
 	// Keep the pre-mask text: an inline "synapse:allow" annotation lives in the trailing comment that
@@ -579,6 +580,9 @@ func (s *Scanner) scanContentScoped(rel string, data []byte, seen map[string]boo
 	awsCandidates := make([]awsCandidate, 0, 3)
 	auths := registryAuths(rel, text, false)
 	for i := range s.rules {
+		if ctx.Err() != nil {
+			return true
+		}
 		r := &s.rules[i]
 		// maskComments preserves byte offsets, so a match offset and a line count index either string.
 		subject := text
@@ -597,13 +601,16 @@ func (s *Scanner) scanContentScoped(rel string, data []byte, seen map[string]boo
 		if !hasAnyKeyword(subject, r.keywords) {
 			continue
 		}
+		// Matches come in order, so what depends on the line is worked out once per line. A line can hold as much as
+		// the whole file, and reading it again for every match would be quadratic.
+		line, lineEnd, counted, skipLine := 1, -1, 0, false
 		for _, m := range r.spans(rel, subject, false) {
 			if len(*out) >= limit {
 				return true
 			}
 			start, end := m[0], m[1]
 			secret := subject[start:end]
-			if r.id != dockerRegistryAuthRule && registryAuthReports(auths, start, end, secret) {
+			if r.category == "Generic" && registryAuthDecides(auths, start, end, secret) {
 				continue
 			}
 			if s.allowed(secret, r.allow) {
@@ -612,16 +619,20 @@ func (s *Scanner) scanContentScoped(rel string, data []byte, seen map[string]boo
 			if r.skipValue != nil && r.skipValue(secret) {
 				continue
 			}
-			if r.lineSkip != nil && r.lineSkip(lineOf(subject, start)) {
-				continue
+			if start > lineEnd {
+				line += strings.Count(subject[counted:start], "\n")
+				counted = start
+				lineText := lineOf(subject, start)
+				lineEnd = strings.LastIndexByte(subject[:start], '\n') + 1 + len(lineText)
+				// An inline "synapse:allow" / "gitleaks:allow" annotation suppresses the line.
+				skipLine = r.lineSkip != nil && r.lineSkip(lineText) || inlineAllow(lineOf(original, start))
 			}
-			if inlineAllow(lineOf(original, start)) {
-				continue // an inline "synapse:allow" / "gitleaks:allow" annotation suppresses this line
+			if skipLine {
+				continue
 			}
 			if r.minEnt > 0 && shannon(secret) < r.minEnt {
 				continue
 			}
-			line := 1 + strings.Count(subject[:start], "\n")
 			if !scope.claim(seen, r.id+":"+rel+":"+strconv.Itoa(line), secret) {
 				continue
 			}
@@ -652,7 +663,7 @@ func (s *Scanner) scanContentScoped(rel string, data []byte, seen map[string]boo
 	// A secret hidden inside a base64/hex value (a Kubernetes Secret, a base64-wrapped credential) is
 	// invisible to the rules above; the decode pass finds it. It runs on the same comment-masked text so a
 	// secret encoded inside a comment stays masked.
-	if s.scanDecoded(rel, text, original, auths, seen, out, limit, vf, scope) {
+	if s.scanDecoded(ctx, rel, text, original, auths, seen, out, limit, vf, scope) {
 		return true
 	}
 	return false
@@ -670,10 +681,13 @@ var (
 // the ENCODED token's line, where a reader edits it. The pass is purely ADDITIVE: a hit requires a real
 // detector (with its distinctive keyword) to fire on the decoded bytes, so a random encoded blob (a hash,
 // an id, minified data) produces nothing. Returns true if the finding limit was reached.
-func (s *Scanner) scanDecoded(rel, text, original string, auths []registryAuth, seen map[string]bool, out *[]ports.SecretRawFinding, limit int, vf *verifyState, scope *valueScope) bool {
+func (s *Scanner) scanDecoded(ctx context.Context, rel, text, original string, auths []registryAuth, seen map[string]bool, out *[]ports.SecretRawFinding, limit int, vf *verifyState, scope *valueScope) bool {
 	tokens := 0
 	decodedBudget := maxDecodedBytesPerFile
 	consider := func(start int, token string, decode func(string) ([]byte, bool), enc string) bool {
+		if ctx.Err() != nil {
+			return true
+		}
 		if tokens >= maxDecodeTokensPerFile || decodedBudget <= 0 || len(token) > maxEncodedTokenLen {
 			return false
 		}
@@ -691,11 +705,9 @@ func (s *Scanner) scanDecoded(rel, text, original string, auths []registryAuth, 
 		if inlineAllow(lineOf(original, start)) {
 			return false // an inline allow on the encoded token's line suppresses it
 		}
-		// The login in a registry auth value is already decided on. A private key inside one is a credential of its
-		// own, and more severe.
-		if registryAuthReports(auths, start, start+len(token), token) && !bytes.Contains(decoded, []byte("PRIVATE KEY")) {
-			return false
-		}
+		// docker-registry-auth reports this login, so a generic rule would only repeat it. A rule that knows the
+		// format of a token or key still reads it.
+		login := registryAuthLogin(auths, start, start+len(token))
 		// A PEM block's body is masked before the detectors run, so one key carried inside an encoded
 		// value stays one credential rather than one finding per base64 body line. The armour lines stay,
 		// so the private-key rule still sees its header.
@@ -722,7 +734,7 @@ func (s *Scanner) scanDecoded(rel, text, original string, auths []registryAuth, 
 				}
 				ds, de := m[0], m[1]
 				secret := decodedText[ds:de]
-				if r.id != dockerRegistryAuthRule && registryAuthReports(decodedAuths, ds, de, secret) {
+				if r.category == "Generic" && (login || registryAuthDecides(decodedAuths, ds, de, secret)) {
 					continue
 				}
 				if s.allowed(secret, r.allow) || (r.minEnt > 0 && shannon(secret) < r.minEnt) {
@@ -838,6 +850,9 @@ func maskPEMBlockBodies(data []byte) []byte {
 	return out
 }
 
+// puttyHeaderRe matches the first line of a PuTTY key, which the putty-private-key rule reports.
+var puttyHeaderRe = regexp.MustCompile(`^PuTTY-User-Key-File-\d+:`)
+
 // puttyBodyLineRe matches one line of a PuTTY key body.
 var puttyBodyLineRe = regexp.MustCompile(`^[A-Za-z0-9+/]{1,64}={0,2}$`)
 
@@ -870,10 +885,11 @@ func maskKeyBlockBodies(data []byte) []byte {
 		line := strings.TrimSpace(string(out[start:end]))
 		name, count, _ := strings.Cut(line, ":")
 		switch {
-		case strings.HasPrefix(line, "PuTTY-User-Key-File-"):
+		case puttyHeaderRe.MatchString(line):
 			inKey, body = true, 0
 		case inKey && (name == "Public-Lines" || name == "Private-Lines"):
 			body, _ = strconv.Atoi(strings.TrimSpace(count))
+			inKey = name == "Public-Lines" // the private half is the last one
 		case body > 0 && puttyBodyLineRe.MatchString(line):
 			blank(start, end)
 			body--
@@ -1802,7 +1818,7 @@ func baseDefaultRules() []rule {
 					assignsWordPressKey(line)
 			},
 			skipValue: func(v string) bool {
-				return !highEntropyTokenRe.MatchString(v) || wordlikePathToken(v) || codecAlphabetToken(v) || encodesRegistryAuth(v)
+				return !highEntropyTokenRe.MatchString(v) || wordlikePathToken(v) || codecAlphabetToken(v)
 			},
 			maskNotebookOutput: true,
 			maskKeyBodies:      true,

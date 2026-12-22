@@ -100,7 +100,7 @@ func (s *Scanner) ScanHistory(ctx context.Context, repoDir string) (ports.Secret
 		if attributed {
 			scope = &valueScope{blob: map[string]bool{}}
 		}
-		if s.scanContentScoped(path, data, seen, &report.Findings, maxFindings, nil, scope) {
+		if s.scanContentScoped(ctx, path, data, seen, &report.Findings, maxFindings, nil, scope) {
 			report.Truncated = true
 		}
 		for i := start; i < len(report.Findings); i++ {

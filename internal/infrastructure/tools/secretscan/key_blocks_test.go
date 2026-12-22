@@ -154,6 +154,15 @@ func TestPuTTYKeyDoesNotHideOtherSecrets(t *testing.T) {
 			t.Errorf("%s: want the key and the token on line %d, got %s", name, tc.line, findingKeys(got))
 		}
 	}
+	// Only a header that the key rule reports starts a key, and a key ends with its private half.
+	list := strings.Repeat(synthBody("list", 64, alnum)+"\n", 3)
+	fake := "PuTTY-User-Key-File-x: ssh-rsa\nPrivate-Lines: 3\n" + list
+	if got := findingKeys(scanText(t, "keys.txt", fake)); got != "[generic-high-entropy:3 generic-high-entropy:4 generic-high-entropy:5]" {
+		t.Errorf("not a key: got %s", got)
+	}
+	if got := linesOf(scanText(t, "keys.txt", key+"Public-Lines: 3\n"+list), "generic-high-entropy"); len(got) != 3 {
+		t.Errorf("list after a key: got lines %v, want three", got)
+	}
 	both := scanText(t, "keys.txt", key+"password = \""+highEnt+"\"\n"+puttyKey(3, 2, 2))
 	if got := findingKeys(both); got != fmt.Sprintf("[generic-secret:%d putty-private-key:1 putty-private-key:%d]", lines+1, lines+2) {
 		t.Errorf("two keys and a password: got %s", got)

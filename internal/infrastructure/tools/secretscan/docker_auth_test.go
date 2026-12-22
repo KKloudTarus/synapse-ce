@@ -2,6 +2,7 @@ package secretscan
 
 import (
 	"encoding/base64"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -77,7 +78,6 @@ func TestDockerRegistryAuthAnyLength(t *testing.T) {
 func TestDockerRegistryAuthIsReportedOnce(t *testing.T) {
 	password, auth := registryLogin("once")
 	other, _ := registryLogin("other")
-	token := "ghp_" + synthBody("registry-token", 36, alnum)
 	login := func(password, auth string) string {
 		return "{\n\"auths\": {\"registry.corp.invalid\": {\n\"username\": \"builder\",\n\"password\": \"" + password + "\",\n\"auth\": \"" + auth + "\"}}\n}"
 	}
@@ -86,16 +86,58 @@ func TestDockerRegistryAuthIsReportedOnce(t *testing.T) {
 		body string
 		want string
 	}{
-		"same password":            {login(password, auth), "[docker-registry-auth:5]"},
-		"escaped password":         {login(strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(escaped), b64("builder:"+escaped)), "[docker-registry-auth:5]"},
-		"provider token as login":  {login(token, b64("builder:"+token)), "[docker-registry-auth:5]"},
-		"encoded configuration":    {"data: " + b64(login(password, auth)), "[docker-registry-auth:1]"},
-		"another password":         {login(other, auth), "[docker-registry-auth:5 generic-secret:4]"},
-		"password outside as well": {login(password, auth) + "\npassword = \"" + password + "\"\n", "[docker-registry-auth:5 generic-secret:7]"},
+		"same password":             {login(password, auth), "[docker-registry-auth:5]"},
+		"escaped password":          {login(strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(escaped), b64("builder:"+escaped)), "[docker-registry-auth:5]"},
+		"credential-like user name": {login(password, b64("ci-secret:"+password)), "[docker-registry-auth:5]"},
+		"encoded configuration":     {"data: " + b64(login(password, auth)), "[docker-registry-auth:1]"},
+		"another password":          {login(other, auth), "[docker-registry-auth:5 generic-secret:4]"},
+		"password outside as well":  {login(password, auth) + "\npassword = \"" + password + "\"\n", "[docker-registry-auth:5 generic-secret:7]"},
 	} {
 		if got := findingKeys(scanText(t, "config.json", tc.body)); got != tc.want {
 			t.Errorf("%s: got %s, want %s", name, got, tc.want)
 		}
+	}
+}
+
+// The login rule must not hide a token that another rule knows, whether the login itself is reported or not.
+func TestDockerRegistryAuthKeepsKnownTokens(t *testing.T) {
+	token := "ghp_" + synthBody("registry-token", 36, alnum)
+	for name, tc := range map[string]struct{ members, want string }{
+		"password":                 {`"auth":"` + b64("builder:"+token) + `"`, "[docker-registry-auth:1 github-token:1]"},
+		"neighbouring password":    {`"password":"` + token + `","auth":"` + b64("builder:"+token) + `"`, "[docker-registry-auth:1 github-token:1 github-token:1]"},
+		"user without a password":  {`"auth":"` + b64(token+":") + `"`, "[github-token:1]"},
+		"user, template password":  {`"auth":"` + b64(token+":${X}") + `"`, "[github-token:1]"},
+		"user, placeholder":        {`"auth":"` + b64(token+":placeholder") + `"`, "[github-token:1]"},
+		"token that is not base64": {`"auth":"` + token + `"`, "[docker-registry-auth:1 github-token:1]"},
+	} {
+		got := findingKeys(scanText(t, "config.json", `{"auths":{"registry.corp.invalid":{`+tc.members+`}}}`))
+		// A token as the user name also leaves the encoded value to the entropy rule, as before.
+		if got = strings.Replace(got, "generic-high-entropy:1 ", "", 1); got != tc.want {
+			t.Errorf("%s: got %s, want %s", name, got, tc.want)
+		}
+	}
+	// A token of no known format stays with the entropy rule.
+	got := scanText(t, "config.json", `{"auths":{"registry.corp.invalid":{"auth":"`+b64(synthBody("opaque", 40, alnum)+":")+`"}}}`)
+	if findingKeys(got) != "[generic-high-entropy:1]" {
+		t.Errorf("opaque token as the user name: got %s", findingKeys(got))
+	}
+}
+
+// A pull secret that is too large to decode keeps the findings on its lines.
+func TestDockerRegistryAuthLargeWrappedPullSecret(t *testing.T) {
+	config := `{"auths":{`
+	for i := 0; len(config) < maxEncodedTokenLen; i++ {
+		_, auth := registryLogin(fmt.Sprint("large", i))
+		config += fmt.Sprintf(`"r%d.corp.invalid":{"auth":"%s"},`, i, auth)
+	}
+	body := "data:\n  .dockerconfigjson: |\n"
+	for encoded := b64(strings.TrimSuffix(config, ",") + "}}"); encoded != ""; {
+		n := min(64, len(encoded))
+		body += "    " + encoded[:n] + "\n"
+		encoded = encoded[n:]
+	}
+	if got := linesOf(scanText(t, "pull.yaml", body), "generic-high-entropy"); len(got) < 100 {
+		t.Errorf("only %d lines of the pull secret are reported", len(got))
 	}
 }
 

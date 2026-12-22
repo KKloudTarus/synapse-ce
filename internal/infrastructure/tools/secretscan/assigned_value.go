@@ -32,16 +32,16 @@ var (
 	templateRe = regexp.MustCompile(`[$#%]?\{\{.*?\}\}|[$#%]\{[^{}]*\}|\{[\w. -]*\}|<%.*?%>|\$\([^()]*\)|\$(?:env:)?[A-Za-z_]\w*` +
 		`|%\(\w+\)[a-z]|%[-+#0-9.]*[sdvqxfgi]|^(?:%\w+%|@[\w.]+@|<[^<>]*>|\*+)$`)
 	// notRandomValueRe matches structured values that change character class as often as a random one: a URL
-	// or path, a regular expression, ciphertext or a vault reference, a password hash, a digest or fingerprint, and
-	// a version or IP address.
-	notRandomValueRe = regexp.MustCompile(`(?i)://|^(?:~|\$\w+)/|a-z|0-9|\\[dws]|\(\?[:=!<ip]|^(?:enc[\[(]|(?:vault|arn|urn):)|^\$[0-9a-z-]{1,12}\$[./a-z0-9$=,+-]+$` +
+	// or path, a date format, a regular expression, ciphertext or a vault reference, a password hash, a digest or
+	// fingerprint, and a version or IP address.
+	notRandomValueRe = regexp.MustCompile(`(?i)://|^(?:~|\$\w+|%\(\w+\)s|[a-z]:\\?)[/\\]|yyyy|hh:mm|%[ymdh][-:/]?%[ymdh]|a-z|0-9|\\[dws]|\(\?[:=!<ip]|^(?:enc[\[(]|(?:vault|arn|urn):)|^\$[0-9a-z-]{1,12}\$[./a-z0-9$=,+-]+$` +
 		`|^\{[a-z0-9-]+\}|^(?:pbkdf2|scrypt|bcrypt|argon2|scram|md5|crypt)|sha-?[0-9]{1,3}[:$-]|[0-9]\.[0-9]+\.[0-9]|^(?:[0-9a-f]{2}[:-]){7}`)
 	// callValueRe matches an unquoted value that is a call or an index expression.
 	callValueRe = regexp.MustCompile(`^[A-Za-z_][\w.]*(?:\(.*\)|\[.*\][\w.]*)[;,]?$`)
 )
 
-// assignsWordPressKey reports whether a line sets a WordPress key, which generic-secret reports. It runs for every
-// candidate token of a line, so it does not search the long lines of generated files.
+// assignsWordPressKey reports whether a line sets a WordPress key, which generic-secret reports. A long
+// line holds other values as well, so it does not count.
 func assignsWordPressKey(line string) bool {
 	return len(line) <= 2*maxAssignedValue && hasAnyKeyword(line, []string{"auth_key", "auth_salt", "logged_in_", "nonce_"}) &&
 		assignedKeyRe.MatchString(line)
@@ -51,7 +51,12 @@ func assignsWordPressKey(line string) bool {
 func assignedValues(key *regexp.Regexp) func(rel, text string, decoded bool) [][2]int {
 	return func(rel, text string, _ bool) [][2]int {
 		var out [][2]int
+		var run plainRun
+		plainEnd := 0
 		for _, m := range key.FindAllStringIndex(text, -1) {
+			if m[0] < plainEnd {
+				continue // a key inside a value that was already returned
+			}
 			gap := text[len(strings.TrimRight(text[:m[1]], " \t\r\n")):m[1]]
 			// An unquoted value on the next line is the next setting, not the value of an empty one.
 			bare := unquotedValueFile(rel) && !strings.Contains(gap, "\n") && startsSetting(text, m[0])
@@ -59,7 +64,8 @@ func assignedValues(key *regexp.Regexp) func(rel, text string, decoded bool) [][
 			value := text[start:end]
 			if len(value) < minAssignedValue || len(value) > maxAssignedValue || !hasSymbol(value) ||
 				!randomSymbolValue(value) || bare && callValueRe.MatchString(value) {
-				start, end = plainValueAt(text, m[1])
+				start, end = run.valueAt(text, m[1])
+				plainEnd = end
 			}
 			if start < end {
 				out = append(out, [2]int{start, end})
@@ -82,9 +88,13 @@ func startsSetting(text string, at int) bool {
 	return !strings.ContainsAny(word, ":=/\"'") && strings.Count(before, `"`)%2 == 0 && strings.Count(before, "'")%2 == 0
 }
 
-// plainValueAt returns the bounds of a value of letters, digits and base64 punctuation at offset at, quoted or
-// not. The value must end at a real boundary, so a longer literal is not cut short.
-func plainValueAt(text string, at int) (int, int) {
+// plainRun is the last run of letters, digits and base64 punctuation that was read. Keys can stand inside one run,
+// as in token=token=token=, so it is kept rather than read again for each of them.
+type plainRun struct{ start, end int }
+
+// valueAt returns the bounds of a value of letters, digits and base64 punctuation at offset at, quoted or not. The
+// value must end at a real boundary, so a longer literal is not cut short.
+func (r *plainRun) valueAt(text string, at int) (int, int) {
 	start := at
 	if start < len(text) && text[start] == '\\' {
 		start++
@@ -92,10 +102,14 @@ func plainValueAt(text string, at int) (int, int) {
 	if start < len(text) && (text[start] == '"' || text[start] == '\'') {
 		start++
 	}
-	end := start
-	for end < len(text) && (charClass(text[end]) != symbolChar || strings.IndexByte("/+=_-", text[end]) >= 0) {
-		end++
+	if start < r.start || start >= r.end {
+		end := start
+		for end < len(text) && (charClass(text[end]) != symbolChar || strings.IndexByte("/+=_-", text[end]) >= 0) {
+			end++
+		}
+		*r = plainRun{start, end}
 	}
+	end := r.end
 	bounded := end == len(text) || strings.IndexByte(" \t\r\n\f,;)]}\"'", text[end]) >= 0 ||
 		strings.HasPrefix(text[end:], `\"`) || strings.HasPrefix(text[end:], `\'`)
 	if end-start < minAssignedValue || !bounded {
@@ -157,7 +171,7 @@ func unquotedValueFile(rel string) bool {
 	return strings.HasPrefix(base, ".") || strings.HasPrefix(base, "dockerfile") || isConfigFileName(rel)
 }
 
-// hasSymbol reports whether the value has a character that plainValueAt does not accept. A dot alone does
+// hasSymbol reports whether the value has a character that plainRun does not accept. A dot alone does
 // not count: it separates the parts of a JWT, a host name, a version and a reference.
 func hasSymbol(value string) bool {
 	for i := 0; i < len(value); i++ {
