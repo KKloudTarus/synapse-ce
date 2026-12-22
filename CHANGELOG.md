@@ -301,6 +301,36 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   does not record. An imported generator with a scoped name keeps it (`@cyclonedx/cyclonedx-npm-1.19.3`),
   a local scan target appears by its last path element instead of its full path, and the CycloneDX and
   SPDX exports no longer repeat credentials from a repository URL.
+
+- **Joining the lockfiles that pin one package version no longer slows down with their number, and the kept
+  checksum no longer depends on folder order.** Each further lockfile copied and sorted the whole list of
+  paths: 4,000 `Gemfile.lock` files with the same 100 gems took over two minutes and now take seconds. When
+  two lockfiles record different digests for one version, a third one that repeats either digest no longer
+  brings it back. Two Python lockfiles (`Pipfile.lock`, `poetry.lock`) that list the same hashes in another
+  order keep a checksum: the smallest of the recorded hashes. A pnpm workspace member that two lockfiles cover
+  lists its `package.json` once. The producer version is now `ownsbom/0.38.0`, so SBOMs cached under an earlier
+  version are regenerated.
+
+- **PDF reports state when they cannot draw Chinese, Japanese or Korean text.** The embedded
+  Liberation Sans fonts have no glyphs for these scripts, so such characters appear as empty boxes
+  while the text layer still extracts correctly. The security report and the document artifact PDF
+  now check every text they draw against the fonts' cmap tables and, when a character is missing,
+  add a rendering note under the title. The note names the scripts and up to ten findings with an
+  affected title. In the security report it also points to the HTML and DOCX exports. A character
+  above U+FFFF, such as an emoji, no longer stops the PDF: it is written as a code such as
+  `\U0001f600` and disclosed. Tabs, line breaks and the ideographic space are drawn as plain spaces.
+  A report whose text the fonts draw keeps the same bytes; no font was added.
+
+- **`scan` discloses test-scope findings without a severity.** They stay exempt from `--fail-on`, but
+  they left no trace: no notice, and zero in every `gate` count. They are now counted in
+  `gate.background_exempt` and in the test-scope notice, like a rated finding. Exit codes are unchanged.
+
+- **Image scans no longer match a vendor Go toolchain as the upstream release.** Text after the Go
+  version was ignored, so `go1.21.3 (Red Hat 1.21.3-4.el9_4)` was matched as upstream 1.21.3 with
+  complete coverage. Only an experiment suffix is accepted now, including the `go1.27.3-X:arenas` form;
+  any other suffix is listed as not assessed. A Go binary that records no Go version is now also listed
+  as not assessed, and its modules count as not read, where it used to read as clean.
+
 - **A scan discloses advisory records the catalog withheld.** An import that could not merge a record,
   such as one joining two CVE identities, printed it once on stderr and dropped it. A later offline scan
   of a package that record covers reported complete coverage with the finding missing. The import now
@@ -353,7 +383,7 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   its lockfile is one of those locations. The package and its vulnerabilities are still counted once.
   npm, pnpm, Yarn and Bun are covered. A checksum one lockfile records is kept whichever lockfile is
   read first, and dropped when two locks record different digests. The producer version is now
-  `ownsbom/0.36.0`, so SBOMs cached under an earlier version are regenerated.
+  `ownsbom/0.37.0`, so SBOMs cached under an earlier version are regenerated.
 - **A gem platform build gets the advisories of its gem version.** `Gemfile.lock` records a platform
   build as `nokogiri (1.16.5-x86_64-linux)`, and the RubyGems comparator read the platform as a
   pre-release, so the build sorted below 1.16.5: an advisory fixed in 1.16.5 was reported on it, one

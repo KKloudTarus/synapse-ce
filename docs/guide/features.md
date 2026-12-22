@@ -77,8 +77,8 @@ runs owned catalogers over it, so a shipped artifact is inventoried even without
 - **Installed binaries.** Go build information embedded in ELF, PE, and Mach-O binaries, and
   Python dist-info and egg-info metadata, become `pkg:golang` and `pkg:pypi` components. The Go
   version a binary was built with becomes a `pkg:golang/stdlib` component at that release, matched
-  against Go standard library advisories; a development, custom or missing Go version is disclosed
-  as not assessed and leaves vulnerability coverage partial.
+  against Go standard library advisories; a development, custom (vendor-patched
+  included) or missing Go version is disclosed as not assessed and leaves vulnerability coverage partial.
 - **Image config hardening.** An owned check over the image config and build history flags a
   container that runs as root (no `USER`, or an explicit root/uid-0), a credential baked into an
   environment variable, and a sensitive build command (a remote script piped to a shell, or an
