@@ -300,6 +300,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A short shortage on the host no longer keeps the worker down.** The sandbox self-check treated every
+  failure except a timeout as a refusal, so one `Resource temporarily unavailable` stopped
+  `synapse-sandbox-check` after a single attempt, and the check unit does not restart. A lack of processes,
+  memory, file descriptors or disk space, and a killed probe, are now retried within the same readiness
+  window. A refusal is still reported at once.
+
+- **A refused agent recon run names the settings that fix it.** The worker's refusal of a
+  capability-sensitive tool such as `naabu` named them only for recon runs that a person started.
+
 - **More gem platform builds get the advisories of their gem version.** Builds for `armv6l`, `armv7l` and
   `universal.x86_64`, such as `libv8 3.16.14.19-armv7l-linux`, were still compared as pre-releases. A
   platform is now read the way RubyGems reads it: any CPU name followed by a known operating system, or a
