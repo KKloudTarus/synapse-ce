@@ -103,9 +103,10 @@ type SBOM struct {
 	Unreadable      []string `json:"-"`
 	UnreadableTotal int      `json:"-"`
 
-	// UnresolvedRequiredSelection records that the producer recognized a required (direct, nonoptional)
-	// selection of the lock's own project whose selected snapshot the lock does not hold, or a remote
-	// tarball or git package that any importer of a pnpm lock requires, in THIS generation. The
+	// UnresolvedRequiredSelection records that the producer recognized a package that a lock requires and
+	// the inventory does not hold, in THIS generation: a selection without a snapshot, or a package from
+	// a remote tarball, git or a path that the scan does not read. A pnpm lock whose layout the parser does
+	// not know counts too. The
 	// component the lock would have selected cannot be inventoried, so resolution is a lower bound even
 	// when every component it did read is pinned. The structured bit, not the warning text, is what the
 	// resolution decision reads, so rewording a warning cannot change coverage. Like Warnings, it belongs
