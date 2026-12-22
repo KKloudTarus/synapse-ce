@@ -193,3 +193,76 @@ func TestOfflineLicenseScanReportsGoSubfolderNotices(t *testing.T) {
 		}
 	}
 }
+
+// The same license in a subfolder changes nothing, a copyleft one is a denied license, and an
+// unrecognized one is listed and keeps the module out of coverage.
+func TestOfflineLicenseScanJudgesGoSubfolderNotices(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the CLI")
+	}
+	bin := buildCLI(t)
+	work := t.TempDir()
+	project := filepath.Join(work, "app")
+	gomod, modules := "module example.org/app\n\ngo 1.22\n\nrequire (\n", ""
+	files := map[string]string{}
+	for name, notice := range map[string]string{
+		"same": goSubfolderMIT, "copyleft": "SPDX-License-Identifier: GPL-3.0-only\n", "terms": "Example Corp internal terms.\n",
+	} {
+		module := "example.org/team/" + name
+		gomod += "\t" + module + " v1.0.0\n"
+		modules += "# " + module + " v1.0.0\n## explicit\n" + module + "\n"
+		files["vendor/"+module+"/x.go"] = "package x\n"
+		files["vendor/"+module+"/LICENSE"] = goSubfolderMIT
+		files["vendor/"+module+"/internal/w/LICENSE"] = notice
+	}
+	files["go.mod"], files["vendor/modules.txt"] = gomod+")\n", modules
+	for name, body := range files {
+		p := filepath.Join(project, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	out, stderr, _ := runOfflineLicenseScan(t, bin, work, project, "", "--json")
+	var report struct {
+		ComponentLicenses []struct {
+			Component, License, Verdict string
+			PolicyRuleID                string `json:"policy_rule_id"`
+			UnknownReason               string `json:"unknown_reason"`
+			Notices                     []struct{ Scope string }
+		} `json:"component_licenses"`
+		LicenseCoverage struct{ Total, Detected, Unknown int } `json:"license_coverage"`
+		Findings        []struct{ Title string }               `json:"findings"`
+	}
+	if err := json.Unmarshal(out, &report); err != nil {
+		t.Fatalf("decode --json: %v\nstderr: %.2000s", err, stderr)
+	}
+	var rows []string
+	for _, r := range report.ComponentLicenses {
+		row := strings.Join([]string{strings.TrimPrefix(r.Component, "example.org/team/"), r.License, r.Verdict, r.PolicyRuleID, r.UnknownReason}, "|")
+		for _, n := range r.Notices {
+			row += "|" + n.Scope
+		}
+		rows = append(rows, row)
+	}
+	slices.Sort(rows)
+	want := []string{
+		"copyleft|GPL-3.0-only|deny|LIC-UNKNOWN||internal/w",
+		"copyleft|MIT|allow|LIC-UNKNOWN||",
+		"same|MIT|allow|LIC-MIT|||internal/w",
+		"terms|LicenseRef-unrecognized|warn|LIC-UNKNOWN|license_file_unrecognized|internal/w",
+		"terms|MIT|allow|LIC-UNKNOWN|license_file_unrecognized|",
+	}
+	if !slices.Equal(rows, want) {
+		t.Fatalf("license rows\n got %q\nwant %q", rows, want)
+	}
+	if c := report.LicenseCoverage; c.Total != 3 || c.Detected != 2 || c.Unknown != 1 {
+		t.Fatalf("license coverage %+v, want 2 of 3", c)
+	}
+	if len(report.Findings) != 1 || report.Findings[0].Title != "Denied license: GPL-3.0-only" {
+		t.Fatalf("findings %+v, want only the denied GPL-3.0-only", report.Findings)
+	}
+}
