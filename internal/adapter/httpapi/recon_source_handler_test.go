@@ -3,9 +3,10 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -17,40 +18,35 @@ import (
 	reconuc "github.com/KKloudTarus/synapse-ce/internal/usecase/recon"
 )
 
-// cannedSubfinderRunner stands in for the subfinder binary: it records the argv it was given and
-// answers with fixed stdout, so no external host is contacted.
-type cannedSubfinderRunner struct {
-	stdout string
-	mu     sync.Mutex
-	args   []string
+// recordedSubfinderRunner stands in for the subfinder binary: it records the argv it was given and
+// answers with output recorded from the real binary, so no external host is contacted.
+type recordedSubfinderRunner struct {
+	stdout, stderr []byte
+	mu             sync.Mutex
+	args           []string
 }
 
-func (r *cannedSubfinderRunner) Run(_ context.Context, spec ports.ToolSpec) (ports.ToolResult, error) {
+func (r *recordedSubfinderRunner) Run(_ context.Context, spec ports.ToolSpec) (ports.ToolResult, error) {
 	r.mu.Lock()
 	r.args = append([]string(nil), spec.Args...)
 	r.mu.Unlock()
-	return ports.ToolResult{Stdout: []byte(r.stdout)}, nil
+	return ports.ToolResult{Stdout: r.stdout, Stderr: r.stderr}, nil
 }
 
-// subfinderStats renders the source table subfinder -stats prints, in its own row format.
-func subfinderStats(rows ...[3]any) string {
-	var b strings.Builder
-	b.WriteString("\n Source               Duration      Results     Errors\n" + strings.Repeat("─", 56) + "\n")
-	lines := make([]string, 0, len(rows))
-	for _, r := range rows {
-		lines = append(lines, fmt.Sprintf(" %-20s %-10s %10d %10d", r[0], "1.204s", r[1], r[2]))
+// readSubfinderRecording returns one recorded stream, or nothing when the recording has none.
+func readSubfinderRecording(t *testing.T, name string) []byte {
+	t.Helper()
+	b, err := os.ReadFile("../../infrastructure/recon/testdata/subfinder/" + name)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
 	}
-	b.WriteString(strings.Join(lines, "\n") + "\n\n")
-	return b.String()
+	return b
 }
 
 func TestSubfinderRunWithoutAnsweringSourceIsNotAnEmptyResult(t *testing.T) {
-	unreachable := subfinderStats(
-		[3]any{"alienvault", 0, 1}, [3]any{"crtsh", 0, 1}, [3]any{"hackertarget", 0, 1},
-	)
 	cases := []struct {
 		name          string
-		stdout        string
+		recording     string // empty: the tool wrote nothing
 		wantStatus    recon.Status
 		wantStage     string
 		wantErrorHas  []string
@@ -62,25 +58,32 @@ func TestSubfinderRunWithoutAnsweringSourceIsNotAnEmptyResult(t *testing.T) {
 	}{
 		{
 			name:          "every source failed",
-			stdout:        unreachable,
+			recording:     "offline",
 			wantStatus:    recon.StatusFailed,
 			wantStage:     reconuc.StageNoSourceAnswered,
-			wantErrorHas:  []string{"search not observed", "none of the 3 passive source(s)", "alienvault, crtsh, hackertarget"},
+			wantErrorHas:  []string{"search not observed", "none of the 7 passive source(s)", "alienvault, anubis, crtsh"},
 			wantReason:    reconuc.ResultsReasonNotObserved,
 			wantAvailable: false,
 		},
 		{
 			name:          "no source statistics at all",
-			stdout:        "",
 			wantStatus:    recon.StatusFailed,
 			wantStage:     reconuc.StageNoSourceAnswered,
-			wantErrorHas:  []string{"search not observed", "no source statistics"},
+			wantErrorHas:  []string{"search not observed", "no source that is known to have been asked"},
 			wantReason:    reconuc.ResultsReasonNotObserved,
 			wantAvailable: false,
 		},
 		{
 			name:          "sources answered with no names",
-			stdout:        subfinderStats([3]any{"crtsh", 0, 0}, [3]any{"hackertarget", 0, 1}),
+			recording:     "empty",
+			wantStatus:    recon.StatusSucceeded,
+			wantStage:     "done",
+			wantObserved:  intPtr(0),
+			wantAvailable: true,
+		},
+		{
+			name:          "one source answered with no names, the others failed",
+			recording:     "partial",
 			wantStatus:    recon.StatusSucceeded,
 			wantStage:     "done",
 			wantObserved:  intPtr(0),
@@ -88,18 +91,25 @@ func TestSubfinderRunWithoutAnsweringSourceIsNotAnEmptyResult(t *testing.T) {
 		},
 		{
 			name:          "names found while other sources failed",
-			stdout:        `{"host":"www.example.com","input":"example.com","source":"crtsh"}` + "\n" + unreachable,
+			recording:     "names-partial",
 			wantStatus:    recon.StatusSucceeded,
 			wantStage:     "done",
-			wantObserved:  intPtr(1),
-			wantInScope:   1,
+			wantObserved:  intPtr(2),
+			wantInScope:   2,
 			wantAvailable: true,
-			wantResults:   1,
+			wantResults:   2,
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			runner := &cannedSubfinderRunner{stdout: tc.stdout}
+			runner := &recordedSubfinderRunner{}
+			if tc.recording != "" {
+				runner.stdout = readSubfinderRecording(t, tc.recording+".stdout")
+				runner.stderr = readSubfinderRecording(t, tc.recording+".stderr")
+				if len(runner.stderr) == 0 {
+					t.Fatalf("recording %q has no source statistics", tc.recording)
+				}
+			}
 			rt := newReconRouterWith(t, true, runner, map[string]ports.ReconTool{"subfinder": recontools.Subfinder{}})
 
 			startRec := httptest.NewRecorder()
@@ -111,8 +121,8 @@ func TestSubfinderRunWithoutAnsweringSourceIsNotAnEmptyResult(t *testing.T) {
 			if err := json.Unmarshal(startRec.Body.Bytes(), &started); err != nil {
 				t.Fatalf("decode start: %v", err)
 			}
-			if !slices.Contains(runner.args, "-stats") {
-				t.Fatalf("subfinder argv = %v, want -stats so the source table is printed", runner.args)
+			if !slices.Contains(runner.args, "-stats") || slices.Contains(runner.args, "-silent") {
+				t.Fatalf("subfinder argv = %v, want -stats without -silent so the source table is printed", runner.args)
 			}
 
 			getReq := httptest.NewRequest(http.MethodGet, "/api/v1/engagements/e1/recon/runs/"+started.ID.String(), nil)
