@@ -1,0 +1,225 @@
+package export
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"testing"
+
+	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+)
+
+// imagePlatformFindings is one SCA advisory, the finding an image scan reports identically on
+// every platform of a multi-arch image. The platform alone tells the two exports apart.
+func imagePlatformFindings() []finding.Finding {
+	return []finding.Finding{
+		{ID: "v1", Title: "CVE-2026-0001 in openssl@3.0.1", Severity: shared.SeverityHigh, Status: finding.StatusOpen, DedupKey: "vuln:CVE-2026-0001:openssl:3.0.1"},
+	}
+}
+
+const imagePlatformIndexDigest = "sha256:" + "99"
+
+func imagePlatformFixture(os, arch, variant, digest string) *sbom.ImageInfo {
+	return &sbom.ImageInfo{
+		Reference:    "registry.example/app:1",
+		OS:           os,
+		Architecture: arch,
+		Variant:      variant,
+		Digest:       digest,
+		IndexDigest:  imagePlatformIndexDigest,
+	}
+}
+
+func fingerprintOf(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:])
+}
+
+func sarifFingerprint(result SARIFResult) string {
+	return result.PartialFingerprints[sarifFingerprintKey]
+}
+
+// TestSARIFImageAttributionNamesPlatformAndDigest exports the same finding for linux/amd64 and
+// linux/arm64/v8 of one multi-arch image (both sharing the index digest). Every export must name
+// its platform, manifest digest and index digest on the run and on the result, must suffix the
+// message deterministically, must give the two platforms different fingerprints, and must not
+// mutate the caller's RunProperties map.
+func TestSARIFImageAttributionNamesPlatformAndDigest(t *testing.T) {
+	t.Parallel()
+	amd64 := imagePlatformFixture("linux", "amd64", "", "sha256:aa")
+	arm64 := imagePlatformFixture("linux", "arm64", "v8", "sha256:bb")
+
+	fingerprint := func(img *sbom.ImageInfo) (run SARIFRun, result SARIFResult, props map[string]any) {
+		t.Helper()
+		runProps := map[string]any{"preExisting": "value"}
+		snapshot := map[string]any{}
+		for k, v := range runProps {
+			snapshot[k] = v
+		}
+		log := buildSARIF(imagePlatformFindings(), "v9", SARIFOptions{RunProperties: runProps, Image: img})
+		if len(log.Runs) != 1 || len(log.Runs[0].Results) != 1 {
+			t.Fatalf("unexpected shape: %+v", log.Runs)
+		}
+		run, result = log.Runs[0], log.Runs[0].Results[0]
+		for k, v := range runProps {
+			if snapshot[k] != v {
+				t.Errorf("caller RunProperties[%q] mutated to %v", k, v)
+			}
+		}
+		if len(runProps) != len(snapshot) {
+			t.Errorf("caller RunProperties grew from %d to %d keys", len(snapshot), len(runProps))
+		}
+		return run, result, runProps
+	}
+
+	runAMD, resAMD, _ := fingerprint(amd64)
+	runARM, resARM, _ := fingerprint(arm64)
+
+	// Run-level and result-level attribution properties, per platform.
+	for name, tc := range map[string]struct {
+		run, result SARIFRun
+		resultRes   SARIFResult
+		platform    string
+		digest      string
+	}{
+		"amd64": {run: runAMD, resultRes: resAMD, platform: "linux/amd64", digest: amd64.Digest},
+		"arm64": {run: runARM, resultRes: resARM, platform: "linux/arm64/v8", digest: arm64.Digest},
+	} {
+		for _, props := range []map[string]any{tc.run.Properties, tc.resultRes.Properties} {
+			if got := props["synapse.imagePlatform"]; got != tc.platform {
+				t.Errorf("%s: synapse.imagePlatform = %v, want %q", name, got, tc.platform)
+			}
+			if got := props["synapse.imageDigest"]; got != tc.digest {
+				t.Errorf("%s: synapse.imageDigest = %v, want %q", name, got, tc.digest)
+			}
+			if got := props["synapse.imageIndexDigest"]; got != imagePlatformIndexDigest {
+				t.Errorf("%s: synapse.imageIndexDigest = %v, want %q", name, got, imagePlatformIndexDigest)
+			}
+		}
+		if !bytes.Contains([]byte(tc.resultRes.Message.Text), []byte(tc.platform)) ||
+			!bytes.Contains([]byte(tc.resultRes.Message.Text), []byte(tc.digest)) {
+			t.Errorf("%s: message %q does not name platform and digest", name, tc.resultRes.Message.Text)
+		}
+		wantSuffix := " [" + tc.platform + " @ " + tc.digest + "]"
+		if !bytes.HasSuffix([]byte(tc.resultRes.Message.Text), []byte(wantSuffix)) {
+			t.Errorf("%s: message %q does not end with %q", name, tc.resultRes.Message.Text, wantSuffix)
+		}
+	}
+
+	// The two platforms must not share the identity a consumer deduplicates on, and the value must
+	// be deterministic across exports.
+	if sarifFingerprint(resAMD) == sarifFingerprint(resARM) {
+		t.Errorf("amd64 and arm64 share fingerprint %q", sarifFingerprint(resAMD))
+	}
+	repeat := buildSARIF(imagePlatformFindings(), "v9", SARIFOptions{Image: arm64}).Runs[0].Results[0]
+	if sarifFingerprint(repeat) != sarifFingerprint(resARM) {
+		t.Errorf("repeat export fingerprint %q, want %q", sarifFingerprint(repeat), sarifFingerprint(resARM))
+	}
+	// The fingerprint is the scoped hash of the finding's own identity, not an arbitrary value.
+	if want := fingerprintOf("vuln:CVE-2026-0001:openssl:3.0.1\x00image:" + amd64.Digest); sarifFingerprint(resAMD) != want {
+		t.Errorf("amd64 fingerprint = %q, want %q", sarifFingerprint(resAMD), want)
+	}
+}
+
+// TestSARIFImageNilKeepsLegacyBytes pins the non-image contract: without an Image the export is
+// byte-identical to the zero-options form and every fingerprint is the plain hash of the dedup key.
+func TestSARIFImageNilKeepsLegacyBytes(t *testing.T) {
+	t.Parallel()
+	legacy, err := MarshalSARIF(imagePlatformFindings(), "v9", SARIFOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	withNil, err := MarshalSARIF(imagePlatformFindings(), "v9", SARIFOptions{Image: nil})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(legacy, withNil) {
+		t.Fatalf("nil image changed the export:\nlegacy: %s\nnil:    %s", legacy, withNil)
+	}
+	var doc struct {
+		Runs []struct {
+			Results []struct {
+				Message struct {
+					Text string `json:"text"`
+				} `json:"message"`
+				Fingerprints map[string]string `json:"partialFingerprints"`
+			} `json:"results"`
+		} `json:"runs"`
+	}
+	if err := json.Unmarshal(legacy, &doc); err != nil {
+		t.Fatal(err)
+	}
+	result := doc.Runs[0].Results[0]
+	if got := result.Fingerprints[sarifFingerprintKey]; got != fingerprintOf("vuln:CVE-2026-0001:openssl:3.0.1") {
+		t.Errorf("legacy fingerprint = %q, want sha256(dedup key)", got)
+	}
+	if bytes.Contains([]byte(result.Message.Text), []byte(" [")) {
+		t.Errorf("legacy message %q carries an attribution suffix", result.Message.Text)
+	}
+}
+
+// TestSARIFImageEmptyDigestKeepsLegacyFingerprint covers the platform-only edge: an image whose
+// manifest digest is unknown keeps the legacy fingerprint (no empty "\x00image:" suffix), omits the
+// digest property, and still names the platform in the properties and the message.
+func TestSARIFImageEmptyDigestKeepsLegacyFingerprint(t *testing.T) {
+	t.Parallel()
+	log := buildSARIF(imagePlatformFindings(), "v9", SARIFOptions{Image: imagePlatformFixture("linux", "amd64", "", "")})
+	run, result := log.Runs[0], log.Runs[0].Results[0]
+	for name, props := range map[string]map[string]any{"run": run.Properties, "result": result.Properties} {
+		if _, has := props["synapse.imageDigest"]; has {
+			t.Errorf("%s carries synapse.imageDigest without a digest", name)
+		}
+		if got := props["synapse.imagePlatform"]; got != "linux/amd64" {
+			t.Errorf("%s: synapse.imagePlatform = %v, want linux/amd64", name, got)
+		}
+	}
+	if got := sarifFingerprint(result); got != fingerprintOf("vuln:CVE-2026-0001:openssl:3.0.1") {
+		t.Errorf("empty-digest fingerprint = %q, want the legacy sha256(dedup key)", got)
+	}
+	if want := " [linux/amd64]"; !bytes.HasSuffix([]byte(result.Message.Text), []byte(want)) {
+		t.Errorf("message %q does not end with %q", result.Message.Text, want)
+	}
+}
+
+// TestSARIFImageDigestOnlyOmitsPlatform covers a digest whose platform is unknown: no platform
+// property, a digest-only message suffix, and a fingerprint scoped by the digest.
+func TestSARIFImageDigestOnlyOmitsPlatform(t *testing.T) {
+	t.Parallel()
+	log := buildSARIF(imagePlatformFindings(), "v9", SARIFOptions{Image: imagePlatformFixture("", "", "", "sha256:bb")})
+	run, result := log.Runs[0], log.Runs[0].Results[0]
+	for name, props := range map[string]map[string]any{"run": run.Properties, "result": result.Properties} {
+		if _, has := props["synapse.imagePlatform"]; has {
+			t.Errorf("%s carries synapse.imagePlatform without OS/architecture", name)
+		}
+	}
+	if want := " [sha256:bb]"; !bytes.HasSuffix([]byte(result.Message.Text), []byte(want)) {
+		t.Errorf("message %q does not end with %q", result.Message.Text, want)
+	}
+	if want := fingerprintOf("vuln:CVE-2026-0001:openssl:3.0.1\x00image:sha256:bb"); sarifFingerprint(result) != want {
+		t.Errorf("digest-only fingerprint = %q, want %q", sarifFingerprint(result), want)
+	}
+}
+
+// TestSARIFImageEmptyIndexDigestOmitted covers an image whose reference resolved to a
+// single-platform manifest: no index-digest property, everything else attributed.
+func TestSARIFImageEmptyIndexDigestOmitted(t *testing.T) {
+	t.Parallel()
+	img := imagePlatformFixture("linux", "amd64", "", "sha256:aa")
+	img.IndexDigest = ""
+	log := buildSARIF(imagePlatformFindings(), "v9", SARIFOptions{Image: img})
+	run, result := log.Runs[0], log.Runs[0].Results[0]
+	for name, props := range map[string]map[string]any{"run": run.Properties, "result": result.Properties} {
+		if _, has := props["synapse.imageIndexDigest"]; has {
+			t.Errorf("%s carries synapse.imageIndexDigest without an index digest", name)
+		}
+		if got := props["synapse.imagePlatform"]; got != "linux/amd64" || props["synapse.imageDigest"] != img.Digest {
+			t.Errorf("%s: platform/digest properties = %v/%v", name, got, props["synapse.imageDigest"])
+		}
+	}
+	if want := fingerprintOf("vuln:CVE-2026-0001:openssl:3.0.1\x00image:sha256:aa"); sarifFingerprint(result) != want {
+		t.Errorf("fingerprint = %q, want %q", sarifFingerprint(result), want)
+	}
+}

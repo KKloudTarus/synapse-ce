@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
@@ -176,6 +177,11 @@ type SARIFOptions struct {
 	// finding's byte-offset columns can be converted to SARIF's UTF-16 columns. Without it, or when the
 	// line cannot be read, a result keeps only its line numbers: the exporter never guesses columns.
 	SourceLine func(file string, line int) (string, bool)
+	// Image carries the scanned container image's identity when the findings come from an image scan,
+	// and is nil otherwise. It names the platform, manifest digest and (for a multi-platform tag) index
+	// digest on the run and on every result, and scopes the per-platform fingerprints: the same advisory
+	// on linux/amd64 and linux/arm64 is two findings with two remediation paths, not one.
+	Image *sbom.ImageInfo
 }
 
 // spdxLicenseList is the license reference that resolves for every id. A per-license page exists but its
@@ -341,7 +347,12 @@ func securitySeverity(sev shared.Severity) string {
 // SARIF ingest keys an approved binding on it), so a decision recorded against one result would follow
 // every result sharing the value. A key that more than one finding carries therefore gets no fingerprint at
 // all: such a result is still valid, and is told apart by its rule and location instead.
-func findingFingerprints(findings []finding.Finding) map[string]string {
+//
+// imageDigest scopes the hash to the scanned platform when set: the same advisory on two platforms of one
+// multi-arch image is two results with different remediation paths, so it must never share a fingerprint.
+// An empty digest (non-image scans, or an image whose manifest digest is unknown) hashes the bare key, the
+// pre-image behavior, byte for byte.
+func findingFingerprints(findings []finding.Finding, imageDigest string) map[string]string {
 	count := make(map[string]int, len(findings))
 	for _, f := range findings {
 		if key := strings.TrimSpace(f.DedupKey); key != "" {
@@ -351,18 +362,34 @@ func findingFingerprints(findings []finding.Finding) map[string]string {
 	out := make(map[string]string, len(count))
 	for key, n := range count {
 		if n == 1 {
-			sum := sha256.Sum256([]byte(key))
+			sum := sha256.Sum256([]byte(fingerprintPreimage(key, imageDigest)))
 			out[key] = hex.EncodeToString(sum[:])
 		}
 	}
 	return out
 }
 
+// fingerprintPreimage returns the bytes a fingerprint hashes. Only a non-empty digest adds the
+// platform scope, so legacy (imageless) fingerprints are unchanged.
+func fingerprintPreimage(key, imageDigest string) string {
+	if imageDigest == "" {
+		return key
+	}
+	return key + "\x00image:" + imageDigest
+}
+
 func buildSARIF(findings []finding.Finding, version string, opts SARIFOptions) *SARIFLog {
 	rules := make([]SARIFRule, 0)
 	seen := map[string]bool{}
 	results := make([]SARIFResult, 0, len(findings))
-	fingerprints := findingFingerprints(findings)
+	// Image attribution is computed once: the digest scopes fingerprints, and the platform and
+	// digest(s) are stamped on the run and every result. All empty for a non-image scan.
+	imagePlatform, imageDigest := "", ""
+	if opts.Image != nil {
+		imagePlatform = opts.Image.PlatformString()
+		imageDigest = strings.TrimSpace(opts.Image.Digest)
+	}
+	fingerprints := findingFingerprints(findings, imageDigest)
 
 	for _, f := range findings {
 		p := parseDedup(f.DedupKey)
@@ -485,6 +512,9 @@ func buildSARIF(findings []finding.Finding, version string, opts SARIFOptions) *
 		if fingerprint, ok := fingerprints[strings.TrimSpace(f.DedupKey)]; ok {
 			res.PartialFingerprints = map[string]string{sarifFingerprintKey: fingerprint}
 		}
+		for key, value := range imageResultProperties(imagePlatform, imageDigest, opts.Image) {
+			res.Properties[key] = value
+		}
 		if revision := secretHistoryRevision(f); revision != "" {
 			res.Properties["synapse.historyRevision"] = revision
 		}
@@ -510,6 +540,11 @@ func buildSARIF(findings []finding.Finding, version string, opts SARIFOptions) *
 				res.Properties["fixedVersion"] = fix
 				res.Message.Text = f.Title + " (fixed in " + fix + ")"
 			}
+		}
+		// An image scan names the platform and manifest it was found on, in the message a reader and
+		// the SARIF ingest both see, so two platforms of one image stay two observations end to end.
+		if suffix := imageAttributionSuffix(imagePlatform, imageDigest); suffix != "" {
+			res.Message.Text += suffix
 		}
 		// Minimal-upgrade remediation (D3.8): the direct dependencies to bump to remove a transitive vuln.
 		// It rides on the finding itself, so no resolver is needed; a code-scanning consumer gets the
@@ -556,9 +591,68 @@ func buildSARIF(findings []finding.Finding, version string, opts SARIFOptions) *
 				Rules:          rules,
 			}},
 			Results:    results,
-			Properties: opts.RunProperties,
+			Properties: imageRunProperties(opts.RunProperties, imagePlatform, imageDigest, opts.Image),
 		}},
 	}
+}
+
+// imageAttributionSuffix is the deterministic message marker naming the scanned platform and its
+// manifest digest: " [<platform> @ <digest>]", degraded to the part that is known, and empty (no
+// suffix at all) when neither is set — the pre-image message byte for byte.
+func imageAttributionSuffix(platform, digest string) string {
+	switch {
+	case platform != "" && digest != "":
+		return " [" + platform + " @ " + digest + "]"
+	case platform != "":
+		return " [" + platform + "]"
+	case digest != "":
+		return " [" + digest + "]"
+	}
+	return ""
+}
+
+// imageRunProperties returns the run-level properties with the scanned image's identity added.
+// The caller's map is cloned, never mutated: a caller that reuses its RunProperties across exports
+// (the CLI builds one map per scan, but nothing guarantees that) must not observe another scan's
+// image stamped onto it. Only non-empty values are set; without an image the map is returned as is.
+func imageRunProperties(runProperties map[string]any, platform, digest string, img *sbom.ImageInfo) map[string]any {
+	if img == nil {
+		return runProperties
+	}
+	props := make(map[string]any, len(runProperties)+3)
+	for k, v := range runProperties {
+		props[k] = v
+	}
+	if platform != "" {
+		props["synapse.imagePlatform"] = platform
+	}
+	if digest != "" {
+		props["synapse.imageDigest"] = digest
+	}
+	if index := strings.TrimSpace(img.IndexDigest); index != "" {
+		props["synapse.imageIndexDigest"] = index
+	}
+	return props
+}
+
+// imageResultProperties is the per-result form of the image attribution, or nil without an image.
+// The same three values the run carries, so a consumer reading one result sees the platform without
+// consulting the run.
+func imageResultProperties(platform, digest string, img *sbom.ImageInfo) map[string]any {
+	if img == nil {
+		return nil
+	}
+	props := map[string]any{}
+	if platform != "" {
+		props["synapse.imagePlatform"] = platform
+	}
+	if digest != "" {
+		props["synapse.imageDigest"] = digest
+	}
+	if index := strings.TrimSpace(img.IndexDigest); index != "" {
+		props["synapse.imageIndexDigest"] = index
+	}
+	return props
 }
 
 // firstPartyFindingLoc prefers producer-owned structured identity because a

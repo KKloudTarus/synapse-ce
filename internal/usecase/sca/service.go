@@ -7388,8 +7388,18 @@ type scanEvidencePayload struct {
 	ExecutionMode           string                   `json:"execution_mode,omitempty"`
 	IncludesPreviousResults bool                     `json:"includes_previous_results,omitempty"`
 	EngineOutcomes          []scanrun.EngineOutcome  `json:"engine_outcomes,omitempty"`
+	Image                   *scanEvidenceImage       `json:"image,omitempty"`
 	SealedAt                string                   `json:"sealed_at"`
 	Actor                   string                   `json:"actor"`
+}
+
+// scanEvidenceImage seals which image platform a scan actually ran against, so swapping a
+// multi-arch manifest's platform after the fact is detectable in the evidence chain.
+type scanEvidenceImage struct {
+	Reference   string `json:"reference,omitempty"`
+	Platform    string `json:"platform,omitempty"`
+	Digest      string `json:"digest,omitempty"`
+	IndexDigest string `json:"index_digest,omitempty"`
 }
 
 // scanEvidenceAIFinding seals every input the gate policy reads. Sealing a dedup key alone would not
@@ -7490,6 +7500,17 @@ func scanEvidenceContent(actor string, now time.Time, result *ScanResult) ([]byt
 	if len(aiTriage) > 0 {
 		policyVersion = aiTriagePolicyVersion
 	}
+	// Image metadata joins the sealed set only when a scan actually ran against an image, so
+	// non-image scans keep sealing byte-identical evidence and empty fields stay out (omitempty).
+	var image *scanEvidenceImage
+	if result.Image != nil {
+		image = &scanEvidenceImage{
+			Reference:   result.Image.Reference,
+			Platform:    result.Image.PlatformString(),
+			Digest:      result.Image.Digest,
+			IndexDigest: result.Image.IndexDigest,
+		}
+	}
 	return json.Marshal(scanEvidencePayload{
 		LicenseFactsSHA256:      result.licenseFactsSHA256,
 		SBOMSHA256:              result.Manifest.SBOMSHA256,
@@ -7505,6 +7526,7 @@ func scanEvidenceContent(actor string, now time.Time, result *ScanResult) ([]byt
 		ExecutionMode:           result.ExecutionMode,
 		IncludesPreviousResults: result.IncludesPreviousResults,
 		EngineOutcomes:          outcomes,
+		Image:                   image,
 		SealedAt:                now.UTC().Format(time.RFC3339),
 		Actor:                   actor,
 	})
