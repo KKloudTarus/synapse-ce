@@ -40,8 +40,9 @@ func goNoticeOwner(modules map[string]int, dir string) (index int, sub string, o
 	return 0, "", false
 }
 
-// nonShippingFolder reports whether a module subfolder holds test data, examples or other
-// files the Go tool never builds into the module. Their notices are kept as evidence only.
+// nonShippingFolder reports whether a module subfolder holds tests, test data, fixtures, examples
+// or files the Go tool ignores, which are not part of the shipped module. Their notices are kept as
+// evidence only. Names of common shipped packages, such as testing or spec, are not on the list.
 func nonShippingFolder(sub string) bool {
 	for _, segment := range strings.Split(sub, "/") {
 		lower := strings.ToLower(segment)
@@ -49,7 +50,7 @@ func nonShippingFolder(sub string) bool {
 			return true
 		}
 		switch lower {
-		case "testdata", "example", "examples", "sample", "samples", "demo", "demos":
+		case "test", "tests", "testdata", "fixture", "fixtures", "example", "examples", "sample", "samples", "demo", "demos":
 			return true
 		}
 	}
@@ -78,7 +79,7 @@ func unclassifiedNotice(rel string, read bool) (listed, code bool) {
 }
 
 // noticeRank orders the reads, so a byte limit drops the least likely licenses first: files that cover a
-// whole package, such as LICENSE or COPYING, then notices for a named part, then test data and examples.
+// whole package, such as LICENSE or COPYING, then notices for a named part, then tests, test data and examples.
 func noticeRank(n goSubfolderNotice) int {
 	if nonShippingFolder(n.sub) {
 		return 2
@@ -114,8 +115,8 @@ func classifyNotice(ctx context.Context, data []byte) []licensetext.Grant {
 // module's main license. A notice for shipped code is recorded as a grant scoped to its
 // folder when the module already has a license; otherwise it stays evidence and the module
 // stays unknown, because the rest of its files carry no license. A notice that repeats a
-// license the module already has is evidence only. Notices in test data and example folders
-// are always evidence only. At most budget bytes are read, in the order of noticeRank; a notice that is
+// license the module already has is evidence only. Notices in test, test data, fixture and example
+// folders are always evidence only. At most budget bytes are read, in the order of noticeRank; a notice that is
 // not read or not recognized is listed as such and keeps its module out of license coverage.
 func recordGoSubfolderNotices(ctx context.Context, root *os.Root, comps []sbom.Component, notices []goSubfolderNotice, budget int64) {
 	slices.SortFunc(notices, func(a, b goSubfolderNotice) int {

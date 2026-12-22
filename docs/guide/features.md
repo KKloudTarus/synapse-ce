@@ -206,7 +206,10 @@ are attributed correctly rather than lost.
 
 For vendored Go modules, a license file in a subfolder is listed with its path and the folder it
 covers. A different license there, such as GPL-3.0, is judged by the same policy and can create a
-"Denied license" finding; notices in test data and example folders are listed only. A module does not
+"Denied license" finding. A notice in a folder named `test`, `tests`, `testdata`, `fixture`,
+`fixtures`, `example`, `examples`, `sample`, `samples`, `demo` or `demos`, at any depth, or in a
+folder the Go tool ignores (`_x`, `.x`), is listed only and does not change the module's license.
+Folders named `testing` or `spec` often hold shipped packages and are not on this list. A module does not
 count as covered (`license_file_unrecognized`) when one of its license files matches no known license,
 is larger than 1 MiB, or was not read because the scan ended early or passed its 16 MiB limit for
 subfolder notices. Files such as `LICENSE` and `COPYING` are read before notices for a named part. A
