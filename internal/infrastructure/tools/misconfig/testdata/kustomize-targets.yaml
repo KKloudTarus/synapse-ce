@@ -1,0 +1,572 @@
+a component that declares one of the resources it reaches: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      labels: {}
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a kind pattern reaching two: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a kind that no generator makes: |
+    apiVersion: v1
+    data:
+      LOG: debug
+    kind: ConfigMap
+    metadata:
+      name: settings-ttchg99576
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a label a component changed: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: web
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a label an earlier patch changed: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: web
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a label an inner level changed: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: web
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a list holding both resources: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      labels: {}
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      labels: {}
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a name pattern reaching one of two: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: false
+a target without a kind beside a generated resource: |
+    apiVersion: v1
+    data:
+      LOG: debug
+    kind: ConfigMap
+    metadata:
+      name: settings-ttchg99576
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+annotation selector: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: false
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+group: |
+    apiVersion: example.com/v2
+    kind: Pod
+    metadata:
+      labels: {}
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: false
+kind alone: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+kind alone beside another kind: |
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: api
+      namespace: prod
+    spec:
+      template:
+        spec:
+          containers:
+          - image: c:1.0
+            name: c
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+kind alone reaching two resources: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+kind and name: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+label selector: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: false
+namespace: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      labels: {}
+      name: web
+      namespace: dev
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: false
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+one name in two namespaces: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      labels: {}
+      name: api
+      namespace: dev
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+patchesJson6902 sees the names of its own level: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: dev-api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: dev-web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: false
+patterns are anchored: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      labels: {}
+      name: api-web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: false
+the name before an inner prefix: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: dev-api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+version: |
+    apiVersion: example.com/v2
+    kind: Pod
+    metadata:
+      labels: {}
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: false
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true

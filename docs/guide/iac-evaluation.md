@@ -299,6 +299,14 @@ patches, so they have to be rendered before the Kubernetes rules can read them. 
 executes untrusted input, so it is off unless a sandbox runner is configured (the API) or
 an explicit trusted-local exec is enabled (the CLI).
 
+A finding on a rendered overlay points at the line that set the value, in the manifest or in the
+patch. A patch target is read as Kustomize reads it: group, version, kind, name and namespace are
+patterns over the whole value, and the label and annotation selectors must also match. A target
+that names one kind and one name is followed to that resource. Any other target is followed only
+when it can reach exactly one resource. The finding stays on the resource declaration when the
+target can reach several, when a remote, generated or unreadable resource could match too, or when
+an earlier layer may have changed the labels it selects on.
+
 An input left unrendered is reported, never returned as a clean result:
 
 | Situation | What is reported |

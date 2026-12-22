@@ -266,3 +266,9 @@ func k8sDocKey(doc k8sDoc) string {
 	}
 	return doc.Kind + "\x00" + k8sNamespace(doc.Metadata.Namespace) + "\x00" + doc.Metadata.Name
 }
+
+func splitDocKey(key string) (kind, namespace, name string) {
+	kind, rest, _ := strings.Cut(key, "\x00")
+	namespace, name, _ = strings.Cut(rest, "\x00")
+	return kind, namespace, name
+}
