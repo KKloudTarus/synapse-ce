@@ -293,6 +293,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A worker on another host can analyse an uploaded Project archive.** The archive stayed in the API's
+  `SYNAPSE_PROJECT_UPLOAD_DIR` and only its path reached the worker, so a worker with its own
+  `/var/lib/synapse` failed with `archive target is not readable` every time. With `SYNAPSE_BLOB_ENDPOINT`
+  set, the API now copies each upload to the object store under a tenant-scoped key, and a worker that lacks
+  the file fetches the copy for the job's tenant, analyses it, and deletes it. Without an object store, the
+  error names `SYNAPSE_PROJECT_UPLOAD_DIR` and `SYNAPSE_BLOB_ENDPOINT`, and the deployment guide and
+  `packaging/worker.env.example` say the directory must be shared. Deleting a Project now also deletes its
+  uploaded archive.
 - **A verifier probe now needs someone other than its proposer to approve it.** The DAST decide route
   refused a proposer's own approval only for an active scan, so one account holding both the operate
   and review rights could propose, approve and run a runtime verification probe and end up as the

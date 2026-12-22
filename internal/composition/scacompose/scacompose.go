@@ -111,6 +111,17 @@ func TargetFloor(cfg config.Config) (acquire.TargetFloor, error) {
 	return floor, nil
 }
 
+// ProjectArchiveObjects is where uploaded Project archives are copied for workers on other hosts:
+// the S3-compatible store when SYNAPSE_BLOB_ENDPOINT is set, otherwise nil. Without an endpoint
+// every process already shares one host or one mounted SYNAPSE_PROJECT_UPLOAD_DIR, and a second
+// local copy would only double the disk an upload takes.
+func ProjectArchiveObjects(cfg config.Config, objects ports.ObjectStore) ports.ObjectStore {
+	if strings.TrimSpace(cfg.BlobEndpoint) == "" {
+		return nil
+	}
+	return objects
+}
+
 func BuildExecution(cfg config.Config, log *slog.Logger, advisoryStore ports.AdvisoryStore, gitCreds ports.GitCredentialResolver) (Execution, error) {
 	if err := validateProductionNetworkedTools(cfg); err != nil {
 		return Execution{}, err

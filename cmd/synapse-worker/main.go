@@ -52,6 +52,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/notificationsender"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/ownershipcapture"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/postgres"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/projectarchive"
 	recontools "github.com/KKloudTarus/synapse-ce/internal/infrastructure/recon"
 	reportinfra "github.com/KKloudTarus/synapse-ce/internal/infrastructure/report"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/rulecatalog"
@@ -698,7 +699,15 @@ func main() {
 		log.Error(ferr.Error())
 		os.Exit(1)
 	}
-	scaService := scauc.NewService(repo, findingRepo, scanRepo, scanResultStore, scanJobStore, scanRunStore, evidenceService, ids, prov, clock, auditLog, shared.Severity(cfg.FindingMinSeverity), cfg.ScanTimeout, acquire.GuardPaths(sourceupload.NewAcquirer(scaAcquirer, uploadedSources), targetFloor),
+	// A worker that does not mount the API's SYNAPSE_PROJECT_UPLOAD_DIR reads an uploaded Project
+	// archive from object storage instead. The fetched file lands in this host's upload directory,
+	// so the floor below still judges it.
+	projectArchiveAcquirer, aerr := projectarchive.NewAcquirer(acquire.GuardPaths(sourceupload.NewAcquirer(scaAcquirer, uploadedSources), targetFloor), scacompose.ProjectArchiveObjects(cfg, objectStore), cfg.ProjectUploadDir, cfg.MaxWorkspaceBytes)
+	if aerr != nil {
+		log.Error("project archive acquirer init failed", "err", aerr)
+		os.Exit(1)
+	}
+	scaService := scauc.NewService(repo, findingRepo, scanRepo, scanResultStore, scanJobStore, scanRunStore, evidenceService, ids, prov, clock, auditLog, shared.Severity(cfg.FindingMinSeverity), cfg.ScanTimeout, projectArchiveAcquirer,
 		enry.New(), scaSBOMGen, scaSources,
 		risk.New(cfg.KEVURL, cfg.EPSSURL, nil), license.New(), licensemeta.NewChain(licensemeta.NewOSMetadata(), licensemeta.New(cfg.DepsDevURL, nil), licensemeta.NewPyPI("", nil)))
 	if cfg.AssessmentSnapshotEnabled {
