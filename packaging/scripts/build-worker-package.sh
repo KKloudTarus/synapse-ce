@@ -37,11 +37,11 @@ done
 
 CGO_ENABLED=1 go build -trimpath -o dist/worker/synapse-ast ./cmd/synapse-ast
 
-install -m 0755 -- "$SYNAPSE_SYFT_BIN" dist/worker/syft
-install -m 0755 -- "$SYNAPSE_GRYPE_BIN" dist/worker/grype
-install -m 0755 -- "$SYNAPSE_SUBFINDER_BIN" dist/worker/subfinder
-install -m 0755 -- "$SYNAPSE_HTTPX_BIN" dist/worker/httpx
-install -m 0755 -- "$SYNAPSE_NAABU_BIN" dist/worker/naabu
+install -m 0755 "$SYNAPSE_SYFT_BIN" dist/worker/syft
+install -m 0755 "$SYNAPSE_GRYPE_BIN" dist/worker/grype
+install -m 0755 "$SYNAPSE_SUBFINDER_BIN" dist/worker/subfinder
+install -m 0755 "$SYNAPSE_HTTPX_BIN" dist/worker/httpx
+install -m 0755 "$SYNAPSE_NAABU_BIN" dist/worker/naabu
 
 # Build-time SHA-256 pins for every packaged binary. The runtime renderer merges them into
 # SYNAPSE_TOOL_HASHES, so the worker's launch gate and sandbox refuse a binary changed after the build.
