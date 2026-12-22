@@ -363,6 +363,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   so the reported variable, source line, propagation steps and guard text could change between two scans
   of the same file. The variable that occurs first on the line is now reported, ties broken by name, and
   the guard closest to the sink wins. Taint semantics and confidence thresholds are unchanged.
+- **Project Comparison labels a change unavailable when either branch lacks a measurement.**
+  Two measured zero values still compare as equal.
+
 - **Ownership follows every installed copy of a split package.** When a Bun package version is installed
   as copies that reach different packages, each copy is its own graph node. A vulnerability in such a
   package was routed only to the lockfile's owners, because the ownership lookup asked the graph for the
