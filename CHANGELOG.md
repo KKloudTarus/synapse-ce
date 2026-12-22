@@ -9,6 +9,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **`scan` discloses findings without a severity that `--fail-on` leaves out.** A finding whose
+  advisory carries no severity ranks below every threshold, `info` included, so a scan with such
+  findings used to exit 0 with no word that they were not judged. Stderr now prints how many were
+  reported but not judged, the `--json` document carries a `gate` object with the same count
+  (`unrated_not_judged`) next to the rest of the `--fail-on` decision, and a SARIF run carries it as
+  `synapse.gate`. The new `--fail-on-unknown` flag makes those findings fail the run.
+
 - **Paired delivery trials run against live ingress.** `test/livedelivery` starts real `synapse-api`
   processes in front of one PostgreSQL database, one per peer for the dedicated arm and one for the
   shared arm, and independently enrolled peer processes that each run `DriveClient` and ship signed
