@@ -1,7 +1,9 @@
 package manifest
 
 import (
+	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -74,6 +76,17 @@ DEPENDENCIES
 
 func gem(nameAtVersion string) string { return "pkg:gem/" + nameAtVersion }
 
+// gemLockEdges parses a lockfile that stays inside the scan's budget for links to every build.
+func gemLockEdges(t *testing.T, data []byte) []sbom.Dependency {
+	t.Helper()
+	budget := maxGemFallbackEdges
+	edges, unlinked := parseGemfileLockEdges(data, &budget)
+	if unlinked != 0 {
+		t.Errorf("%d dependencies have no edge", unlinked)
+	}
+	return edges
+}
+
 func edgeMap(deps []sbom.Dependency) map[string][]string {
 	out := make(map[string][]string, len(deps))
 	for _, d := range deps {
@@ -83,7 +96,7 @@ func edgeMap(deps []sbom.Dependency) map[string][]string {
 }
 
 func TestParseGemfileLockEdgesKeepsEachPlatformBuildsDependencies(t *testing.T) {
-	got := edgeMap(parseGemfileLockEdges([]byte(platformBuildsLock)))
+	got := edgeMap(gemLockEdges(t, []byte(platformBuildsLock)))
 	want := map[string][]string{
 		gem("google-protobuf@4.33.4"):                     {gem("bigdecimal@4.0.1"), gem("rake@13.3.1")},
 		gem("google-protobuf@4.33.4-java"):                {gem("bigdecimal@4.0.1-java"), gem("ffi@1.17.3-java")},
@@ -171,7 +184,7 @@ func checkGemEdgesAgainstLock(t *testing.T, lock string) int {
 	t.Helper()
 	declared := declaredGemEdges(lock)
 	targets := map[string][]string{}
-	for _, d := range parseGemfileLockEdges([]byte(lock)) {
+	for _, d := range gemLockEdges(t, []byte(lock)) {
 		for _, on := range d.DependsOn {
 			name, _, _ := strings.Cut(strings.TrimPrefix(on, "pkg:gem/"), "@")
 			key := d.Ref + " -> " + name
@@ -209,30 +222,29 @@ func TestParseGemfileLockEdgesMatchesAnExternalLockfile(t *testing.T) {
 }
 
 func TestResolveGemBuild(t *testing.T) {
-	b := func(v string) gemBuild { return gemBuild{version: v, platform: gemPlatform(v)} }
-	versions := func(builds []gemBuild) []string {
-		var out []string
-		for _, x := range builds {
-			out = append(out, x.version)
+	b := func(versions ...string) *gemBuilds {
+		g := &gemBuilds{byPlatform: map[string]string{}}
+		for _, v := range versions {
+			g.add(v, gemPlatform(v))
 		}
-		return out
+		return g
 	}
 	cases := []struct {
 		name       string
-		candidates []gemBuild
+		candidates *gemBuilds
 		platform   string
 		want       []string
 	}{
-		{"same platform wins over generic", []gemBuild{b("1.0"), b("1.0-java")}, "java", []string{"1.0-java"}},
-		{"generic when the platform has no build", []gemBuild{b("1.0"), b("1.0-java")}, "x86_64-linux-musl", []string{"1.0"}},
-		{"generic parent takes the generic build", []gemBuild{b("1.0-java"), b("1.0")}, "ruby", []string{"1.0"}},
-		{"single build always", []gemBuild{b("1.0-java")}, "ruby", []string{"1.0-java"}},
-		{"no match and no generic links every build", []gemBuild{b("1.0-arm64-darwin"), b("1.0-java")}, "x86_64-linux-musl", []string{"1.0-arm64-darwin", "1.0-java"}},
+		{"same platform wins over generic", b("1.0", "1.0-java"), "java", []string{"1.0-java"}},
+		{"generic when the platform has no build", b("1.0", "1.0-java"), "x86_64-linux-musl", []string{"1.0"}},
+		{"generic parent takes the generic build", b("1.0-java", "1.0"), "ruby", []string{"1.0"}},
+		{"single build always", b("1.0-java"), "ruby", []string{"1.0-java"}},
+		{"no match and no generic links every build", b("1.0-arm64-darwin", "1.0-java"), "x86_64-linux-musl", []string{"1.0-arm64-darwin", "1.0-java"}},
 		{"unlocked dependency", nil, "ruby", nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := versions(resolveGemBuild(c.candidates, c.platform)); !slices.Equal(got, c.want) {
+			if got := resolveGemBuild(c.candidates, c.platform); !slices.Equal(got, c.want) {
 				t.Errorf("resolveGemBuild = %v, want %v", got, c.want)
 			}
 		})
@@ -281,7 +293,7 @@ func specBlocks(lock string) (head string, blocks []string, tail string) {
 }
 
 func TestParseGemfileLockEdgesIgnoresEntryOrder(t *testing.T) {
-	want := parseGemfileLockEdges([]byte(platformBuildsLock))
+	want := gemLockEdges(t, []byte(platformBuildsLock))
 	head, blocks, tail := specBlocks(platformBuildsLock)
 	reversed := slices.Clone(blocks)
 	slices.Reverse(reversed)
@@ -293,7 +305,7 @@ func TestParseGemfileLockEdgesIgnoresEntryOrder(t *testing.T) {
 	}
 	for name, order := range map[string][]string{"reversed": reversed, "rotated": rotated, "swapped": swapped} {
 		lock := head + strings.Join(order, "") + tail
-		if got := parseGemfileLockEdges([]byte(lock)); !reflect.DeepEqual(got, want) {
+		if got := gemLockEdges(t, []byte(lock)); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s order changed the edges:\n got %v\nwant %v", name, got, want)
 		}
 	}
@@ -301,7 +313,7 @@ func TestParseGemfileLockEdgesIgnoresEntryOrder(t *testing.T) {
 
 func TestParseGemfileLockEdgesMergesDuplicateEntries(t *testing.T) {
 	lock := "GEM\n  remote: https://rubygems.org/\n  specs:\n    a (1.0)\n      b\n    b (2.0)\n\nGEM\n  remote: https://gems.example/\n  specs:\n    a (1.0)\n      c\n    c (3.0)\n"
-	got := edgeMap(parseGemfileLockEdges([]byte(lock)))
+	got := edgeMap(gemLockEdges(t, []byte(lock)))
 	if want := []string{gem("b@2.0"), gem("c@3.0")}; !slices.Equal(got[gem("a@1.0")], want) {
 		t.Errorf("a depends on %v, want %v", got[gem("a@1.0")], want)
 	}
@@ -361,11 +373,92 @@ func TestParseGemfileLockEdgesWithoutPlatformBuildsIsUnchanged(t *testing.T) {
 	}
 	for name, lock := range locks {
 		t.Run(name, func(t *testing.T) {
-			got := edgeMap(parseGemfileLockEdges([]byte(lock)))
+			got := edgeMap(gemLockEdges(t, []byte(lock)))
 			if want := legacyGemEdges(lock); !reflect.DeepEqual(got, want) {
 				t.Errorf("edges = %v, want the previous %v", got, want)
 			}
 			checkGemEdgesAgainstLock(t, lock)
 		})
+	}
+}
+
+// foreignBuildsLock locks builds of h and k that share no platform, so each k resolves h to every build.
+func foreignBuildsLock(targets, dependents int) string {
+	var b strings.Builder
+	b.WriteString("GEM\n  remote: https://rubygems.org/\n  specs:\n")
+	for i := range targets {
+		fmt.Fprintf(&b, "    h (1-p%d)\n", i)
+	}
+	for i := range dependents {
+		fmt.Fprintf(&b, "    k (1-q%d)\n      h\n      only\n", i)
+	}
+	b.WriteString("    only (1-java)\n")
+	return b.String()
+}
+
+func TestParseGemfileLockEdgesBoundsLinksToEveryBuild(t *testing.T) {
+	budget := 7
+	edges, unlinked := parseGemfileLockEdges([]byte(foreignBuildsLock(3, 4)), &budget)
+	h := []string{gem("h@1-p0"), gem("h@1-p1"), gem("h@1-p2")}
+	only := gem("only@1-java")
+	want := map[string][]string{
+		gem("k@1-q0"): append(slices.Clone(h), only),
+		gem("k@1-q1"): append(slices.Clone(h), only),
+		gem("k@1-q2"): {only}, // the budget has room for one more edge, not for all three builds
+		gem("k@1-q3"): {only},
+	}
+	if got := edgeMap(edges); !reflect.DeepEqual(got, want) {
+		t.Errorf("edges = %v, want %v", got, want)
+	}
+	if unlinked != 2 || budget != 1 {
+		t.Errorf("unlinked = %d, budget left = %d, want 2 and 1", unlinked, budget)
+	}
+}
+
+func TestParseGemfileLockEdgesSpendsTheBudgetInNameOrder(t *testing.T) {
+	const lock = "GEM\n  specs:\n    a (1-p)\n    a (1-q)\n    b (1-p)\n    b (1-q)\n    m (1)\n      b\n      a\n"
+	for range 20 {
+		budget := 2
+		edges, unlinked := parseGemfileLockEdges([]byte(lock), &budget)
+		if want := []string{gem("a@1-p"), gem("a@1-q")}; unlinked != 1 || !slices.Equal(edgeMap(edges)[gem("m@1")], want) {
+			t.Fatalf("edges = %v, unlinked = %d, want %v and 1", edges, unlinked, want)
+		}
+	}
+}
+
+// The budget covers the whole scan, so splitting the lockfile does not raise it.
+func TestEnrichReportsGemDependenciesLeftWithoutAnEdge(t *testing.T) {
+	enrich := func(t *testing.T, locks ...string) (*sbom.SBOM, []string) {
+		t.Helper()
+		dir := t.TempDir()
+		for i, lock := range locks {
+			sub := filepath.Join(dir, fmt.Sprint(i))
+			if err := os.Mkdir(sub, 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(sub, "Gemfile.lock"), []byte(lock), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		doc := &sbom.SBOM{}
+		return doc, New().Enrich(t.Context(), dir, doc).Warnings
+	}
+
+	if _, warnings := enrich(t, platformBuildsLock); len(warnings) != 0 {
+		t.Errorf("a complete graph warned: %q", warnings)
+	}
+
+	const builds = 250 // 62,500 links per lockfile: one fits in the budget, two do not
+	first := foreignBuildsLock(builds, builds)
+	doc, warnings := enrich(t, first, strings.ReplaceAll(first, "k (1-q", "m (1-q"))
+	edges := 0
+	for _, d := range doc.Dependencies {
+		edges += len(d.DependsOn)
+	}
+	if want := maxGemFallbackEdges + 2*builds; edges != want {
+		t.Errorf("edges = %d, want %d", edges, want)
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "Gemfile.lock: 100 dependencies ") {
+		t.Errorf("warnings = %q, want one that counts 100 dependencies", warnings)
 	}
 }

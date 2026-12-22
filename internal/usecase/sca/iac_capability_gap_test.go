@@ -31,6 +31,7 @@ func TestReportInsightExportsOnlyCoverageWarnings(t *testing.T) {
 		"1 image-filesystem infrastructure-as-code attribute(s) did not resolve to a value: main.tf:5: encrypted",
 		"2 Helm chart(s) could not be rendered, so their manifests were NOT evaluated",
 		"the installed-package catalog did not cover the whole image root filesystem, so its inventory is a lower bound",
+		"Gemfile.lock: 2 dependencies name a gem locked only for other platforms and have no edge",
 	}
 	raw, err := json.Marshal(ScanResult{SourceWarnings: append(slices.Clone(want),
 		"git-history secret scan skipped: private filesystem error",

@@ -47,7 +47,7 @@ func TestEnrichAttachesLockfileChecksums(t *testing.T) {
 
 func TestParseGemfileLockEdges(t *testing.T) {
 	lock := []byte("GEM\n  remote: https://rubygems.org/\n  specs:\n    actioncable (7.0.4)\n      actionpack (= 7.0.4)\n      nio4r (~> 2.0)\n    actionpack (7.0.4)\n      rack (~> 2.0)\n    nio4r (2.5.8)\n    rack (2.2.4)\n\nPLATFORMS\n  ruby\n\nDEPENDENCIES\n  rails (~> 7.0)\n")
-	edges := parseGemfileLockEdges(lock)
+	edges := gemLockEdges(t, lock)
 	byRef := map[string][]string{}
 	for _, e := range edges {
 		byRef[e.Ref] = e.DependsOn

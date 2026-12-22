@@ -86,6 +86,10 @@ edge goes to one of them, in this order:
 3. otherwise the only build, when the gem has one;
 4. otherwise every build, because the lockfile does not say which one applies.
 
+Rule 4 adds at most 100,000 edges per scan. A dependency whose builds no longer fit gets
+no edge; the scan then warns with the number of such dependencies and reports partial
+inventory coverage.
+
 The order of entries in the lockfile does not change the result. The same edges reach
 dependency paths, the CycloneDX export and the SPDX 2.3 export.
 

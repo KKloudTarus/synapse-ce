@@ -2127,6 +2127,7 @@ type SBOMEnrichment struct {
 	ScopesRefined     int      // components re-scoped from workspace attribution (pnpm importers)
 	ChecksumsAttached int      // components given a lockfile integrity digest the generator omitted (npm/pnpm/Cargo/Pipfile)
 	Sources           []string // which manifest parsers contributed (gemfile, pnpm, maven, gradle, checksums)
+	Warnings          []string // what the enricher left out; any entry makes the inventory partial
 }
 
 // SBOMEnricher augments a generator's SBOM from dependency manifests the generator

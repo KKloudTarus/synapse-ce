@@ -3,6 +3,7 @@ package manifest
 import (
 	"bufio"
 	"bytes"
+	"maps"
 	"slices"
 	"strings"
 
@@ -13,11 +14,15 @@ import (
 // generic build Bundler installs when no platform-specific build matches.
 const gemRubyPlatform = "ruby"
 
-// gemBuild is one locked build of a gem: the full locked version as written (for example
-// "1.19.5-x86_64-linux-musl") and the platform it was built for.
-type gemBuild struct {
-	version  string
-	platform string
+// maxGemFallbackEdges bounds, for one scan, the edges added by linking a dependency to every build of a gem.
+// Every other rule adds one edge per dependency line; this one multiplies dependents by builds, so without a
+// bound a small lockfile can declare more edges than fit in memory.
+const maxGemFallbackEdges = 100_000
+
+// gemBuilds holds the locked builds of one gem. Each build is its PURL.
+type gemBuilds struct {
+	all        []string
+	byPlatform map[string]string // platform -> the build locked for it
 }
 
 // parseGemfileLockEdges reconstructs the RubyGems dependency graph from a Gemfile.lock. Syft catalogs gems as
@@ -35,15 +40,15 @@ type gemBuild struct {
 //  2. otherwise the generic `ruby` build (no platform suffix);
 //  3. otherwise, when the gem has a single build, that build;
 //  4. otherwise every build of the gem, because the lockfile does not say which one the dependent build
-//     resolves to.
+//     resolves to. These edges are taken from fallbackBudget; a dependency whose builds no longer fit gets no
+//     edge and is counted in unlinked, so the caller can report the gap.
 //
 // The result does not depend on the order of entries in the lockfile: dependents and their targets are both
 // sorted, and duplicate entries merge.
-func parseGemfileLockEdges(data []byte) []sbom.Dependency {
-	builds := map[string][]gemBuild{}      // gem name -> its locked builds
+func parseGemfileLockEdges(data []byte, fallbackBudget *int) (edges []sbom.Dependency, unlinked int) {
+	builds := map[string]*gemBuilds{}      // gem name -> its locked builds
 	depsOf := map[string]map[string]bool{} // build PURL -> dependency gem names
-	buildOf := map[string]gemBuild{}       // build PURL -> build
-	nameOf := map[string]string{}          // build PURL -> gem name
+	platformOf := map[string]string{}      // build PURL -> platform
 	var cur string                         // PURL of the build whose dependencies are being read
 
 	sc := bufio.NewScanner(bytes.NewReader(data))
@@ -73,12 +78,14 @@ func parseGemfileLockEdges(data []byte) []sbom.Dependency {
 				continue
 			}
 			cur = gemPURL(name, ver)
-			if _, seen := buildOf[cur]; !seen {
-				b := gemBuild{version: ver, platform: gemPlatform(ver)}
-				buildOf[cur] = b
-				nameOf[cur] = name
-				builds[name] = append(builds[name], b)
+			if _, seen := depsOf[cur]; !seen {
+				platform := gemPlatform(ver)
+				platformOf[cur] = platform
 				depsOf[cur] = map[string]bool{}
+				if builds[name] == nil {
+					builds[name] = &gemBuilds{byPlatform: map[string]string{}}
+				}
+				builds[name].add(cur, platform)
 			}
 		case 6: // a dependency of the current build: "      depname (constraint)"
 			if cur == "" {
@@ -97,45 +104,51 @@ func parseGemfileLockEdges(data []byte) []sbom.Dependency {
 	slices.Sort(refs)
 	out := make([]sbom.Dependency, 0, len(refs))
 	for _, ref := range refs {
-		from := buildOf[ref]
-		targets := map[string]bool{}
-		for dep := range depsOf[ref] {
-			for _, b := range resolveGemBuild(builds[dep], from.platform) {
-				if p := gemPURL(dep, b.version); p != ref {
-					targets[p] = true
+		var on []string
+		for _, dep := range slices.Sorted(maps.Keys(depsOf[ref])) { // sorted: the order decides who gets the budget
+			targets := resolveGemBuild(builds[dep], platformOf[ref])
+			if len(targets) > 1 {
+				if len(targets) > *fallbackBudget {
+					unlinked++
+					continue
+				}
+				*fallbackBudget -= len(targets)
+			}
+			for _, p := range targets {
+				if p != ref {
+					on = append(on, p)
 				}
 			}
 		}
-		if len(targets) == 0 {
+		if len(on) == 0 {
 			continue
-		}
-		on := make([]string, 0, len(targets))
-		for p := range targets {
-			on = append(on, p)
 		}
 		slices.Sort(on)
 		out = append(out, sbom.Dependency{Ref: ref, DependsOn: on})
 	}
-	return out
+	return out, unlinked
+}
+
+// add records a build. The first build listed for a platform is the one that platform resolves to.
+func (g *gemBuilds) add(purl, platform string) {
+	g.all = append(g.all, purl)
+	if _, ok := g.byPlatform[platform]; !ok {
+		g.byPlatform[platform] = purl
+	}
 }
 
 // resolveGemBuild picks the build(s) of a dependency that a build for platform links to, following the order
 // documented on parseGemfileLockEdges. An unlocked dependency (no builds) yields nothing.
-func resolveGemBuild(candidates []gemBuild, platform string) []gemBuild {
-	if len(candidates) == 0 {
+func resolveGemBuild(gem *gemBuilds, platform string) []string {
+	if gem == nil {
 		return nil
 	}
-	for _, b := range candidates {
-		if b.platform == platform {
-			return []gemBuild{b}
+	for _, p := range []string{platform, gemRubyPlatform} {
+		if build, ok := gem.byPlatform[p]; ok {
+			return []string{build}
 		}
 	}
-	for _, b := range candidates {
-		if b.platform == gemRubyPlatform {
-			return []gemBuild{b}
-		}
-	}
-	return candidates
+	return gem.all
 }
 
 // gemPlatform returns the platform a locked version was built for: the text after the first "-", or "ruby"

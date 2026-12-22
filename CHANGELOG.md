@@ -300,7 +300,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   dependency on a gem with several builds links to the build for the same platform, then the generic
   build, then the only build, then every build. All 105 edges of that lockfile are exported and none is
   invented, the result no longer depends on entry order, and lockfiles without platform builds keep their
-  edges. The rule is in the scan coverage guide.
+  edges. Links to every build are limited to 100,000 edges per scan; past that the scan warns and reports
+  partial inventory coverage. The rule is in the scan coverage guide.
 - **The SPDX 2.3 export is valid for an empty inventory, marks direct dependencies, and names only the
   tools that produced the inventory.** An empty inventory exported `packages` and `relationships` as
   `null`, which the official schema rejects; they are now arrays. The document now describes a package
