@@ -21,6 +21,10 @@ func TestImageInfoPlatformString(t *testing.T) {
 		{name: "no architecture", img: &sbom.ImageInfo{OS: "linux"}},
 		{name: "os and architecture", img: &sbom.ImageInfo{OS: "linux", Architecture: "amd64"}, want: "linux/amd64"},
 		{name: "variant", img: &sbom.ImageInfo{OS: "linux", Architecture: "arm64", Variant: "v8"}, want: "linux/arm64/v8"},
+		{name: "padded fields", img: &sbom.ImageInfo{OS: " linux ", Architecture: " amd64 ", Variant: " v8 "}, want: "linux/amd64/v8"},
+		{name: "whitespace os", img: &sbom.ImageInfo{OS: "   ", Architecture: "amd64"}},
+		{name: "whitespace architecture", img: &sbom.ImageInfo{OS: "linux", Architecture: "   "}},
+		{name: "whitespace variant", img: &sbom.ImageInfo{OS: "linux", Architecture: "arm64", Variant: "   "}, want: "linux/arm64"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := tc.img.PlatformString(); got != tc.want {
