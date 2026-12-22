@@ -238,11 +238,11 @@ func assertLicenseSBOM(t *testing.T, sources string, out []byte) {
 	}
 }
 
-// runOfflineVulnerabilityScan runs `scan --mode vulnerabilities --offline --json` with the given
-// detection source setting, for the mode-gating control.
-func runOfflineVulnerabilityScan(t *testing.T, bin, work, project, sources string) ([]byte, string, int) {
+// runOfflineVulnerabilityScan runs `scan --mode vulnerabilities --offline` with the given detection
+// source setting and extra arguments, for the mode-gating controls.
+func runOfflineVulnerabilityScan(t *testing.T, bin, work, project, sources string, args ...string) ([]byte, string, int) {
 	t.Helper()
-	cmd := exec.Command(bin, "scan", project, "--mode", "vulnerabilities", "--offline", "--json")
+	cmd := exec.Command(bin, append([]string{"scan", project, "--mode", "vulnerabilities", "--offline"}, args...)...)
 	cmd.Env = append(os.Environ(),
 		"HOME="+work,
 		"XDG_CACHE_HOME="+filepath.Join(work, ".cache"),
@@ -267,13 +267,14 @@ func runOfflineVulnerabilityScan(t *testing.T, bin, work, project, sources strin
 // with and without an explicit detection source. License-only mode must be deterministic, record the
 // requested stages complete and the unselected stages not_run/not_selected, keep its source warnings
 // empty and its stderr free of notices for stages it never selected, and export the existing full
-// CycloneDX 1.6 schema with no diagnostics on stdout. A vulnerability-mode control still reports the
-// selected semantic taint engine as not run by the CLI.
+// CycloneDX 1.6 schema with no diagnostics on stdout. Vulnerability-mode controls still report the
+// selected semantic taint engine as not run by the CLI and, for an image target, the skipped source SAST.
 func TestOfflineLicenseModeWarningsAndSBOMSchema(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds the CLI")
 	}
 	t.Setenv("SYNAPSE_PYTAINT_ENABLED", "true")
+	t.Setenv("SYNAPSE_SAST_ENABLED", "true")
 	bin := buildCLI(t)
 	work := t.TempDir()
 	project := filepath.Join(work, "app")
@@ -311,11 +312,22 @@ func TestOfflineLicenseModeWarningsAndSBOMSchema(t *testing.T) {
 		}
 	}
 
-	out, stderr, code := runOfflineVulnerabilityScan(t, bin, work, project, "grype")
+	out, stderr, code := runOfflineVulnerabilityScan(t, bin, work, project, "grype", "--json")
 	if code != 0 || len(out) == 0 {
 		t.Fatalf("vulnerabilities control: exit %d, %d stdout bytes\nstderr: %.2000s", code, len(out), stderr)
 	}
 	if !strings.Contains(stderr, "taint_python selected but NOT run here") {
 		t.Fatalf("vulnerabilities control lost the selected-engine notice: %.2000s", stderr)
+	}
+
+	// The image reference is rejected without a pull, after the stage notices are printed.
+	const badImage, sastSkipped = "Not/A Valid:ref!", "image mode – source SAST skipped"
+	_, stderr, _ = runOfflineLicenseScan(t, bin, work, badImage, "", "--image", "--json")
+	if !strings.Contains(stderr, "invalid image reference") || strings.Contains(stderr, sastSkipped) {
+		t.Fatalf("image license scan: want the reference rejected and no SAST notice: %.2000s", stderr)
+	}
+	_, stderr, _ = runOfflineVulnerabilityScan(t, bin, work, badImage, "grype", "--image", "--json")
+	if !strings.Contains(stderr, "invalid image reference") || !strings.Contains(stderr, sastSkipped) {
+		t.Fatalf("image vulnerabilities control: want the reference rejected after the SAST notice: %.2000s", stderr)
 	}
 }
