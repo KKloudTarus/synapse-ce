@@ -9,23 +9,31 @@ cd -- "$root"
 : "${SYNAPSE_LIBC_FLOOR:=2.34}"
 : "${SYNAPSE_PACKAGE_TYPE:=rpm}"
 
-rm -rf dist/worker
-install -d -m 0755 dist/worker
-for command in synapse-worker synapse-egress-broker synapse-sandbox-check synapse-dast-helper synapse-callgraph synapse-cspm; do
-    CGO_ENABLED=0 GOOS=linux GOARCH="$SYNAPSE_ARCH" go build -trimpath -o "dist/worker/$command" "./cmd/$command"
-done
-
 if [[ "$(go env GOOS)" != linux || "$(go env GOARCH)" != "$SYNAPSE_ARCH" ]]; then
     printf '%s\n' "synapse-ast requires a native Linux $SYNAPSE_ARCH package build" >&2
     exit 1
 fi
-CGO_ENABLED=1 go build -trimpath -o dist/worker/synapse-ast ./cmd/synapse-ast
 
 : "${SYNAPSE_SYFT_BIN:?set SYNAPSE_SYFT_BIN to the verified pinned Syft executable}"
 : "${SYNAPSE_GRYPE_BIN:?set SYNAPSE_GRYPE_BIN to the verified pinned Grype executable}"
 : "${SYNAPSE_SUBFINDER_BIN:?set SYNAPSE_SUBFINDER_BIN to the verified pinned Subfinder executable}"
 : "${SYNAPSE_HTTPX_BIN:?set SYNAPSE_HTTPX_BIN to the verified pinned HTTPX executable}"
 : "${SYNAPSE_NAABU_BIN:?set SYNAPSE_NAABU_BIN to the verified pinned Naabu executable}"
+for input in SYNAPSE_SYFT_BIN SYNAPSE_GRYPE_BIN SYNAPSE_SUBFINDER_BIN SYNAPSE_HTTPX_BIN SYNAPSE_NAABU_BIN; do
+    if [[ ! -f "${!input}" || ! -r "${!input}" ]]; then
+        printf '%s must point to a readable file: %s\n' "$input" "${!input}" >&2
+        exit 1
+    fi
+done
+
+rm -rf dist/worker
+install -d -m 0755 dist/worker
+for command in synapse-worker synapse-egress-broker synapse-sandbox-check synapse-dast-helper synapse-callgraph synapse-cspm; do
+    CGO_ENABLED=0 GOOS=linux GOARCH="$SYNAPSE_ARCH" go build -trimpath -o "dist/worker/$command" "./cmd/$command"
+done
+
+CGO_ENABLED=1 go build -trimpath -o dist/worker/synapse-ast ./cmd/synapse-ast
+
 install -m 0755 "$SYNAPSE_SYFT_BIN" dist/worker/syft
 install -m 0755 "$SYNAPSE_GRYPE_BIN" dist/worker/grype
 install -m 0755 "$SYNAPSE_SUBFINDER_BIN" dist/worker/subfinder
