@@ -9,6 +9,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **`scan` discloses findings without a severity that `--fail-on` leaves out.** A finding whose
+  advisory carries no severity ranks below every threshold, `info` included, so a scan with such
+  findings used to exit 0 with no word that they were not judged. Stderr now prints how many were
+  reported but not judged, the `--json` document carries a `gate` object with the same count
+  (`unrated_not_judged`) next to the rest of the `--fail-on` decision, and a SARIF run carries it as
+  `synapse.gate`. The new `--fail-on-unknown` flag makes those findings fail the run.
+
 - **Paired delivery trials run against live ingress.** `test/livedelivery` starts real `synapse-api`
   processes in front of one PostgreSQL database, one per peer for the dedicated arm and one for the
   shared arm, and independently enrolled peer processes that each run `DriveClient` and ship signed
@@ -286,6 +293,30 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Image scans check the Go standard library compiled into each binary.** The installed-package
+  catalog read a binary's main module and dependencies but not the Go version in the same build
+  information, so standard library advisories never matched: etcd v3.5.7 missed 116 affected records
+  while coverage read complete. Each Go binary now adds a `pkg:golang/stdlib` component at its Go
+  release (`go1.20` is 1.20.0, `go1.21rc2` is 1.21.0-rc.2), so binaries built with different Go
+  versions keep their own findings and binaries sharing a version share one component with every path.
+  A development, custom or missing Go version is listed in a source warning as not assessed and marks
+  the vulnerability engine partial with `analysis_incomplete`. Module matching is unchanged.
+- **The SPDX 2.3 export is valid for an empty inventory, marks direct dependencies, and names only the
+  tools that produced the inventory.** An empty inventory exported `packages` and `relationships` as
+  `null`, which the official schema rejects; they are now arrays. The document now describes a package
+  for the scanned project, which `CONTAINS` every inventoried package and `DEPENDS_ON` the packages its
+  manifests declare, so a direct dependency differs from a transitive one; on the Immich Dart lockfile the
+  export marks the same 72 direct dependencies as CycloneDX. A graph without project-level rows says so in
+  `creationInfo.comment`. `creationInfo.creators` no longer names Syft for scans the owned producer ran:
+  it names Synapse, plus Syft when the scan used it or the generator an imported document declares.
+- **A DAST scan with an IP address target is refused when it is proposed.** Before, an in-scope
+  target such as `http://203.0.113.50:8000/` was stored as a pending approval, approved, and then
+  failed at run time with `invalid egress domain ... must not be an IP literal`, because the helper's
+  egress policy pins a DNS name. The proposal now answers `400` with "DAST scan target must use a
+  host name, not an IP address" and stores nothing. IPv4, IPv6 (including zoned and IPv4-mapped
+  forms) and numeric IPv4 spellings are refused the same way, and a run body with an address target
+  is refused before the helper starts. Host name targets and scope checks are unchanged. The DAST
+  guide states the rule.
 - **One agent's empty sensor health report no longer blocks another agent's.** An empty coverage
   observation names no agent, so two agents of one tenant that recorded one at the same instant derived
   the same report ID; the control plane refused the second with 409 and that agent's P0 health queue
