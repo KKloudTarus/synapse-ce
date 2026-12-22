@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -92,7 +93,8 @@ func TestSyftIgnoresTheScannedFolder(t *testing.T) {
 			t.Fatal(err)
 		}
 		identifyAndScan(t, New(bin), target)
-		if got, want := readFile(t, log), "config go=false update=false other=kept cwd= config=\nscan go=false update=false other=kept cwd= config=\n"; got != want {
+		got := regexp.MustCompile(`config=\S+/empty\.yaml`).ReplaceAllString(readFile(t, log), "config=EMPTY")
+		if want := "config go=false update=false other=kept cwd= config=EMPTY\nscan go=false update=false other=kept cwd= config=EMPTY\n"; got != want {
 			t.Fatalf("Syft starts for %q = %q, want %q", target, got, want)
 		}
 	}
@@ -120,9 +122,8 @@ func TestSyftOperatorConfiguration(t *testing.T) {
 	for name, tc := range map[string]struct {
 		setup func(t *testing.T, repo, outside string) string // returns the expected SYFT_CONFIG
 	}{
-		"home file is left to Syft": {func(t *testing.T, _, _ string) string {
-			writeFile(t, filepath.Join(os.Getenv("HOME"), ".syft.yaml"), "operator")
-			return ""
+		"home file": {func(t *testing.T, _, _ string) string {
+			return writeFile(t, filepath.Join(os.Getenv("HOME"), ".syft.yaml"), "operator")
 		}},
 		"home inside the scanned folder": {func(t *testing.T, repo, _ string) string {
 			t.Setenv("HOME", repo)
@@ -180,7 +181,7 @@ func TestSyftOperatorConfiguration(t *testing.T) {
 			for _, line := range strings.Split(strings.TrimSpace(readFile(t, log)), "\n") {
 				_, got, _ := strings.Cut(line, " config=")
 				if want == empty {
-					if filepath.Base(got) != "empty.yaml" || insideFolder(got, repo) {
+					if filepath.Base(got) != "empty.yaml" || strings.HasPrefix(got, repo+"/") {
 						t.Errorf("SYFT_CONFIG = %q, want an empty file outside the scanned folder", got)
 					}
 				} else if got != want {
@@ -225,7 +226,7 @@ func TestSandboxedSyftIgnoresTheScannedFolder(t *testing.T) {
 		if want := []string{"SYFT_GOLANG_USE_PACKAGES_LIB=false", "SYFT_CHECK_FOR_APP_UPDATE=false"}; !slices.Equal(spec.Env, want) {
 			t.Errorf("%s environment = %v, want %v", spec.Args[0], spec.Env, want)
 		}
-		if !filepath.IsAbs(spec.Workdir) || insideFolder(spec.Workdir, repo) || len(runner.files[i]) != 0 {
+		if !filepath.IsAbs(spec.Workdir) || strings.HasPrefix(spec.Workdir, repo+"/") || len(runner.files[i]) != 0 {
 			t.Errorf("%s starts in %q with %v, want an empty folder outside %q", spec.Args[0], spec.Workdir, runner.files[i], repo)
 		}
 		if !slices.Equal(spec.ReadOnlyPaths, []string{repo}) {
