@@ -2651,9 +2651,14 @@ func main() {
 			log.Error("promotion reconciliation scope reader is not configured")
 			os.Exit(1)
 		}
+		probeApprovals, ok := approvalStore.(ports.DASTProbeApprovalReader)
+		if !ok && cfg.DBDSN != "" {
+			log.Error("DAST finding recovery requires persisted probe approvals")
+			os.Exit(1)
+		}
 		// The control worker composes the same graph when it owns the periodic reconciliation (#1559).
 		promotionGraph, perr := promotioncompose.New(promotioncompose.Deps{
-			Judgments: judgmentStore, Evidence: evidenceService, Findings: findingsService, Promotions: promotionStore,
+			Judgments: judgmentStore, Evidence: evidenceService, DASTProofs: dastProofReviewer, ProbeApprovals: probeApprovals, Findings: findingsService, Promotions: promotionStore,
 			FindingRepo: findingRepo, Engagements: repo, Scopes: promotionScopes, AttackPaths: attackPathStore,
 			Assets: assetStore, Detections: detectionRecordStore, Audit: auditLog, Clock: clock, IDs: ids, Log: log,
 		})
@@ -2662,10 +2667,6 @@ func main() {
 			os.Exit(1)
 		}
 		judgmentSvc, promotionRunner = promotionGraph.Judgments, promotionGraph.Runner
-		// The judgment list re-verifies the sealed proof behind each confirmed DAST judgment,
-		// so a confirmation stored before a verifier check existed is presented against that check.
-		// Confirming a DAST judgment runs the same review and fails without it.
-		judgmentSvc.SetProofReviewer(dastProofReviewer)
 		router.SetJudgments(judgmentSvc)
 		// Automated LLM judgment-verifier: when SYNAPSE_VERIFIER_MODEL names a model DIFFERENT from the
 		// agent's model, a distinct verifier independently scores each proposed gated judgment and seals a

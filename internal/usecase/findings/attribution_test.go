@@ -266,3 +266,40 @@ func TestVerifiedProjectionAttribution(t *testing.T) {
 		})
 	}
 }
+
+// A proven endpoint is reported when no asset is known. An asset that is named and wrong is still refused.
+func TestRuntimeProjectionWithoutAKnownAsset(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		subject judgment.SubjectKind
+		asset   shared.ID
+		err     error
+	}{
+		{"no asset", judgment.SubjectDataFlow, "", nil},
+		{"subject without one asset", judgment.SubjectFinding, "", nil},
+		{"unknown asset", judgment.SubjectDataFlow, "other", shared.ErrNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, audit := &fakeRepo{}, &fakeAudit{}
+			svc := newSvc(repo, &fakeComments{}, audit)
+			a := &projectionAttributor{asset: "asset-1"}
+			if tc.subject == judgment.SubjectFinding {
+				a.err = shared.ErrValidation
+			}
+			svc.SetAttributor(a)
+			j := confirmedSAST()
+			j.SubjectKind, j.SubjectID = tc.subject, "subject"
+			j.Claim = judgment.SASTClaim{CWE: "CWE-89", Location: "/search", Rule: "taint-sqli", AssetID: tc.asset}
+			if err := svc.RecordConfirmedDAST(context.Background(), "human:bob", j); !errors.Is(err, tc.err) {
+				t.Fatalf("err = %v, want %v", err, tc.err)
+			}
+			want := 1
+			if tc.err != nil {
+				want = 0
+			}
+			if len(repo.upserted) != want || len(audit.entries) != want || len(a.recorded) != 0 {
+				t.Fatalf("findings=%d audit=%d bindings=%d", len(repo.upserted), len(audit.entries), len(a.recorded))
+			}
+		})
+	}
+}
