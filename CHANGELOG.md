@@ -296,10 +296,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 - **PDF reports state when they cannot draw Chinese, Japanese or Korean text.** The embedded
   Liberation Sans fonts have no glyphs for these scripts, so such characters appear as empty boxes
   while the text layer still extracts correctly. The security report and the document artifact PDF
-  now check the stored text they draw against the fonts' cmap tables and, when a character is
-  missing, add a rendering note under the title. The note counts the affected items by kind, names
-  the scripts and lists up to ten affected finding IDs. In the security report it also points to the
-  HTML and DOCX exports. A character above U+FFFF, such as an emoji, no longer stops the PDF: it is
+  now check every text they draw against the fonts' cmap tables and, when a character is missing,
+  add a rendering note under the title. The note names the scripts and up to ten findings with an
+  affected title. In the security report it also points to the HTML and DOCX exports. A character
+  above U+FFFF, such as an emoji, no longer stops the PDF: it is
   written as a code such as `\U0001f600` and disclosed. Tabs, line breaks and the ideographic space
   are drawn as plain spaces. A report whose text the fonts draw keeps the same bytes; no font was
   added.

@@ -3,6 +3,7 @@ package report
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -44,83 +45,60 @@ func TestUndrawableRunesFollowTheEmbeddedFonts(t *testing.T) {
 	}
 }
 
-func TestGlyphGapsNote(t *testing.T) {
+func TestRenderingNote(t *testing.T) {
+	var many []finding.Finding
+	for i := range 12 {
+		many = append(many, finding.Finding{ID: shared.ID(fmt.Sprintf("F-%02d", i+1)), Title: "보안"})
+	}
 	cases := []struct {
-		name   string
-		items  []pdfTextItem
-		want   []string
-		absent []string
+		name     string
+		drawn    string
+		findings []finding.Finding
+		want     string
 	}{
+		{name: "fully drawable text adds no note", drawn: vietnamesePDFText + "Отчёт"},
 		{
-			name:  "fully drawable text adds no note",
-			items: []pdfTextItem{{label: "finding title", ref: "F-1", text: vietnamesePDFText}, {label: "client", text: "Отчёт"}},
+			name:     "scripts and affected findings are named",
+			drawn:    "年度報告書 exposed Plain title セキュリティ",
+			findings: []finding.Finding{{ID: "F-1", Title: "年度報告書 exposed"}, {ID: "F-2", Title: "Plain title"}},
+			want: "Rendering note: this PDF cannot draw some characters. The embedded font has no glyphs for Chinese characters, Japanese kana, so they appear as empty boxes." +
+				" The text layer keeps the characters behind the boxes. The HTML and DOCX exports keep the original text. Affected finding titles: F-1.",
 		},
 		{
-			name: "chinese finding titles are counted and named",
-			items: []pdfTextItem{
-				{label: "finding title", ref: "F-1", text: "年度報告書 exposed"},
-				{label: "finding title", ref: "F-2", text: "Plain title"},
-				{label: "engagement name", text: "セキュリティ"},
-			},
-			want: []string{
-				"cannot draw some characters in 2 item(s): engagement name (1), finding title (1).",
-				"no glyphs for Chinese characters, Japanese kana,",
-				"Affected findings: F-1.",
-			},
-			absent: []string{"F-2"},
+			name:     "long finding lists are bounded",
+			drawn:    "보안",
+			findings: many,
+			want: "Rendering note: this PDF cannot draw some characters. The embedded font has no glyphs for Korean Hangul, so they appear as empty boxes." +
+				" The text layer keeps the characters behind the boxes. The HTML and DOCX exports keep the original text." +
+				" Affected finding titles: F-01, F-02, F-03, F-04, F-05, F-06, F-07, F-08, F-09, F-10 and 2 more.",
 		},
 		{
-			name: "long finding lists are bounded",
-			items: func() []pdfTextItem {
-				var items []pdfTextItem
-				for _, id := range []string{"F-01", "F-02", "F-03", "F-04", "F-05", "F-06", "F-07", "F-08", "F-09", "F-10", "F-11", "F-12"} {
-					items = append(items, pdfTextItem{label: "finding title", ref: id, text: "보안 " + id})
-				}
-				return items
-			}(),
-			want:   []string{"12 item(s): finding title (12)", "Korean Hangul", "F-10 and 2 more."},
-			absent: []string{"F-11"},
-		},
-		{
-			name:   "characters written as codes are not called boxes",
-			items:  []pdfTextItem{{label: "client", text: "😀"}},
-			want:   []string{`so they appear as codes such as \U0001f600.`, "HTML and DOCX exports keep the original text."},
-			absent: []string{"boxes", "text layer"},
+			name:  "characters written as codes are not called boxes",
+			drawn: "😀",
+			want: `Rendering note: this PDF cannot draw some characters. The embedded font has no glyphs for other characters, so they appear as codes such as \U0001f600.` +
+				" The HTML and DOCX exports keep the original text.",
 		},
 		{
 			name:  "boxes and codes are both named",
-			items: []pdfTextItem{{label: "client", text: "𠮷野"}},
-			want:  []string{`so they appear as empty boxes or codes such as \U0001f600.`, "text layer keeps the characters behind the boxes."},
+			drawn: "𠮷野",
+			want: `Rendering note: this PDF cannot draw some characters. The embedded font has no glyphs for Chinese characters, so they appear as empty boxes or codes such as \U0001f600.` +
+				" The text layer keeps the characters behind the boxes. The HTML and DOCX exports keep the original text.",
 		},
 		{
-			name:   "no other format shows a control character",
-			items:  []pdfTextItem{{label: "client", text: "a\x1bb"}},
-			want:   []string{"no glyphs for control characters, so they appear as empty boxes."},
-			absent: []string{"HTML", "DOCX"},
+			name:  "no other format shows a control character",
+			drawn: "a\x1bb",
+			want: "Rendering note: this PDF cannot draw some characters. The embedded font has no glyphs for control characters, so they appear as empty boxes." +
+				" The text layer keeps the characters behind the boxes.",
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			gaps, err := findGlyphGaps(tc.items)
+			note, err := renderingNote(tc.drawn, tc.findings, true)
 			if err != nil {
 				t.Fatal(err)
 			}
-			note := gaps.note(true)
-			if len(tc.want) == 0 {
-				if note != "" {
-					t.Fatalf("note = %q, want none", note)
-				}
-				return
-			}
-			for _, want := range tc.want {
-				if !strings.Contains(note, want) {
-					t.Fatalf("note = %q, want it to contain %q", note, want)
-				}
-			}
-			for _, absent := range tc.absent {
-				if strings.Contains(note, absent) {
-					t.Fatalf("note = %q, must not contain %q", note, absent)
-				}
+			if note != tc.want {
+				t.Fatalf("note = %q\nwant   %q", note, tc.want)
 			}
 			if missing, err := undrawableRunes(note); err != nil || len(missing) != 0 {
 				t.Fatalf("the note itself must be drawable, missing %q, err %v", string(missing), err)
@@ -156,8 +134,8 @@ func TestReportStatesTextItCannotDraw(t *testing.T) {
 
 	text := drawnText(t, first)
 	for _, want := range []string{
-		"Rendering note: this PDF cannot draw some characters in 2 item(s): finding title (2).",
-		"Affected findings: F-cjk-1, F-cjk-2.",
+		"Rendering note: this PDF cannot draw some characters.",
+		"Affected finding titles: F-cjk-1, F-cjk-2.",
 		"HTML and DOCX exports keep the original text.",
 	} {
 		if !strings.Contains(text, want) {
@@ -211,7 +189,7 @@ func TestDocumentArtifactStatesTextItCannotDraw(t *testing.T) {
 		t.Fatal("repeated document artifact exports differ")
 	}
 	text := drawnText(t, first)
-	if !strings.Contains(text, "cannot draw some characters in 2 item(s): paragraph (1), title (1).") {
+	if !strings.Contains(text, "no glyphs for Chinese characters, Japanese kana, so they appear as empty boxes.") {
 		t.Fatalf("document artifact PDF does not state the undrawable text:\n%s", text)
 	}
 	if strings.Contains(text, "HTML") || strings.Contains(text, "DOCX") {

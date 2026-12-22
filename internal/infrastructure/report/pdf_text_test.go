@@ -29,8 +29,7 @@ func drawnText(t *testing.T, pdf []byte) string {
 	return strings.Join(words, " ")
 }
 
-// storedText is one report input per kind of stored text the PDF draws. The keys are the labels the
-// rendering note uses.
+// storedText maps each kind of stored text the PDF draws to its value. Absent keys read "plain".
 type storedText map[string]string
 
 func renderStoredText(t *testing.T, text storedText) []byte {
@@ -41,31 +40,31 @@ func renderStoredText(t *testing.T, text storedText) []byte {
 		}
 		return "plain"
 	}
-	eng := &engagement.Engagement{Name: get("engagement name"), Client: get("client"), Scope: engagement.Scope{
-		InScope:    []engagement.Target{{Kind: engagement.TargetDomain, Value: get("scope target")}},
-		OutOfScope: []engagement.Target{{Kind: engagement.TargetDomain, Value: get("scope target, excluded")}},
+	eng := &engagement.Engagement{Name: get("engagement name"), Client: get("client"), Status: engagement.Status(get("engagement status")), Scope: engagement.Scope{
+		InScope:    []engagement.Target{{Kind: engagement.TargetKind(get("scope kind")), Value: get("scope target")}},
+		OutOfScope: []engagement.Target{{Kind: engagement.TargetDomain, Value: get("excluded target")}},
 	}}
 	findings := []finding.Finding{
-		{ID: "F-1", Title: get("finding title"), Severity: shared.SeverityHigh, Status: finding.StatusOpen},
+		{ID: shared.ID(get("finding ID")), Title: get("finding title"), Severity: shared.Severity(get("severity")), Status: finding.Status(get("finding status"))},
 	}
 	insight := ports.ReportInsight{
 		HasScan:          true,
-		CompletenessNote: get("scan coverage note"),
-		CoverageWarnings: []string{get("scan coverage note, warning")},
-		PinnedInputs:     []string{get("reproducibility")},
-		GrypeDBVersion:   get("reproducibility, grype"),
-		VulnDBSnapshot:   get("reproducibility, snapshot"),
-		ExecutionMode:    get("reproducibility, mode"),
+		CompletenessNote: get("completeness note"),
+		CoverageWarnings: []string{get("coverage warning")},
+		PinnedInputs:     []string{get("pinned input")},
+		GrypeDBVersion:   get("grype version"),
+		VulnDBSnapshot:   get("vulnerability snapshot"),
+		ExecutionMode:    get("execution mode"),
 		EvidenceIntact:   true,
 		EvidenceCount:    1,
-		EvidenceHead:     get("evidence"),
+		EvidenceHead:     get("evidence head"),
 		EvidenceAttested: true,
-		EvidenceKeyID:    get("evidence, key"),
-		RiskRationales:   []ports.RiskRationale{{Subject: get("AI analysis"), Drivers: []string{get("AI analysis, driver")}}},
-		CorrelationNotes: []ports.CorrelationNote{{Subject: get("AI analysis, note"), Reporters: []string{"plain"}, Missing: []string{"plain"}}},
-		DASTPhases:       []ports.ReportDASTPhase{{EvidenceID: get("DAST phase"), Phase: "plain", State: ports.ReportDASTPhaseComplete}},
+		EvidenceKeyID:    get("evidence key"),
+		RiskRationales:   []ports.RiskRationale{{Subject: get("AI subject"), Drivers: []string{get("AI driver")}}},
+		CorrelationNotes: []ports.CorrelationNote{{Subject: get("AI cross-check"), Reporters: []string{"plain"}, Missing: []string{"plain"}}},
+		DASTPhases:       []ports.ReportDASTPhase{{EvidenceID: get("DAST phase"), Phase: get("DAST name"), State: ports.ReportDASTPhaseComplete}},
 	}
-	pdf, err := NewRenderer().Render(context.Background(), eng, findings, insight, pdfTextAt, "v1")
+	pdf, err := NewRenderer().Render(context.Background(), eng, findings, insight, pdfTextAt, get("version"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,10 +72,10 @@ func renderStoredText(t *testing.T, text storedText) []byte {
 }
 
 var storedTextFields = []string{
-	"engagement name", "client", "scope target", "scope target, excluded", "finding title",
-	"scan coverage note", "scan coverage note, warning",
-	"reproducibility", "reproducibility, grype", "reproducibility, snapshot", "reproducibility, mode",
-	"evidence", "evidence, key", "AI analysis", "AI analysis, driver", "AI analysis, note", "DAST phase",
+	"engagement name", "client", "engagement status", "scope kind", "scope target", "excluded target",
+	"finding ID", "finding title", "finding status", "severity", "completeness note", "coverage warning",
+	"pinned input", "grype version", "vulnerability snapshot", "execution mode", "evidence head", "evidence key",
+	"AI subject", "AI driver", "AI cross-check", "DAST phase", "DAST name", "version",
 }
 
 func renderArtifact(t *testing.T, title, revision, head, paragraph string) []byte {
@@ -95,16 +94,15 @@ func renderArtifact(t *testing.T, title, revision, head, paragraph string) []byt
 func TestEveryStoredTextIsDisclosedAndRendered(t *testing.T) {
 	for _, field := range storedTextFields {
 		t.Run(field, func(t *testing.T) {
-			label, _, _ := strings.Cut(field, ",")
 			pdf := renderStoredText(t, storedText{field: "𠮷野 \U00010000"})
 			if !bytes.Equal(pdf, renderStoredText(t, storedText{field: "𠮷野 \U00010000"})) {
 				t.Fatal("repeated exports differ")
 			}
 			text := drawnText(t, pdf)
-			if want := "in 1 item(s): " + label + " (1)."; !strings.Contains(text, want) {
-				t.Errorf("the note does not contain %q:\n%s", want, text)
+			if !strings.Contains(text, "Rendering note:") {
+				t.Errorf("the PDF does not state that it cannot draw some characters:\n%s", text)
 			}
-			if !strings.Contains(text, `\U00020bb7野 \U00010000`) {
+			if !strings.Contains(strings.ReplaceAll(text, " ", ""), `\U00020bb7野\U00010000`) {
 				t.Errorf("the character above U+FFFF is not written as a code:\n%s", text)
 			}
 		})
@@ -118,8 +116,8 @@ func TestEveryStoredTextIsDisclosedAndRendered(t *testing.T) {
 	for label, a := range artifacts {
 		t.Run("artifact "+label, func(t *testing.T) {
 			text := drawnText(t, renderArtifact(t, a[0], a[1], a[2], a[3]))
-			if want := "in 1 item(s): " + label + " (1)."; !strings.Contains(text, want) {
-				t.Errorf("the note does not contain %q:\n%s", want, text)
+			if !strings.Contains(text, "Rendering note:") {
+				t.Errorf("the PDF does not state that it cannot draw some characters:\n%s", text)
 			}
 			if !strings.Contains(text, `\U00020bb7野`) {
 				t.Errorf("the character above U+FFFF is not written as a code:\n%s", text)
@@ -171,7 +169,7 @@ func TestTitleOfCodesStaysInsideItsColumn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	measure, err := newColumnMeasurer(drawableMaroto{maroto.New(cfg)})
+	measure, err := newColumnMeasurer(maroto.New(cfg))
 	if err != nil {
 		t.Fatal(err)
 	}
