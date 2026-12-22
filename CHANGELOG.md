@@ -286,6 +286,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **The Engagements page no longer reports zero engagements when the list fails to load.** After a
+  failed first load it shows the error and a Retry button, with no zero totals, no "0 engagements
+  found" and no "No engagements yet". When a later refresh fails, the page keeps the list that last
+  loaded and says it may be out of date, with a Retry button. An account with no engagements still
+  sees the empty state.
 - **`packaging/scripts/build-worker-package.sh` stops before it deletes earlier output when `nfpm` is
   missing.** The message names the tool. The packaging and AWS staging checks no longer pipe into
   `grep -q`, which could fail at random or hide a forbidden setting.
