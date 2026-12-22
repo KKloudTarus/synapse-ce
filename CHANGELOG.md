@@ -299,6 +299,56 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   log(target)`). Only the condition of the guard now decides which variable it checks, so such a
   finding stays `propagated` and `needs-runtime-proof`. A guard whose condition names the sink
   variable, or a value derived from it, still counts.
+- **A long engagement name no longer prints over the PDF subtitle.** The name row in the PDF
+  title block grows when the name wraps, keeping 1 mm before the "Generated" line. A one-line
+  name keeps the original 8 mm row, so short names render where they did.
+- **PDF findings rows are separated when a title wraps.** Each finding row now keeps 1.5 mm
+  below it, so a wrapped title's last line no longer sits one line pitch from the next finding.
+  Before, every baseline in the table was 8 pt apart, inside a row and between rows alike.
+- **The SBOM scan cache no longer reports one source tree's packages for another.** The cache key was file
+  metadata (relative path, size, modification time) plus the producer version, so two trees whose files
+  shared that metadata, as reproducible archives make them, got whichever inventory was stored first: a
+  `go.mod` requiring `golang.org/x/crypto` v0.52.0 was reported at v0.36.0 after scanning a tree that required
+  v0.36.0. The producer identity in the key now carries input content. The owned producer hashes every
+  manifest it reads and each companion file it reads beside one (`go.sum`, `package.json`, `Cargo.toml`,
+  `Gemfile`, `pubspec.yaml`); the optional Syft producer hashes every regular file and does not cache a tree
+  over 1 GiB. The same tree checked out in another directory is still a hit. A manifest replaced in place by
+  one of the same size and time is a miss too. `docs/guide/configuration.md` describes what the key holds.
+- **Every lockfile that pins a package version is listed on its component.** When two services each
+  locked the same version (for example `svc-a/package-lock.json` and `svc-b/package-lock.json` both
+  pinning `minimist` 1.2.5), the owned producer kept only the lockfile it walked first, so the owners
+  of the other service were never told. The component now lists every such lockfile in a sorted
+  `Locations`, the CycloneDX export carries each one as an occurrence, and ownership routing uses all
+  of them; a project root that introduces the package no longer marks the routing incomplete, because
+  its lockfile is one of those locations. The package and its vulnerabilities are still counted once.
+  npm, pnpm, Yarn and Bun are covered. A checksum one lockfile records is kept whichever lockfile is
+  read first, and dropped when two locks record different digests. The producer version is now
+  `ownsbom/0.36.0`, so SBOMs cached under an earlier version are regenerated.
+- **A gem platform build gets the advisories of its gem version.** `Gemfile.lock` records a platform
+  build as `nokogiri (1.16.5-x86_64-linux)`, and the RubyGems comparator read the platform as a
+  pre-release, so the build sorted below 1.16.5: an advisory fixed in 1.16.5 was reported on it, one
+  introduced in 1.16.5 was missed, and a version listed by name (1.16.4) did not match its builds.
+  The comparator now orders a Bundler platform build (Linux, musl, macOS, Windows and Java names) as
+  its release, so ranges, listed versions and suggested fixes match the plain version, and the OSV
+  source is queried with the release version. A `-` suffix that is not a platform, such as
+  `1.0.0-rc1`, stays a pre-release, and each platform build stays its own component in the inventory.
+- **SPDX 3.0.1 exports carry dependency relationships and declared licenses.** The default SPDX export
+  (`GET /api/v1/engagements/{id}/export/spdx`) now has the same package edges as the SPDX 2.3 export of
+  the same scan: runtime edges as `dependsOn`, optional and provided edges as `hasOptionalDependency` and
+  `hasProvidedDependency`, and development and test edges as `LifecycleScopedRelationship`. Each package
+  with a recorded license gets a `hasDeclaredLicense` relationship to a `simplelicensing_LicenseExpression`;
+  a proprietary or unresolved value is written as a `LicenseRef-`, and a package with no recorded license
+  gets no license relationship. The document comment states what is left out. Every export shape now
+  validates against the official SPDX 3.0.1 JSON schema.
+- **Licenses in Go module subfolders are reported.** A license file below a vendored module's root
+  (for example `internal/bundled/LICENSE` or `third_party/zlib/LICENSE`) was ignored, so coverage could
+  read 100% while part of the shipped code had a different license. Each such notice is now listed with
+  its path and the folder it covers (`notices` in `--json` license rows, `synapse:license:evidence` in
+  CycloneDX). A notice for shipped code is added to the module's licenses as a folder-scoped grant
+  marked for review; it never replaces the root license. A module whose only notice is in a subfolder
+  stays unknown with reason `license_only_in_subfolder`, so it does not count toward coverage. Notices
+  in `testdata`, example, sample and demo folders, and in folders the Go tool ignores (`_x`, `.x`), are
+  kept as evidence only. A nested module listed in `vendor/modules.txt` keeps its own notices.
 - **EC2 instances are recorded as public when any network interface has a public address.** Cloud posture
   runs read only the main public IPv4 address, so an address on a second interface or a secondary private
   address, and global IPv6 addresses, were missed. The value still does not say whether the instance can be

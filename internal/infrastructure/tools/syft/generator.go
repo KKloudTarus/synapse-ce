@@ -70,7 +70,7 @@ func (g *Generator) SBOMProducerIdentity(ctx context.Context, targetRef string) 
 	if err != nil {
 		return "", false, fmt.Errorf("resolve syft executable: %w", err)
 	}
-	cacheable, err := syftInputCacheable(ctx, targetRef)
+	cacheable, inputs, err := syftInputCacheable(ctx, targetRef)
 	if err != nil || !cacheable {
 		return "", false, err
 	}
@@ -130,20 +130,23 @@ func (g *Generator) SBOMProducerIdentity(ctx context.Context, targetRef string) 
 		return "", false, nil
 	}
 	configHash := sha256.Sum256(result.Stdout)
-	return fmt.Sprintf("syft:v2:%x:%x", binaryHash, configHash), true, nil
+	return fmt.Sprintf("syft:v3:%x:%x:%s", binaryHash, configHash, inputs), true, nil
 }
 
 // Maven resolution can read mutable local or remote POMs not represented by the
 // target digest. Images and archives can contain such inputs without exposing their
 // names to a filesystem walk, so decline caching rather than assume they are absent.
-func syftInputCacheable(ctx context.Context, targetRef string) (bool, error) {
+func syftInputCacheable(ctx context.Context, targetRef string) (bool, string, error) {
 	if sourceScheme(targetRef) != "dir" {
-		return false, nil
+		return false, "", nil
 	}
 	const maxEntries = 300000 // At most the SBOM cache's fingerprint walk budget.
 	entries := 0
 	cacheable := true
-	err := filepath.WalkDir(targetRef, func(_ string, entry fs.DirEntry, err error) error {
+	// Syft can catalog any file, so its identity covers the content of every regular file. The SBOM cache key is
+	// file metadata only; two trees that share path, size and modification time would otherwise share an entry.
+	inputs := newContentDigest(targetRef)
+	err := filepath.WalkDir(targetRef, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -169,9 +172,19 @@ func syftInputCacheable(ctx context.Context, targetRef string) (bool, error) {
 			cacheable = false
 			return fs.SkipAll
 		}
+		if !entry.Type().IsRegular() {
+			return nil
+		}
+		if !inputs.add(path) {
+			cacheable = false
+			return fs.SkipAll
+		}
 		return nil
 	})
-	return cacheable, err
+	if err != nil || !cacheable {
+		return false, "", err
+	}
+	return true, inputs.sum256(), nil
 }
 
 // Generate runs `syft scan dir:<target> -o cyclonedx-json` and maps the result
