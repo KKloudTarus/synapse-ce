@@ -293,6 +293,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Every Project page now shows missing and zero duplication the same way.** Without a duplication report,
+  the analysis detail card showed "Duplication 0%" while its gate card read "no data", and a report with no
+  eligible code lines showed as unavailable on Overview although the gate recorded a measured 0. Overview
+  and the detail card now read the same measured-or-unavailable answer as the gate and Measures: no report
+  is unavailable, a report with no eligible lines is 0%, and nonzero values are unchanged. Analysis
+  responses add `duplication_available` so clients can tell the two cases apart.
 - **Running an undecided DAST proposal answers 409, not a retryable 500.** The scan run route and the
   runtime verification run route now reply "action awaiting human approval: decide the approval before
   running it" with code `conflict` and `retryable: false`, through the shared error mapping, so any
