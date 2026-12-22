@@ -748,6 +748,9 @@ func trackDestructuringTaint(line, lower string, lineNo int, tainted, sanitized 
 	if hasSourceCue(lower) {
 		for _, name := range names {
 			st := taintState{SourceLine: lineNo, LastLine: lineNo, Steps: []string{fmt.Sprintf("%s<-destructured-source@%d", name, lineNo)}}
+			if v, prev, ok := firstVariableUse(tainted, rhs); ok {
+				st = appendStep(prev, fmt.Sprintf("%s<-destructure(%s)@%d", name, v, lineNo))
+			}
 			if sanitizes(lower) {
 				sanitized[name] = appendStep(st, fmt.Sprintf("%s sanitized@%d", name, lineNo))
 				delete(tainted, name)
@@ -794,6 +797,9 @@ func trackMemberTaint(line, lower string, lineNo int, tainted, sanitized map[str
 	base := accessPathBase(lhs)
 	if hasSourceCue(lower) {
 		st := taintState{SourceLine: lineNo, LastLine: lineNo, Steps: []string{fmt.Sprintf("%s<-member-source@%d", lhs, lineNo)}}
+		if v, prev, ok := firstVariableUse(tainted, rhs); ok {
+			st = appendStep(prev, fmt.Sprintf("%s<-member(%s)@%d", lhs, v, lineNo))
+		}
 		if sanitizes(lower) {
 			sanitized[lhs] = appendStep(st, fmt.Sprintf("%s sanitized@%d", lhs, lineNo))
 			if base != "" {
@@ -1097,7 +1103,7 @@ func propagatedDataFlowEvidence(lines []string, firstLine, sinkIdx int, projectS
 				return fmt.Sprintf("sanitized: %s reaches sink line %d after sanitizer/validator cue; path=%s", v, lineNo, strings.Join(st.Steps, " -> ")), "sanitized"
 			}
 			if v, st, ok := firstVariableUse(tainted, raw); ok {
-				if ev := guardedTaintEvidence(lines[:i+1], firstLine, tainted, st); ev != "" {
+				if ev := guardedTaintEvidence(lines[:i+1], firstLine, tainted, v, st); ev != "" {
 					return fmt.Sprintf("guarded: %s assigned from request/source at line %d reaches sink line %d after guard cue; guard=%s; path=%s", v, st.SourceLine, lineNo, ev, strings.Join(st.Steps, " -> ")), "guarded"
 				}
 			}
@@ -1172,15 +1178,15 @@ func propagatedDataFlowEvidence(lines []string, firstLine, sinkIdx int, projectS
 }
 
 // guardedTaintEvidence returns the guard line for the tainted variable whose guard sits closest to
-// the sink (the latest line in the window), ties broken by variable name. Only variables that share
-// the sink variable's origin step (the variable itself or one derived from the same source
-// assignment) count, so a guard on an unrelated request value is never reported for the sink.
+// the sink (the latest line in the window), ties broken by variable name. Only the sink variable
+// and its ancestors or descendants in the recorded taint steps count: a guard on a sibling read
+// from the same container, or on an unrelated request value, is never reported for the sink.
 // Ranging over the map and returning the first hit let Go's randomized iteration order pick the
 // reported guard.
-func guardedTaintEvidence(lines []string, firstLine int, tainted map[string]taintState, sink taintState) string {
+func guardedTaintEvidence(lines []string, firstLine int, tainted map[string]taintState, sinkName string, sink taintState) string {
 	best, bestIdx, bestName := "", -1, ""
 	for v, st := range tainted {
-		if len(st.Steps) == 0 || len(sink.Steps) == 0 || st.Steps[0] != sink.Steps[0] {
+		if v != sinkName && !taintAncestor(v, sink) && !taintAncestor(sinkName, st) {
 			continue
 		}
 		ev, idx := guardedVariableEvidenceAt(lines, firstLine, v)
@@ -1192,6 +1198,24 @@ func guardedTaintEvidence(lines []string, firstLine int, tainted map[string]tain
 		}
 	}
 	return best
+}
+
+// taintAncestor reports whether st records name as an ancestor: the left side of the origin step,
+// or the parent named by a later step ("x<-name@", "x<-member(name)@"). appendStep keeps the origin
+// step, so the root ancestor survives truncation.
+func taintAncestor(name string, st taintState) bool {
+	for i, step := range st.Steps {
+		if i == 0 {
+			if strings.HasPrefix(step, name+"<-") {
+				return true
+			}
+			continue // the origin step names a source kind ("x<-source@3"), never a parent
+		}
+		if strings.Contains(step, "<-"+name+"@") || strings.Contains(step, "("+name+")@") {
+			return true
+		}
+	}
+	return false
 }
 
 func guardedVariableEvidence(lines []string, firstLine int, variable string) string {

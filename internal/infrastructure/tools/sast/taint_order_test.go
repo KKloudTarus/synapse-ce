@@ -87,72 +87,142 @@ func TestGuardedTaintEvidenceIsDeterministic(t *testing.T) {
 		"if (!validate(path)) return res.status(400).end()",
 		"fetch(`https://${host}/${path}`)",
 	}
-	origin := []string{"url<-source@10"}
-	tainted := map[string]taintState{"host": {SourceLine: 1, Steps: origin}, "path": {SourceLine: 2, Steps: origin}}
+	sink := taintState{Steps: []string{"url<-source@10"}}
+	tainted := map[string]taintState{
+		"host": {SourceLine: 1, Steps: []string{"url<-source@10", "host<-url@11"}},
+		"path": {SourceLine: 2, Steps: []string{"url<-source@10", "path<-url@12"}},
+	}
 	want := "line 14: if (!validate(path)) return res.status(400).end()"
 	for i := 0; i < taintOrderRepeats; i++ {
-		if got := guardedTaintEvidence(lines, 11, tainted, taintState{Steps: origin}); got != want {
+		if got := guardedTaintEvidence(lines, 11, tainted, "url", sink); got != want {
 			t.Fatalf("run %d: guardedTaintEvidence = %q, want %q", i, got, want)
 		}
 	}
 
 	// Two variables guarded on the same line: the name tie-break decides, and the text is the same.
 	same := []string{"if (!validate(a) || !validate(b)) return", "exec(a + b)"}
+	derived := map[string]taintState{"b": {Steps: []string{"x<-source@1", "b<-x@1"}}, "a": {Steps: []string{"x<-source@1", "a<-x@1"}}}
 	for i := 0; i < taintOrderRepeats; i++ {
-		if got := guardedTaintEvidence(same, 1, map[string]taintState{"b": {Steps: origin}, "a": {Steps: origin}}, taintState{Steps: origin}); got != "line 1: if (!validate(a) || !validate(b)) return" {
+		if got := guardedTaintEvidence(same, 1, derived, "x", taintState{Steps: []string{"x<-source@1"}}); got != "line 1: if (!validate(a) || !validate(b)) return" {
 			t.Fatalf("run %d: same-line guard = %q", i, got)
 		}
 	}
 
-	if got := guardedTaintEvidence(lines, 11, map[string]taintState{"other": {Steps: origin}}, taintState{Steps: origin}); got != "" {
+	if got := guardedTaintEvidence(lines, 11, map[string]taintState{"other": {Steps: []string{"url<-source@10", "other<-url@9"}}}, "url", sink); got != "" {
 		t.Fatalf("unguarded variable reported a guard: %q", got)
 	}
-	if got := guardedTaintEvidence(lines, 11, tainted, taintState{Steps: []string{"other<-source@9"}}); got != "" {
+	if got := guardedTaintEvidence(lines, 11, tainted, "other", taintState{Steps: []string{"other<-source@9"}}); got != "" {
 		t.Fatalf("guard of a variable with another origin reported: %q", got)
+	}
+	// A sibling read from the same container shares the origin step but is not an ancestor.
+	if got := guardedTaintEvidence(lines, 11, map[string]taintState{"path": tainted["path"]}, "host", tainted["host"]); got != "" {
+		t.Fatalf("guard of a sibling variable reported: %q", got)
 	}
 }
 
-// A guard counts for the sink variable only when it constrains that variable or one derived from the
-// same source assignment. A guard on an unrelated request value must not mark the sink as guarded.
+func TestTaintAncestor(t *testing.T) {
+	// "source" appears only as the origin step's source kind, so it is not an ancestor.
+	st := taintState{Steps: []string{"q<-source@3", "target<-q@4", "parsed.host<-member(target)@5", "h<-destructure(parsed.host)@6"}}
+	for name, want := range map[string]bool{
+		"q": true, "target": true, "parsed.host": true, "h": false, "debug": false, "ta": false, "source": false,
+	} {
+		if got := taintAncestor(name, st); got != want {
+			t.Errorf("taintAncestor(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
+// A guard counts for the sink variable only when it constrains that variable, an ancestor it was
+// derived from, or a value derived from it. A guard on an unrelated request value or on a sibling
+// read from the same container must not mark the sink as guarded.
 func TestGuardEvidenceBelongsToSinkVariableLineage(t *testing.T) {
+	js := func(body, sink string) map[string]string {
+		return map[string]string{"routes/proxy.js": "\nrouter.get(\"/proxy\", async (req, res) => {\n" + body +
+			"\n  const r = await fetch(" + sink + ")\n  res.send(await r.text())\n})\n"}
+	}
+	flask := func(body string) map[string]string {
+		return map[string]string{"app.py": "\n@app.route(\"/search\")\ndef search():\n" + body +
+			"\n    return cursor.execute(\"SELECT * FROM users WHERE name = '\" + name + \"'\")\n"}
+	}
+	const ssrf, sqli = "ssrf-fetch-user-url", "generic-sql-dynamic-execute"
 	for _, tc := range []struct {
-		name, body, confidence, disposition, want, absent string
+		name                          string
+		files                         map[string]string
+		rule, confidence, disposition string
+		want, absent                  string
 	}{
 		{
-			name: "unrelated source variable",
-			body: `  const target = req.query.url
-  const debug = req.query.debug
-  if (!validate(debug)) return res.status(400).end()`,
-			confidence: "propagated", disposition: "needs-runtime-proof", want: "target<-source", absent: "debug",
+			name:  "unrelated source variable",
+			files: js("  const target = req.query.url\n  const debug = req.query.debug\n  if (!validate(debug)) return res.status(400).end()", "target"),
+			rule:  ssrf, confidence: "propagated", disposition: "needs-runtime-proof", want: "target<-source", absent: "debug",
 		},
 		{
-			name: "sibling destructured variable",
-			body: `  const { target, debug } = req.query
-  if (!validate(debug)) return res.status(400).end()`,
-			confidence: "propagated", disposition: "needs-runtime-proof", want: "target<-destructured-source", absent: "debug",
+			name:  "sibling destructured variable",
+			files: js("  const { target, debug } = req.query\n  if (!validate(debug)) return res.status(400).end()", "target"),
+			rule:  ssrf, confidence: "propagated", disposition: "needs-runtime-proof", want: "target<-destructured-source", absent: "debug",
 		},
 		{
-			name: "variable derived from the sink variable",
-			body: `  const target = req.query.url
-  const host = new URL(target).hostname
-  if (!allowedHosts.has(host)) throw new Error("forbidden")`,
-			confidence: "guarded", disposition: "needs-review-counterevidence", want: "guard=line 5: if (!allowedHosts.has(host))",
+			name:  "sibling read from a query container",
+			files: js("  const q = req.query\n  const target = q.url\n  const debug = q.debug\n  if (!validate(debug)) return res.status(400).end()", "target"),
+			rule:  ssrf, confidence: "propagated", disposition: "needs-runtime-proof", want: "target<-q@4", absent: "debug",
+		},
+		{
+			name:  "sibling read from a body container",
+			files: js("  const input = req.body\n  const target = input.url\n  const debug = input.debug\n  if (!validate(debug)) return res.status(400).end()", "target"),
+			rule:  ssrf, confidence: "propagated", disposition: "needs-runtime-proof", want: "target<-input@4", absent: "debug",
+		},
+		{
+			name:  "sibling read from a flask args container",
+			files: flask("    args = request.args\n    name = args.get(\"name\")\n    debug = args.get(\"debug\")\n    if not validate(debug):\n        abort(400)"),
+			rule:  sqli, confidence: "propagated", disposition: "needs-runtime-proof", want: "name<-args@5", absent: "debug",
+		},
+		{
+			name:  "variable derived from the sink variable",
+			files: js("  const target = req.query.url\n  const host = new URL(target).hostname\n  if (!allowedHosts.has(host)) throw new Error(\"forbidden\")", "target"),
+			rule:  ssrf, confidence: "guarded", want: "guard=line 5: if (!allowedHosts.has(host))",
+		},
+		{
+			name:  "binding destructured from the sink variable",
+			files: js("  const target = req.query.url\n  const { hostname } = new URL(target)\n  if (!allowedHosts.has(hostname)) return res.status(400).end()", "target"),
+			rule:  ssrf, confidence: "guarded", want: "guard=line 5: if (!allowedHosts.has(hostname))",
+		},
+		{
+			name:  "member assigned from the sink variable",
+			files: js("  const target = req.query.url\n  const parsed = {}\n  parsed.host = new URL(target).hostname\n  if (!allowedHosts.has(parsed.host)) return res.status(400).end()", "target"),
+			rule:  ssrf, confidence: "guarded", want: "guard=line 6: if (!allowedHosts.has(parsed.host))",
+		},
+		{
+			name:  "alias of the sink variable",
+			files: js("  const target = req.query.url\n  const t2 = target\n  if (!allowedHosts.has(t2)) return res.status(400).end()", "target"),
+			rule:  ssrf, confidence: "guarded", want: "guard=line 5: if (!allowedHosts.has(t2))",
+		},
+		{
+			name:  "ancestor of the sink variable",
+			files: js("  const target = req.query.url\n  const t2 = target\n  if (!allowedHosts.has(target)) return res.status(400).end()", "t2"),
+			rule:  ssrf, confidence: "guarded", want: "guard=line 5: if (!allowedHosts.has(target))",
+		},
+		{
+			name:  "flask value parsed from the sink variable",
+			files: flask("    name = request.args.get(\"name\")\n    host = urlparse(name).hostname\n    if not validate(host):\n        abort(400)"),
+			rule:  sqli, confidence: "guarded", want: "guard=line 6: if not validate(host):",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
-			writeFile(t, root, "routes/proxy.js", "\nrouter.get(\"/proxy\", async (req, res) => {\n"+tc.body+"\n  const r = await fetch(target)\n  res.send(await r.text())\n})\n")
+			for rel, content := range tc.files {
+				writeFile(t, root, rel, content)
+			}
 			got, err := New().AnalyzeSource(context.Background(), root)
 			if err != nil {
 				t.Fatal(err)
 			}
 			var found bool
 			for _, f := range got {
-				if f.RuleID != "ssrf-fetch-user-url" {
+				if f.RuleID != tc.rule {
 					continue
 				}
 				found = true
-				if f.DataFlowConfidence != tc.confidence || f.ValidationDisposition != tc.disposition {
+				if f.DataFlowConfidence != tc.confidence || (tc.disposition != "" && f.ValidationDisposition != tc.disposition) {
 					t.Errorf("confidence, disposition = %q, %q; want %q, %q; evidence: %s", f.DataFlowConfidence, f.ValidationDisposition, tc.confidence, tc.disposition, f.DataFlowEvidence)
 				}
 				if !strings.Contains(f.DataFlowEvidence, tc.want) || (tc.absent != "" && strings.Contains(f.DataFlowEvidence, tc.absent)) {
@@ -160,7 +230,7 @@ func TestGuardEvidenceBelongsToSinkVariableLineage(t *testing.T) {
 				}
 			}
 			if !found {
-				t.Fatal("no ssrf-fetch-user-url finding")
+				t.Fatalf("no %s finding", tc.rule)
 			}
 		})
 	}
