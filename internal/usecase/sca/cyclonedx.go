@@ -425,7 +425,10 @@ func cdxLicenses(c sbom.Component) []cdxOutLicense {
 				}
 			}
 		}
-		if l.SPDXID != "" && strings.ContainsAny(l.SPDXID, " ()") {
+		// A CycloneDX license id must be an SPDX identifier. A value policy could not resolve, or one it
+		// files as proprietary ("proprietary", a LicenseRef), is exported by name so it is never read as a
+		// known license.
+		if l.SPDXID != "" && (strings.ContainsAny(l.SPDXID, " ()") || l.Category == sbom.LicenseProprietary || l.Category == sbom.LicenseUnknown) {
 			out = append(out, cdxOutLicense{License: &cdxOutLicenseID{Name: l.SPDXID}})
 			continue
 		}

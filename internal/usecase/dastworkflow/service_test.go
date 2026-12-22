@@ -112,7 +112,7 @@ func workflowForTest(t *testing.T, runner *fakeRunner, applier *fakeApplier) (*S
 	eng.Status = engagement.StatusActive
 	from, to := now.Add(-time.Hour), now.Add(time.Hour)
 	_ = eng.SetAuthorizationWindow(&from, &to, "UTC", now)
-	eng.Scope = engagement.Scope{InScope: []engagement.Target{{Kind: engagement.TargetURL, Value: "https://203.0.113.10/"}}}
+	eng.Scope = engagement.Scope{InScope: []engagement.Target{{Kind: engagement.TargetURL, Value: "https://203.0.113.10/"}, {Kind: engagement.TargetURL, Value: "https://scan.example.test/"}}}
 	repo := memory.NewEngagementRepository()
 	if err := repo.Create(context.Background(), eng); err != nil {
 		t.Fatal(err)
