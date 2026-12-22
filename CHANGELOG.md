@@ -391,6 +391,7 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   so the reported variable, source line, propagation steps and guard text could change between two scans
   of the same file. The variable that occurs first on the line is now reported, ties broken by name, and
   the guard closest to the sink wins. Taint semantics and confidence thresholds are unchanged.
+
 - **Project Comparison labels a change unavailable when either branch lacks a measurement.**
   Two measured zero values still compare as equal.
 
