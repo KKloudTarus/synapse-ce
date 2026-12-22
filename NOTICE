@@ -26,8 +26,9 @@ respective licenses.
 
 internal/infrastructure/tools/astwalk uses the Swift tree-sitter grammar bundled
 in github.com/smacker/go-tree-sitter v0.0.0-20240827094217-dd81d9e9be82, which
-was generated from github.com/alex-pinkus/tree-sitter-swift. The language
-structure in swift_language_cgo.go is declared after that bundle's
+was generated from github.com/alex-pinkus/tree-sitter-swift, tag
+0.5.0-with-generated-files, commit 57c1c6d6ffa1c44b330182d41717e6fe37430704.
+The language structure in swift_language_cgo.go is declared after that bundle's
 swift/parser.h, and the grammar's scanner state allocation is replaced there.
 
 MIT License

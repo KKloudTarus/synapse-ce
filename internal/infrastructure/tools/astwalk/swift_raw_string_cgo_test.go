@@ -3,8 +3,10 @@
 package astwalk
 
 import (
+	"bytes"
 	"context"
 	"testing"
+	"unsafe"
 
 	sitter "github.com/smacker/go-tree-sitter"
 	"github.com/smacker/go-tree-sitter/swift"
@@ -79,15 +81,19 @@ func TestSwiftRawStringRepeatedParsing(t *testing.T) {
 	}
 }
 
-// The bundled scanner only misbehaves with some allocators, so check that its allocation is replaced everywhere.
-func TestSwiftLanguageReplacesBundledScannerAllocation(t *testing.T) {
-	bundled, used := swift.GetLanguage(), specs["Swift"].lang
-	if languagePointer(used) == languagePointer(bundled) {
-		t.Fatal("the bundled Swift grammar is used without the scanner state allocation")
+// The bundled scanner only misbehaves with some allocators. This check works with all of them: the grammar in
+// use must differ from the bundled one in the scanner's create function and nowhere else.
+func TestSwiftLanguageReplacesOnlyBundledScannerCreate(t *testing.T) {
+	if unsafe.Sizeof(uintptr(0)) != 8 {
+		t.Skip("offsets below are for 64-bit platforms")
 	}
-	for s := sitter.Symbol(0); s < sitter.Symbol(500); s++ {
-		if got, want := used.SymbolName(s), bundled.SymbolName(s); got != want {
-			t.Fatalf("symbol %d is %q, want %q", s, got, want)
-		}
+	const create, destroy, size = 184, 192, 232 // offsets in TSLanguage, swift/parser.h
+	bundled := unsafe.Slice((*byte)(languagePointer(swift.GetLanguage())), size)
+	used := unsafe.Slice((*byte)(languagePointer(specs["Swift"].lang)), size)
+	if bytes.Equal(used[create:destroy], bundled[create:destroy]) {
+		t.Error("the bundled scanner create function is still in use")
+	}
+	if !bytes.Equal(used[:create], bundled[:create]) || !bytes.Equal(used[destroy:], bundled[destroy:]) {
+		t.Error("the Swift grammar differs from the bundled one outside the scanner create function")
 	}
 }
