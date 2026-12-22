@@ -403,8 +403,8 @@ func exportImported(t *testing.T, component string) map[string][]byte {
 // An imported document can name its subject by any text. A version makes the subject an inventoried package,
 // and without one it is only the project.
 func TestSBOMExportsOfAnImportHideCredentialsAndLocalPaths(t *testing.T) {
-	// A library subject is not the project, but its name is still the stored target.
-	for name, out := range exportImported(t, `{"type":"library","name":"https://robot:hunter2@git.example/org/app"}`) {
+	// A subject without a type is not kept as a component, but its name is still the stored target.
+	for name, out := range exportImported(t, `{"name":"https://robot:hunter2@git.example/org/app"}`) {
 		if bytes.Contains(out, []byte("hunter2")) || !bytes.Contains(out, []byte("https://***@git.example/org/app")) {
 			t.Errorf("%s target is not redacted:\n%s", name, out)
 		}

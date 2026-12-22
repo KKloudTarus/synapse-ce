@@ -33,6 +33,15 @@ type spdxDoc struct {
 	CreationInfo      spdxCreation   `json:"creationInfo"`
 	Packages          []spdxPackage  `json:"packages"`
 	Relationships     []spdxRelation `json:"relationships"`
+
+	HasExtractedLicensingInfos []spdxExtractedLicense `json:"hasExtractedLicensingInfos,omitempty"`
+}
+
+// spdxExtractedLicense defines a license that is not on the SPDX License List.
+type spdxExtractedLicense struct {
+	LicenseID     string `json:"licenseId"`
+	ExtractedText string `json:"extractedText"`
+	Comment       string `json:"comment"`
 }
 
 type spdxCreation struct {
@@ -172,10 +181,12 @@ func buildSPDX(doc *sbom.SBOM, target string, created time.Time) spdxDoc {
 		return comps[i].Version < comps[j].Version
 	})
 	ids := make([]string, len(comps))
+	licenseRefs := map[string]string{}
 	for i, c := range comps {
 		ids[i] = fmt.Sprintf("SPDXRef-Package-%d-%s", i, hash12(c.Name+"@"+c.Version+c.PURL))
-		out.Packages = append(out.Packages, spdxPackageOf(c, ids[i]))
+		out.Packages = append(out.Packages, spdxPackageOf(c, ids[i], licenseRefs))
 	}
+	out.HasExtractedLicensingInfos = spdxExtractedLicenses(licenseRefs)
 	project := spdxProjectPackage(name, subject)
 	refs, rootID := spdxGraphRefs(comps, ids, subject, project.SPDXID)
 	if rootID == project.SPDXID {
@@ -265,8 +276,8 @@ func spdxDirectDependencyGaps(comps []sbom.Component, ids []string, depth map[st
 }
 
 // spdxPackageOf renders one inventory component.
-func spdxPackageOf(c sbom.Component, id string) spdxPackage {
-	lic := spdxLicense(c)
+func spdxPackageOf(c sbom.Component, id string, licenseRefs map[string]string) spdxPackage {
+	lic := spdxLicense(c, licenseRefs)
 	pkg := spdxPackage{
 		SPDXID:           id,
 		Name:             c.Name,
@@ -464,19 +475,28 @@ func spdxHexDigest(alg, value string) (spdxAlg, hexVal string, ok bool) {
 	return sbom.CanonicalHexDigest(alg, value)
 }
 
-func spdxLicense(c sbom.Component) string {
-	var ids []string
-	for _, l := range c.Licenses {
-		if l.SPDXID != "" {
-			ids = append(ids, l.SPDXID)
-		} else if l.Name != "" {
-			ids = append(ids, l.Name)
-		}
-	}
-	if len(ids) == 0 {
+// spdxLicense renders a component's recorded licenses as an SPDX 2.3 license field and adds the recorded
+// text of each LicenseRef- to refs.
+func spdxLicense(c sbom.Component, refs map[string]string) string {
+	switch terms := spdxLicenseTerms(c, refs); len(terms) {
+	case 0:
 		return "NOASSERTION"
+	case 1:
+		return terms[0]
+	default:
+		return joinLicenseTerms(terms)
 	}
-	return strings.Join(ids, " AND ")
+}
+
+// spdxExtractedLicenses defines each LicenseRef- the packages use, which SPDX 2.3 requires.
+func spdxExtractedLicenses(refs map[string]string) []spdxExtractedLicense {
+	out := make([]spdxExtractedLicense, 0, len(refs))
+	for id, text := range refs {
+		out = append(out, spdxExtractedLicense{LicenseID: id, ExtractedText: text,
+			Comment: "The recorded license value. The license text was not collected."})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].LicenseID < out[j].LicenseID })
+	return out
 }
 
 func spdxSlug(s string) string {

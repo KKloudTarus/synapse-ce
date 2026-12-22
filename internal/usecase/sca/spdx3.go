@@ -395,43 +395,9 @@ func spdx3DependencyRelationships(dependencies []sbom.Dependency, refs map[strin
 }
 
 // spdx3License renders a component's recorded licenses as one SPDX license expression, or "" when none is
-// recorded. A value policy resolved to an SPDX identifier is used as is; a proprietary, unresolved or
-// name-only value becomes a LicenseRef-, so it is never read as a listed SPDX license. No-assertion
-// placeholders are dropped.
+// recorded. A value SPDX does not list becomes a LicenseRef-, so it is never read as a listed license.
 func spdx3License(c sbom.Component) string {
-	seen := map[string]bool{}
-	var terms []string
-	for _, l := range c.Licenses {
-		var term string
-		switch {
-		case l.SPDXID != "" && l.Category != sbom.LicenseProprietary && l.Category != sbom.LicenseUnknown:
-			term = l.SPDXID
-			if strings.Contains(term, " ") {
-				term = "(" + term + ")" // a compound expression keeps its own precedence inside the AND
-			}
-		default:
-			value := strings.TrimSpace(l.SPDXID)
-			if value == "" {
-				value = strings.TrimSpace(l.Name)
-			}
-			if value == "" {
-				value = strings.TrimSpace(l.RawValue)
-			}
-			if spdx3NoAssertion(value) {
-				continue
-			}
-			if strings.HasPrefix(value, "LicenseRef-") && spdx3IDString(strings.TrimPrefix(value, "LicenseRef-")) == strings.TrimPrefix(value, "LicenseRef-") {
-				term = value
-			} else {
-				term = "LicenseRef-" + spdx3IDString(value)
-			}
-		}
-		if !seen[term] {
-			seen[term] = true
-			terms = append(terms, term)
-		}
-	}
-	return strings.Join(terms, " AND ")
+	return joinLicenseTerms(spdxLicenseTerms(c, nil))
 }
 
 func spdx3NoAssertion(value string) bool {
