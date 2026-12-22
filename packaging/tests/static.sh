@@ -28,13 +28,13 @@ grep -Fq 'ExecStart=/opt/synapse/synapse-sandbox-check -mode=full -strict' packa
 grep -Fq 'Delegate=yes' packaging/systemd/synapse-worker-sandbox-check.service
 grep -Fq 'CapabilityBoundingSet=' packaging/systemd/synapse-worker-sandbox-check.service
 grep -Fq 'Before=synapse-worker.service' packaging/systemd/synapse-worker-sandbox-check.service
-if grep -Eq '(^|[[:space:]])(sudo|CAP_SYS_ADMIN|CAP_NET_ADMIN|SYS_ADMIN|NET_ADMIN)([[:space:]]|$)' <(grep -Ev '^[[:space:]]*#' packaging/systemd/synapse-worker-sandbox-check.service); then
+if grep -Eq '(^|[[:space:]=])(sudo|CAP_SYS_ADMIN|CAP_NET_ADMIN|SYS_ADMIN|NET_ADMIN)([[:space:]]|$)' <(grep -Ev '^[[:space:]]*#' packaging/systemd/synapse-worker-sandbox-check.service); then
     printf '%s\n' 'sandbox-check unit grants a forbidden privilege' >&2
     exit 1
 fi
 grep -Fq 'EnvironmentFile=/etc/synapse-worker/runtime.env' packaging/systemd/synapse-worker.service
 
-if grep -Eq '(^|[[:space:]])(sudo|CAP_SYS_ADMIN|CAP_NET_ADMIN|SYS_ADMIN|NET_ADMIN)([[:space:]]|$)' <(grep -Ev '^[[:space:]]*#' packaging/systemd/synapse-worker.service); then
+if grep -Eq '(^|[[:space:]=])(sudo|CAP_SYS_ADMIN|CAP_NET_ADMIN|SYS_ADMIN|NET_ADMIN)([[:space:]]|$)' <(grep -Ev '^[[:space:]]*#' packaging/systemd/synapse-worker.service); then
     printf '%s\n' 'worker unit grants a forbidden privilege' >&2
     exit 1
 fi
