@@ -1,0 +1,314 @@
+package misconfig
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
+)
+
+// workloadObject is a workload of one kind whose pod runs as root through the pod's securityContext.
+func workloadObject(apiVersion, kind, namespace string) string {
+	pod := "securityContext: {runAsUser: 0}\nhostNetwork: true\ncontainers:\n  - name: app\n    image: app:1\n  - name: side\n    image: side\n    securityContext:\n      privileged: true\n"
+	head := fmt.Sprintf("apiVersion: %s\nkind: %s\nmetadata:\n  name: web\n  namespace: %s\nspec:\n", apiVersion, kind, namespace)
+	switch kind {
+	case "Pod":
+		return head + indent(pod, 2)
+	case "CronJob":
+		return head + "  jobTemplate:\n    spec:\n      template:\n        spec:\n" + indent(pod, 10)
+	}
+	return head + "  template:\n    spec:\n" + indent(pod, 6)
+}
+
+func indent(text string, n int) string {
+	pad := strings.Repeat(" ", n)
+	return pad + strings.ReplaceAll(strings.TrimSuffix(text, "\n"), "\n", "\n"+pad) + "\n"
+}
+
+// listObjects covers every workload kind, every other kind a rule reads, and the rules that compare objects.
+func listObjects() []string {
+	return []string{
+		workloadObject("v1", "Pod", "a"),
+		workloadObject("apps/v1", "Deployment", "b"),
+		workloadObject("apps/v1", "StatefulSet", "b"),
+		workloadObject("apps/v1", "DaemonSet", "c"),
+		workloadObject("apps/v1", "ReplicaSet", "c"),
+		workloadObject("batch/v1", "Job", "d"),
+		workloadObject("batch/v1", "CronJob", "d"),
+		workloadObject("v1", "ReplicationController", "e"),
+		"apiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata: {name: deny, namespace: a}\nspec: {podSelector: {}}\n",
+		"apiVersion: v1\nkind: Service\nmetadata: {name: web}\n",
+		"apiVersion: v1\nkind: ServiceAccount\nmetadata: {name: web, namespace: a}\n",
+		"apiVersion: v1\nkind: Secret\nmetadata: {name: web, namespace: a}\nstringData: {k: example}\n",
+		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: web, namespace: a}\ndata:\n  db_password: example\n",
+		"apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata:\n  name: web\n  namespace: a\n  annotations:\n    nginx.ingress.kubernetes.io/server-snippet: x\nspec: {}\n",
+		"apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata: {name: reader}\nrules:\n  - apiGroups: [\"\"]\n    resources: [secrets]\n    verbs: [get]\n  - apiGroups: [\"*\"]\n    resources: [roles]\n    verbs: [escalate]\n",
+		"apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRoleBinding\nmetadata: {name: reader}\nroleRef: {kind: ClusterRole, name: reader}\nsubjects:\n  - {kind: ServiceAccount, name: web, namespace: a}\n",
+		"apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRoleBinding\nmetadata: {name: admin}\nroleRef: {kind: ClusterRole, name: cluster-admin}\n",
+		"apiVersion: v1\nkind: EphemeralContainers\nmetadata: {name: web, namespace: a}\nephemeralContainers:\n  - name: debug\n    image: debug\n",
+	}
+}
+
+func listOf(objects ...string) string {
+	out := "apiVersion: v1\nkind: List\nitems:\n"
+	for _, object := range objects {
+		out += "  - " + strings.TrimPrefix(indent(object, 4), "    ")
+	}
+	return out
+}
+
+func findingKeys(fs []ports.MisconfigRawFinding, line func(ports.MisconfigRawFinding) int) []string {
+	out := make([]string, 0, len(fs))
+	for _, f := range fs {
+		out = append(out, fmt.Sprintf("%s|%s|%s|%s|%d", f.RuleID, f.Resource, f.Severity, f.Description, line(f)))
+	}
+	slices.Sort(out)
+	return out
+}
+
+// Every kind a rule reads gives the same findings as an item of a List as it gives in a document of its own,
+// on the line that item occupies, including the rules that compare objects.
+func TestKubernetesListItemsMatchTheirOwnDocuments(t *testing.T) {
+	objects := listObjects()
+	files, firstLine := map[string]string{}, map[string]int{}
+	at := 4 // the first item follows apiVersion, kind and items
+	for i, object := range objects {
+		name := fmt.Sprintf("%02d.yaml", i)
+		files[name], firstLine[name] = object, at
+		at += strings.Count(object, "\n")
+	}
+	own := scan(t, files)
+	want := findingKeys(own, func(f ports.MisconfigRawFinding) int { return firstLine[f.File] + f.Line - 1 })
+	rules := rulesOf(own)
+	for _, rule := range []string{"kubernetes-run-as-root", "kubernetes-namespace-no-network-policy", "kubernetes-rbac-read-all-secrets", "kubernetes-rbac-cluster-admin-binding", "kubernetes-secret-in-manifest", "kubernetes-configmap-credential", "kubernetes-ingress-annotation-snippet"} {
+		if rules[rule] == 0 {
+			t.Fatalf("the fixture does not exercise %s: %v", rule, rules)
+		}
+	}
+	nested := "apiVersion: v1\nkind: List\nitems:\n"
+	line := func(f ports.MisconfigRawFinding) int { return f.Line }
+	for name, body := range map[string]string{
+		"one list":                  listOf(objects...),
+		"list after other document": strings.Replace(listOf(objects...), "apiVersion: v1\nkind: List\n", "kind: List\napiVersion: v1\n", 1) + "---\n# nothing\n---\napiVersion: v1\nkind: List\nitems: []\n",
+	} {
+		if got := findingKeys(scan(t, map[string]string{"list.yaml": body}), line); !slices.Equal(got, want) {
+			t.Errorf("%s:\ngot\n%s\nwant\n%s", name, strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+	}
+	// Nesting moves lines, and JSON has its own, so these compare everything but the line.
+	noLine := func(ports.MisconfigRawFinding) int { return 0 }
+	want = findingKeys(own, noLine)
+	var decoded map[string]any
+	if err := yaml.Unmarshal([]byte(listOf(objects...)), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	compact, err := json.Marshal(decoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pretty, err := json.MarshalIndent(decoded, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"nested.yaml":  nested + "  - " + strings.TrimPrefix(indent(listOf(objects[:9]...), 4), "    ") + "  - " + strings.TrimPrefix(indent(listOf(objects[9:]...), 4), "    "),
+		"two.yaml":     listOf(objects[:9]...) + "---\n" + listOf(objects[9:]...),
+		"compact.json": string(compact),
+		"pretty.json":  string(pretty),
+	} {
+		root := t.TempDir()
+		writeTree(t, root, map[string]string{name: body})
+		report, err := New().ScanConfigsReport(context.Background(), root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := findingKeys(report.Findings, noLine); !slices.Equal(got, want) {
+			t.Errorf("%s:\ngot\n%s\nwant\n%s", name, strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+		if report.UnassessedInputs != 0 {
+			t.Errorf("%s: a List read in full is reported as a gap: %v", name, report.UnassessedReasons)
+		}
+	}
+}
+
+// The API server returns a typed list whose items carry neither kind nor apiVersion.
+func TestKubernetesTypedListGivesItsItemsTheirKind(t *testing.T) {
+	const typed = "apiVersion: apps/v1\nkind: DeploymentList\nitems:\n" +
+		"  - metadata: {name: one, namespace: a}\n    spec: {template: {spec: {containers: [{name: c, image: c}]}}}\n" +
+		"  - metadata: {name: two, namespace: a}\n    spec: {template: {spec: {containers: [{name: c, image: c}]}}}\n"
+	got := scan(t, map[string]string{"list.yaml": typed})
+	for resource, line := range map[string]int{"Deployment/one": 4, "Deployment/two": 6} {
+		var hit []ports.MisconfigRawFinding
+		for _, f := range findingsFor(got, resource) {
+			if f.RuleID == "kubernetes-automount-sa-token" { // a missing field: placed on the item itself
+				hit = append(hit, f)
+			}
+		}
+		if len(hit) != 1 || hit[0].Line != line {
+			t.Errorf("%s: %+v, want one finding on line %d", resource, hit, line)
+		}
+	}
+}
+
+// A List that holds something the rules could not read is a coverage gap that names the file, and the items
+// that could be read are still checked.
+func TestKubernetesListDisclosesItemsItCouldNotRead(t *testing.T) {
+	pod := workloadObject("v1", "Pod", "a") // ends inside its containers list
+	deep := pod
+	for range maxListDepth + 1 {
+		deep = listOf(deep)
+	}
+	// Each level aliases the one below ten times, so reading every copy would never end.
+	laughs := "apiVersion: v1\nkind: List\nitems:\n  - &l0\n" + indent(pod, 4)
+	for i := 1; i < 10; i++ {
+		laughs += fmt.Sprintf("  - &l%d\n    kind: List\n    items: [%s]\n", i, strings.TrimSuffix(strings.Repeat(fmt.Sprintf("*l%d, ", i-1), 10), ", "))
+	}
+	// Each item is small as written and large once its merge key is applied.
+	merges := "apiVersion: v1\nkind: List\nitems:\n  - &big\n" + indent(pod+strings.Repeat("    - {name: c, image: c}\n", 1000), 4) +
+		strings.Repeat("  - {<<: *big, kind: Pod}\n", 5000)
+	for _, tc := range []struct {
+		name, body string
+		gap        bool
+		pods       int // privileged containers reported
+	}{
+		{"empty items", "apiVersion: v1\nkind: List\nitems: []\n", false, 0},
+		{"null items", "apiVersion: v1\nkind: List\nitems:\n", false, 0},
+		{"no items", "apiVersion: v1\nkind: List\n", false, 0},
+		{"null entry", listOf(pod) + "  -\n", false, 1},
+		{"aliased object", "apiVersion: v1\nkind: List\nitems:\n  - &p\n" + indent(pod, 4) + "  - *p\n", false, 1},
+		{"items is a mapping", "apiVersion: v1\nkind: List\nitems: {a: b}\n", true, 0},
+		{"scalar entry", listOf(pod) + "  - text\n", true, 1},
+		{"entry without a kind", listOf("metadata: {name: x}\n", pod), true, 1},
+		{"entry without an apiVersion", listOf(strings.TrimPrefix(pod, "apiVersion: v1\n")), false, 1},
+		{"entry that does not decode", listOf(pod, "apiVersion: v1\nkind: Pod\nmetadata: {name: y}\nspec: {containers: text}\n"), true, 1},
+		{"nested too deep", deep, true, 0},
+		{"alias expansion", laughs, false, 1},
+		{"merge expansion", merges, true, 0},
+		{"a kind that only ends in List", "apiVersion: example.com/v1\nkind: AllowList\nspec: {entries: [a]}\n", false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeTree(t, root, map[string]string{"k8s/list.yaml": tc.body, "other.yaml": "apiVersion: v1\nkind: Service\nmetadata: {name: s, namespace: a}\n"})
+			report, err := New().ScanConfigsReport(context.Background(), root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n := len(countRule(report.Findings, "kubernetes-privileged")); n != tc.pods {
+				t.Errorf("kubernetes-privileged reported %d times, want %d", n, tc.pods)
+			}
+			if !tc.gap {
+				if report.UnassessedInputs != 0 {
+					t.Errorf("unexpected gap: %v", report.UnassessedReasons)
+				}
+				return
+			}
+			if report.UnassessedInputs != 1 || len(report.UnassessedReasons) != 1 || !strings.Contains(report.UnassessedReasons[0], "k8s/list.yaml") {
+				t.Errorf("gap = %d %v, want one that names k8s/list.yaml", report.UnassessedInputs, report.UnassessedReasons)
+			}
+		})
+	}
+}
+
+// Items that share a line stay apart: by namespace and name, and by position when they have no name.
+func TestKubernetesListItemsOnOneLineKeepTheirIdentity(t *testing.T) {
+	const pod = `{"apiVersion":"v1","kind":"Pod","metadata":{%s},"spec":{"containers":[{"name":"c","image":"c"}]}}`
+	const binding = `{"apiVersion":"rbac.authorization.k8s.io/v1","kind":"RoleBinding","metadata":{"name":"read","namespace":%q},"roleRef":{"kind":"ClusterRole","name":"r"},"subjects":[{"kind":"ServiceAccount","name":"s"}]}`
+	body := `{"apiVersion":"v1","kind":"List","items":[` + strings.Join([]string{
+		fmt.Sprintf(pod, `"name":"web","namespace":"a"`), fmt.Sprintf(pod, `"name":"web","namespace":"b"`),
+		fmt.Sprintf(pod, `"generateName":"x-"`), fmt.Sprintf(pod, `"generateName":"x-"`),
+		`{"apiVersion":"rbac.authorization.k8s.io/v1","kind":"Role","metadata":{"name":"r","namespace":"a"},"rules":[]}`,
+		`{"apiVersion":"rbac.authorization.k8s.io/v1","kind":"ClusterRole","metadata":{"name":"r"},"rules":[{"apiGroups":[""],"resources":["secrets"],"verbs":["get"]}]}`,
+		fmt.Sprintf(binding, "a"), fmt.Sprintf(binding, "b"),
+	}, ",") + `]}`
+	got := scan(t, map[string]string{"list.json": body})
+	items := func(rule string) []string {
+		var out []string
+		for _, f := range countRule(got, rule) {
+			if f.Line != 1 {
+				t.Errorf("%s on line %d of a one-line file", rule, f.Line)
+			}
+			out = append(out, f.ListItem)
+		}
+		slices.Sort(out)
+		return out
+	}
+	for rule, want := range map[string][]string{
+		"kubernetes-no-seccomp":                  {"#3", "#4", "a/web", "b/web"},
+		"kubernetes-namespace-no-network-policy": {"#3", "a/web", "b/web"},
+		"kubernetes-rbac-read-all-secrets":       {"a/read", "b/read"},
+	} {
+		if have := items(rule); !slices.Equal(have, want) {
+			t.Errorf("%s on items %q, want %q", rule, have, want)
+		}
+	}
+	for _, f := range scan(t, map[string]string{"pod.yaml": workloadObject("v1", "Pod", "a")}) {
+		if f.ListItem != "" {
+			t.Fatalf("an object in its own document carries a List identity: %+v", f)
+		}
+	}
+}
+
+// kustomize replaces a List resource with its items, so a rendered item resolves to its own place in the file.
+func TestKustomizeResolvesAListItemToItsOwnLine(t *testing.T) {
+	first, second := workloadObject("v1", "Pod", "a"), workloadObject("apps/v1", "Deployment", "a")
+	root := t.TempDir()
+	writeTree(t, root, map[string]string{
+		"kustomization.yaml": "resources:\n  - list.yaml\n",
+		"list.yaml":          listOf(first, second),
+	})
+	got, err := New().WithKustomizeRunner(mockKustomizeRunner{rendered: []byte(first + "---\n" + second)}).ScanConfigs(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for resource, item := range map[string]string{"Pod/web": first, "Deployment/web": second} {
+		start := strings.Count(strings.Split(listOf(first, second), "kind: "+strings.Split(resource, "/")[0]+"\n")[0], "\n") // the line of apiVersion
+		want := start + strings.Count(strings.Split(item, "hostNetwork")[0], "\n")
+		hit := findingsFor(countRule(got, "kubernetes-host-network"), resource)
+		if len(hit) != 1 || hit[0].File != "list.yaml" || hit[0].Line != want || hit[0].Location != ports.MisconfigLocationField {
+			t.Errorf("%s: %+v, want list.yaml:%d", resource, hit, want)
+		}
+	}
+}
+
+// A chart template that emits a List maps each rendered item back to that template and its kind's line.
+func TestHelmResolvesAListItemToItsTemplate(t *testing.T) {
+	root := t.TempDir()
+	mustWrite(t, filepath.Join(root, "Chart.yaml"), "apiVersion: v2\nname: app\nversion: 0.1.0\n")
+	mustWrite(t, filepath.Join(root, "templates", "all.yaml"),
+		"apiVersion: v1\nkind: List\nitems:\n{{- range .Values.names }}\n  - apiVersion: v1\n    kind: Pod\n    metadata: {name: {{ . }}}\n{{- end }}\n  - kind: Deployment\n    apiVersion: apps/v1\n")
+	deployment := strings.Replace(workloadObject("apps/v1", "Deployment", "a"), "apiVersion: apps/v1\nkind: Deployment\n", "kind: Deployment\napiVersion: apps/v1\n", 1)
+	rendered := "---\n# Source: app/templates/all.yaml\n" + listOf(workloadObject("v1", "Pod", "a"), workloadObject("v1", "Pod", "b"), deployment)
+	got, err := New().WithHelmRunner(renderingRunner{rendered: []byte(rendered)}).ScanConfigs(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var where []string
+	for _, f := range countRule(got, "kubernetes-host-network") {
+		where = append(where, fmt.Sprintf("%s:%d %s %s", f.File, f.Line, f.Resource, f.ListItem))
+	}
+	slices.Sort(where)
+	want := []string{"templates/all.yaml:6 Pod/web a/web", "templates/all.yaml:6 Pod/web b/web", "templates/all.yaml:9 Deployment/web a/web"}
+	if !slices.Equal(where, want) {
+		t.Errorf("host network findings at %q, want %q", where, want)
+	}
+}
+
+// Both ways of writing kind count, so a kind a template declares twice keeps no line. An RBAC subject is not a
+// declaration of its ServiceAccount.
+func TestHelmTemplateKindLinesReadsListItems(t *testing.T) {
+	template := filepath.Join(t.TempDir(), "all.yaml")
+	mustWrite(t, template, "kind: List\nitems:\n  - kind: Pod\n  - kind: Deployment\n---\nkind: Deployment\n---\nkind: ServiceAccount\n---\nkind: RoleBinding\nsubjects:\n  - kind: ServiceAccount\n")
+	got := helmTemplateKindLines(template)
+	for kind, want := range map[string]int{"Pod": 3, "Deployment": 0, "ServiceAccount": 8} {
+		if got[kind] != want {
+			t.Errorf("%s on line %d, want %d", kind, got[kind], want)
+		}
+	}
+}

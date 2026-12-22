@@ -388,6 +388,9 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 	if n := len(tfWorkspace.skippedCallSites); n > 0 {
 		noteUnassessed(n, "the Terraform module call-site budget was reached, so those callers' configurations were not evaluated: "+tfNameSites(tfWorkspace.skippedCallSites))
 	}
+	if n := len(kubernetes.partialLists); n > 0 {
+		noteUnassessed(n, "a Kubernetes List holds items that could not be read, so those items were not evaluated: "+tfNameSites(kubernetes.partialLists))
+	}
 	out = append(out, kubernetes.findings...)
 	out = append(out, networkPolicyFindings(kubernetes)...)
 	out = append(out, secretReaderFindings(kubernetes)...)

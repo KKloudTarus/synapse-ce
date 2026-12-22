@@ -234,6 +234,7 @@ type k8sWorkloadFact struct {
 	location  string // ports.MisconfigLocation* for a rendered document; empty for a file scanned as written
 	rendered  string // ports.MisconfigRawFinding.Rendered for a rendered document; empty otherwise
 	resource  string
+	listItem  string // ports.MisconfigRawFinding.ListItem
 }
 
 // k8sRoleFact records a Role or ClusterRole that grants unrestricted read access to Secrets. Whether that is
@@ -254,6 +255,7 @@ type k8sBindingFact struct {
 	location string // ports.MisconfigLocation* for a rendered document; empty for a file scanned as written
 	rendered string // ports.MisconfigRawFinding.Rendered for a rendered document; empty otherwise
 	resource string
+	listItem string // ports.MisconfigRawFinding.ListItem
 	roleName string
 }
 
@@ -269,6 +271,8 @@ type k8sScanResult struct {
 	chartRenderReasons  []string
 	// unprocessed names each chart that did not render, by directory, with its reason.
 	unprocessed []ports.MisconfigUnprocessedInput
+	// partialLists names each file whose List held an item that could not be read.
+	partialLists []string
 }
 
 // scanKubernetes decodes every YAML document in data and returns findings plus namespace facts. Best-effort:
@@ -317,78 +321,90 @@ func scanKubernetesAttributed(rel string, data []byte, origin k8sOrigin, fields 
 			}
 			return out // stream syntax error: stop this file, keep prior findings
 		}
-		var doc k8sDoc
-		if err := node.Decode(&doc); err != nil || doc.Kind == "" {
-			continue // not a manifest we recognise; try the next document
+		objects, complete := k8sObjects(&node)
+		if !complete {
+			out.partialLists = []string{rel}
 		}
-		docRel := rel
-		// docLine > 0 marks a REMAPPED document: the position every rule computed belongs to the render
-		// stream, not to the file the finding now names, so it is replaced by one the named file has.
-		docLine := 0
-		if origin != nil {
-			if from, line := origin(doc); from != "" {
-				docRel = from
-				docLine = line
-				if docLine <= 0 {
-					docLine = 1
-				}
-			}
-		}
-		found := checkK8sDoc(docRel, doc, &node)
-		namespace := k8sNamespace(doc.Metadata.Namespace)
-		rendered := ""
-		if fields != nil {
-			rendered = rel + "|" + namespace
-		}
-		switch {
-		case fields != nil:
-			for i := range found {
-				found[i].File, found[i].Line, found[i].Location = fields(doc, &node, found[i].Line, found[i].RuleID, found[i].Resource)
-				found[i].Rendered = rendered
-			}
-		case docLine > 0:
-			for i := range found {
-				found[i].Line = docLine
-			}
-		}
-		out.findings = append(out.findings, found...)
-		if isWorkloadKind(doc.Kind) {
-			resource := clip(doc.Kind)
-			if doc.Metadata.Name != "" {
-				resource += "/" + clip(doc.Metadata.Name)
-			}
-			fact := k8sWorkloadFact{namespace: namespace, file: docRel, line: k8sLine(docLine, &node, "kind"), rendered: rendered, resource: resource}
-			if fields != nil {
-				fact.file, fact.line, fact.location = fields(doc, &node, firstKeyLine(&node, "kind"), "", "")
-			}
-			out.workloads = append(out.workloads, fact)
-		}
-		if doc.Kind == "NetworkPolicy" {
-			out.policyNamespaces[namespace] = struct{}{}
-		}
-		if isRBACRoleKind(doc.Kind) && rbacReadsEverySecret(doc.Rules) {
-			out.secretReaders[roleFactKey(doc.Kind, namespace, doc.Metadata.Name)] = k8sRoleFact{
-				key:      roleFactKey(doc.Kind, namespace, doc.Metadata.Name),
-				resource: clip(doc.Kind) + "/" + clip(doc.Metadata.Name),
-			}
-		}
-		if isRBACBindingKind(doc.Kind) {
-			fact := k8sBindingFact{
-				roleKey:  roleFactKey(doc.RoleRef.Kind, namespace, doc.RoleRef.Name),
-				subjects: subjectKinds(doc.Subjects),
-				file:     docRel,
-				line:     k8sLine(docLine, &node, "roleRef"),
-				rendered: rendered,
-				resource: resourceName(doc),
-				roleName: clip(doc.RoleRef.Kind) + "/" + clip(doc.RoleRef.Name),
-			}
-			if fields != nil {
-				fact.file, fact.line, fact.location = fields(doc, &node, firstKeyLine(&node, "roleRef"), "", "")
-			}
-			out.bindings = append(out.bindings, fact)
+		for _, object := range objects {
+			out.addObject(rel, object, origin, fields)
 		}
 	}
 	return out
+}
+
+// addObject checks one object and records the facts the cross-object rules read.
+func (out *k8sScanResult) addObject(rel string, object k8sObject, origin k8sOrigin, fields k8sFieldOrigin) {
+	doc, node := object.doc, object.node
+	docRel := rel
+	// docLine > 0 marks a REMAPPED document: the position every rule computed belongs to the render
+	// stream, not to the file the finding now names, so it is replaced by one the named file has.
+	docLine := 0
+	if origin != nil {
+		if from, line := origin(doc); from != "" {
+			docRel = from
+			docLine = line
+			if docLine <= 0 {
+				docLine = 1
+			}
+		}
+	}
+	found := checkK8sDoc(docRel, doc, node)
+	namespace := k8sNamespace(doc.Metadata.Namespace)
+	rendered := ""
+	if fields != nil {
+		rendered = rel + "|" + namespace
+	}
+	switch {
+	case fields != nil:
+		for i := range found {
+			found[i].File, found[i].Line, found[i].Location = fields(doc, node, found[i].Line, found[i].RuleID, found[i].Resource)
+			found[i].Rendered = rendered
+		}
+	case docLine > 0:
+		for i := range found {
+			found[i].Line = docLine
+		}
+	}
+	for i := range found {
+		found[i].ListItem = object.item
+	}
+	out.findings = append(out.findings, found...)
+	if isWorkloadKind(doc.Kind) {
+		resource := clip(doc.Kind)
+		if doc.Metadata.Name != "" {
+			resource += "/" + clip(doc.Metadata.Name)
+		}
+		fact := k8sWorkloadFact{namespace: namespace, file: docRel, line: k8sLine(docLine, node, "kind"), rendered: rendered, resource: resource, listItem: object.item}
+		if fields != nil {
+			fact.file, fact.line, fact.location = fields(doc, node, firstKeyLine(node, "kind"), "", "")
+		}
+		out.workloads = append(out.workloads, fact)
+	}
+	if doc.Kind == "NetworkPolicy" {
+		out.policyNamespaces[namespace] = struct{}{}
+	}
+	if isRBACRoleKind(doc.Kind) && rbacReadsEverySecret(doc.Rules) {
+		out.secretReaders[roleFactKey(doc.Kind, namespace, doc.Metadata.Name)] = k8sRoleFact{
+			key:      roleFactKey(doc.Kind, namespace, doc.Metadata.Name),
+			resource: clip(doc.Kind) + "/" + clip(doc.Metadata.Name),
+		}
+	}
+	if isRBACBindingKind(doc.Kind) {
+		fact := k8sBindingFact{
+			roleKey:  roleFactKey(doc.RoleRef.Kind, namespace, doc.RoleRef.Name),
+			subjects: subjectKinds(doc.Subjects),
+			file:     docRel,
+			line:     k8sLine(docLine, node, "roleRef"),
+			rendered: rendered,
+			resource: resourceName(doc),
+			listItem: object.item,
+			roleName: clip(doc.RoleRef.Kind) + "/" + clip(doc.RoleRef.Name),
+		}
+		if fields != nil {
+			fact.file, fact.line, fact.location = fields(doc, node, firstKeyLine(node, "roleRef"), "", "")
+		}
+		out.bindings = append(out.bindings, fact)
+	}
 }
 
 // roleFactKey identifies a role the way a binding's roleRef does. A ClusterRole is cluster-scoped, so its
@@ -433,6 +449,7 @@ func mergeK8sScanResult(dst *k8sScanResult, src k8sScanResult) {
 	dst.workloads = append(dst.workloads, src.workloads...)
 	dst.chartRenderFailures += src.chartRenderFailures
 	dst.unprocessed = appendUnprocessed(dst.unprocessed, src.unprocessed...)
+	dst.partialLists = append(dst.partialLists, src.partialLists...)
 	for _, reason := range src.chartRenderReasons {
 		if !slices.Contains(dst.chartRenderReasons, reason) {
 			dst.chartRenderReasons = append(dst.chartRenderReasons, reason)
@@ -470,7 +487,7 @@ func secretReaderFindings(result k8sScanResult) []ports.MisconfigRawFinding {
 		}) {
 			continue
 		}
-		key := binding.file + "|" + binding.resource
+		key := binding.file + "|" + binding.resource + "|" + binding.listItem
 		if _, dup := seen[key]; dup {
 			continue
 		}
@@ -478,7 +495,7 @@ func secretReaderFindings(result k8sScanResult) []ports.MisconfigRawFinding {
 		out = append(out, ports.MisconfigRawFinding{
 			File: binding.file, Line: binding.line, Location: binding.location, Rendered: binding.rendered, RuleID: "kubernetes-rbac-read-all-secrets",
 			Title:    "Binding lets a workload identity read every Secret",
-			Severity: shared.SeverityHigh, Resource: binding.resource,
+			Severity: shared.SeverityHigh, Resource: binding.resource, ListItem: binding.listItem,
 			Description: "The binding grants " + role.resource + " to a ServiceAccount or Node, and that role reads Secrets with no resourceNames, so the holder reads every Secret in scope: database passwords, TLS keys and other services' tokens. The token sits in a pod, so one application flaw is enough to collect them. List the Secrets the workload needs in resourceNames, or bind a Role scoped to its own namespace.",
 		})
 	}
@@ -498,7 +515,7 @@ func networkPolicyFindings(result k8sScanResult) []ports.MisconfigRawFinding {
 		seen[workload.namespace] = struct{}{}
 		out = append(out, ports.MisconfigRawFinding{
 			File: workload.file, Line: workload.line, Location: workload.location, Rendered: workload.rendered, RuleID: "kubernetes-namespace-no-network-policy",
-			Title: "Namespace has no NetworkPolicy", Severity: shared.SeverityLow, Resource: workload.resource,
+			Title: "Namespace has no NetworkPolicy", Severity: shared.SeverityLow, Resource: workload.resource, ListItem: workload.listItem,
 			Description: "No NetworkPolicy manifest declares coverage for namespace " + clip(workload.namespace) + ". Add a default-deny policy and explicit traffic rules for this workload namespace.",
 		})
 	}

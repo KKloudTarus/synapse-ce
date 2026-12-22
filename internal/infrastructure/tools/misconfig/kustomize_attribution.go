@@ -453,23 +453,23 @@ func declarationsIn(root, abs string) []*k8sAttrResource {
 		if dec.Decode(&node) != nil {
 			break
 		}
-		var doc k8sDoc
-		if node.Decode(&doc) != nil {
-			continue
+		// kustomize replaces a List with its items, so each item is a resource of its own.
+		objects, _ := k8sObjects(&node)
+		for _, object := range objects {
+			key := k8sDocKey(object.doc)
+			if key == "" {
+				continue
+			}
+			line := firstKeyLine(object.node, "kind")
+			if line == 0 {
+				line = 1
+			}
+			rootMap := object.node
+			if rootMap.Kind == yaml.DocumentNode && len(rootMap.Content) == 1 {
+				rootMap = rootMap.Content[0]
+			}
+			out = append(out, &k8sAttrResource{key: key, kind: object.doc.Kind, decl: k8sDecl{file: relSlash, node: rootMap, kindLine: line}})
 		}
-		key := k8sDocKey(doc)
-		if key == "" {
-			continue
-		}
-		line := firstKeyLine(&node, "kind")
-		if line == 0 {
-			line = 1
-		}
-		rootMap := &node
-		if rootMap.Kind == yaml.DocumentNode && len(rootMap.Content) == 1 {
-			rootMap = rootMap.Content[0]
-		}
-		out = append(out, &k8sAttrResource{key: key, kind: doc.Kind, decl: k8sDecl{file: relSlash, node: rootMap, kindLine: line}})
 	}
 	return out
 }

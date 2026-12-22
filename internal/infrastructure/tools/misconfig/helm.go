@@ -142,22 +142,25 @@ func helmOriginIndex(chartDir, relDir string, rendered []byte) k8sOrigin {
 		}
 		dec := yaml.NewDecoder(bytes.NewReader(chunk))
 		for {
-			var doc k8sDoc
-			if err := dec.Decode(&doc); err != nil {
+			var node yaml.Node
+			if err := dec.Decode(&node); err != nil {
 				break
 			}
-			key := k8sDocKey(doc)
-			if key == "" {
-				continue
+			objects, _ := k8sObjects(&node)
+			for _, object := range objects {
+				key := k8sDocKey(object.doc)
+				if key == "" {
+					continue
+				}
+				if _, taken := index[key]; taken {
+					continue // first declaration wins; a duplicate key is ambiguous, not better
+				}
+				line := 0
+				if !packaged {
+					line = kindLines[within][object.doc.Kind]
+				}
+				index[key] = origin{path: rel, line: line}
 			}
-			if _, taken := index[key]; taken {
-				continue // first declaration wins; a duplicate key is ambiguous, not better
-			}
-			line := 0
-			if !packaged {
-				line = kindLines[within][doc.Kind]
-			}
-			index[key] = origin{path: rel, line: line}
 		}
 	}
 	if len(index) == 0 {
@@ -199,11 +202,25 @@ func helmTemplateKindLines(path string) map[string]int {
 	if err != nil || len(data) == 0 || int64(len(data)) > maxFileBytes {
 		return nil
 	}
+	// A List item can open with its kind. An RBAC subject is written the same way, so that form does not count
+	// against a ServiceAccount the template declares.
+	out := templateKindLines(data, "kind:")
+	for kind, line := range templateKindLines(data, "- kind:") {
+		if _, declared := out[kind]; !declared {
+			out[kind] = line
+		} else if kind != "ServiceAccount" {
+			out[kind] = 0
+		}
+	}
+	return out
+}
+
+func templateKindLines(data []byte, prefix string) map[string]int {
 	out := map[string]int{}
 	seen := map[string]int{}
 	for i, raw := range strings.Split(string(data), "\n") {
 		line := strings.TrimSpace(stripYAMLComment(strings.TrimRight(raw, "\r")))
-		rest, ok := strings.CutPrefix(line, "kind:")
+		rest, ok := strings.CutPrefix(line, prefix)
 		if !ok {
 			continue
 		}

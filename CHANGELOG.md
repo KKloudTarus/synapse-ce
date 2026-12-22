@@ -286,6 +286,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Kubernetes objects inside a `List` are checked.** A manifest of `kind: List`, which `kubectl get -o yaml`
+  writes for several objects, gave no findings and still counted as fully assessed. Each item of a `List`, a
+  typed list such as `DeploymentList` or a nested list now gives the findings it gives in its own document, on
+  its own line. An item that cannot be read makes the `iac` coverage partial, and the warning names the file.
+  Exported manifests can show new findings on the next scan.
+
 - **Plain init containers are no longer asked for health probes.** Kubernetes rejects a liveness or readiness
   probe on an init container that runs to completion, so `kubernetes-no-liveness-probe` and
   `kubernetes-no-readiness-probe` could not be fixed there. Both rules still read app containers and sidecars,

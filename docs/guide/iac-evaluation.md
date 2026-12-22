@@ -282,6 +282,14 @@ produces the same findings. A JSON document is classified at its ROOT: an ARM de
 template carries `apiVersion` and `kind` inside its resources, and claiming it as a
 Kubernetes manifest on that basis sent it to a parser that scanned nothing.
 
+The items of a `List`, of a typed list such as `DeploymentList` and of a list nested in either are
+checked as if each had its own document. A finding points at the item's own line, and its description
+names the item. An item of a typed list that carries no `kind` takes it from the list. An item the
+scanner cannot read, for example an item of a plain `List` without a `kind`, or a field of an
+unexpected type, is not evaluated. The scan then reports an unassessed input that names the file.
+The same applies to lists nested more than 16 levels deep and to a list whose YAML aliases expand
+past the parser's limit.
+
 App, init and ephemeral containers are all read. The liveness and readiness probe rules skip a
 container that Kubernetes does not let declare one: an ephemeral container, and an init container
 without `restartPolicy: Always`. An init container with that setting is a sidecar and is checked.
@@ -297,8 +305,9 @@ An input left unrendered is reported, never returned as a clean result:
 | --- | --- |
 | Helm rendering disabled, binary absent, or the render failed | an unrendered chart, with the reason |
 | Kustomize rendering disabled, binary absent, the render failed, or the render budget was reached | an unassessed input, with the reason |
+| A Kubernetes `List` holds an item that could not be read | an unassessed input that names the file |
 
-Both make the `iac` engine's coverage partial, so `--require-complete` rejects the run.
+Each makes the `iac` engine's coverage partial, so `--require-complete` rejects the run.
 The manifests behind an unrendered input are still scanned raw, so this is a coverage gap
 and never a lost scan: a base manifest's findings stand, and only the patches or values
 that were never applied are missing. A Helm library chart declares no resources of its
