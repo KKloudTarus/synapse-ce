@@ -2686,6 +2686,9 @@ paths:
                   measures: {type: object, additionalProperties: {type: number}}
                   coverage: {type: object, nullable: true}
                   duplication: {type: object}
+                  duplication_available:
+                    type: boolean
+                    description: 'True when the analysis measured overall duplication, including a report with no eligible code lines (a measured 0). False when no duplication report was supplied; `duplication` is the zero report in both cases, so read this field to tell them apart.'
                   rating: {type: object}
         "400": {$ref: "#/components/responses/BadRequest"}
         "401": {$ref: "#/components/responses/Unauthorized"}
