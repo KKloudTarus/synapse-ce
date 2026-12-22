@@ -38,7 +38,8 @@ func targetCases() []targetCase {
 	beside := with(two, "b.yaml", strings.Replace(two["b.yaml"], "hostPID: false", "hostPID: true", 1), "s.yaml", service)
 	named := patchedBy("a.yaml, b.yaml, s.yaml", "kind: Pod", "name: api")
 	untouched := map[string]string{"api": change, "web": "b.yaml:9 field"}
-	return []targetCase{
+	on := strings.Replace(one["a.yaml"], "hostPID: false", "hostPID: true", 1)
+	cases := []targetCase{
 		{name: "kind alone", files: with(one, "kustomization.yaml", patchedBy("a.yaml", "kind: Pod")), want: map[string]string{"api": change}},
 		{name: "kind and name", files: with(one, "kustomization.yaml", patchedBy("a.yaml", "kind: Pod", "name: api")), want: map[string]string{"api": change}},
 		{name: "kind alone beside another kind", files: with(one, "d.yaml", deployment, "kustomization.yaml", patchedBy("a.yaml, d.yaml", "kind: Pod")), want: map[string]string{"api": change}},
@@ -140,14 +141,14 @@ func targetCases() []targetCase {
 			name: "a namespace that a patch changed",
 			files: with(one, "last.yaml", targetPatch, "move.yaml", "- op: replace\n  path: /metadata/namespace\n  value: stage\n", "kustomization.yaml", "namespace: prod\nresources: [a.yaml]\npatches:\n"+
 				"  - path: pid.yaml\n    target: {kind: Pod}\n  - path: move.yaml\n    target: {kind: Pod}\n  - path: last.yaml\n    target: {namespace: stage}\n"),
-			want: map[string]string{"api": "a.yaml:2 resource"},
+			want: map[string]string{"api": "last.yaml:3 field"},
 		},
 		{
 			name: "a name that merge patches changed and changed back",
 			files: with(one, "last.yaml", targetPatch, "web.yaml", renamePatch("web"), "api.yaml", renamePatch("api"), "kustomization.yaml", "resources: [a.yaml]\npatches:\n"+
 				"  - path: pid.yaml\n    target: {kind: Pod}\n  - path: web.yaml\n    target: {kind: Pod}\n    options: {allowNameChange: true}\n"+
 				"  - path: last.yaml\n    target: {name: web}\n  - path: api.yaml\n    target: {name: web}\n    options: {allowNameChange: true}\n"),
-			want: map[string]string{"api": "a.yaml:2 resource"},
+			want: map[string]string{"api": "last.yaml:3 field"},
 		},
 		{
 			name: "a namespace that an inner replacement changed",
@@ -159,7 +160,110 @@ func targetCases() []targetCase {
 			name: "a namespace that an inner transformer changed",
 			files: with(inner("transformers: [move.yaml]\n"), "base/move.yaml", "apiVersion: builtin\nkind: NamespaceTransformer\nmetadata: {name: move, namespace: stage}\nfieldSpecs:\n  - {path: metadata/namespace, create: true}\n",
 				"last.yaml", targetPatch, "kustomization.yaml", "namespace: prod\nresources: [base]\npatches:\n  - path: last.yaml\n    target: {namespace: stage}\n"),
+			want: map[string]string{"api": "last.yaml:3 field"},
+		},
+		{
+			name: "a namespace that an inner transformer takes a resource out of",
+			files: map[string]string{"pid.yaml": targetPatch, "base/a.yaml": on, "base/kustomization.yaml": "resources: [a.yaml]\ntransformers: [move.yaml]\n",
+				"base/move.yaml": strings.Replace(builtin("NamespaceTransformer", ""), "name: t", "name: t, namespace: stage", 1), "kustomization.yaml": patchedBy("base", "namespace: dev")},
+			want: map[string]string{"api": "base/a.yaml:9 field"},
+		},
+		{
+			name: "a transformer that sets only a missing namespace",
+			files: map[string]string{"pid.yaml": targetPatch, "base/a.yaml": one["a.yaml"], "base/kustomization.yaml": "resources: [a.yaml]\ntransformers: [move.yaml]\n",
+				"base/move.yaml": strings.Replace(builtin("NamespaceTransformer", "unsetOnly: true\n"), "name: t", "name: t, namespace: stage", 1), "kustomization.yaml": patchedBy("base", "namespace: prod")},
+			want: map[string]string{"api": change},
+		},
+		{
+			name: "a name that a patch sets again",
+			files: with(one, "same.yaml", renamePatch("api"), "kustomization.yaml",
+				"resources: [a.yaml]\npatches:\n  - path: same.yaml\n    target: {kind: Pod}\n    options: {allowNameChange: true}\n  - path: pid.yaml\n    target: {name: api}\n"),
+			want: map[string]string{"api": change},
+		},
+		{
+			name: "a name that replacements changed and changed back",
+			files: map[string]string{"pid.yaml": targetPatch, "base/a.yaml": strings.Replace(on, "labels: {app: api}", "labels: {app: web}", 1),
+				"base/kustomization.yaml": "resources: [a.yaml]\n" + replacePodName("metadata.labels.app", "api"),
+				"kustomization.yaml":      patchedBy("base", "name: api") + replacePodName("metadata.annotations.app", "web")},
 			want: map[string]string{"api": "base/a.yaml:2 resource"},
+		},
+		{
+			name: "a name that another resource had before a replacement",
+			files: map[string]string{"first/a.yaml": targetPod("api", "prod", "app: old"), "first/kustomization.yaml": "resources: [a.yaml]\n" + replacePodName("metadata.labels.app", "api"),
+				"b.yaml": on, "kustomization.yaml": "resources: [first, b.yaml]\n"},
+			want: map[string]string{"api": "b.yaml:9 field"},
+		},
+		{
+			name: "patches after a patch that gives two resources one namespace, label and annotation",
+			files: with(two, "a.yaml", on, "b.yaml", targetPod("web", "dev", "app: web"), "set.yaml", "- {op: add, path: /metadata/namespace, value: stage}\n- {op: add, path: /metadata/labels/tier, value: front}\n- {op: replace, path: /metadata/annotations/app, value: x}\n",
+				"none.yaml", targetPatch, "kustomization.yaml", "resources: [a.yaml, b.yaml]\npatches:\n  - path: set.yaml\n    target: {kind: Pod}\n  - path: none.yaml\n    target: {annotationSelector: app in (api)}\n"+
+					"  - path: pid.yaml\n    target: {name: web, namespace: stage, labelSelector: tier=front, annotationSelector: app=x}\n"),
+			want: map[string]string{"api": "a.yaml:9 field", "web": change},
+		},
+		{
+			name: "a transformer in a file after one written in the kustomization",
+			files: map[string]string{"pid.yaml": targetPatch, "base/a.yaml": on, "base/move.yaml": strings.Replace(builtin("NamespaceTransformer", ""), "name: t", "name: t, namespace: stage", 1),
+				"base/kustomization.yaml": "resources: [a.yaml]\ntransformers:\n  - move.yaml\n  - |-\n    apiVersion: builtin\n    kind: NamespaceTransformer\n    metadata: {name: u, namespace: dev}\n",
+				"kustomization.yaml":      "resources: [base]\n"},
+			want: map[string]string{"api": "base/a.yaml:9 field"},
+		},
+		{
+			name: "a label that a patch sets to a boolean of YAML 1.1",
+			files: map[string]string{"pid.yaml": targetPatch, "a.yaml": on, "y.yaml": "- op: replace\n  path: /metadata/labels/app\n  value: y\n",
+				"kustomization.yaml": "resources: [a.yaml]\npatches:\n  - path: y.yaml\n    target: {kind: Pod}\n  - path: pid.yaml\n    target: {labelSelector: app=y}\n"},
+			want: map[string]string{"api": "a.yaml:2 resource"},
+		},
+		{
+			name: "a label that a patch sets to a quoted text",
+			files: map[string]string{"pid.yaml": targetPatch, "a.yaml": on, "y.yaml": "- op: replace\n  path: /metadata/labels/app\n  value: 'y'\n",
+				"kustomization.yaml": "resources: [a.yaml]\npatches:\n  - path: y.yaml\n    target: {kind: Pod}\n  - path: pid.yaml\n    target: {labelSelector: app=y}\n"},
+			want: map[string]string{"api": change},
+		},
+		{
+			name: "a label and an annotation that an inner transformer sets",
+			files: with(map[string]string{"pid.yaml": targetPatch, "none.yaml": targetPatch, "base/a.yaml": on},
+				"base/t.yaml", builtin("LabelTransformer", "labels: {app: web}\nfieldSpecs:\n  - {path: metadata/labels, create: true}\n")+"---\n"+builtin("AnnotationsTransformer", "annotations: {app: web}\nfieldSpecs:\n  - {path: metadata/annotations}\n"),
+				"base/kustomization.yaml", "resources: [a.yaml]\ntransformers: [t.yaml]\n",
+				"kustomization.yaml", "resources: [base]\npatches:\n  - path: pid.yaml\n    target: {labelSelector: app=web, annotationSelector: app=web}\n  - path: none.yaml\n    target: {labelSelector: app=api}\n  - path: none.yaml\n    target: {annotationSelector: app=api}\n"),
+			want: map[string]string{"api": change},
+		},
+		{
+			name: "labels and annotations that an inner transformer sets for some versions",
+			files: with(map[string]string{"pid.yaml": targetPatch, "base/a.yaml": on},
+				"base/t.yaml", builtin("LabelTransformer", "labels: {app: web}\nfieldSpecs:\n  - {path: metadata/labels, version: v2}\n")+"---\n"+builtin("AnnotationsTransformer", "annotations: {app: web}\nfieldSpecs:\n  - {path: metadata/annotations, group: apps}\n"),
+				"base/kustomization.yaml", "resources: [a.yaml]\ntransformers: [t.yaml]\n",
+				"kustomization.yaml", patchedBy("base", "labelSelector: app=web")+"  - path: pid.yaml\n    target: {annotationSelector: app=web}\n"),
+			want: map[string]string{"api": "base/a.yaml:2 resource"},
+		},
+		{
+			name: "labels that an inner transformer sets where there are some",
+			files: with(map[string]string{"pid.yaml": targetPatch, "base/a.yaml": strings.Replace(on, "  labels: {app: api}\n", "", 1)},
+				"base/t.yaml", builtin("LabelTransformer", "labels: {app: web}\nfieldSpecs:\n  - {path: metadata/labels}\n"),
+				"base/kustomization.yaml", "resources: [a.yaml]\ntransformers: [t.yaml]\n", "kustomization.yaml", patchedBy("base", "labelSelector: app=web")),
+			want: map[string]string{"api": "base/a.yaml:2 resource"},
+		},
+		{
+			name:  "a patch of one resource after a patch of both",
+			files: with(two, "both.yaml", targetPatch, "kustomization.yaml", "resources: [a.yaml, b.yaml]\npatches:\n  - path: both.yaml\n    target: {kind: Pod}\n  - path: pid.yaml\n    target: {kind: Pod, name: api}\n"),
+			want:  map[string]string{"api": change, "web": "b.yaml:2 resource"},
+		},
+		{
+			name:  "a patch of one resource before a patch of both",
+			files: with(two, "both.yaml", targetPatch, "kustomization.yaml", "resources: [a.yaml, b.yaml]\npatches:\n  - path: pid.yaml\n    target: {kind: Pod, name: api}\n  - path: both.yaml\n    target: {kind: Pod}\n"),
+			want:  map[string]string{"api": "a.yaml:2 resource", "web": "b.yaml:2 resource"},
+		},
+		{
+			name: "names that a patch and a prefix change",
+			files: with(two, "a.yaml", on, "name.yaml", "- {op: replace, path: /metadata/name, value: core}\n", "kustomization.yaml", "namePrefix: dev-\nresources: [a.yaml, b.yaml]\n"+
+				"patches:\n  - path: name.yaml\n    target: {name: web}\n  - path: pid.yaml\n    target: {kind: Pod, name: core}\n"),
+			want: map[string]string{"dev-api": "a.yaml:9 field", "dev-core": change},
+		},
+		{
+			name: "a merge patch by a name that a replacement gave",
+			files: map[string]string{"base/a.yaml": strings.Replace(one["a.yaml"], "labels: {app: api}", "labels: {app: core}", 1), "base/b.yaml": beside["b.yaml"],
+				"base/kustomization.yaml": "resources: [a.yaml, b.yaml]\n" + replacePodName("metadata.labels.app", "api"),
+				"merge.yaml":              renamePatch("core") + "  namespace: prod\nspec:\n  hostPID: true\n", "kustomization.yaml": "resources: [base]\npatches:\n  - path: merge.yaml\n"},
+			want: map[string]string{"core": "kustomization.yaml:1 render", "web": "base/b.yaml:9 field"},
 		},
 		{
 			name:  "a replacement that leaves the name alone",
@@ -245,6 +349,33 @@ func targetCases() []targetCase {
 			want:  map[string]string{"api": "a.yaml:2 resource"},
 		},
 	}
+	// The first patch takes the label or annotation away that the second one selects.
+	for name, tc := range map[string][2]string{
+		"a copied label":              {"- op: copy\n  from: /metadata/namespace\n  path: /metadata/labels/app\n", "labelSelector: app=api"},
+		"a label":                     {"- op: replace\n  path: /metadata/labels/app\n  value: web\n", "labelSelector: app=api"},
+		"an annotation":               {"- op: replace\n  path: /metadata/annotations/app\n  value: web\n", "annotationSelector: app=api"},
+		"a removed label":             {renamePatch("api") + "  labels: {app: null}\n", "labelSelector: app=api"},
+		"a removed annotation":        {renamePatch("api") + "  annotations: {app: null}\n", "annotationSelector: app=api"},
+		"replaced labels":             {renamePatch("api") + "  labels: {$patch: replace, tier: front}\n", "labelSelector: app=api"},
+		"no labels":                   {renamePatch("api") + "  labels: null\n", "labelSelector: app=api"},
+		"a merged label":              {renamePatch("api") + "  labels: {app: web}\n", "labelSelector: app=api"},
+		"a merged annotation":         {renamePatch("api") + "  annotations: {app: web}\n", "annotationSelector: app=api"},
+		"the metadata of a directive": {renamePatch("api") + "  namespace: prod\n  $patch: replace\n", "labelSelector: app=api"},
+		"a directive":                 {"$patch: replace\n" + on[:strings.Index(on, "  labels")] + on[strings.Index(on, "spec:"):], "annotationSelector: app=api"},
+	} {
+		cases = append(cases, targetCase{
+			name: "a selector that no longer matches after " + name,
+			files: map[string]string{"pid.yaml": targetPatch, "a.yaml": on, "change.yaml": tc[0],
+				"kustomization.yaml": "resources: [a.yaml]\npatches:\n  - path: change.yaml\n    target: {kind: Pod}\n  - path: pid.yaml\n    target: {" + tc[1] + "}\n"},
+			want: map[string]string{"api": map[bool]string{true: "a.yaml:9 field", false: "a.yaml:2 resource"}[strings.Contains(tc[0], "web")]}, // known when the patch states the value
+		})
+	}
+	return cases
+}
+
+// replacePodName is a replacement that names a Pod after one of its own fields.
+func replacePodName(field, name string) string {
+	return "replacements:\n  - source: {kind: Pod, name: " + name + ", fieldPath: " + field + "}\n    targets:\n      - select: {kind: Pod, name: " + name + "}\n        fieldPaths: [metadata.name]\n"
 }
 
 // service is a resource without findings of the rule these cases look at.
@@ -366,6 +497,32 @@ func TestKustomizePatchListsAreShared(t *testing.T) {
 	}
 	if len(lists) != 5 {
 		t.Errorf("%d entries for five patches over three resources", len(lists))
+	}
+}
+
+// A search for the authored line that was cut short names no line, since a patch it did not see may have set the value.
+func TestKustomizeLineSearchThatIsCutShort(t *testing.T) {
+	root := t.TempDir()
+	on := strings.Replace(targetPod("api", "prod", ""), "hostPID: false", "hostPID: true", 1)
+	writeTree(t, root, map[string]string{"a.yaml": on,
+		"merge.yaml":         renamePatch("api") + strings.ReplaceAll(wideMapping(2*stepsPerContextCheck), ", ", "\n") + "\nspec:\n  hostPID: true\n",
+		"kustomization.yaml": "resources: [a.yaml]\npatches:\n  - path: merge.yaml\n    target: {kind: Pod}\n"})
+	a := buildKustomizeAttribution(t.Context(), root, root)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	doc := k8sDoc{Kind: "Pod"}
+	doc.Metadata.Name, doc.Metadata.Namespace = "api", "prod"
+	if file, line, location := a.resolveField(ctx, "k")(doc, yamlNode(t, on), 9, "kubernetes-host-pid", "Pod/api"); file != "a.yaml" || line != 2 || location != "resource" {
+		t.Errorf("the finding points at %s:%d %s", file, line, location)
+	}
+}
+
+// A declaration that takes too much work leaves its file incomplete.
+func TestKustomizeDeclarationThatTakesTooMuchWork(t *testing.T) {
+	root := t.TempDir()
+	writeTree(t, root, map[string]string{"a.yaml": renamePatch("api") + "  annotations: {\"<<\": x, " + wideMapping(12_000) + "}\n---\n" + targetPod("web", "prod", "")})
+	if out, complete := declarationsIn(t.Context(), root, root+"/a.yaml"); complete || len(out) != 1 || out[0].declaredName != "web" {
+		t.Errorf("%d declarations, complete: %v", len(out), complete)
 	}
 }
 

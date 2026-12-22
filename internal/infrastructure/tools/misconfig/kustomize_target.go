@@ -79,7 +79,7 @@ func (t *attrTarget) matches(r *k8sAttrResource) (selected, known bool) {
 		namespace, declaredNamespace = "_non_namespaceable_", "_non_namespaceable_"
 	}
 	// kustomize matches the key it recorded first, or the one the resource has now when it recorded none.
-	recorded := len(r.earlier) != 0 || !r.changed.name && !r.changed.namespace
+	recorded := len(r.earlier) != 0 || !r.moved()
 	id := func(re *regexp.Regexp, declared, current string, changed bool) (selected, known bool) {
 		if re == nil || recorded && re.MatchString(declared) {
 			return true, true
@@ -100,23 +100,19 @@ func (t *attrTarget) matches(r *k8sAttrResource) (selected, known bool) {
 	return known, known
 }
 
-// selects returns the resources the target reaches. The pinned ones are those it certainly selects, when it selects
-// no other resource of the level: exactly one, or any number for a target that names one kind and name. The others
-// it may select. hidden lists the kinds of the resources at this level that no file read here declares, with "" for
-// an unknown kind.
-func (t *attrTarget) selects(resources []*k8sAttrResource, hidden []string) (pinned, unpinned []*k8sAttrResource) {
+// selects returns the resources the target certainly selects and those it may select. pinned says that the certain ones
+// are known to be all it selects at this level and that there is one of them, or any number for a target that names one
+// kind and name. hidden lists the kinds of the resources at this level that no file read here declares, with "" for an
+// unknown kind.
+func (t *attrTarget) selects(resources []*k8sAttrResource, hidden []string) (certain, possible []*k8sAttrResource, pinned bool) {
 	for _, r := range resources {
 		if selected, known := t.matches(r); selected {
-			pinned = append(pinned, r)
+			certain = append(certain, r)
 		} else if !known {
-			unpinned = append(unpinned, r)
+			possible = append(possible, r)
 		}
 	}
-	if t.named {
-		return pinned, unpinned
-	}
-	if len(pinned) == 1 && len(unpinned) == 0 && !slices.ContainsFunc(hidden, func(kind string) bool { return kind == "" || t.reachesKind(kind) }) {
-		return pinned, nil
-	}
-	return nil, slices.Concat(pinned, unpinned)
+	pinned = t.named || len(certain) == 1 && len(possible) == 0 &&
+		!slices.ContainsFunc(hidden, func(kind string) bool { return kind == "" || t.reachesKind(kind) })
+	return certain, possible, pinned
 }

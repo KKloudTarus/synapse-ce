@@ -538,3 +538,23 @@ data: {a: b}`}
 		}
 	}
 }
+
+// An item that an alias leads to is not read for free, wherever the alias is.
+func TestKubernetesListMarksRepeatedItems(t *testing.T) {
+	const list, pod = "kind: List\n", "{kind: Pod, metadata: {name: p}}"
+	for name, tc := range map[string]struct {
+		body string
+		want bool
+	}{
+		"an item":              {list + "items: [" + pod + "]\n", false},
+		"an aliased item":      {list + "x: &p " + pod + "\nitems: [*p]\n", true},
+		"aliased items":        {list + "x: &i [" + pod + "]\nitems: *i\n", true},
+		"an aliased list":      {list + "x: &l {kind: List, items: [" + pod + "]}\nitems: [*l]\n", true},
+		"aliased nested items": {list + "x: &i [" + pod + "]\nitems: [{kind: PodList, items: *i}]\n", true},
+	} {
+		nodes, _, complete := k8sObjectNodes(testSteps(), yamlNode(t, tc.body))
+		if len(nodes) != 1 || !complete || nodes[0].repeated != tc.want {
+			t.Errorf("%s: %+v, complete %v, want repeated %v", name, nodes, complete, tc.want)
+		}
+	}
+}

@@ -30,11 +30,76 @@ func (e *k8sEdits) add(path []string) {
 // mark records what may have changed. recorded says that kustomize keeps the key the resource had, so that later
 // targets still match it.
 func (r *k8sAttrResource) mark(edits k8sEdits, recorded bool) {
-	if (edits.name || edits.namespace) && recorded && !r.changed.name && !r.changed.namespace {
+	if (edits.name || edits.namespace) && recorded && !r.moved() {
 		r.earlier = append(r.earlier, r.key)
 	}
 	r.changed.labels, r.changed.annotations = r.changed.labels || edits.labels, r.changed.annotations || edits.annotations
 	r.changed.name, r.changed.namespace = r.changed.name || edits.name, r.changed.namespace || edits.namespace
+}
+
+// setsIdentity reports whether the op, an add or a replace, gives one value that later targets can select on.
+func (op k8sJSONOp) setsIdentity() bool {
+	value := resolveAlias(op.value)
+	if value == nil || value.Kind != yaml.ScalarNode || value.ShortTag() != "!!str" || value.Value == "" || len(op.path) < 2 || op.path[0] != "metadata" {
+		return false
+	}
+	switch op.path[1] {
+	case "name", "namespace":
+		return len(op.path) == 2
+	case "labels", "annotations":
+		return len(op.path) == 3
+	}
+	return false
+}
+
+// isOldBool reports whether YAML 1.1 reads the value as a boolean and YAML 1.2 as text. kustomize reads a list of ops
+// by the older version, so such a value does not become the text.
+func isOldBool(value *yaml.Node) bool {
+	value = resolveAlias(value)
+	if value.Style&(yaml.SingleQuotedStyle|yaml.DoubleQuotedStyle|yaml.LiteralStyle|yaml.FoldedStyle|yaml.TaggedStyle) != 0 {
+		return false
+	}
+	switch strings.ToLower(value.Value) {
+	case "y", "n", "yes", "no", "on", "off":
+		return true
+	}
+	return false
+}
+
+// set applies the ops of one patch for which setsIdentity holds.
+func (r *k8sAttrResource) set(ops []k8sJSONOp) {
+	_, namespace, name := splitDocKey(r.key)
+	for _, op := range ops {
+		value := resolveAlias(op.value).Value
+		switch op.path[1] {
+		case "name":
+			name = value
+		case "namespace":
+			namespace = value
+		case "labels":
+			r.labels = withPair(r.labels, op.path[2], value)
+		case "annotations":
+			r.annotations = withPair(r.annotations, op.path[2], value)
+		}
+	}
+	r.rekey(namespace, name)
+}
+
+func withPair(pairs map[string]string, key, value string) map[string]string {
+	if pairs == nil {
+		pairs = map[string]string{}
+	}
+	pairs[key] = value
+	return pairs
+}
+
+// rekey gives the resource its new namespace and name, and records the key it had.
+func (r *k8sAttrResource) rekey(namespace, name string) {
+	key := r.kind + "\x00" + namespace + "\x00" + name
+	if key != r.key && !r.moved() {
+		r.earlier = append(r.earlier, r.key)
+	}
+	r.key = key
 }
 
 // label applies the labels and annotations that one level sets on all of its resources.
@@ -52,16 +117,19 @@ func (r *k8sAttrResource) label(kd attrKustomization) {
 	maps.Copy(r.annotations, kd.CommonAnnotations)
 }
 
+// moved reports whether the name or namespace may have changed in a way that key does not follow.
+func (r *k8sAttrResource) moved() bool { return r.changed.name || r.changed.namespace }
+
 // hasKey reports whether the resource certainly has, or had, the key.
 func (r *k8sAttrResource) hasKey(key string) bool {
-	return slices.Contains(r.earlier, key) || key == r.key && !r.changed.name && !r.changed.namespace
+	return slices.Contains(r.earlier, key) || key == r.key && !r.moved()
 }
 
 // mayHaveKey reports whether something may have given the resource the key.
 func (r *k8sAttrResource) mayHaveKey(key string) bool {
 	_, namespace, name := splitDocKey(r.key)
 	_, otherNamespace, otherName := splitDocKey(key)
-	return (r.changed.name || r.changed.namespace) && (r.changed.name || name == otherName) && (r.changed.namespace || namespace == otherNamespace)
+	return r.moved() && (r.changed.name || name == otherName) && (r.changed.namespace || namespace == otherNamespace)
 }
 
 // markTakenKeys marks each resource whose key another one may have taken over. That takes two resources of a kind
@@ -80,12 +148,12 @@ func markTakenKeys(resources []*k8sAttrResource) {
 	}
 	changed := map[[3]string]int{}
 	for _, r := range resources {
-		if r.changed.name || r.changed.namespace {
+		if r.moved() {
 			changed[pattern(r)]++
 		}
 	}
 	for _, r := range resources {
-		if !r.changed.name && !r.changed.namespace {
+		if !r.moved() {
 			continue
 		}
 		_, namespace, name := splitDocKey(r.key)
@@ -138,7 +206,7 @@ func (t *attrTarget) mayReplace(r *k8sAttrResource) bool {
 // rejectedBy reports whether a replacement certainly leaves the resource out. Unlike a target, it compares whole values.
 func (r *k8sAttrResource) rejectedBy(reject []attrSelector) bool {
 	return slices.ContainsFunc(reject, func(sel attrSelector) bool {
-		if sel == (attrSelector{}) || sel != (attrSelector{Kind: sel.Kind, Name: sel.Name, Namespace: sel.Namespace}) || r.changed.name || r.changed.namespace {
+		if sel == (attrSelector{}) || sel != (attrSelector{Kind: sel.Kind, Name: sel.Name, Namespace: sel.Namespace}) || r.moved() {
 			return false
 		}
 		return slices.ContainsFunc(append([]string{r.key}, r.earlier...), func(key string) bool {
@@ -152,16 +220,25 @@ func (r *k8sAttrResource) rejectedBy(reject []attrSelector) bool {
 type attrTransformer struct {
 	APIVersion string `yaml:"apiVersion"`
 	Kind       string `yaml:"kind"`
-	FieldSpecs []struct {
-		Kind string `yaml:"kind"`
-		Path string `yaml:"path"`
+	Metadata   struct {
+		Namespace string `yaml:"namespace"`
+	} `yaml:"metadata"`
+	UnsetOnly   bool              `yaml:"unsetOnly"`
+	Labels      map[string]string `yaml:"labels"`
+	Annotations map[string]string `yaml:"annotations"`
+	FieldSpecs  []struct {
+		Group   string `yaml:"group"`
+		Version string `yaml:"version"`
+		Kind    string `yaml:"kind"`
+		Path    string `yaml:"path"`
+		Create  bool   `yaml:"create"`
 	} `yaml:"fieldSpecs"`
 	Replacements    []attrReplacement `yaml:"replacements"`
 	attrPatchTarget `yaml:",inline"`
 }
 
-// markChanged marks what the transformer may change. It reports false for a
-// transformer whose effect is not known.
+// markChanged marks what the transformer may change. The namespace, labels and annotations it certainly sets
+// are applied, since the values are known. It reports false for a transformer whose effect is not known.
 func (t attrTransformer) markChanged(resources []*k8sAttrResource) bool {
 	switch t.Kind {
 	case "NamespaceTransformer", "PrefixTransformer", "SuffixTransformer",
@@ -170,9 +247,27 @@ func (t attrTransformer) markChanged(resources []*k8sAttrResource) bool {
 		return false
 	}
 	for _, r := range resources {
-		edits := k8sEdits{namespace: t.Kind == "NamespaceTransformer" && !clusterScopedKinds[r.kind]}
+		var edits k8sEdits
+		moves := t.Kind == "NamespaceTransformer"
+		switch {
+		case moves && t.UnsetOnly:
+			edits.namespace = !clusterScopedKinds[r.kind]
+		case moves:
+			r.rename(t.Metadata.Namespace, "", "")
+		}
 		for _, spec := range t.FieldSpecs {
-			if spec.Kind == "" || spec.Kind == r.kind {
+			certain := spec.Group == "" && spec.Version == ""
+			switch {
+			case spec.Kind != "" && spec.Kind != r.kind || moves && spec.Path == "metadata/namespace":
+			case t.Kind == "LabelTransformer" && spec.Path == "metadata/labels" && certain && (spec.Create || len(r.labels) != 0):
+				for key, value := range t.Labels {
+					r.labels = withPair(r.labels, key, value)
+				}
+			case t.Kind == "AnnotationsTransformer" && spec.Path == "metadata/annotations" && certain && (spec.Create || len(r.annotations) != 0):
+				for key, value := range t.Annotations {
+					r.annotations = withPair(r.annotations, key, value)
+				}
+			default:
 				edits.add(strings.Split(spec.Path, "/"))
 			}
 		}
