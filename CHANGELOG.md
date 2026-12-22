@@ -317,6 +317,18 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   now marks what that root lists as direct, as it does for an `application`. `--platform all` with `--push-sbom` is
   refused with exit 2 because an engagement holds one active imported SBOM, and the report under `--platform all`
   no longer tells the operator to pass `--platform`.
+- **SARIF export keeps two redacted secret observations at one path and line distinct (#1995).** A
+  secret finding now records its introducing revision in `properties["synapse.historyRevision"]`, and
+  findings stored before structured source locations recover `file:line` from their `:history` dedup key
+  instead of losing their location. A secret finding's own description no longer fills the shared rule's
+  full description, so redacted match text and author metadata stay out of the rule definition.
+
+- **SAST result accounting honors the configured finding budget and scope (#1994).** A custom finding
+  cap was still reported as 500, so an exact-limit scan read as within the limit and a larger budget read
+  as reached; the report now carries the configured limit. Out-of-scope context files are no longer
+  counted as retained-but-unevaluated inputs, so a complete scoped scan stays complete. A license-only
+  rescan that merges a stored full scan now keeps its `result_accounting` rows and any matching
+  incomplete-scan warning.
 
 - **An active DAST phase stopped by a rejected certificate records the certificate category.** A
   connection whose TLS certificate the client rejected was counted like a transport failure, so a
@@ -333,6 +345,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   passed verification while `Evaluate` withheld it. The version-3 check now uses the same
   `bodyCarried` rule, rejecting the contradiction with `shared.ErrValidation`; the stored record is
   unchanged, and the legacy v2 path-only-empty and v1 proofs still verify.
+
+- **A license-only scan no longer warns about vulnerability feeds it did not use (#1969).** A stale or
+  unreadable vulnerability-DB marker from a detection source no longer produces a freshness warning in
+  `--mode licenses` or after a failed SBOM producer, while full and vulnerability scans keep the warning.
+  The CLI also omits the semantic-taint "selected but NOT run here" and image-mode SAST-skipped notices
+  in license mode, where those stages are recorded as `not_selected` rather than attempted.
 
 - **The Swift `regex-from-input` compliant example uses a plain string literal.** The rule catalog
   showed `#"^[A-Z]+$"#`, a raw string. The bundled Swift grammar parses raw strings unreliably in some
