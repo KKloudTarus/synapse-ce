@@ -1,7 +1,6 @@
 package sbom
 
 import (
-	"slices"
 	"strings"
 	"unicode"
 )
@@ -28,6 +27,7 @@ import (
 func DedupeComponents(comps []Component) []Component {
 	out := make([]Component, 0, len(comps))
 	index := make(map[string]int, len(comps)) // identity key -> position in out
+	evidence := LicenseEvidenceIndex{}
 	for _, c := range comps {
 		key := componentIdentity(c)
 		if key == "" { // unidentifiable: never merge (could collapse distinct anonymous entries)
@@ -35,7 +35,7 @@ func DedupeComponents(comps []Component) []Component {
 			continue
 		}
 		if pos, ok := index[key]; ok {
-			out[pos] = mergeComponents(out[pos], c)
+			out[pos] = mergeComponents(out[pos], c, evidence.at(pos, out[pos]))
 			continue
 		}
 		index[key] = len(out)
@@ -60,8 +60,8 @@ func componentIdentity(c Component) string {
 // empty is filled from src. dst (the earlier occurrence) otherwise wins, keeping the result stable
 // and order-preserving, except for the scope (and the Location that records it), which MergeScope
 // decides.
-func mergeComponents(dst, src Component) Component {
-	dst.MergeLicenseData(src)
+func mergeComponents(dst, src Component, seen map[LicenseEvidence]struct{}) Component {
+	dst.mergeLicenseData(src, seen)
 	dst.Locations = uniqueSorted(append(append(append([]string(nil), dst.Locations...), dst.Location), append(append([]string(nil), src.Locations...), src.Location)...))
 	if dst.CPE == "" {
 		dst.CPE = src.CPE
@@ -120,10 +120,49 @@ func (dst *Component) DeclareLicense(source, file, value string) {
 
 // MergeLicenseData combines the sources for two observations of one package identity.
 func (dst *Component) MergeLicenseData(src Component) {
+	dst.mergeLicenseData(src, nil)
+}
+
+// LicenseEvidenceIndex remembers the license evidence each component of a list already carries, keyed by
+// its position. A caller that folds many observations into one component (one per lockfile that lists it)
+// merges through the index, so each merge costs the size of the new observation instead of a search of
+// everything collected so far, which made N lockfiles cost about N²/2 comparisons.
+type LicenseEvidenceIndex map[int]map[LicenseEvidence]struct{}
+
+// Merge is dst.MergeLicenseData(src) for the component at position pos.
+func (x LicenseEvidenceIndex) Merge(pos int, dst *Component, src Component) {
+	dst.mergeLicenseData(src, x.at(pos, *dst))
+}
+
+// at returns the evidence set for position pos, built from c on first use.
+func (x LicenseEvidenceIndex) at(pos int, c Component) map[LicenseEvidence]struct{} {
+	seen, ok := x[pos]
+	if !ok {
+		seen = evidenceSet(c.LicenseEvidence)
+		x[pos] = seen
+	}
+	return seen
+}
+
+func evidenceSet(evidence []LicenseEvidence) map[LicenseEvidence]struct{} {
+	seen := make(map[LicenseEvidence]struct{}, len(evidence))
+	for _, e := range evidence {
+		seen[e] = struct{}{}
+	}
+	return seen
+}
+
+// mergeLicenseData merges src into dst. seen holds the evidence dst already carries and is updated with
+// what is added; nil builds it from dst for this one merge.
+func (dst *Component) mergeLicenseData(src Component, seen map[LicenseEvidence]struct{}) {
 	dst.NPMInstallPaths = append(dst.NPMInstallPaths, src.NPMInstallPaths...)
 	dst.Licenses = unionLicenses(dst.Licenses, src.Licenses)
+	if len(src.LicenseEvidence) > 0 && seen == nil {
+		seen = evidenceSet(dst.LicenseEvidence)
+	}
 	for _, e := range src.LicenseEvidence {
-		if !slices.Contains(dst.LicenseEvidence, e) {
+		if _, dup := seen[e]; !dup {
+			seen[e] = struct{}{}
 			dst.LicenseEvidence = append(dst.LicenseEvidence, e)
 		}
 	}

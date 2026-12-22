@@ -300,6 +300,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **License evidence from many lockfiles merges in linear time (#2474).** Each lockfile that lists a package
+  adds one evidence entry, and every merge searched all entries collected so far, so N lockfiles cost about
+  N²/2 comparisons. Merges now keep an index of the evidence a component already carries. With 4,000
+  generated `composer.lock` files of 100 packages each, an offline license scan went from about 11.2 s to
+  3.6 s, with the same output.
+
 - **A subfinder search that finds nothing no longer fails as not observed.** Subfinder ran with `-silent`,
   which suppresses the source table of `-stats`, so every search without names ended `failed` at stage
   `no-source-answered`. Subfinder now runs without `-silent`, and Synapse reads the table from standard
