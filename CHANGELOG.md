@@ -293,6 +293,16 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A dispatch-only API accepts `naabu` and leaves the sandbox decision to the worker.** The API refused
+  every `naabu` run with 403 unless its own process had a sandbox, which a dispatch-only API never
+  builds, so a deployment with a confined worker could only run `naabu` through the development override
+  `SYNAPSE_RECON_ALLOW_CAPABILITY_SENSITIVE`. When runs go to the durable queue, the API now checks scope
+  and live recon and queues the run; the worker refuses it at the authorize stage when its own sandbox
+  cannot enforce scoped egress. An API that runs tools itself without that sandbox still refuses. Each
+  refusal names the settings that fix it for that process: `SYNAPSE_TOOL_EXECUTION_MODE=dispatch-only`
+  or a sandbox with `CAP_NET_ADMIN` and `CAP_SYS_ADMIN` on the API, and `SYNAPSE_EGRESS_BROKER_SOCKET`
+  with the egress grant authority on the worker.
+
 - **The SBOM scan cache no longer reports one source tree's packages for another.** The cache key was file
   metadata (relative path, size, modification time) plus the producer version, so two trees whose files
   shared that metadata, as reproducible archives make them, got whichever inventory was stored first: a

@@ -1520,6 +1520,10 @@ func main() {
 		log.Error("recon service init failed", "err", err)
 		os.Exit(1)
 	}
+	// A refusal names the settings that fix it. This API only refuses a capability-sensitive
+	// tool when it would run the tool itself; dispatch-only and queued runs are checked by the
+	// worker that executes them.
+	reconService.SetCapabilityRemediation("run recon on synapse-worker with SYNAPSE_TOOL_EXECUTION_MODE=dispatch-only (or SYNAPSE_RECON_VIA_WORKER=true), or give this API SYNAPSE_SANDBOX_ENABLED=true with CAP_NET_ADMIN and CAP_SYS_ADMIN so its sandbox can enforce scoped egress")
 	if egressLive {
 		// with kernel egress enforcement available, recon runs sandboxed-live –
 		// capability-sensitive tools are permitted (contained) and each run carries a
