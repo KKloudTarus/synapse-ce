@@ -3,6 +3,7 @@ package secretscan
 import (
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -16,73 +17,117 @@ const (
 	// commentedCredentialKey is the same for a line that begins with a comment marker.
 	commentedCredentialKey = `^[ \t]*(?:#|//|--|;)+[ \t]*["']?[A-Za-z0-9_.\-]{0,32}` + sensitiveKey + `["']?[ \t]*[:=]=?\s*`
 
-	minAssignedValue = 16
-	maxAssignedValue = 256  // also bounds the work per key on a hostile line
-	maxSettingIndent = 1024 // characters before a key with an unquoted value
+	minAssignedEntropy = 3.5
+	minAssignedValue   = 16
+	maxAssignedValue   = 256  // also bounds the work per key on a hostile line
+	maxSettingIndent   = 1024 // characters before a key with an unquoted value
 )
 
 var (
-	assignedKeyRe = regexp.MustCompile(`(?i)` + assignedCredentialKey +
+	// The first group is set for a credential name with an assignment, and not for the other keys.
+	assignedKeyRe = regexp.MustCompile(`(?i)(` + assignedCredentialKey + `)` +
 		`|\bdefine\(\s*["'](?:[A-Za-z0-9_]{0,32}` + sensitiveKey + `|` + wordpressKeyName + `)["']\s*,\s*` +
-		`|\b` + wordpressKeyName + `["']?[ \t]*[:=]\s*` +
+		`|\b` + wordpressKeyName + `["']?[ \t]*[:=]=?\s*` +
 		// A lookup with a default value, such as os.environ.get('SECRET_KEY', '...').
 		`|\(\s*["'][A-Za-z0-9_.-]{0,32}(?:` + sensitiveKey + `|` + wordpressKeyName + `|salt)["']\s*,\s*(?:(?:fallback|default(?:_?value)?)\s*=\s*)?` +
 		`|salt["']?[ \t]*\]?[ \t]*[:=]=?\s*`)
 	// credentialKeyRe tells a key that names a credential from a plain salt. A salt stored next to a password hash is
 	// public, and it is hexadecimal or base64, so a plain salt counts only when its value has symbols.
 	credentialKeyRe = regexp.MustCompile(`(?i)` + sensitiveKey + `|` + wordpressKeyName)
-	commentedKeyRe  = regexp.MustCompile(`(?im)` + commentedCredentialKey)
+	commentedKeyRe  = regexp.MustCompile(`(?im)(` + commentedCredentialKey + `)`)
 
 	// templateRe matches a substitution made at deploy or run time, and a value that is only a mask or a name in
 	// brackets.
-	templateRe = regexp.MustCompile(`[$#%]?\{\{.*?\}\}|[$#%]\{[^{}]*\}|\{[\w. -]*\}|<%.*?%>|\$\([^()]*\)|\$(?:env:)?[A-Za-z_]+[0-9]*\b` +
+	templateRe = regexp.MustCompile(`[$#%]?\{\{.*?\}\}|[$#%]\{[^{}]*\}|\{[\w. -]*\}|<%.*?%>|\$\([^()]*\)|\$(?:env:)?[A-Za-z_]\w*` +
 		`|%\(\w+\)[a-z]|%[-+#0-9.]*[sdvqxfgi]|^(?:%\w+%|@[\w.]+@|<[^<>]*>|\*+)$`)
 	// notRandomValueRe matches structured values that change character class as often as a random one: a URL
 	// or path, a date or its format, a regular expression, ciphertext or a vault reference, a password hash, a digest or
 	// fingerprint, and a version or IP address.
-	notRandomValueRe = regexp.MustCompile(`(?i)://|^(?:~|\$\w+|%\(\w+\)s|[a-z]:\\?)[/\\]|yyyy|hh:mm|%[ymdh][-:/]?%[ymdh]|a-z|0-9|\\[dws]|\(\?[:=!<ip]|^(?:enc[\[(]|(?:vault|arn|urn):)|^\$[0-9a-z-]{1,12}\$[./a-z0-9$=,+-]+$` +
-		`|^\{[a-z0-9-]+\}|^(?:pbkdf2|scrypt|bcrypt|argon2|scram|md5|crypt)|sha-?[0-9]{1,3}[:$-]|[0-9]\.[0-9]+\.[0-9]|[0-9]{4}-[0-9]{2}-[0-9]{2}|^(?:[0-9a-f]{2}[:-]){7}`)
+	notRandomValueRe = regexp.MustCompile(`(?i)://|^(?:~|\$\w+|%\(\w+\)s|[a-z]:\\?)[/\\]|yyyy|hh:mm|%[ymdh][-:/]?%[ymdh]|a-z|0-9|\\[dws]|\(\?[:=!<ip]|^(?:enc[\[(]|(?:vault|arn|urn):)|^\$[0-9a-z-]{1,12}\$[./a-z0-9$=,+-]+[;)\]}]*$` +
+		`|^\{[a-z0-9-]+\}|^(?:pbkdf2|scrypt|bcrypt|argon2|scram|md5|crypt)|sha-?[0-9]{1,3}[:$-]|[0-9]\.[0-9]+\.[0-9]|^[0-9]{4}-[0-9]{2}-[0-9]{2}[t ][0-9:.,+z -]*$|^(?:[0-9a-f]{2}[:-]){7}`)
 	// callValueRe matches an unquoted value that is a call or an index expression.
 	callValueRe = regexp.MustCompile(`^[A-Za-z_][\w.]*(?:\(.*\)|\[.*\][\w.]*)[;,]?$`)
 )
 
-// assignsWordPressKey reports whether a line sets a WordPress key, which generic-secret reports. A long
-// line holds other values as well, so it does not count.
+// assignsWordPressKey reports whether generic-secret reports a value on a line with a WordPress key. A long line
+// holds other values as well, so it does not count.
 func assignsWordPressKey(line string) bool {
-	return len(line) <= 2*maxAssignedValue && hasAnyKeyword(line, []string{"auth_key", "auth_salt", "logged_in_", "nonce_"}) &&
-		assignedKeyRe.MatchString(line)
+	if len(line) > 2*maxAssignedValue || !hasAnyKeyword(line, []string{"auth_key", "auth_salt", "logged_in_", "nonce_"}) {
+		return false
+	}
+	return slices.ContainsFunc(assignedValues(assignedKeyRe)("", line, false), func(v [2]int) bool {
+		value := line[v[0]:v[1]]
+		return shannon(value) >= minAssignedEntropy && !assignedValueNotCredential(value)
+	})
 }
 
 // assignedValues returns a finder for the literals assigned to the keys that key matches.
 func assignedValues(key *regexp.Regexp) func(rel, text string, decoded bool) [][2]int {
-	return func(rel, text string, _ bool) [][2]int {
-		var out [][2]int
+	return func(rel, text string, decoded bool) [][2]int {
+		var out []assignedSpan
 		var run plainRun
-		plainEnd := 0
-		for _, m := range key.FindAllStringIndex(text, -1) {
-			if m[0] < plainEnd {
+		plainEnd, otherEnd := 0, 0 // ends of the last plain value of an assignment and of another key
+		for _, m := range key.FindAllStringSubmatchIndex(text, -1) {
+			assignment := m[2] >= 0
+			if m[0] < plainEnd || !assignment && m[0] < otherEnd {
 				continue // a key inside a value that was already returned
 			}
 			inCall := text[m[0]] == '(' // the value is the second argument
-			gap := text[len(strings.TrimRight(text[:m[1]], " \t\r\n")):m[1]]
+			before := strings.TrimRight(text[m[0]:m[1]], " \t\r\n")
+			gap := text[m[0]+len(before) : m[1]]
+			saltOnly := !assignment && !credentialKeyRe.MatchString(before)
+			compared := strings.HasSuffix(before, "==") // a comparison or a version pin, such as package==1.2
+			if saltOnly && compared {
+				continue
+			}
 			// An unquoted value on the next line is the next setting, not the value of an empty one.
-			bare := !inCall && unquotedValueFile(rel) && !strings.Contains(gap, "\n") && startsSetting(text, m[0])
+			bare := !inCall && !compared && unquotedValueFile(rel) && !strings.Contains(gap, "\n") && startsSetting(text, m[0])
 			start, end := literalAt(text, m[1], bare)
 			value := text[start:end]
-			if len(value) < minAssignedValue || len(value) > maxAssignedValue || !hasSymbol(value) ||
-				!randomSymbolValue(value) || bare && callValueRe.MatchString(value) {
-				if !credentialKeyRe.MatchString(text[m[0]:m[1]]) || inCall && !randomPlainValue(value) {
+			plain := len(value) < minAssignedValue || len(value) > maxAssignedValue || !hasSymbol(value) || !randomSymbolValue(value) ||
+				bare && (callValueRe.MatchString(value) || !hasSymbol(strings.TrimRight(value, ",;)]}\"'")))
+			if plain {
+				if saltOnly || inCall && !randomPlainValue(value) {
 					continue
 				}
 				start, end = run.valueAt(text, m[1])
-				plainEnd = end
+				if assignment {
+					plainEnd = end
+				} else {
+					otherEnd = end
+				}
 			}
 			if start < end {
-				out = append(out, [2]int{start, end})
+				out = append(out, assignedSpan{start, end, assignment && plain})
 			}
 		}
-		return out
+		return assignmentsFirst(text, out, decoded)
 	}
+}
+
+// assignedSpan is a value to report. It is certain when it is a plain value assigned to a credential name.
+type assignedSpan struct {
+	start, end int
+	certain    bool
+}
+
+// assignmentsFirst puts the certain spans of a line before its other spans. A line gives one finding per rule, so a
+// salt or a connection string must not take the place of the password next to it or inside it. Decoded text is
+// reported as one line.
+func assignmentsFirst(text string, spans []assignedSpan, decoded bool) [][2]int {
+	out := make([][2]int, 0, len(spans))
+	var others [][2]int
+	for i, s := range spans {
+		if i > 0 && !decoded && strings.Contains(text[spans[i-1].start:s.start], "\n") {
+			out, others = append(out, others...), nil
+		}
+		if s.certain {
+			out = append(out, [2]int{s.start, s.end})
+		} else {
+			others = append(others, [2]int{s.start, s.end})
+		}
+	}
+	return append(out, others...)
 }
 
 // startsSetting reports whether a key at offset at begins a setting, rather than being part of a quoted string

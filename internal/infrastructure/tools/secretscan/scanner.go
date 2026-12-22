@@ -1858,7 +1858,7 @@ func baseDefaultRules() []rule {
 			//
 			// A value with symbols, such as a Django SECRET_KEY, must also look random, see randomSymbolValue.
 			find:      assignedValues(assignedKeyRe),
-			minEnt:    3.5,
+			minEnt:    minAssignedEntropy,
 			allow:     compileAll([]string{`(?i)^(true|false|null|none|localhost)$`}),
 			skipValue: assignedValueNotCredential,
 			lineSkip:  clientPublicVariableLine,
@@ -1878,7 +1878,7 @@ func baseDefaultRules() []rule {
 			id: "commented-credential", category: "Generic", title: "Credential left in a comment", severity: shared.SeverityMedium,
 			keywords:        []string{"secret", "token", "passwd", "password", "api_key", "apikey", "apiKey", "access_key", "SECRET", "TOKEN", "API_KEY"},
 			find:            assignedValues(commentedKeyRe),
-			minEnt:          3.5,
+			minEnt:          minAssignedEntropy,
 			allow:           compileAll([]string{`(?i)^(true|false|null|none|localhost)$`}),
 			skipValue:       assignedValueNotCredential,
 			lineSkip:        commentedCredentialLineSkip,

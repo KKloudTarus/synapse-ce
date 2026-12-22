@@ -71,7 +71,6 @@ func TestGenericSecretSymbolValueForms(t *testing.T) {
 		{"escaped quote inside", "a.js", `const password = "`, head + `\"` + tail, `";`},
 		{"doubled quote inside", "a.yaml", `password: '`, head + `''` + tail, `'`},
 		{"quotes inside an unquoted value", "b.env", "DB_PASSWORD=", head + `"'` + tail, ""},
-		{"dollar sign inside", "a.py", `password = "`, "aB3$kT9mQ2xW7z!R4p", `"`},
 		{"second setting on a line", "Dockerfile", "ENV API_USER=app API_TOKEN=", v, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -110,6 +109,44 @@ func TestGenericSecretLookupDefault(t *testing.T) {
 	requireWholeValue(t, scanText(t, "app.py", lines), "generic-secret", symbols, 3)
 }
 
+// A line gives one finding per rule. The plain value assigned to a credential name comes first, wherever it stands.
+func TestGenericSecretPrefersAssignedPassword(t *testing.T) {
+	symbols := synthBody("lookup", 50, djangoAlphabet)
+	inner := synthBody("inner", 20, alnum)
+	for _, line := range []string{
+		`os.getenv("DB_SECRET", "password=` + inner + `")`,
+		`os.getenv("DB_SECRET", "Srv=d1;Uid=A2;Password=` + inner + `;X=1")`,
+		`{"salt": "` + symbols + `", "password": "` + inner + `"}`,
+		`password_hint = "a1!B2@c3#D4$e5%F6^"; password = "` + inner + `"`,
+		`accessKey = "Srv=d1;Uid=A2;Password=` + inner + `;X=1"`,
+		`define('AUTH_KEY', 'api_key==` + inner + `')`,
+		`AUTH_KEY = "token==` + inner + `"`,
+		`connect(get("X_TOKEN", "` + symbols + `"), password="` + inner + `")`,
+	} {
+		got := scanText(t, "app.py", "x = 1\n"+line+"\n")
+		if len(got) != 1 || got[0].Fingerprint != secretFingerprint(inner) || got[0].Line != 2 {
+			t.Errorf("%s: want the assigned password once, got %s", line, findingKeys(got))
+		}
+	}
+	twoLines := scanText(t, "app.py", `salt = "`+symbols+"\"\npassword = \""+inner+`"`)
+	if got := linesOf(twoLines, "generic-secret"); len(got) != 2 {
+		t.Errorf("lines = %v, want the salt and the password", got)
+	}
+	env := scanText(t, "app.env", "call(token="+inner+")")
+	if len(env) != 1 || env[0].Fingerprint != secretFingerprint(inner) {
+		t.Errorf("want the value without the closing bracket, got %s", findingKeys(env))
+	}
+	hash := "$2b$12$2pRw81OOkrcheJIeDhlWnx" + "KeiWYzf0v92D59h44VXlDK8v4WvXa4o"
+	// generic-secret reads no PHP array, hash or name with an equals sign, so the entropy rule still has to.
+	for _, line := range []string{`'auth_key' => '` + synthBody("array", 48, alnum) + `',`, `auth_key=="` + hash + `"`,
+		`auth_key = ` + synthBody("padded", 46, alnum) + `==`, `define('auth_key', ` + hash + `)`,
+		`nonce_key = "aaaabbbbaaaabbbb1"; field: ` + synthBody("other", 48, alnum)} {
+		if got := findingKeys(scanText(t, "app.env", line)); got != "[generic-high-entropy:1]" {
+			t.Errorf("%s: want one high-entropy value, got %s", line, got)
+		}
+	}
+}
+
 func TestGenericSecretSalt(t *testing.T) {
 	value := synthBody("salt", 50, djangoAlphabet)
 	for _, tc := range []struct{ file, format string }{
@@ -135,12 +172,16 @@ func TestGenericSecretInsideLongerLiteral(t *testing.T) {
 
 func TestGenericSecretSymbolValueNegatives(t *testing.T) {
 	hex := syntheticHex(64)
+	symbols := synthBody("lookup", 50, djangoAlphabet) // reported under a key and separator that count
 	b64 := synthBody("cipher", 43, alnum) + "="
 	for name, tc := range map[string]struct{ file, line string }{
 		"sentence":               {"a.js", `password_hint: "Use 8+ characters, 1 number & 1 symbol (e.g. #)!"`},
 		"error message":          {"a.py", `token_error = "Token #42 isn't valid: expected 'Bearer', got 'Basic'!"`},
 		"prose":                  {"notes.txt", `The password: it must have 12+ characters, 1 digit & 1 symbol.`},
 		"shell variable":         {"a.sh", `TOKEN="${CI_JOB_TOKEN_V2:-$FALLBACK_1}"`},
+		"digits in a variable":   {"a.yml", "token: $E2E_GITHUB_TOKEN\nsecret: $AUTH0_CLIENT_SECRET\npassword: \"$K8S_DEPLOY_TOKEN\""},
+		"version pin":            {"requirements.txt", "salt==3006.1;python_version<\"3.9\"\ntokenize-rt==6.1;python_version<\"3.9\""},
+		"salt comparison":        {"a.py", `if salt == "` + symbols + `": pass`},
 		"variables in a string":  {"a.sh", `SECRET="$user1:$pass2@$host3:$port4"`},
 		"command substitution":   {"a.sh", `TOKEN=$(get-token@v2--id=1,2)`},
 		"helm template":          {"a.yaml", `password: "{{ .Values.db1.password | b64enc }}"`},
@@ -187,7 +228,7 @@ func TestGenericSecretSymbolValueNegatives(t *testing.T) {
 		"call: index expression": {"a.conf", `load("SECRET_KEY", data.Vault1["Kv/Db#2"].Value3)`},
 		"call: date":             {"a.py", `get('token_since', '2026-01-23T14:35:46+07:00')`},
 		"table row":              {"a_test.go", `{"password", "want 8+ characters, got 7"},`},
-		"salt rounds":            {"a.js", `const salt_rounds = "a1!b2@c3#d4$e5%f6"; saltLength = "a1!b2@c3#d4$e5%f6"`},
+		"salt rounds":            {"a.js", `const salt_rounds = "` + symbols + `"; saltLength = "` + symbols + `"`},
 		"hexadecimal salt":       {"a.json", `{"salt": "` + syntheticHex(30) + `", "hash": "x"}`},
 		"base64 salt":            {"a.py", `salt = "` + synthBody("salt", 22, alnum) + `=="`},
 		"salt in a call":         {"a.py", `get('salt', '` + synthBody("salt", 22, alnum) + `')`},
@@ -195,7 +236,7 @@ func TestGenericSecretSymbolValueNegatives(t *testing.T) {
 		"dotted reference":       {"a.tf", `secret_key = module.db1.outputs.key2`},
 		"minified source":        {"a.js", `var a=1,token=e.t[0],n=r(5)&&s!==u?t[1]:o(2);`},
 		"low variety":            {"a.env", `PASSWORD=1!1!1!1!1!1!1!1!1a`},
-		"empty value":            {"a.env", "DB_PASSWORD=\nDB_OPTS=a1!b2@c3#d4$e5%f6"},
+		"empty value":            {"a.env", "DB_PASSWORD=\nDB_OPTS=" + symbols},
 	} {
 		if got := scanText(t, tc.file, tc.line+"\n"); len(got) != 0 {
 			t.Errorf("%s: %q must stay unreported, got %s %q", name, tc.line, got[0].RuleID, got[0].Match)

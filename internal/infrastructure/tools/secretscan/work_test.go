@@ -13,7 +13,8 @@ import (
 // Keys inside one long value must not each read the rest of it.
 func TestAssignedValuesReadALongRunOnce(t *testing.T) {
 	text := strings.Repeat("token=", 5000)
-	for name, body := range map[string]string{"ends at a boundary": text, "has no boundary": text + "."} {
+	for name, body := range map[string]string{"ends at a boundary": text, "has no boundary": text + ".",
+		"other keys": strings.Repeat("nonce_key=", 5000)} {
 		read := 0
 		for _, span := range assignedValues(assignedKeyRe)("a.txt", body, false) {
 			read += span[1] - span[0]
