@@ -303,8 +303,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   444 KB lockfile with 6,000 builds of a gem depending on a gem with 6,000 builds made 36 million edges.
   All 105 edges of the Guides lockfile are exported and none is invented, the result no longer depends on
   entry order, and lockfiles without platform builds keep their edges. When a dependency links to the
-  first of more than 16 builds, the scan warns and reports partial inventory coverage. The rule is in the
-  scan coverage guide.
+  first of several builds, the scan warns and reports partial inventory coverage. One scan adds at most
+  100,000 edges by linking to every build. The rule is in the scan coverage guide.
 - **Private Python builds get the fix their lineage publishes.** A PyPI fix such as `1.0+abc.10` is now
   ordered against the installed build with the same local-version rules that match the range, so
   `1.0+abc.2` reports `FIX_AVAILABLE` instead of `ADVISORY_DATA_INVALID`. When the order cannot be decided,

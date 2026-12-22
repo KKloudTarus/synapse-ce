@@ -78,7 +78,8 @@ DEPENDENCIES
 func gem(nameAtVersion string) string { return "pkg:gem/" + nameAtVersion }
 
 func gemLockEdges(data []byte) []sbom.Dependency {
-	edges, _ := parseGemfileLockEdges(data)
+	budget := maxAmbiguousGemEdges
+	edges, _ := parseGemfileLockEdges(data, &budget)
 	return edges
 }
 
@@ -453,6 +454,63 @@ func TestGemfileLockRepresentativeIgnoresEntryOrder(t *testing.T) {
 	a, b := gemLockEdges([]byte(forward)), gemLockEdges([]byte(reversed))
 	if !reflect.DeepEqual(a, b) {
 		t.Fatalf("edges differ when base builds are reordered")
+	}
+}
+
+// Past the edge budget a dependency links to the first build only. Dependents and dependency names are taken in
+// sorted order, so the same dependencies get the budget every time.
+func TestGemfileLockAmbiguousEdgesShareABudget(t *testing.T) {
+	const lock = "GEM\n  specs:\n    a (1-q)\n    a (1-p)\n    b (1-q)\n    b (1-p)\n    m (1)\n      b\n      a\n    n (1)\n      a\n      one\n    one (1-java)\n"
+	want := map[string][]string{
+		gem("m@1"): {gem("a@1-p"), gem("a@1-q"), gem("b@1-p")},
+		gem("n@1"): {gem("a@1-p"), gem("one@1-java")},
+	}
+	for range 20 {
+		budget := 3
+		edges, guessed := parseGemfileLockEdges([]byte(lock), &budget)
+		if got := edgeMap(edges); guessed != 2 || budget != 1 || !reflect.DeepEqual(got, want) {
+			t.Fatalf("edges = %v, guessed = %d, budget left = %d, want %v, 2 and 1", got, guessed, budget, want)
+		}
+	}
+}
+
+// ambiguousGemLock has 16 builds of base and n builds of dependent, each linking to all of them.
+func ambiguousGemLock(dependent string, n int) []byte {
+	var b strings.Builder
+	b.WriteString("GEM\n  specs:\n")
+	for i := range maxAmbiguousGemBuilds {
+		fmt.Fprintf(&b, "    base (1-b%d)\n", i)
+	}
+	for i := range n {
+		fmt.Fprintf(&b, "    %s (1-t%d)\n      base\n", dependent, i)
+	}
+	return []byte(b.String())
+}
+
+// Splitting a lockfile does not raise the budget: it covers the whole scan.
+func TestEnrichSharesTheGemEdgeBudgetAcrossLockfiles(t *testing.T) {
+	const half = maxAmbiguousGemEdges/maxAmbiguousGemBuilds/2 + 1 // both lockfiles together are one or two dependents over
+	dir := t.TempDir()
+	for _, name := range []string{"x", "y"} {
+		if err := os.Mkdir(filepath.Join(dir, name), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name, "Gemfile.lock"), ambiguousGemLock(name, half), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	doc := &sbom.SBOM{}
+	warnings := New().Enrich(t.Context(), dir, doc).Warnings
+	edges := 0
+	for _, d := range doc.Dependencies {
+		edges += len(d.DependsOn)
+	}
+	over := 2*half - maxAmbiguousGemEdges/maxAmbiguousGemBuilds
+	if want := maxAmbiguousGemEdges/maxAmbiguousGemBuilds*maxAmbiguousGemBuilds + over; edges != want {
+		t.Errorf("edges = %d, want %d", edges, want)
+	}
+	if len(warnings) != 1 || !strings.HasPrefix(warnings[0], fmt.Sprintf("Gemfile.lock: %d dependencies ", over)) {
+		t.Errorf("warnings = %q, want one that counts %d dependencies", warnings, over)
 	}
 }
 

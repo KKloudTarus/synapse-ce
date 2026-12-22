@@ -3,6 +3,7 @@ package manifest
 import (
 	"bufio"
 	"bytes"
+	"maps"
 	"slices"
 	"strings"
 
@@ -16,6 +17,10 @@ const gemRubyPlatform = "ruby"
 // maxAmbiguousGemBuilds is the most builds of one gem that a dependency may link to when the lockfile does
 // not say which build it resolves to. Above it, the dependency links to a single representative build.
 const maxAmbiguousGemBuilds = 16
+
+// maxAmbiguousGemEdges bounds, for one scan, the edges of dependencies that link to every build. Without it a
+// 16 MB lockfile can still turn 1.4 million dependency lines into 23 million edges.
+const maxAmbiguousGemEdges = 100_000
 
 // gemBuild is one locked build of a gem: the full locked version as written (for example
 // "1.19.5-x86_64-linux-musl") and the platform it was built for.
@@ -39,19 +44,20 @@ type gemBuild struct {
 //  2. otherwise the generic `ruby` build (no platform suffix);
 //  3. otherwise, when the gem has a single build, that build;
 //  4. otherwise every build of the gem, because the lockfile does not say which one the dependent build
-//     resolves to, as long as the gem has at most maxAmbiguousGemBuilds builds;
+//     resolves to, as long as the gem has at most maxAmbiguousGemBuilds builds and edgeBudget, which the
+//     lockfiles of one scan share, still covers them;
 //  5. otherwise one build: the first in sorted version order. guessed counts these dependencies, so the scan can
 //     say that the graph is incomplete.
 //
 // Rule 5 bounds the work. A scanned lockfile is untrusted, and linking every dependent build to every build
 // of its dependency is quadratic: 6,000 builds of one gem depending on a gem with 6,000 builds would make 36
-// million edges from a 232 KB file. With the bound, each dependency line of a build adds at most
-// maxAmbiguousGemBuilds edges, so the edge count is linear in the size of the lockfile. Real gems ship well
+// million edges from a 232 KB file. With the bounds, a scan has at most one edge per dependency line of a
+// build plus maxAmbiguousGemEdges, so the edge count is linear in the size of the lockfiles. Real gems ship well
 // under that many platform builds of one version, so rule 5 only changes adversarial or degenerate locks.
 //
 // The result does not depend on the order of entries in the lockfile: dependents and their targets are both
 // sorted, the representative of rule 5 is chosen by sorted version, and duplicate entries merge.
-func parseGemfileLockEdges(data []byte) (edges []sbom.Dependency, guessed int) {
+func parseGemfileLockEdges(data []byte, edgeBudget *int) (edges []sbom.Dependency, guessed int) {
 	builds := map[string][]gemBuild{}      // gem name -> its locked builds
 	depsOf := map[string]map[string]bool{} // build PURL -> dependency gem names
 	buildOf := map[string]gemBuild{}       // build PURL -> build
@@ -116,8 +122,13 @@ func parseGemfileLockEdges(data []byte) (edges []sbom.Dependency, guessed int) {
 	for _, ref := range refs {
 		from := buildOf[ref]
 		targets := map[string]bool{}
-		for dep := range depsOf[ref] {
+		for _, dep := range slices.Sorted(maps.Keys(depsOf[ref])) { // sorted: the order decides who gets the budget
 			targetBuilds, guess := index[dep].resolve(from.platform)
+			if n := len(targetBuilds); n > *edgeBudget && n > 1 {
+				targetBuilds, guess = targetBuilds[:1], true
+			} else if n > 1 {
+				*edgeBudget -= n
+			}
 			if guess {
 				guessed++
 			}

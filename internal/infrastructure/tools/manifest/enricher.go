@@ -37,7 +37,7 @@ func (Enricher) Enrich(ctx context.Context, dir string, doc *sbom.SBOM) ports.SB
 		return res
 	}
 	var gemEdges []sbom.Dependency
-	gemGuessed := 0
+	gemEdgeBudget, gemGuessed := maxAmbiguousGemEdges, 0
 	var mavenComps, gradleComps []sbom.Component
 	pnpmScopes := map[string]string{}
 	checksumsByID := map[string][]sbom.Checksum{} // ComponentID (PURL-aware) -> lockfile integrity digests
@@ -56,7 +56,7 @@ func (Enricher) Enrich(ctx context.Context, dir string, doc *sbom.SBOM) ports.SB
 		switch name {
 		case "gemfile.lock":
 			if data := read(path); data != nil {
-				edges, guessed := parseGemfileLockEdges(data)
+				edges, guessed := parseGemfileLockEdges(data, &gemEdgeBudget)
 				gemEdges = append(gemEdges, edges...)
 				gemGuessed += guessed
 			}
@@ -109,7 +109,7 @@ func (Enricher) Enrich(ctx context.Context, dir string, doc *sbom.SBOM) ports.SB
 	res.ScopesRefined = refineScopes(doc, pnpmScopes)
 	res.ChecksumsAttached = attachChecksums(doc, checksumsByID)
 	if gemGuessed > 0 {
-		res.Warnings = append(res.Warnings, fmt.Sprintf("Gemfile.lock: %d dependencies name a gem with more than %d builds, none for a matching platform, and are linked to one of them only; the Ruby dependency graph is incomplete", gemGuessed, maxAmbiguousGemBuilds))
+		res.Warnings = append(res.Warnings, fmt.Sprintf("Gemfile.lock: %d dependencies name a gem with several builds, none for a matching platform, and are linked to one of them only, because all of them would exceed the limit of %d builds per gem or %d such edges per scan; the Ruby dependency graph is incomplete", gemGuessed, maxAmbiguousGemBuilds, maxAmbiguousGemEdges))
 	}
 	res.Sources = sourcesUsed(gemEdges, mavenComps, gradleComps, pnpmScopes, res.ChecksumsAttached)
 	return res

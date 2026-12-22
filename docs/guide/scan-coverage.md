@@ -85,7 +85,7 @@ edge goes to one of them, in this order:
 2. otherwise the generic `ruby` build, the one without a platform suffix;
 3. otherwise the only build, when the gem has one;
 4. otherwise every build, because the lockfile does not say which one applies, when the
-   gem has at most 16 builds;
+   gem has at most 16 builds and the scan has added at most 100,000 edges this way;
 5. otherwise the first build in version order.
 
 Rule 5 keeps the work linear in the lockfile size. A scanned lockfile is untrusted, and
