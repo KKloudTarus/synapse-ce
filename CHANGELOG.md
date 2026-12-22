@@ -495,6 +495,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 - **PDF findings rows are separated when a title wraps.** Each finding row now keeps 1.5 mm
   below it, so a wrapped title's last line no longer sits one line pitch from the next finding.
   Before, every baseline in the table was 8 pt apart, inside a row and between rows alike.
+- **The SBOM scan cache covers workspace members that the scan does not walk.** A `pnpm-lock.yaml` or
+  `bun.lock` can name a member in a skipped folder such as `vendor/lib`, or behind a symlink. The cache key did
+  not cover that `package.json`, so a second tree with another version of the member got the first tree's
+  inventory. Such a scan is no longer cached, and entries that the owned producer stored before this change are
+  not used. An inventory is also not stored when one of its inputs changes during the scan.
+  `docs/guide/configuration.md` describes the key and its cost, also for the optional Syft producer.
 - **The SBOM scan cache no longer reports one source tree's packages for another.** The cache key was file
   metadata (relative path, size, modification time) plus the producer version, so two trees whose files
   shared that metadata, as reproducible archives make them, got whichever inventory was stored first: a

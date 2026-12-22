@@ -439,7 +439,10 @@ func pnpmParseProject(ctx context.Context, in ParseInput, root *yaml.Node) ([]sb
 	}
 	components, refs := pnpmSnapshotComponents(in, set.components(), graph, scopes, base)
 	edges := pnpmResolveEdges(graph, purls, refs, scopes, base)
-	owners := pnpmWorkspaceOwners(in, pnpmField(root, "importers"), base)
+	owners, err := pnpmWorkspaceOwners(ctx, in, pnpmField(root, "importers"), base)
+	if err != nil {
+		return nil, nil, err
+	}
 	edges = append(edges, pnpmProjectEdges(pnpmProjectRef(in.Dir), ".", pnpmProjectImporter(root), purls, refs, scopes, owners, base, true, legacy)...)
 	for _, dir := range slices.Sorted(maps.Keys(owners)) {
 		owner := owners[dir]
