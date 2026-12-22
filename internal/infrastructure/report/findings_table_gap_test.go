@@ -64,7 +64,7 @@ func TestFindingTitlesKeepAGapBeforeTheStatusColumn(t *testing.T) {
 		return (cfg.Margins.Left + measure.content*float64(col)/12) * ptPerMM
 	}
 	titleLeft, statusLeft := colStart(2), colStart(8)
-	minGap := findingTitleGap * ptPerMM
+	const minGap = 5.67 // 2 mm, stated here so that a smaller gap in the code fails
 
 	runs := pdfPlacedRuns(t, pdf)
 	measure.pdf.SetFont(reportFontFamily, "", 8)
