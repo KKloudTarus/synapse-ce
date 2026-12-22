@@ -121,8 +121,16 @@ func buildSPDX(doc *sbom.SBOM, target string, created time.Time) spdxDoc {
 		}
 		return comps[i].Version < comps[j].Version
 	})
+	refs := make(map[string]string, len(comps))
 	for i, c := range comps {
 		id := fmt.Sprintf("SPDXRef-Package-%d-%s", i, hash12(c.Name+"@"+c.Version+c.PURL))
+		if ref := c.DependencyID(); ref != "" {
+			if _, ambiguous := refs[ref]; ambiguous {
+				refs[ref] = "" // The stored graph cannot distinguish these packages.
+			} else {
+				refs[ref] = id
+			}
+		}
 		lic := spdxLicense(c)
 		pkg := spdxPackage{
 			SPDXID:           id,
@@ -152,7 +160,56 @@ func buildSPDX(doc *sbom.SBOM, target string, created time.Time) spdxDoc {
 			RelatedSPDXElement: id,
 		})
 	}
+	out.Relationships = append(out.Relationships, spdxDependencyRelationships(doc.Dependencies, refs)...)
 	return out
+}
+
+// Translate only recorded edges whose endpoints identify one exported package.
+func spdxDependencyRelationships(dependencies []sbom.Dependency, refs map[string]string) []spdxRelation {
+	seen := make(map[spdxRelation]bool)
+	var relationships []spdxRelation
+	for _, row := range dependencies {
+		from := refs[row.Ref]
+		if from == "" {
+			continue
+		}
+		for _, child := range row.DependsOn {
+			to := refs[child]
+			if to == "" || to == from {
+				continue
+			}
+			relationshipType := "DEPENDS_ON"
+			switch {
+			case row.Optional:
+				relationshipType = "OPTIONAL_DEPENDENCY_OF"
+			case row.Scope == sbom.ScopeDevelopment:
+				relationshipType = "DEV_DEPENDENCY_OF"
+			case row.Scope == sbom.ScopeTest:
+				relationshipType = "TEST_DEPENDENCY_OF"
+			case row.Scope == "provided" || row.Scope == "system":
+				relationshipType = "PROVIDED_DEPENDENCY_OF"
+			}
+			relation := spdxRelation{SPDXElementID: from, RelatedSPDXElement: to, RelationshipType: relationshipType}
+			if relationshipType != "DEPENDS_ON" {
+				relation.SPDXElementID, relation.RelatedSPDXElement = to, from
+			}
+			if !seen[relation] {
+				seen[relation] = true
+				relationships = append(relationships, relation)
+			}
+		}
+	}
+	sort.Slice(relationships, func(i, j int) bool {
+		a, b := relationships[i], relationships[j]
+		if a.SPDXElementID != b.SPDXElementID {
+			return a.SPDXElementID < b.SPDXElementID
+		}
+		if a.RelatedSPDXElement != b.RelatedSPDXElement {
+			return a.RelatedSPDXElement < b.RelatedSPDXElement
+		}
+		return a.RelationshipType < b.RelationshipType
+	})
+	return relationships
 }
 
 // spdxChecksums renders a component's integrity digests as SPDX 2.3 checksums: the legacy SHA1 field plus any

@@ -4,12 +4,92 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/memory"
 )
+
+func TestBuildSPDXRetainsPackageDependencies(t *testing.T) {
+	doc := &sbom.SBOM{
+		Components: []sbom.Component{
+			{Name: "app", PURL: "pkg:npm/app@1.0.0"},
+			{Name: "peer", Version: "1.0.0", PURL: "pkg:npm/peer@1.0.0", DependencyRef: "peer-left", Supplier: "left"},
+			{Name: "peer", Version: "1.0.0", PURL: "pkg:npm/peer@1.0.0", DependencyRef: "peer-right", Supplier: "right"},
+			{Name: "leaf"},
+			{Name: "ambiguous-a", DependencyRef: "ambiguous"},
+			{Name: "ambiguous-b", DependencyRef: "ambiguous"},
+		},
+		Dependencies: []sbom.Dependency{
+			{Ref: "pkg:npm/app@1.0.0", DependsOn: []string{"peer-left", "ambiguous", "missing"}},
+			{Ref: "pkg:npm/app@1.0.0", DependsOn: []string{"peer-left"}},
+			{Ref: "peer-left", DependsOn: []string{"leaf"}},
+			{Ref: "peer-right", DependsOn: []string{"leaf"}, Optional: true},
+			{Ref: "pkg:npm/app@1.0.0", DependsOn: []string{"leaf"}, Scope: sbom.ScopeDevelopment},
+			{Ref: "peer-right", DependsOn: []string{"peer-left"}, Scope: sbom.ScopeTest},
+			{Ref: "peer-left", DependsOn: []string{"pkg:npm/app@1.0.0"}, Scope: "provided"},
+			{Ref: "leaf", DependsOn: []string{"leaf"}},
+			{Ref: "synthetic-root", DependsOn: []string{"leaf"}, ProjectRoot: true},
+			{Ref: "ambiguous", DependsOn: []string{"leaf"}},
+			{Ref: "missing", DependsOn: []string{"leaf"}},
+		},
+	}
+	created := time.Unix(0, 0).UTC()
+	export := func() []byte {
+		t.Helper()
+		stored, err := json.Marshal(ScanResult{SBOM: doc, Target: "test", VulnDBSnapshot: "fixture@" + created.Format(time.RFC3339)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		store := memory.NewScanResultStore()
+		if err := store.SaveResult(t.Context(), "assessment", stored); err != nil {
+			t.Fatal(err)
+		}
+		service := Service{results: store}
+		result, err := service.SPDX(t.Context(), "assessment")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	before := export()
+	var actual spdxDoc
+	if err := json.Unmarshal(before, &actual); err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]string{}
+	for _, pkg := range actual.Packages {
+		names[pkg.SPDXID] = pkg.Name
+		if pkg.Name == "peer" {
+			names[pkg.SPDXID] = strings.TrimPrefix(pkg.Supplier, "Organization: ")
+		}
+	}
+	var got []string
+	for _, rel := range actual.Relationships {
+		if rel.RelationshipType != "DESCRIBES" {
+			got = append(got, strings.Join([]string{names[rel.SPDXElementID], rel.RelationshipType, names[rel.RelatedSPDXElement]}, " "))
+		}
+	}
+	slices.Sort(got)
+	want := []string{
+		"app DEPENDS_ON left",
+		"app PROVIDED_DEPENDENCY_OF left",
+		"leaf DEV_DEPENDENCY_OF app",
+		"leaf OPTIONAL_DEPENDENCY_OF right",
+		"left DEPENDS_ON leaf",
+		"left TEST_DEPENDENCY_OF right",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("package relationships = %v, want %v", got, want)
+	}
+	slices.Reverse(doc.Dependencies)
+	if !slices.Equal(before, export()) {
+		t.Fatal("dependency ordering changed the exported document")
+	}
+}
 
 func TestBuildSPDXDeterministicAndValid(t *testing.T) {
 	doc := &sbom.SBOM{
