@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { ProjectActivityView } from './ProjectActivityView'
 
@@ -20,6 +20,23 @@ describe('ProjectActivityView', () => {
     expect(screen.getByText(/no previous successful result/i)).toBeInTheDocument()
   })
 
+  it('shows the stored incomplete gate in both the Activity row and its expanded evidence', () => {
+    const incomplete = { ...analysis, id: 'a2', gate: { ...analysis.gate, incomplete: true } }
+    const passed = { ...analysis, id: 'a0', gate: { passed: true, results: [] } }
+    render(<ProjectActivityView analyses={[incomplete, analysis, passed]} />)
+
+    const row = screen.getByRole('button', { name: /gate incomplete/i })
+    expect(row.closest('li')).toHaveClass('border-warning-primary')
+    expect(screen.getAllByText('Gate incomplete')).toHaveLength(2)
+    expect(screen.getByText(/the gate cannot pass on this analysis/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /gate failed/i })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /gate passed/i })).toBeInTheDocument()
+
+    fireEvent.click(row)
+    expect(row).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.getAllByText('Gate incomplete')).toHaveLength(1)
+  })
+
   it('omits coverage direction when the immediate predecessor has no coverage', () => {
     const older = { ...analysis, id: 'a0', createdAt: '2026-07-14T12:00:00Z', coverage: { coveredLines: 80, totalLines: 100 } }
     const missing = { ...analysis, id: 'a1', createdAt: '2026-07-15T12:00:00Z', coverage: null }
@@ -29,6 +46,39 @@ describe('ProjectActivityView', () => {
     fireEvent.click(screen.getByRole('option', { name: 'Line coverage' }))
     expect(screen.queryByText('Regressing')).not.toBeInTheDocument()
     expect(screen.queryByText('Improving')).not.toBeInTheDocument()
+  })
+
+  it.each(['Line coverage', 'Duplication density'])('excludes zero-denominator snapshots from the %s trend', (metric) => {
+    const unmeasured = { ...analysis, id: 'empty', coverage: { coveredLines: 0, totalLines: 0 } }
+    const measured = { ...analysis, id: 'measured', coverage: { coveredLines: 75, totalLines: 100 }, duplication: { ...analysis.duplication, duplicatedLines: 25, totalLines: 100 } }
+    const measuredZero = { ...analysis, id: 'zero', coverage: { coveredLines: 0, totalLines: 100 }, duplication: { ...analysis.duplication, totalLines: 100 } }
+    const { rerender } = render(<ProjectActivityView analyses={[unmeasured, measured]} />)
+    fireEvent.click(screen.getByRole('combobox', { name: 'Trend metric' }))
+    fireEvent.click(screen.getByRole('option', { name: metric }))
+
+    const trend = screen.getByLabelText(`${metric} trend`)
+    expect(within(trend).queryByText('0.0%')).not.toBeInTheDocument()
+    expect(within(trend).getByText(metric === 'Line coverage' ? '75.0%' : '25.0%')).toBeInTheDocument()
+    expect(screen.queryByText(/^(Improving|Regressing|Unchanged)$/)).not.toBeInTheDocument()
+
+    rerender(<ProjectActivityView analyses={[measured, unmeasured]} />)
+    expect(within(screen.getByLabelText(`${metric} trend`)).queryByText('0.0%')).not.toBeInTheDocument()
+    expect(screen.queryByText(/^(Improving|Regressing|Unchanged)$/)).not.toBeInTheDocument()
+
+    rerender(<ProjectActivityView analyses={[measuredZero, measured]} />)
+    expect(within(screen.getByLabelText(`${metric} trend`)).getByText('0.0%')).toBeInTheDocument()
+    expect(screen.getByText(metric === 'Line coverage' ? 'Regressing' : 'Improving')).toBeInTheDocument()
+  })
+
+  it.each([
+    ['Line coverage', 'No executable lines were recorded'],
+    ['Duplication density', 'No analyzed lines were recorded'],
+  ])('explains when no analysis measured %s', (metric, reason) => {
+    render(<ProjectActivityView analyses={[{ ...analysis, coverage: { coveredLines: 0, totalLines: 0 } }]} />)
+    fireEvent.click(screen.getByRole('combobox', { name: 'Trend metric' }))
+    fireEvent.click(screen.getByRole('option', { name: metric }))
+    expect(screen.queryByLabelText(`${metric} trend`)).not.toBeInTheDocument()
+    expect(screen.getByText(reason, { exact: false })).toBeInTheDocument()
   })
 
   it('switches to scoped New Code metrics with an accessible toggle', () => {

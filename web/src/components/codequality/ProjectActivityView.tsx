@@ -81,6 +81,13 @@ export function ProjectActivityView({
   const previousPoint = pointOf(analyses[1], mode, metric)
   const direction =
     latestPoint && previousPoint ? trendDirection(latestPoint.value, previousPoint.value, metric) : null
+  const hasCoverageArtifact = analyses.some((analysis) => analysis.coverage !== null)
+  const coverageUnavailable = hasCoverageArtifact
+    ? 'Line coverage is unavailable. No executable lines were recorded.'
+    : 'Line coverage is unavailable because no coverage artifact was supplied.'
+  const percentageUnavailable = metric === 'coverage'
+    ? coverageUnavailable
+    : 'Duplication density is unavailable. No analyzed lines were recorded for duplication.'
 
   function changeMode(next: Mode) {
     setMode(next)
@@ -118,16 +125,16 @@ export function ProjectActivityView({
         }
         bodyClass="p-0"
       >
-        {mode === 'overall' && metric !== 'coverage' && !analyses.some((analysis) => analysis.coverage) && (
+        {mode === 'overall' && metric !== 'coverage' && !hasCoverageArtifact && (
           <span className="sr-only">
-            Line coverage is unavailable because no coverage artifact was supplied.
+            {coverageUnavailable}
           </span>
         )}
 
-        {metric === 'coverage' && points.length === 0 ? (
+        {(metric === 'coverage' || metric === 'duplication') && points.length === 0 ? (
           <div className="m-4 flex items-center gap-2.5 rounded-lg border border-dashed border-secondary bg-secondary px-4 py-4 text-xs text-tertiary">
             <InfoCircle className="size-4 shrink-0 text-fg-tertiary" aria-hidden="true" />
-            <span>Line coverage is unavailable because no coverage artifact was supplied.</span>
+            <span>{percentageUnavailable}</span>
           </div>
         ) : ['security', 'reliability', 'maintainability'].includes(metric) && points.length === 0 ? (
           <div className="m-4 flex items-center gap-2.5 rounded-lg border border-dashed border-secondary bg-secondary px-4 py-4 text-xs text-tertiary">
@@ -153,23 +160,24 @@ export function ProjectActivityView({
           {analyses.map((analysis, index) => {
             const open = expanded === analysis.id
             const first = index === analyses.length - 1 && !hasOlder
-            const isPassed = analysis.gate.passed
+            const { passed, incomplete } = analysis.gate
+            const isIncomplete = !passed && incomplete === true
 
             return (
               <li
                 key={analysis.id}
                 className={cn(
                   'overflow-hidden rounded-xl border transition-all shadow-2xs',
-                  isPassed
+                  passed
                     ? 'border-utility-green-300 bg-success-primary'
-                    : 'border-error bg-error-primary',
+                    : isIncomplete ? 'border-warning-primary bg-warning-primary' : 'border-error bg-error-primary',
                 )}
               >
                 <button
                   type="button"
                   className={cn(
                     'flex w-full flex-wrap items-center justify-between gap-3.5 px-4 py-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand-solid',
-                    isPassed ? 'hover:bg-success-secondary' : 'hover:bg-error-secondary',
+                    passed ? 'hover:bg-success-secondary' : isIncomplete ? 'hover:bg-warning-secondary' : 'hover:bg-error-secondary',
                   )}
                   aria-expanded={open}
                   onClick={() => setExpanded(open ? null : analysis.id)}
@@ -178,9 +186,9 @@ export function ProjectActivityView({
                     <span
                       className={cn(
                         'mt-0.5 inline-flex size-8 shrink-0 items-center justify-center rounded-lg border shadow-2xs',
-                        isPassed
+                        passed
                           ? 'border-utility-green-400 bg-primary text-fg-success-primary'
-                          : 'border-error bg-primary text-fg-error-primary',
+                          : isIncomplete ? 'border-warning-primary bg-primary text-fg-warning-primary' : 'border-error bg-primary text-fg-error-primary',
                       )}
                     >
                       <GitCommit className="size-4.5" aria-hidden="true" />
@@ -233,7 +241,7 @@ export function ProjectActivityView({
                   </div>
 
                   <div className="flex items-center gap-2.5">
-                    <GateStatus passed={analysis.gate.passed} />
+                    <GateStatus passed={passed} incomplete={isIncomplete} />
                     <ChevronDown
                       className={cn(
                         'size-4 text-tertiary transition-transform duration-200',
@@ -367,17 +375,13 @@ function pointOf(analysis: ProjectAnalysis | undefined, mode: Mode, metric: Metr
       break
     }
     case 'duplication':
-      if (!analysis.duplication) return null
-      value = analysis.duplication.totalLines
-        ? (100 * analysis.duplication.duplicatedLines) / analysis.duplication.totalLines
-        : 0
+      if (!analysis.duplication || analysis.duplication.totalLines <= 0) return null
+      value = (100 * analysis.duplication.duplicatedLines) / analysis.duplication.totalLines
       display = `${value.toFixed(1)}%`
       break
     case 'coverage':
-      if (!analysis.coverage) return null
-      value = analysis.coverage.totalLines
-        ? (100 * analysis.coverage.coveredLines) / analysis.coverage.totalLines
-        : 0
+      if (!analysis.coverage || analysis.coverage.totalLines <= 0) return null
+      value = (100 * analysis.coverage.coveredLines) / analysis.coverage.totalLines
       display = `${value.toFixed(1)}%`
       break
   }
