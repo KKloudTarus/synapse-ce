@@ -26,7 +26,7 @@ func (Renderer) RenderDocumentArtifact(_ context.Context, artifact ports.Documen
 	if err != nil {
 		return nil, err
 	}
-	m := maroto.New(cfg)
+	m := newGlyphDisclosureMaroto(maroto.New(cfg))
 	m.AddRow(16, text.NewCol(12, artifact.Title, props.Text{Size: 18, Style: fontstyle.Bold, Align: align.Center}))
 	m.AddRow(6, text.NewCol(12,
 		"Generated "+at.Format("2006-01-02 15:04 UTC")+" · Stored-source document projection",
@@ -49,6 +49,9 @@ func (Renderer) RenderDocumentArtifact(_ context.Context, artifact ports.Documen
 	m.AddRow(8, text.NewCol(12,
 		"This document is rendered from stored, verified records. No generated or model-authored content is included.",
 		props.Text{Size: 7, Align: align.Center, Color: gray()}))
+	if err := m.addGlyphDisclosure(); err != nil {
+		return nil, err
+	}
 	doc, err := m.Generate()
 	if err != nil {
 		return nil, fmt.Errorf("generate document artifact PDF: %w", err)

@@ -53,7 +53,7 @@ func (Renderer) Render(_ context.Context, eng *engagement.Engagement, findings [
 	if err != nil {
 		return nil, err
 	}
-	m := maroto.New(cfg)
+	m := newGlyphDisclosureMaroto(maroto.New(cfg))
 	// A hair of footer space keeps float drift from starting a page early and leaving a blank page.
 	if err := m.RegisterFooter(row.New(0.001)); err != nil {
 		return nil, fmt.Errorf("register PDF footer: %w", err)
@@ -281,6 +281,9 @@ func (Renderer) Render(_ context.Context, eng *engagement.Engagement, findings [
 			"The delivered PDF is sealed with a SHA-256 returned at download.",
 		props.Text{Size: 7, Align: align.Center, Color: gray()}))
 
+	if err := m.addGlyphDisclosure(); err != nil {
+		return nil, err
+	}
 	doc, err := m.Generate()
 	if err != nil {
 		return nil, fmt.Errorf("generate pdf: %w", err)

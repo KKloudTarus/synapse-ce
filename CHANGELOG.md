@@ -289,6 +289,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 - **Swift raw strings now parse consistently on musl.** Intermittent parse failures
   could cause diagnostics to change between runs on the same file.
 
+- **PDF reports say when embedded fonts cannot draw some characters (#2360).** A finding title,
+  engagement name, scope target, document paragraph or table cell with a character the embedded
+  Liberation Sans font lacks (for example Chinese, Japanese or Korean) now adds a notice with the
+  count of distinct characters that could not be drawn. Original text is preserved. Reports with
+  only supported scripts are unchanged.
+
 - **Bundler inventories retain recorded artifact checksums.** SBOM exports carry the SHA-256
   checksum recorded for the exact gem version and platform in `Gemfile.lock`.
 
