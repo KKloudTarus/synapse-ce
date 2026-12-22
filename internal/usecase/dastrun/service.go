@@ -378,6 +378,10 @@ func errorCode(err error) string {
 		// the gate refuses it there. Name that cause rather than a generic failure: the approval is not
 		// consumed, and the run can be submitted again once someone decides it.
 		return "approval_pending"
+	case errors.Is(err, ports.ErrEgressRefused):
+		// The broker did not open the network for this run, so the probe never started. Its approval is
+		// already consumed; the broker's log names the check that failed.
+		return "egress_refused"
 	case errors.Is(err, shared.ErrForbidden):
 		return "forbidden"
 	case errors.Is(err, shared.ErrValidation):

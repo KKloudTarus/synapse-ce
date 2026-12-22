@@ -300,6 +300,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **The egress broker accepts every held sandbox child.** Approved, in-scope recon and DAST runs failed at
+  random with `unauthorized sandbox process`, more often on a loaded host. The broker also looked at
+  bubblewrap's status descriptor, which the child closes early and whose number it then reuses for sockets
+  and directories. The broker no longer looks at it. It still requires the open block pipe, which shows that
+  the tool has not started, and every other check of the process. A DAST verification run that the broker
+  refuses now fails with `egress_refused` instead of `run_failed`.
+
 - **License notices in Go module subfolders no longer hide gaps.** A shipped notice whose text matches no
   known license, or that is larger than 1 MiB, used to disappear while the module counted as covered. It
   is now listed as `LicenseRef-unrecognized` with its path; the module needs review, has reason
