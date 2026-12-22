@@ -227,6 +227,112 @@ makes the next failure impossible to attribute.
 
 ## Recon and the sandbox
 
+### The worker refuses to start on Ubuntu 24.04: `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted`
+
+The worker probes bubblewrap with the namespace and seccomp setup a real run uses, and refuses to
+start when the probe fails. Refusing is correct: the worker does not run tools without the sandbox.
+Where you see the error depends on how the worker runs.
+
+With the packaged units, `synapse-worker-sandbox-check.service` runs the full sandbox suite before
+the worker, and `synapse-worker.service` requires it. The check unit fails and the worker never
+starts:
+
+```bash
+sudo journalctl -u synapse-worker-sandbox-check --no-pager -o cat | tail -3
+# synapse-sandbox-check: construct production sandbox runner: sandbox unavailable:
+# bubblewrap isolation self-check failed: exit status 1:
+# bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted
+```
+
+Run directly, the worker logs one JSON line and exits 1. The `msg` field reads
+`synapse-worker requires the sandbox (bubblewrap) – install it`, or, with `SYNAPSE_SANDBOX_ENABLED`
+set, `SYNAPSE_SANDBOX_ENABLED is set but the sandbox is unavailable`. Either way the error ends with
+the same bwrap line. Bubblewrap is installed, so ignore the advice to install it.
+
+Ubuntu 24.04 sets `kernel.apparmor_restrict_unprivileged_userns=1`. An unconfined process that
+creates a user namespace is moved into the `unprivileged_userns` AppArmor profile, which denies
+every capability inside the new namespace. Bubblewrap needs `CAP_NET_ADMIN` inside its namespace
+to bring up the loopback interface of the isolated network namespace, so it fails at that step.
+The kernel log names the profile and the denied capability:
+
+```bash
+sysctl kernel.apparmor_restrict_unprivileged_userns       # 1 on Ubuntu 24.04
+sudo journalctl -k --no-pager | grep -E 'unprivileged_userns|userns_create' | tail -3
+# apparmor="AUDIT" operation="userns_create" ... comm="bwrap" ...
+# apparmor="DENIED" operation="capable" profile="unprivileged_userns" comm="bwrap" capname="net_admin"
+```
+
+The supported fix is an AppArmor profile that grants user namespaces to the bubblewrap binary and
+nothing else. The attachment path must match the `bwrap` the worker resolves. The packaged unit
+searches `/opt/synapse:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin`, so the Ubuntu package
+resolves to `/usr/bin/bwrap` unless another copy sits earlier on that path.
+
+```bash
+sudo tee /etc/apparmor.d/synapse-bwrap >/dev/null <<'EOF'
+abi <abi/4.0>,
+include <tunables/global>
+
+profile synapse-bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+
+  include if exists <local/synapse-bwrap>
+}
+EOF
+sudo apparmor_parser -r /etc/apparmor.d/synapse-bwrap
+sudo aa-status | grep synapse-bwrap
+```
+
+The AppArmor service loads every profile under `/etc/apparmor.d` at boot, so the profile survives
+a reboot without further steps.
+
+What the profile changes: any local user who runs `/usr/bin/bwrap` can create a user namespace
+with capabilities inside it, which the restriction otherwise denies. Bubblewrap is built to use
+that safely and drops into the sandbox it was asked for. Every other binary stays restricted, so
+`unshare -Ur true` still fails with `write failed /proc/self/uid_map: Operation not permitted`.
+`flags=(unconfined)` means the profile adds no AppArmor confinement of its own. The tools inside
+the sandbox run under the `synapse-bwrap` label, and the sandbox's own controls apply to them:
+the read-only root, the network namespace, the seccomp allowlist and the cgroup limits.
+
+Do not set `kernel.apparmor_restrict_unprivileged_userns=0`, and do not turn the sandbox off.
+Either one makes the worker start. The sysctl lifts the restriction for every binary on the host.
+Turning the sandbox off removes the confinement the worker exists to provide.
+
+The profile covers the native worker on the host. A process inside a container runs under the
+container runtime's AppArmor profile, so a profile attached by host path does not apply there.
+See [deployment](deployment.md#host-prerequisites-for-the-execution-tier) for running the
+execution tier natively.
+
+#### Then the check unit fails with `Can't mount proc on /newroot/proc`
+
+On Ubuntu 24.04 the packaged units have a second, separate problem. With the profile loaded, the
+probe passes, and then every tool run in the suite fails. Running bubblewrap by hand under the
+same unit settings shows the cause:
+
+```
+bwrap: Can't mount proc on /newroot/proc: Operation not permitted
+```
+
+On that kernel, `ProtectKernelTunables=true` in `synapse-worker-sandbox-check.service` and
+`synapse-worker.service` keeps bubblewrap from mounting `/proc` for the sandbox. Amazon Linux
+2023 is not affected. Until the units are fixed, turn that one setting off for both through a
+drop-in:
+
+```bash
+for unit in synapse-worker-sandbox-check synapse-worker; do
+  sudo install -d "/etc/systemd/system/$unit.service.d"
+  printf '[Service]\nProtectKernelTunables=false\n' \
+    | sudo tee "/etc/systemd/system/$unit.service.d/ubuntu-proc.conf" >/dev/null
+done
+sudo systemctl daemon-reload
+sudo systemctl reset-failed synapse-worker-sandbox-check
+sudo systemctl start synapse-worker-sandbox-check synapse-worker
+sudo journalctl -u synapse-worker-sandbox-check --no-pager -o cat | grep -c '^pass'   # 12
+```
+
+The worker runs as the unprivileged `synapse-worker` user, so it still cannot write kernel
+tunables: `/proc/sys` answers `Permission denied`. The drop-in removes the read-only overmount
+that enforces this a second time.
+
 ### Enabling live recon is refused
 
 Live recon is the moment execution against a real target becomes possible, so a boolean is not
