@@ -1546,6 +1546,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Security
 
+- **`synapse-cli inventory help` inventories a directory named `help` (#2344).** The top-level `help`
+  command and explicit `-h` and `--help` flags still print usage.
+
 - **`synapse-cli publish-source` keeps the project key and analysis id in one path segment (#2290).**
   The publish and readback URLs joined both identifiers into the request path unescaped, so a `/` added a
   segment and a `..` removed one, letting a crafted key reach another route on the Synapse API. Each
