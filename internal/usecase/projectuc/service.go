@@ -1097,7 +1097,15 @@ func (s *Service) recordProjectAnalysis(ctx context.Context, engagementID shared
 	}
 
 	var issueInputs []measure.IssueInput
+	// A full scan lists each code-quality finding twice: in result.Findings and in the code-quality report.
+	// Keep the first per identity, as the issue summary does.
+	counted := make(map[string]bool, len(issues))
 	for _, f := range issues {
+		key := finding.Identity(f)
+		if counted[key] {
+			continue
+		}
+		counted[key] = true
 		if !f.Kind.IsRuleBased() {
 			continue
 		}

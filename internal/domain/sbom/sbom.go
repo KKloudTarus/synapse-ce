@@ -104,11 +104,12 @@ type SBOM struct {
 	UnreadableTotal int      `json:"-"`
 
 	// UnresolvedRequiredSelection records that the producer recognized a required (direct, nonoptional)
-	// selection of the lock's own project whose selected snapshot the lock does not hold, in THIS
-	// generation. The component the lock would have selected cannot be inventoried, so resolution is a
-	// lower bound even when every component it did read is pinned. The structured bit, not the warning
-	// text, is what the resolution decision reads, so rewording a warning cannot change coverage. Like
-	// Warnings, it belongs to one generation and is never persisted or cached (json:"-").
+	// selection of the lock's own project whose selected snapshot the lock does not hold, or a remote
+	// tarball or git package that any importer of a pnpm lock requires, in THIS generation. The
+	// component the lock would have selected cannot be inventoried, so resolution is a lower bound even
+	// when every component it did read is pinned. The structured bit, not the warning text, is what the
+	// resolution decision reads, so rewording a warning cannot change coverage. Like Warnings, it belongs
+	// to one generation and is never persisted or cached (json:"-").
 	UnresolvedRequiredSelection bool `json:"-"`
 
 	// BunArchiveOmissions counts the dependency requests a bun.lock's workspaces declared as required

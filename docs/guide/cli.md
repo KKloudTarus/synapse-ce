@@ -493,6 +493,12 @@ replaces with a registry version, and the archive is never fetched. Because requ
 incomplete, `--require-complete` exits `1`; with `--sbom` the coverage summary and warning go to
 stderr. The default exit code is unchanged.
 
+A `pnpm-lock.yaml` that requires a remote tarball or a git-hosted package is reported the same way, for a
+direct or transitive dependency of any importer, development dependencies included. `source_warnings`
+carries `pnpm-lock.yaml requires NAME from a remote tarball or git source, which the inventory does not
+list`, with the declared name and never the URL. A package reached only through optional dependencies does
+not count, nor do `link:`, `workspace:` and `file:` references.
+
 ### Engines the CLI does not run
 
 The CLI runs the deterministic engines: SCA, pattern SAST, secret scanning and IaC. The

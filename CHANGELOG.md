@@ -286,6 +286,23 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A pnpm lock that requires a remote tarball or git package reports partial dependency coverage.** The
+  package was missing from the inventory while coverage read complete, or was listed with its URL as the
+  package name, credentials included. A warning now names the dependency without its URL, dependency
+  resolution is partial with `dependency_unresolved`, and `--require-complete` exits 1. Optional
+  packages, `link:`, `workspace:` and `file:` references do not count.
+
+- **Judgments backed by a self-contradictory active DAST proof no longer read as confirmed.** The verifier now
+  refuses a proof whose response size and body hash disagree on whether the body was empty, or whose
+  excerpt cannot come from the recorded body. `GET /judgments` shows an earlier confirmation of such a
+  proof as `unsupported`, and a new one is refused. Stored judgments and sealed proofs are unchanged.
+  Findings already created from them stay open and still read as runtime-confirmed in reports.
+
+- **Project measures count each code-quality issue once.** After a full scan, issues from the
+  code-quality report were counted twice in the issue counts and remediation effort, while the issue list
+  and the gate were correct. Stored analyses keep the inflated numbers, so the first analysis after the
+  upgrade can show a drop that is a correction, not an improvement.
+
 - **SARIF findings and sealed scan evidence name the image platform they were found on (#1987).**
   Image-scan SARIF sets `synapse.imagePlatform`, `synapse.imageDigest` and `synapse.imageIndexDigest` on the
   run and each result, suffixes result messages with `" [<platform> @ <digest>]"`, and scopes the
