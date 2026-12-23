@@ -300,6 +300,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **The project Activity page shows whole gate values and readable chart labels.** Between 1280 and
+  1440 px the gate cards cut off the threshold, so `100.0% (>= 80.0%)` read as `100.0% (>= 8`. The cards
+  now take their columns from the space they have and wrap a long value. The labels of the trend chart
+  were black in the dark theme too, and now use the text colours of the theme. (#2478)
+
 - **Findings on a Kustomize patch point at the patch when its target names no resource.** A patch whose target
   gives only a kind, a pattern or a selector left its findings on the resource declaration, even when it could
   reach one resource only. They now point at the patch line, also when the patch belongs to a component. A target
