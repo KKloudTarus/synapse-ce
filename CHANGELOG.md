@@ -300,6 +300,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **The console serves its own fonts.** It asked Google Fonts for Inter and JetBrains Mono on every page
+  load, its own security policy refused the request, and the browser logged an error and used fallback
+  fonts. Both fonts now ship with the console, so a page load makes no request to another host. (#2479)
+
 - **Findings on a Kustomize patch point at the patch when its target names no resource.** A patch whose target
   gives only a kind, a pattern or a selector left its findings on the resource declaration, even when it could
   reach one resource only. They now point at the patch line, also when the patch belongs to a component. A target
