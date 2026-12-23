@@ -300,6 +300,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Correlation continues when a page cites more timeline references than one step may fetch (#2494).** A page
+  of up to 100 detections that cited more than 500 causal timeline references, or one detection that cited
+  more than 32, failed as saturated, and every later step read the same page again, so new detections got
+  no incident. Such a page is now staged over several steps. A detection over its own limit is correlated
+  without its timeline; the API or worker logs it, and the audit entry counts it in `timeline_skipped`. The
+  per-detection default rises from 32 to 64, the most a stock agent sends, and a snapshot that an earlier
+  release left on such a page continues after the upgrade. A background run that ends with detections
+  still waiting logs `detection correlation is behind` with the reason.
 - **Findings on a Kustomize patch point at the patch when its target names no resource.** A patch whose target
   gives only a kind, a pattern or a selector left its findings on the resource declaration, even when it could
   reach one resource only. They now point at the patch line, also when the patch belongs to a component. A target

@@ -39,7 +39,8 @@ type Config struct {
 	// Zero uses the conservative default.
 	MaxActiveSessions int
 	// MaxTimelineRefsPerDetection and MaxTimelineRefsPerPage bound causal fanout during source materialization.
-	// Zero values use conservative defaults.
+	// Zero values use conservative defaults. A detection over the first is staged without its causal
+	// timeline; a page over the second is staged in parts that each fit it.
 	MaxTimelineRefsPerDetection int
 	MaxTimelineRefsPerPage      int
 }
@@ -56,7 +57,8 @@ func (c Config) Normalize() Config {
 		c.MaxActiveSessions = 500
 	}
 	if c.MaxTimelineRefsPerDetection == 0 {
-		c.MaxTimelineRefsPerDetection = 32
+		// A stock agent cites one reference per evidence event, at most detection.MaxEvidence (64).
+		c.MaxTimelineRefsPerDetection = 64
 	}
 	if c.MaxTimelineRefsPerPage == 0 {
 		c.MaxTimelineRefsPerPage = 500
