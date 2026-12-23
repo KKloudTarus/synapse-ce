@@ -122,6 +122,32 @@ func ProjectArchiveObjects(cfg config.Config, objects ports.ObjectStore) ports.O
 	return objects
 }
 
+const (
+	scaSandboxReadyWait     = 60 * time.Second
+	scaSandboxReadyInterval = 250 * time.Millisecond
+)
+
+// newSCASandbox builds the SCA sandbox runner, retrying until cgroup limits are enforced like
+// the launch gate does. If the readiness window closes without limits it still returns the
+// probe-validated runner so the worker can log the absence and withhold scans that need the
+// sandbox. A permanently unusable sandbox still fails closed through NewRunner's error.
+func newSCASandbox(cfg config.Config, log *slog.Logger) (*sandbox.Runner, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), scaSandboxReadyWait)
+	defer cancel()
+	sb, err := sandbox.NewRunnerReady(ctx, cfg.ScanTimeout, cfg.ReconMaxOutput, cfg.SandboxMemMax, cfg.SandboxPidsMax, scaSandboxReadyInterval)
+	if err == nil {
+		return sb, nil
+	}
+	sb, fallbackErr := sandbox.NewRunner(cfg.ScanTimeout, cfg.ReconMaxOutput, cfg.SandboxMemMax, cfg.SandboxPidsMax)
+	if fallbackErr != nil {
+		return nil, fallbackErr
+	}
+	if log != nil {
+		log.Warn("SCA sandbox cgroup resource limits are NOT enforced; scans that need the sandbox will not be claimed", "err", err)
+	}
+	return sb, nil
+}
+
 func BuildExecution(cfg config.Config, log *slog.Logger, advisoryStore ports.AdvisoryStore, gitCreds ports.GitCredentialResolver) (Execution, error) {
 	if err := validateProductionNetworkedTools(cfg); err != nil {
 		return Execution{}, err
@@ -146,7 +172,7 @@ func BuildExecution(cfg config.Config, log *slog.Logger, advisoryStore ports.Adv
 	syftGen := syft.New(cfg.SyftBin)
 	grypeSrc := grype.New(cfg.GrypeBin, cfg.GrypeDBDir).WithOffline(cfg.Offline)
 	if cfg.SandboxEnabled {
-		sb, serr := sandbox.NewRunner(cfg.ScanTimeout, cfg.ReconMaxOutput, cfg.SandboxMemMax, cfg.SandboxPidsMax)
+		sb, serr := newSCASandbox(cfg, log)
 		if serr != nil {
 			// Fail CLOSED (re-audit fix): the operator explicitly asked for the sandbox
 			// (SYNAPSE_SANDBOX_ENABLED=true); if it cannot be built we must NOT silently

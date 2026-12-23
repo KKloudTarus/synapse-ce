@@ -300,6 +300,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A worker retries cgroup setup before claiming sandboxed work (#2442).** Its recon, DAST, CSPM,
+  agent and SCA runners now use the retrying readiness constructor the launch gate uses, so an
+  `EBUSY` write while a bubblewrap probe leaves the service cgroup no longer leaves a runner without
+  limits. When a runner still cannot enforce limits, the worker logs which runner is unenforced and
+  withholds the job kinds that need it, while control work stays claimable. This prevents a Project
+  analysis from reporting success with tool results missing because the sandbox runner had no
+  resource limits.
 - **Findings on a Kustomize patch point at the patch when its target names no resource.** A patch whose target
   gives only a kind, a pattern or a selector left its findings on the resource declaration, even when it could
   reach one resource only. They now point at the patch line, also when the patch belongs to a component. A target

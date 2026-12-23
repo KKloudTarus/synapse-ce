@@ -309,23 +309,29 @@ func newRunner(timeout time.Duration, maxOut int, memMax int64, pidsMax int, del
 		cgroupRoot, cgErr = prepareDelegatedCgroupRoot(delegatedRoot, os.Getpid())
 	}
 	if cgErr == nil {
-		probeMem := memMax
-		if probeMem <= 0 {
-			probeMem = 1 << 30
-		}
-		probePids := pidsMax
-		if probePids <= 0 {
-			probePids = 512
-		}
-		if cg, probeErr := newRunCgroup(cgroupRoot, r.runSeq.Add(1), probeMem, probePids); probeErr == nil {
-			r.directCgroupRoot = cgroupRoot
-			cg.Close()
-		}
+		r.attachDelegatedCgroup(cgroupRoot)
 	}
 	if sd, err := exec.LookPath("systemd-run"); err == nil && probeSystemdRun(sd) {
 		r.systemdRun = sd
 	}
 	return r, nil
+}
+
+// attachDelegatedCgroup records the delegated subtree only after a probe cgroup with the
+// configured limits can actually be created under it.
+func (r *Runner) attachDelegatedCgroup(cgroupRoot string) {
+	probeMem := r.memMax
+	if probeMem <= 0 {
+		probeMem = 1 << 30
+	}
+	probePids := r.pidsMax
+	if probePids <= 0 {
+		probePids = 512
+	}
+	if cg, probeErr := newRunCgroup(cgroupRoot, r.runSeq.Add(1), probeMem, probePids); probeErr == nil {
+		r.directCgroupRoot = cgroupRoot
+		cg.Close()
+	}
 }
 
 // NewRunnerReady constructs the production runner, retrying until a direct delegated cgroup

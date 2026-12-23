@@ -3,16 +3,21 @@ package main
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 
 	"github.com/KKloudTarus/synapse-ce/internal/composition/workerroles"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/sandbox"
 	"github.com/KKloudTarus/synapse-ce/internal/platform/config"
 	cspmuc "github.com/KKloudTarus/synapse-ce/internal/usecase/cspm"
+	dastrunuc "github.com/KKloudTarus/synapse-ce/internal/usecase/dastrun"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/inbox"
 	notificationuc "github.com/KKloudTarus/synapse-ce/internal/usecase/notification"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/orchestrator"
 	ownershipuc "github.com/KKloudTarus/synapse-ce/internal/usecase/ownership"
+	reconuc "github.com/KKloudTarus/synapse-ce/internal/usecase/recon"
+	scauc "github.com/KKloudTarus/synapse-ce/internal/usecase/sca"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/usercontacts"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/worker"
 )
@@ -84,4 +89,49 @@ func disabledKinds(cfg config.Config) map[string]bool {
 		out[orchestrator.JobKind] = true
 	}
 	return out
+}
+
+// sandboxLimitState reports whether each worker sandbox runner enforces cgroup resource limits.
+type sandboxLimitState struct {
+	Worker bool
+	SCA    bool
+}
+
+func workerSandboxLimits(cfg config.Config, sb, scaSandbox *sandbox.Runner) sandboxLimitState {
+	return sandboxLimitState{
+		Worker: sb != nil && sb.CgroupLimitsEnforced(),
+		SCA:    !cfg.SandboxEnabled || scaSandbox != nil && scaSandbox.CgroupLimitsEnforced(),
+	}
+}
+
+// withholdUnenforcedRunnerKinds removes the execution-kind handlers whose runner cannot enforce
+// resource limits, so the worker neither advertises nor claims that work. The service still
+// composes; only claiming is refused.
+func withholdUnenforcedRunnerKinds(handlers map[string]worker.Handler, limits sandboxLimitState, log *slog.Logger) map[string]worker.Handler {
+	out := make(map[string]worker.Handler, len(handlers))
+	var withheld []string
+	for kind, handler := range handlers {
+		if kindNeedsLimitedRunner(kind, limits) {
+			withheld = append(withheld, kind)
+			continue
+		}
+		out[kind] = handler
+	}
+	if len(withheld) > 0 && log != nil {
+		sort.Strings(withheld)
+		log.Warn("worker will not claim kinds whose sandbox cgroup limits are not enforced",
+			"kinds", withheld, "worker_sandbox_limits", limits.Worker, "sca_sandbox_limits", limits.SCA)
+	}
+	return out
+}
+
+func kindNeedsLimitedRunner(kind string, limits sandboxLimitState) bool {
+	switch kind {
+	case reconuc.JobKind, dastrunuc.JobKind, cspmuc.JobKind, orchestrator.JobKind:
+		return !limits.Worker
+	case scauc.ScanJobKind:
+		return !limits.SCA
+	default:
+		return false
+	}
 }
