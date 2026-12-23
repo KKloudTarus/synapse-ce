@@ -99,7 +99,7 @@ func TestWorkerWithholdsExecutionKindsWithoutEnforcedRunnerLimits(t *testing.T) 
 }
 
 func TestWorkerSandboxLimitsTreatDisabledSCASandboxAsNoRunnerNeeded(t *testing.T) {
-	if cfg, noRunner := config.Config{SandboxEnabled: false}, (*sandbox.Runner)(nil); !workerSandboxLimits(cfg, &sandbox.Runner{}, noRunner).SCA {
+	if cfg, noRunner := (config.Config{SandboxEnabled: false}), (*sandbox.Runner)(nil); !workerSandboxLimits(cfg, &sandbox.Runner{}, noRunner).SCA {
 		t.Fatal("SCA with SYNAPSE_SANDBOX_ENABLED=false must not be withheld for lacking a runner")
 	}
 	if got := workerSandboxLimits(config.Config{SandboxEnabled: true}, &sandbox.Runner{}, &sandbox.Runner{}); got.Worker || got.SCA {
