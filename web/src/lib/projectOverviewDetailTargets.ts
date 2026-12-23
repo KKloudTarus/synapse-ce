@@ -17,13 +17,14 @@ export function overviewDetailTarget(
   projectKey: string,
   lens: ProjectCodeLens,
   card: OverviewMetricCardModel,
+  branch: string | null = null,
 ): OverviewDetailTarget | null {
   if (!metricHasValue(card)) return null
   if (card.key === 'securityHotspotsReviewed') {
     return {
       destination: 'hotspots',
       lens,
-      to: `/code-quality/projects/${encodeURIComponent(projectKey)}/hotspots?lens=${lens}`,
+      to: `/code-quality/projects/${encodeURIComponent(projectKey)}/hotspots?${new URLSearchParams({ lens, ...(branch ? { branch } : {}) })}`,
       label: 'View security hotspots',
     }
   }
@@ -34,7 +35,7 @@ export function overviewDetailTarget(
     destination: 'analysis',
     focus,
     lens,
-    to: projectAnalysisPath(projectKey, focus, lens),
+    to: projectAnalysisPath(projectKey, focus, lens, branch),
     label: `View ${card.label} details`,
   }
 }

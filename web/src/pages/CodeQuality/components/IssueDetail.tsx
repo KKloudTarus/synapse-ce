@@ -1,13 +1,13 @@
 import { ArrowRight, Check, ChevronDown, ChevronUp, Copy01, File02, XClose } from '@untitledui/icons'
 import { copyText } from '../../../lib/clipboard'
 import { useEffect, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { Button, ErrorState, Spinner, cn } from '../../../components/ui'
 import { useFetch } from '../../../hooks'
 import { api, ApiError } from '../../../lib/api'
 import { canTransitionIssue, ISSUE_STATUSES, issueStatusLabel, type IssueReviewEvent, type IssueStatus, type ProjectIssue } from '../../../lib/types'
 import { cleanIssueTitle, severityBadge, typeMeta } from './projectIssueHelpers'
-import { projectCodePath } from '../../../lib/projectCodeNavigation'
+import { projectCodePath, projectCodeRoot } from '../../../lib/projectCodeNavigation'
 
 /**
  * `issueStatusLabel` is an exhaustive switch with no default, so a status outside the known set
@@ -70,13 +70,13 @@ function ReviewHistory({ projectKey, issueId, revision }: { projectKey: string; 
 
 export function IssueDetail({
   projectKey,
-  demoBranch,
+  branch,
   issue,
   onClose,
   onTransitioned,
 }: {
   projectKey: string
-  demoBranch?: string
+  branch?: string
   issue: ProjectIssue
   onClose: () => void
   onTransitioned: () => void
@@ -84,6 +84,7 @@ export function IssueDetail({
   const [to, setTo] = useState<IssueStatus>(
     () => ISSUE_STATUSES.find((s) => canTransitionIssue(issue.status, s)) ?? issue.status,
   )
+  const [params] = useSearchParams()
   const [rationale, setRationale] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
@@ -196,7 +197,7 @@ export function IssueDetail({
               <span>{copied ? 'Copied' : 'Copy'}</span>
             </button>
             <Link
-              to={import.meta.env.VITE_PLAYGROUND === '1' ? projectCodePath(projectKey, { analysisId: issue.lastSeenAnalysisId, path: issue.file, view: 'source', line: Number(issue.location.match(/:(\d+)$/)?.[1]) || null, findingId: issue.id }, demoBranch) : `/code-quality/projects/${encodeURIComponent(projectKey)}/code`}
+              to={import.meta.env.VITE_PLAYGROUND === '1' ? projectCodePath(projectKey, { analysisId: issue.lastSeenAnalysisId, path: issue.file, view: 'source', line: Number(issue.location.match(/:(\d+)$/)?.[1]) || null, findingId: issue.id }, branch) : projectCodeRoot(projectKey, params.get('branch'))}
               className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-semibold text-brand-secondary hover:underline"
             >
               <span>View Code</span>

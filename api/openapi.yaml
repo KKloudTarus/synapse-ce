@@ -3233,6 +3233,13 @@ paths:
         in: query
         description: Target path in the snapshot. Empty returns the project root.
         schema: {type: string, default: ""}
+      - name: branch
+        in: query
+        description: >
+          Read the latest analysis of this branch. Omitted or empty reads the latest analysis of any
+          branch. A branch without an analysis returns state not_analyzed. A cursor is valid only for
+          the branch it was issued for.
+        schema: {type: string}
       - name: limit
         in: query
         description: Number of children to return.

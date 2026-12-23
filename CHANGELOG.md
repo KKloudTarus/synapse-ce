@@ -300,6 +300,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Project pages show the branch chosen in the header.** Analysis details, Code, Measures and Issues
+  ignored the branch selector and showed the latest scan of any branch, and changing tab dropped the
+  choice. They now follow it, and the choice stays in the address across tabs and reloads.
+  `GET /api/v1/projects/{key}/measures` and `GET /api/v1/projects/{key}/issues` accept `branch`; an
+  issue listed for a branch shows the file, line and severity from that branch's own analysis even when
+  another branch was scanned later. Security Hotspots and Dependencies cannot be limited to a branch
+  and now say what they show. (#2476)
+
 - **Findings on a Kustomize patch point at the patch when its target names no resource.** A patch whose target
   gives only a kind, a pattern or a selector left its findings on the resource declaration, even when it could
   reach one resource only. They now point at the patch line, also when the patch belongs to a component. A target

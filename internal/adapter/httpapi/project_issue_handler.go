@@ -82,7 +82,7 @@ type transitionIssueRequest struct {
 var projectIssueQueryParameters = map[string]bool{
 	"lens": true, "status": true, "type": true, "severity": true, "rule": true,
 	"language": true, "path": true, "new_code": true, "search": true,
-	"limit": true, "before_last_seen_at": true, "before_id": true,
+	"limit": true, "before_last_seen_at": true, "before_id": true, "branch": true,
 }
 
 func (rt *Router) listProjectIssues(w http.ResponseWriter, r *http.Request) {
@@ -91,7 +91,7 @@ func (rt *Router) listProjectIssues(w http.ResponseWriter, r *http.Request) {
 		writeError(w, rt.log, err)
 		return
 	}
-	page, err := rt.projects.ListIssues(r.Context(), shared.ID(TenantFrom(r.Context())), r.PathValue("key"), filter)
+	page, err := rt.projects.ListIssues(r.Context(), shared.ID(TenantFrom(r.Context())), r.PathValue("key"), strings.TrimSpace(r.URL.Query().Get("branch")), filter)
 	if err != nil {
 		writeError(w, rt.log, err)
 		return
@@ -204,6 +204,9 @@ func projectIssueListParams(r *http.Request) (issue.ListFilter, error) {
 		}
 	}
 	q := r.URL.Query()
+	if len(q["branch"]) > 1 {
+		return issue.ListFilter{}, fmt.Errorf("%w: duplicate query parameter: branch", shared.ErrValidation)
+	}
 	filter := issue.ListFilter{
 		Lens:        issue.LensOverall,
 		RuleKey:     strings.TrimSpace(q.Get("rule")),

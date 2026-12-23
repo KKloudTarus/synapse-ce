@@ -47,9 +47,9 @@ import {
 import { ApiError, errorFromResponse } from './errors'
 import { blobDownload, req, snapshotAuth } from './client'
 
-// Branch arguments on measures, issues, hotspots, dependency graphs/subtree exports
-// and latest-analysis reads serve playground fixtures only. Keep those call sites
-// gated until the server supports them; project overview already supports branch.
+// Branch arguments on hotspots and on dependency graphs/subtree exports serve playground
+// fixtures only: the server does not limit those reads to a branch. Keep those call sites
+// gated until it does. Overview, analyses, measures and issues support branch.
 
 import type { ProjectWire } from './wire'
 import { mapScanJob, mapCodeQualityReport } from './scan'

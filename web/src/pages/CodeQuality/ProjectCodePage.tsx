@@ -13,7 +13,6 @@ const windowStart = (line: number | null) => line ? Math.floor((line - 1) / PROJ
 
 export function ProjectCodePage() {
   const { projectKey, branch, analysisRevision, isRunning } = useProjectRouteContext()
-  const demoBranch = import.meta.env.VITE_PLAYGROUND === '1' ? branch : ''
   const [params, setParams] = useSearchParams()
   const selection = normalizeProjectCodeSearch(params)
   const [latestAnalysisId, setLatestAnalysisId] = useState<string | null>(null)
@@ -35,8 +34,8 @@ export function ProjectCodePage() {
   }, [selection.changed, selection.params, setParams])
 
   const { data: latestAnalysisPage } = useFetch(
-    () => demoBranch ? api.projectAnalyses(projectKey, null, demoBranch) : api.projectAnalyses(projectKey),
-    { enabled: !selection.analysisId, deps: [analysisRevision, projectKey, demoBranch] },
+    () => api.projectAnalyses(projectKey, null, branch),
+    { enabled: !selection.analysisId, deps: [analysisRevision, projectKey, branch] },
   )
 
   useEffect(() => {

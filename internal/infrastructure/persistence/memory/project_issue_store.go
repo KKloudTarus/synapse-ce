@@ -3,7 +3,6 @@ package memory
 import (
 	"context"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/issue"
@@ -23,32 +22,12 @@ func (s *ProjectAnalysisStore) ListIssues(ctx context.Context, tenantID, project
 	defer s.mu.RUnlock()
 	items := make([]issue.Issue, 0)
 	for _, item := range s.issues {
-		if item.TenantID != tenantID || item.ProjectID != projectID || !issueMatches(item, filter) {
+		if item.TenantID != tenantID || item.ProjectID != projectID {
 			continue
 		}
 		items = append(items, cloneIssue(item))
 	}
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].LastSeenAt.Equal(items[j].LastSeenAt) {
-			return items[i].ID > items[j].ID
-		}
-		return items[i].LastSeenAt.After(items[j].LastSeenAt)
-	})
-	page := issue.Page{Facets: issueFacets(items), Summary: issueSummary(items)}
-	if !filter.BeforeLastSeenAt.IsZero() {
-		items = issueAfterCursor(items, filter.BeforeLastSeenAt, filter.BeforeID)
-	}
-	limit := filter.Limit
-	if limit <= 0 {
-		limit = 25
-	}
-	page.Items = items
-	if len(items) > limit {
-		page.Items = items[:limit]
-		last := page.Items[len(page.Items)-1]
-		page.Next = &issue.Cursor{BeforeLastSeenAt: last.LastSeenAt, BeforeID: last.ID}
-	}
-	return page, nil
+	return issue.List(items, filter), nil
 }
 
 func (s *ProjectAnalysisStore) GetIssue(ctx context.Context, tenantID, projectID, issueID shared.ID) (issue.Issue, error) {
@@ -149,74 +128,28 @@ func (s *ProjectAnalysisStore) ResolvedIssueKeys(ctx context.Context, tenantID, 
 	return out, nil
 }
 
+// IssuesByKeys returns the Project's issues with the given keys, by key.
+func (s *ProjectAnalysisStore) IssuesByKeys(ctx context.Context, tenantID, projectID shared.ID, keys []string) (map[string]issue.Issue, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	want := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		want[key] = true
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make(map[string]issue.Issue, len(keys))
+	for _, item := range s.issues {
+		if item.TenantID == tenantID && item.ProjectID == projectID && want[item.Key] {
+			out[item.Key] = cloneIssue(item)
+		}
+	}
+	return out, nil
+}
+
 func cloneIssue(in issue.Issue) issue.Issue {
 	out := in
 	out.SourceLocation = cloneSourceLocation(in.SourceLocation)
-	return out
-}
-
-func issueMatches(item issue.Issue, filter issue.ListFilter) bool {
-	if filter.Status != nil && item.Status != *filter.Status {
-		return false
-	}
-	if filter.Type != nil && item.Type != *filter.Type {
-		return false
-	}
-	if filter.Severity != nil && item.Severity != *filter.Severity {
-		return false
-	}
-	if rk := strings.TrimSpace(filter.RuleKey); rk != "" && item.RuleKey != rk {
-		return false
-	}
-	if lang := strings.TrimSpace(filter.Language); lang != "" && !strings.EqualFold(item.Language, lang) {
-		return false
-	}
-	if p := strings.TrimSpace(filter.PathPrefix); p != "" && !strings.HasPrefix(item.File, p) {
-		return false
-	}
-	if (filter.NewCodeOnly || filter.Lens == issue.LensNewCode) && !item.IsNew {
-		return false
-	}
-	if q := strings.ToLower(strings.TrimSpace(filter.Search)); q != "" {
-		hay := strings.ToLower(strings.Join([]string{item.Key, item.RuleKey, item.Title, item.Description, item.Location}, "\x00"))
-		if !strings.Contains(hay, q) {
-			return false
-		}
-	}
-	return true
-}
-
-func issueAfterCursor(items []issue.Issue, beforeAt time.Time, beforeID shared.ID) []issue.Issue {
-	for i, item := range items {
-		if item.LastSeenAt.Before(beforeAt) || (item.LastSeenAt.Equal(beforeAt) && item.ID < beforeID) {
-			return items[i:]
-		}
-	}
-	return nil
-}
-
-func issueFacets(items []issue.Issue) issue.Facets {
-	out := issue.Facets{Types: map[string]int{}, Statuses: map[string]int{}, Severities: map[string]int{}, RuleKeys: map[string]int{}, Languages: map[string]int{}}
-	for _, item := range items {
-		out.Types[string(item.Type)]++
-		out.Statuses[string(item.Status)]++
-		out.Severities[string(item.Severity)]++
-		out.RuleKeys[item.RuleKey]++
-		if item.Language != "" {
-			out.Languages[item.Language]++
-		}
-	}
-	return out
-}
-
-func issueSummary(items []issue.Issue) issue.Summary {
-	out := issue.Summary{Total: len(items)}
-	for _, item := range items {
-		if item.Status.Resolved() {
-			out.Resolved++
-		} else {
-			out.Open++
-		}
-	}
 	return out
 }

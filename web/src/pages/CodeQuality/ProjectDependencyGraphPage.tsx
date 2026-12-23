@@ -26,7 +26,7 @@ import {
 } from '../../lib/projectDependencyGraph'
 import { CATEGORY_LABEL } from '../../lib/severity'
 import type { ProjectDependencyNode } from '../../lib/types'
-import { ProjectRouteEmpty, useProjectRouteContext } from './CodeQualityProject'
+import { ProjectRouteEmpty, ProjectScopeNote, useProjectRouteContext } from './CodeQualityProject'
 
 const FILTERS: Array<{ id: DependencyFilter; label: string }> = [
   { id: 'all', label: 'All' },
@@ -113,6 +113,11 @@ export function ProjectDependencyGraphPage() {
 
   return (
     <div className="space-y-4">
+      {!demoBranch && (
+        <ProjectScopeNote branch={branch}>
+          This page shows the latest analysis of the project on any branch, <span className="font-mono text-primary">{graph.analysisId}</span>.
+        </ProjectScopeNote>
+      )}
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         <Metric icon={<Package className="size-4" />} label="Components" value={graph.summary.components} />
         <Metric icon={<GitBranch01 className="size-4" />} label="Direct" value={graph.summary.direct} />

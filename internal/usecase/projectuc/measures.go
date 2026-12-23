@@ -26,8 +26,10 @@ var validDomains = map[string]bool{
 	"ratings":             true,
 }
 
-// GetMeasures retrieves the measure node and its direct children for a specific path.
-func (s *Service) GetMeasures(ctx context.Context, tenantID, projectKey, path string, domains []string, limit int, cursorStr string) (ProjectMeasureResponse, error) {
+// GetMeasures retrieves the measure node and its direct children for a specific path. An empty branch
+// reads the latest analysis of any branch; a non-empty branch reads that branch's latest analysis, and
+// a branch without one reads as not analyzed.
+func (s *Service) GetMeasures(ctx context.Context, tenantID, projectKey, branch, path string, domains []string, limit int, cursorStr string) (ProjectMeasureResponse, error) {
 	if s.cursorSecret == nil {
 		return ProjectMeasureResponse{}, fmt.Errorf("measure cursor signing key is not configured")
 	}
@@ -89,13 +91,16 @@ func (s *Service) GetMeasures(ctx context.Context, tenantID, projectKey, path st
 			}
 			return ProjectMeasureResponse{}, err
 		}
+		if branch != "" && a.Branch() != branch {
+			return ProjectMeasureResponse{}, fmt.Errorf("%w: cursor mismatch", shared.ErrValidation)
+		}
 		analysis = &a
 	} else {
-		analyses, _, err := s.analyses.List(ctx, p.TenantID, p.ID, "", 1, time.Time{}, "")
+		latest, ok, err := s.latestMeasuredAnalysis(ctx, p.TenantID, p.ID, branch)
 		if err != nil {
 			return ProjectMeasureResponse{}, err
 		}
-		if len(analyses) == 0 {
+		if !ok {
 			// No-analysis semantics
 			return ProjectMeasureResponse{
 				State: "not_analyzed",
@@ -113,7 +118,7 @@ func (s *Service) GetMeasures(ctx context.Context, tenantID, projectKey, path st
 				},
 			}, nil
 		}
-		analysis = &analyses[0]
+		analysis = &latest
 	}
 
 	if err := analysis.Snapshot.Validate(); err != nil {
@@ -273,6 +278,17 @@ func (s *Service) GetMeasures(ctx context.Context, tenantID, projectKey, path st
 			NextCursor: nextCursorStr,
 		},
 	}, nil
+}
+
+func (s *Service) latestMeasuredAnalysis(ctx context.Context, tenantID, projectID shared.ID, branch string) (projectanalysis.Analysis, bool, error) {
+	if branch != "" {
+		return s.overviewLatestAnalysis(ctx, tenantID, projectID, branch)
+	}
+	analyses, _, err := s.analyses.List(ctx, tenantID, projectID, "", 1, time.Time{}, "")
+	if err != nil || len(analyses) == 0 {
+		return projectanalysis.Analysis{}, false, err
+	}
+	return analyses[0], true, nil
 }
 
 func toPtr(s string) *string { return &s }

@@ -25,14 +25,13 @@ import {
   type Severity,
 } from '../../lib/types'
 import { useProjectRouteContext } from './CodeQualityProject'
-import { projectCodePath } from '../../lib/projectCodeNavigation'
+import { projectCodePath, projectCodeRoot } from '../../lib/projectCodeNavigation'
 import { FacetItem, IssueItemRow } from './components/IssueItemRow'
 import { IssueDetail } from './components/IssueDetail'
 import { DEFAULT_FILE_LIMIT, groupIssuesByFile, severityBadge, statusBadge } from './components/projectIssueHelpers'
 
 export function ProjectIssuesPage() {
   const { projectKey, branch } = useProjectRouteContext()
-  const demoBranch = import.meta.env.VITE_PLAYGROUND === '1' ? branch : undefined
   const [params, setParams] = useSearchParams()
 
   const status = (params.get('status') as IssueStatus) || undefined
@@ -44,8 +43,8 @@ export function ProjectIssuesPage() {
   const selectedId = params.get('id')
 
   const filter = useMemo<IssueListFilter>(
-    () => ({ status, type, severity, language, search, newCode, limit: 100, ...(demoBranch ? { branch: demoBranch } : {}) }),
-    [status, type, severity, language, search, newCode, demoBranch],
+    () => ({ status, type, severity, language, search, newCode, limit: 100, branch }),
+    [status, type, severity, language, search, newCode, branch],
   )
 
   const [page, setPage] = useState<IssuePage | null>(null)
@@ -94,7 +93,7 @@ export function ProjectIssuesPage() {
 
   function clearAllFilters() {
     const next = new URLSearchParams()
-    if (params.get('id')) next.set('id', params.get('id')!)
+    for (const kept of ['branch', 'id']) if (params.get(kept)) next.set(kept, params.get(kept)!)
     setParams(next, { replace: true })
   }
 
@@ -355,8 +354,12 @@ export function ProjectIssuesPage() {
             <div className="p-12 rounded-xl border border-secondary bg-primary shadow-xs">
               <EmptyState
                 icon={Tool01}
-                title="No issues match these filters"
-                hint="Try resetting your filters or search keywords."
+                title={hasActiveFilters ? 'No issues match these filters' : 'No issues to show'}
+                hint={hasActiveFilters
+                  ? 'Try resetting your filters or search keywords.'
+                  : branch
+                    ? `The latest analysis of ${branch} has no issues, or this branch has not been analyzed yet.`
+                    : 'The latest analysis has no issues, or this project has not been analyzed yet.'}
               />
             </div>
           ) : (
@@ -486,7 +489,7 @@ export function ProjectIssuesPage() {
                             </div>
 
                             <Link
-                              to={import.meta.env.VITE_PLAYGROUND === '1' ? projectCodePath(projectKey, { analysisId: fileIssues[0].lastSeenAnalysisId, path: filePath, view: 'source', line: null, findingId: null }, demoBranch) : `/code-quality/projects/${encodeURIComponent(projectKey)}/code`}
+                              to={import.meta.env.VITE_PLAYGROUND === '1' ? projectCodePath(projectKey, { analysisId: fileIssues[0].lastSeenAnalysisId, path: filePath, view: 'source', line: null, findingId: null }, branch) : projectCodeRoot(projectKey, params.get('branch'))}
                               className="inline-flex items-center gap-1 font-semibold text-brand-secondary hover:underline pl-1"
                             >
                               <span>Open</span>
@@ -595,7 +598,7 @@ export function ProjectIssuesPage() {
             <IssueDetail
               key={selected.id}
               projectKey={projectKey}
-              demoBranch={demoBranch}
+              branch={branch}
               issue={selected}
               onClose={() => patch('id', null)}
               onTransitioned={() => setRefresh((c) => c + 1)}

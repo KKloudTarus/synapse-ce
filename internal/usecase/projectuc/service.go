@@ -1402,14 +1402,19 @@ func (s *Service) HotspotHistory(ctx context.Context, tenantID shared.ID, key st
 }
 
 // ListIssues returns the tenant- and Project-scoped code-quality issues for the
-// faceted explorer. Cross-tenant/unknown projects resolve to not-found via Get.
-func (s *Service) ListIssues(ctx context.Context, tenantID shared.ID, key string, filter issue.ListFilter) (issue.Page, error) {
+// faceted explorer. Cross-tenant/unknown projects resolve to not-found via Get. An empty branch lists
+// every issue the Project has recorded; a non-empty branch lists the issues in that branch's latest
+// analysis.
+func (s *Service) ListIssues(ctx context.Context, tenantID shared.ID, key, branch string, filter issue.ListFilter) (issue.Page, error) {
 	if s.issues == nil {
 		return issue.Page{}, shared.ErrNotFound
 	}
 	p, err := s.Get(ctx, tenantID, key)
 	if err != nil {
 		return issue.Page{}, err
+	}
+	if branch != "" {
+		return s.listBranchIssues(ctx, p, branch, filter)
 	}
 	return s.issues.ListIssues(ctx, p.TenantID, p.ID, filter)
 }
