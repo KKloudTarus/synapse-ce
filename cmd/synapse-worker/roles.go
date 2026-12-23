@@ -130,7 +130,8 @@ func kindNeedsLimitedRunner(kind string, limits sandboxLimitState) bool {
 	case reconuc.JobKind, dastrunuc.JobKind, cspmuc.JobKind, orchestrator.JobKind:
 		return !limits.Worker
 	case scauc.ScanJobKind:
-		return !limits.SCA
+		// A scan's taint analyzers run in the worker runner, its tools in the SCA runner.
+		return !limits.SCA || !limits.Worker
 	default:
 		return false
 	}

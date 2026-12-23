@@ -46,10 +46,10 @@ func TestWorkerWithholdsExecutionKindsWithoutEnforcedRunnerLimits(t *testing.T) 
 		keptWorker []string
 	}{
 		{
-			name:       "worker runner unlimited withholds only kinds that need it",
-			limits:     sandboxLimitState{Worker: false, SCA: true},
-			withheld:   workerKinds,
-			keptWorker: scanKind,
+			// A scan runs its taint analyzers in the worker runner, so it needs both.
+			name:     "worker runner unlimited withholds scans too",
+			limits:   sandboxLimitState{Worker: false, SCA: true},
+			withheld: append(append([]string{}, workerKinds...), scanKind...),
 		},
 		{
 			name:       "sca runner unlimited withholds only scans",
