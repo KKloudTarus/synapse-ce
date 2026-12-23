@@ -152,6 +152,31 @@ describe('project wire contract', () => {
     fetchSpy = vi.spyOn(globalThis, 'fetch')
   })
 
+  it('preserves the Overview gate state and the counts of each graded axis', async () => {
+    fetchSpy.mockResolvedValueOnce({ ok: true, status: 200, json: async () => [{
+      ...projectWire(), latest_analysis: {
+        id: 'incomplete-analysis', gate_passed: false, gate_status: 'incomplete',
+        rating: { security: 'A', reliability: '?', maintainability: 'B' },
+        issues: { total: 13, by_kind: { reliability: 13 }, by_severity: { high: 13 } },
+        quality_counts: { security: 0, reliability: 13, maintainability: 0 },
+      },
+    }] } as Response)
+    const [project] = await api.listProjects()
+    expect(project.latestAnalysis?.gate.incomplete).toBe(true)
+    expect(project.latestAnalysis?.qualityCounts).toEqual({ security: 0, reliability: 13, maintainability: 0 })
+    expect(project.latestAnalysis?.rating.reliability).toBe('?')
+  })
+
+  it('keeps missing axis counts distinguishable from recorded zeros', async () => {
+    fetchSpy.mockResolvedValueOnce({ ok: true, status: 200, json: async () => [
+      { ...projectWire(), latest_analysis: { issues: { by_severity: { high: 13 } } } },
+      { ...projectWire(), latest_analysis: { issues: { by_kind: {} }, quality_counts: { security: 0, reliability: 0, maintainability: 0 } } },
+    ] } as Response)
+    const projects = await api.listProjects()
+    expect(projects[0].latestAnalysis?.qualityCounts).toBeNull()
+    expect(projects[1].latestAnalysis?.qualityCounts?.security).toBe(0)
+  })
+
   it('sends only keys projectView (plus the list enrichment) declares', () => {
     const enrichment = ['latest_analysis', 'latest_job']
     for (const key of Object.keys(projectWire())) {

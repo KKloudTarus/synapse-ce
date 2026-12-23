@@ -170,6 +170,22 @@ func dimensionOf(k finding.Kind) Dimension {
 	}
 }
 
+// DimensionCounts adds up finding counts by kind on the axis each kind is graded on, so a count shown next
+// to a grade covers the findings that grade is about. Kinds outside the rating are left out. It returns nil
+// when no counts were recorded, which is different from a recorded zero.
+func DimensionCounts(byKind map[string]int) map[Dimension]int {
+	if byKind == nil {
+		return nil
+	}
+	counts := map[Dimension]int{Security: 0, Reliability: 0, Maintainability: 0}
+	for kind, n := range byKind {
+		if dim := dimensionOf(finding.Kind(kind)); dim != "" {
+			counts[dim] += n
+		}
+	}
+	return counts
+}
+
 // Compute grades the findings against the codebase size (loc = code lines). Security and Reliability are
 // graded by the worst-severity issue on that axis; Maintainability is graded by the technical-debt ratio
 // (remediation effort of maintainability issues vs. estimated development cost).

@@ -14,6 +14,20 @@ const snapshot = { id: 'a1', createdAt: '2026-07-17T12:00:00Z', origin: 'server'
 function renderList() { return render(<MemoryRouter><CodeQualityProjects /></MemoryRouter>) }
 
 describe('Code Quality projects', () => {
+  it('counts and filters incomplete gates separately from failed gates', async () => {
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+    vi.mocked(api.listProjects).mockResolvedValue([
+      { ...project, latestAnalysis: { ...snapshot, gate: { ...snapshot.gate, incomplete: true } } },
+      { ...project, id: 'p2', key: 'failed', name: 'Failed project', latestAnalysis: snapshot },
+    ])
+    renderList()
+    await screen.findByRole('heading', { name: 'Synapse' })
+    expect(screen.getAllByText('Gate incomplete')).toHaveLength(2)
+    fireEvent.click(screen.getByRole('combobox', { name: 'Filter by health' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'Gate incomplete' }))
+    expect(screen.getByRole('heading', { name: 'Synapse' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Failed project' })).not.toBeInTheDocument()
+  })
   it('keeps the compact view selector in sync with direct links, navigation and Back', async () => {
     vi.mocked(api.getProject).mockResolvedValue(project)
     const router = createMemoryRouter([{

@@ -21,7 +21,7 @@ export function CodeQualityProjects() {
   const [sortBy, setSortBy] = useState<SortOption>('recent')
 
   const counts = useMemo(() => {
-    const next = { failing: 0, passing: 0, analyzing: 0, failed: 0, unanalyzed: 0 }
+    const next = { failing: 0, passing: 0, incomplete: 0, analyzing: 0, failed: 0, unanalyzed: 0 }
     for (const project of projects ?? []) next[projectHealth(project)]++
     return next
   }, [projects])
@@ -97,6 +97,8 @@ export function CodeQualityProjects() {
           <section aria-label="Portfolio health" className="flex flex-wrap items-center gap-x-6 gap-y-2.5 rounded-xl border border-secondary bg-primary px-5 py-3.5 shadow-xs">
             <StatPill count={counts.failing} label="Gate failed" tone="critical" />
             <span className="hidden text-quaternary sm:inline" aria-hidden="true">·</span>
+            <StatPill count={counts.incomplete} label="Gate incomplete" tone="muted" />
+            <span className="hidden text-quaternary sm:inline" aria-hidden="true">·</span>
             <StatPill count={counts.passing} label="Gate passed" tone="low" />
             <span className="hidden text-quaternary sm:inline" aria-hidden="true">·</span>
             <StatPill count={counts.analyzing} label="Analyzing" tone="brand" />
@@ -118,6 +120,7 @@ export function CodeQualityProjects() {
               options={[
                 { value: 'all', label: 'All health states' },
                 { value: 'failing', label: 'Gate failed' },
+                { value: 'incomplete', label: 'Gate incomplete' },
                 { value: 'passing', label: 'Gate passed' },
                 { value: 'analyzing', label: 'Analyzing' },
                 { value: 'failed', label: 'Run failed' },

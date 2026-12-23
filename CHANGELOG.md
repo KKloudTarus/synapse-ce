@@ -300,6 +300,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Project cards show the right counts, and an incomplete gate reads as incomplete.** The card filed findings
+  by severity, so a high severity bug counted as a security problem. Security, Reliability and Maintainability
+  now count the findings each grade is about, and a missing count shows a dash. An incomplete gate has its own
+  state on the card, in the summary and in the filter, and a grade that the Overview withholds is withheld
+  on the card too.
 - **Findings on a Kustomize patch point at the patch when its target names no resource.** A patch whose target
   gives only a kind, a pattern or a selector left its findings on the resource declaration, even when it could
   reach one resource only. They now point at the patch line, also when the patch belongs to a component. A target

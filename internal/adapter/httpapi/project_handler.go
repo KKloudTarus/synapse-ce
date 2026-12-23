@@ -16,6 +16,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/measure"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/project"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/projectanalysis"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/rating"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/rule"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/coverage"
@@ -116,15 +117,18 @@ func (rt *Router) createProject(w http.ResponseWriter, r *http.Request) {
 }
 
 type projectSummaryAnalysisResponse struct {
-	ID           string                   `json:"id"`
-	CreatedAt    time.Time                `json:"created_at"`
-	Origin       projectanalysis.Origin   `json:"origin"`
-	SourceCommit string                   `json:"source_commit,omitempty"`
-	GatePassed   bool                     `json:"gate_passed"`
-	GateInfo     projectanalysis.GateInfo `json:"gate_info"`
-	Issues       projectanalysis.Counts   `json:"issues"`
-	NewIssues    int                      `json:"new_issues"`
-	Rating       struct {
+	ID           string                       `json:"id"`
+	CreatedAt    time.Time                    `json:"created_at"`
+	Origin       projectanalysis.Origin       `json:"origin"`
+	SourceCommit string                       `json:"source_commit,omitempty"`
+	GatePassed   bool                         `json:"gate_passed"`
+	GateStatus   projectuc.OverviewGateStatus `json:"gate_status"`
+	GateInfo     projectanalysis.GateInfo     `json:"gate_info"`
+	Issues       projectanalysis.Counts       `json:"issues"`
+	// QualityCounts is null when the analysis recorded no counts by kind.
+	QualityCounts map[rating.Dimension]int `json:"quality_counts"`
+	NewIssues     int                      `json:"new_issues"`
+	Rating        struct {
 		Security        string `json:"security"`
 		Reliability     string `json:"reliability"`
 		Maintainability string `json:"maintainability"`
@@ -179,12 +183,14 @@ func (rt *Router) listProjects(w http.ResponseWriter, r *http.Request) {
 			out[i].LatestAnalysis = &projectSummaryAnalysisResponse{
 				ID: analysis.ID, CreatedAt: analysis.CreatedAt, Origin: origin, SourceCommit: analysis.SourceCommit,
 				GatePassed: analysis.Gate.Passed, GateInfo: analysis.GateInfo, Issues: analysis.Issues,
-				NewIssues: analysis.NewCode.Counts.Total,
+				GateStatus:    projectuc.OverviewGateStatusFor(analysis.Gate),
+				QualityCounts: rating.DimensionCounts(analysis.Issues.ByKind),
+				NewIssues:     analysis.NewCode.Counts.Total,
 				Rating: struct {
 					Security        string `json:"security"`
 					Reliability     string `json:"reliability"`
 					Maintainability string `json:"maintainability"`
-				}{Security: string(analysis.Rating.Security), Reliability: string(analysis.Rating.Reliability), Maintainability: string(analysis.Rating.Maintainability)},
+				}{Security: string(analysis.Rating.Security), Reliability: string(projectuc.SupportedRatingGrade(analysis.Rating, rating.Reliability, analysis.Rating.Reliability)), Maintainability: string(projectuc.SupportedRatingGrade(analysis.Rating, rating.Maintainability, analysis.Rating.Maintainability))},
 			}
 		}
 		if summary.LatestJob != nil {

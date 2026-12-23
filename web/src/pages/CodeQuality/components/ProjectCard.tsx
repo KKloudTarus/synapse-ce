@@ -8,6 +8,7 @@ export function ProjectCard({ project }: { project: Project }) {
   const analysis = project.latestAnalysis
   const health = projectHealth(project)
   const healthMeta = {
+    incomplete: { label: 'Gate incomplete', icon: AlertTriangle, tone: 'border-warning-primary/40 bg-warning-primary/10 text-warning-primary ring-warning-primary/20' },
     failing: { label: 'Gate failed', icon: XCircle, tone: 'border-error/40 bg-error-primary/10 text-error-primary ring-error/20' },
     passing: { label: 'Gate passed', icon: CheckCircle, tone: 'border-success-primary/40 bg-success-primary/10 text-success-primary ring-success-primary/20' },
     analyzing: { label: 'Analyzing', icon: BarChart01, tone: 'border-brand/40 bg-brand-primary/15 text-brand-secondary ring-brand/20' },
@@ -63,24 +64,20 @@ export function ProjectCard({ project }: { project: Project }) {
         {analysis ? (
           <div className="mt-3.5 flex flex-wrap gap-2" aria-label="Quality ratings">
             {(['security', 'reliability', 'maintainability'] as const).map((dim) => {
-              const count =
-                dim === 'security'
-                  ? (analysis.issues.byKind?.vulnerability ??
-                    (analysis.issues.bySeverity.critical ?? 0) + (analysis.issues.bySeverity.high ?? 0))
-                  : dim === 'reliability'
-                  ? (analysis.issues.byKind?.bug ?? (analysis.issues.bySeverity.medium ?? 0))
-                  : (analysis.issues.byKind?.code_smell ?? (analysis.issues.bySeverity.low ?? 0))
+              const count = analysis.qualityCounts?.[dim] ?? '—'
+              const grade = analysis.rating[dim]
+              const available = grade && grade !== '?'
 
               return (
                 <span
                   key={dim}
-                  aria-label={`${dim.charAt(0).toUpperCase() + dim.slice(1)} rating ${analysis.rating[dim]}`}
+                  aria-label={`${dim.charAt(0).toUpperCase() + dim.slice(1)} rating ${available ? grade : 'unavailable'}`}
                   className={cn(
                     'inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-bold ring-1 ring-inset shadow-2xs',
-                    gradeStyle(analysis.rating[dim]),
+                    gradeStyle(grade),
                   )}
                 >
-                  <span className="font-extrabold text-sm">{analysis.rating[dim]}</span>
+                  <span className="font-extrabold text-sm">{available ? grade : '—'}</span>
                   <span className="font-mono font-semibold tabular-nums">{count}</span>
                   <span className="font-normal text-[11px] capitalize opacity-80">{dim.slice(0, 3)}</span>
                 </span>
