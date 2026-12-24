@@ -134,6 +134,8 @@ runs:
           echo "::error::checksum mismatch for ${asset} (want ${want}, got ${got})" >&2; exit 1
         fi
 
+        # A job can use the action twice with different versions; the helper must match synapse-cli.
+        rm -f "${BIN_DIR}/synapse-ast" "${BIN_DIR}/synapse-ast.exe"
         if [ "${ext}" = "zip" ]; then
           unzip -o "${BIN_DIR}/${asset}" -d "${BIN_DIR}" >/dev/null
         else

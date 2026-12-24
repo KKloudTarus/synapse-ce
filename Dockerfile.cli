@@ -77,6 +77,7 @@ RUN CGO_ENABLED=1 CC="$(cat /cc)" GOOS=linux GOARCH="$TARGETARCH" go build -trim
     -ldflags '-s -w -linkmode external -extldflags "-static"' -o /out/synapse-ast ./cmd/synapse-ast
 
 FROM gcr.io/distroless/static-debian12:nonroot
+COPY NOTICE /usr/share/licenses/synapse-ce/NOTICE
 COPY internal/infrastructure/report/assets/LiberationSans-LICENSE.txt /usr/share/licenses/synapse-ce/LiberationSans-LICENSE.txt
 COPY --from=grype /grype /usr/local/bin/grype
 COPY --from=build /out/synapse-cli /usr/local/bin/synapse-cli

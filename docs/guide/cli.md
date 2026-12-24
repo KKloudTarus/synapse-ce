@@ -758,8 +758,8 @@ The exit code is the scan's own (see [Exit codes](#exit-codes)).
 - **Grype is included but not used by default.** Set `-e SYNAPSE_DETECTION_SOURCES=osv,grype,advisory-store`
   to add it to the default sources (see [Configuration](configuration.md)).
 - **What it covers.** It runs the scan path without external tools: SBOM, vulnerabilities, licenses, SAST,
-  secrets, IaC misconfiguration and, in releases after v0.5.0, the checks of the
-  [`synapse-ast` helper](#the-synapse-ast-helper). Sandboxed execution and JVM-from-source resolution need a Linux host with bubblewrap and
+  secrets and IaC misconfiguration. Releases after v0.5.0 also contain the
+  [`synapse-ast` helper](#the-synapse-ast-helper) for the code-health commands. Sandboxed execution and JVM-from-source resolution need a Linux host with bubblewrap and
   a JDK/Maven/Gradle, so run those on a host install or the full Compose stack.
 
 The `full` target of `deploy/Dockerfile` adds a JDK, Maven, Gradle, Syft, Grype, the `synapse-ast`
@@ -1002,7 +1002,7 @@ archive are scanned along with the project, and the secret scan reports itself t
 `--require-complete` fail. On an arm64 runner, use the `linux_arm64` archive.
 
 Releases after v0.5.0 also carry the [`synapse-ast` helper](#the-synapse-ast-helper) in the Linux and Windows
-archives. Add `synapse-ast` to the `tar` command to run the checks that need it.
+archives. Add `synapse-ast` to the `tar` command to use it in the code-health commands.
 
 Keep the SARIF report as a downloadable build artifact (works on every GitLab tier). This job extends the
 hidden `.synapse-cli` job from the block above, so include both:
@@ -1209,8 +1209,10 @@ The macOS archives do not contain it. Install a C compiler (`xcode-select --inst
 CGO_ENABLED=1 go install github.com/KKloudTarus/synapse-ce/cmd/synapse-ast@<version of synapse-cli>
 ```
 
-The CLI runs the helper without a sandbox, with the rights of the user who runs the scan. To run without it,
-point `SYNAPSE_AST_BIN` at a file that does not exist.
+The CLI runs the helper without a sandbox, with the rights of the user who runs the command. The helper's output
+is limited to 32 MiB. On a very large source tree a command that needs more stops with exit code `3`; run it on
+parts of the tree, or without the helper. To run without it, point `SYNAPSE_AST_BIN` at a file that does not
+exist. The checks that need it are then reported as unavailable.
 
 Run `synapse-cli help` for top-level usage, or add `--help` or `-h` to a command. A bare
 `help` in a path position is a path, as in `synapse-cli inventory help`.

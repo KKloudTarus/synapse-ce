@@ -20,13 +20,27 @@ func TestReleaseArchivesCarryTheASTHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	var config struct {
+		Builds []struct {
+			ID      string   `yaml:"id"`
+			Env     []string `yaml:"env"`
+			Targets []string `yaml:"targets"`
+		} `yaml:"builds"`
 		Archives []struct {
-			ID  string   `yaml:"id"`
-			IDs []string `yaml:"ids"`
+			ID    string   `yaml:"id"`
+			IDs   []string `yaml:"ids"`
+			Files []any    `yaml:"files"`
 		} `yaml:"archives"`
 	}
 	if err := yaml.Unmarshal(raw, &config); err != nil {
 		t.Fatal(err)
+	}
+	built := false
+	for _, build := range config.Builds {
+		// Without cgo the program builds but has no parser.
+		built = built || build.ID == "synapse-ast" && slices.Contains(build.Env, "CGO_ENABLED=1") && len(build.Targets) == 3
+	}
+	if !built {
+		t.Error("no cgo build of synapse-ast for three platforms")
 	}
 	checked := 0
 	for _, archive := range config.Archives {
@@ -36,6 +50,9 @@ func TestReleaseArchivesCarryTheASTHelper(t *testing.T) {
 		checked++
 		if !slices.Contains(archive.IDs, "synapse-ast") {
 			t.Errorf("archive %q ships synapse-cli without synapse-ast", archive.ID)
+		}
+		if !slices.Contains(archive.Files, any("NOTICE")) {
+			t.Errorf("archive %q ships the grammars without their licenses", archive.ID)
 		}
 	}
 	if checked != 2 {
@@ -54,8 +71,8 @@ func TestTheActionInstallsTheASTHelperWhenTheReleaseHasIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, unpack, found := strings.Cut(string(raw), "          members=(synapse-cli)\n")
-	unpack, _, closed := strings.Cut(unpack, "        fi\n        chmod")
+	_, unpack, found := strings.Cut(string(raw), "        rm -f \"${BIN_DIR}/synapse-ast\"")
+	unpack, _, closed := strings.Cut(unpack, "        chmod +x")
 	if !found || !closed {
 		t.Fatal("action.yml has no unpack lines for synapse-ast")
 	}
@@ -66,8 +83,12 @@ func TestTheActionInstallsTheASTHelperWhenTheReleaseHasIt(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			writeArchive(t, filepath.Join(dir, "release.tar.gz"), members)
-			command := exec.Command(bash, "-c", "set -euo pipefail\nmembers=(synapse-cli)\n"+unpack)
-			command.Env = append(os.Environ(), "BIN_DIR="+dir, "asset=release.tar.gz")
+			// An earlier use of the action in the same job left its helper behind.
+			if err := os.WriteFile(filepath.Join(dir, "synapse-ast"), []byte("old"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			command := exec.Command(bash, "-c", "set -euo pipefail\nrm -f \"${BIN_DIR}/synapse-ast\""+unpack)
+			command.Env = append(os.Environ(), "BIN_DIR="+dir, "asset=release.tar.gz", "ext=tar.gz")
 			if out, err := command.CombinedOutput(); err != nil {
 				t.Fatalf("%v: %s", err, out)
 			}

@@ -192,6 +192,7 @@ archives:
           - zip
     files:
       - LICENSE
+      - NOTICE
       - README.md
       - CHANGELOG.md
       - src: internal/infrastructure/report/assets/LiberationSans-LICENSE.txt
@@ -214,6 +215,7 @@ archives:
           - zip
     files:
       - LICENSE
+      - NOTICE
       - src: internal/infrastructure/report/assets/LiberationSans-LICENSE.txt
         dst: LICENSES
         strip_parent: true
