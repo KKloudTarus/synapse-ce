@@ -654,8 +654,8 @@ defaults to `720h` from receipt even if ingestion is later switched off.
 | `SYNAPSE_FLEET_CORRELATION_MAX_PER_INCIDENT` | `100` | Cap on candidate signals one incident reflects individually: the initial signal, detection signals and distinct detection–timeline event pairs share one count. Beyond it, assignments are recorded as suppressed and summarized in one note per affected incident and page. See [how timeline references count](#correlation-signal-limit). |
 | `SYNAPSE_FLEET_CORRELATION_PAGE_SIZE` | `100` | Source materialization and staged consumption rows per bounded invocation (1–1000). |
 | `SYNAPSE_FLEET_CORRELATION_MAX_ACTIVE_SESSIONS` | `500` | Maximum active session summaries loaded into one correlation transaction (1–10000). |
-| `SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_DETECTION` | `32` | Maximum causal timeline references fetched for one detection (1–1000). Bounds materialization and is separate from the per-incident signal limit. |
-| `SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_PAGE` | `500` | Maximum causal timeline references fetched by one materialization page; at least the per-detection cap (1–10000). Bounds materialization and is separate from the per-incident signal limit. |
+| `SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_DETECTION` | `64`, or the limit per page if lower | Maximum causal timeline references fetched for one detection (1–1000). A detection that cites more is correlated without its causal timeline. The default fits the largest detection a stock agent sends: one reference for each of up to 64 evidence events. Bounds materialization and is separate from the per-incident signal limit. |
+| `SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_PAGE` | `500` | Maximum causal timeline references fetched by one materialization step; at least the per-detection cap (1–10000). A source page whose detections cite more is staged over several steps. Bounds materialization and is separate from the per-incident signal limit. |
 | `SYNAPSE_FLEET_KEY_REGISTRATION_ENABLED` | `false` | Serve agent signing-key registration (`POST /api/v1/fleet/keys`) + operator key list/revoke (A4, A0.2). |
 | `SYNAPSE_FLEET_STALE_AFTER` | `10m` | An agent older than this reads as stale (`<=0` disables the staleness view). |
 | `SYNAPSE_FLEET_COVERAGE_FRESHNESS_TARGET` | `24h` | Coverage freshness SLO. |
@@ -689,8 +689,23 @@ the 36 distinct timeline events referenced by the 95 attached timeline signals.
 `SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_DETECTION` and
 `SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_PAGE` bound materialization before correlation,
 not the incident signal limit: the first caps causal timeline references fetched for one detection,
-and the second caps their total across one source page (and must be at least the per-detection
-cap). Exceeding either fails the page as saturated instead of suppressing individual signals.
+and the second caps their total in one materialization step (and must be at least the per-detection
+cap). A source page whose detections cite more references than the per-page cap is staged over
+several steps, each within the cap. A detection that cites more than the per-detection cap is still
+correlated, without its causal timeline, and the detections after it are not held back. The API or
+worker logs the warning `correlation staged a detection without its causal timeline` with the
+engagement, the detection, its reference count and the limit, and the `fleet.correlate_engagement`
+audit entry counts it in `timeline_skipped`.
+
+A correlation run after a detection batch or a detection repair takes at most 16 steps. When a run
+ends before its snapshot of detections is finished, the API or worker logs `detection correlation is
+behind` with the tenant, the engagement and the reason: `step_failed` with the error, or
+`iteration_budget_exhausted` with the phase and, when the last steps conflicted, the last conflict. A run
+that finishes its snapshot logs nothing, also when more detections arrived in the meantime. Nothing
+continues the remaining work by itself: the next batch that seals detections, or the next repaired
+detection, starts another run, and `POST /api/v1/fleet/engagements/{id}/correlate` runs one step on
+demand. An engagement with a large backlog and no new detections needs many of these calls, hundreds for
+a few thousand detections.
 
 ### Response settings
 

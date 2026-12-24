@@ -16,6 +16,13 @@ import (
 	sca "github.com/KKloudTarus/synapse-ce/internal/usecase/sca"
 )
 
+// pipelineDeadlineScanBudget is the whole budget of a scan whose SAST engine blocks until the budget is
+// gone. The budget starts before the engagement gate and the provenance writes, which are PostgreSQL round
+// trips here, so it has to outlast them: a budget that setup eats makes Scan return
+// context.DeadlineExceeded instead of a partial result. The engine waits the budget out either way, so
+// this is also what the test costs in wall time.
+const pipelineDeadlineScanBudget = 2 * time.Second
+
 func TestScanPipelinePersistsPartialSourceDeadlineEvidence(t *testing.T) {
 	ctx, pool := setupScanRunTestDB(t)
 	tenantID := shared.ID("pipeline-engine-tenant-" + randHex(t))
@@ -42,7 +49,7 @@ func TestScanPipelinePersistsPartialSourceDeadlineEvidence(t *testing.T) {
 	runs := NewScanRunStore(pool)
 	svc := sca.NewService(
 		engagements, nil, nil, results, nil, runs, nil, pipelineTestIDs{}, ports.Provenance{},
-		pipelineTestClock{}, pipelineTestAudit{}, shared.SeverityInfo, 100*time.Millisecond,
+		pipelineTestClock{}, pipelineTestAudit{}, shared.SeverityInfo, pipelineDeadlineScanBudget,
 		pipelineTestAcquirer{target: target}, pipelineTestDetector{}, pipelineTestSBOM{},
 		[]ports.DetectionSource{pipelineTestSource{}}, nil, pipelineTestLicenses{}, nil,
 	)

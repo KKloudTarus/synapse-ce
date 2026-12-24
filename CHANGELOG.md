@@ -305,6 +305,68 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   now count the findings each grade is about, and a missing count shows a dash. An incomplete gate has its own
   state on the card, in the summary and in the filter, and a grade that the Overview withholds is withheld
   on the card too.
+
+- **Correlation continues when a page cites more timeline references than one step may fetch (#2494).** A page
+  of up to 100 detections that cited more than 500 causal timeline references, or one detection that cited
+  more than 32, failed as saturated, and every later step read the same page again, so new detections got
+  no incident. Such a page is now staged over several steps. A detection over its own limit is correlated
+  without its timeline; the API or worker logs it, and the audit entry counts it in `timeline_skipped`. The
+  per-detection default rises from 32 to 64, the most a stock agent sends, and a snapshot that an earlier
+  release left on such a page continues with the next run after the upgrade. A background run that ends
+  before its snapshot is finished logs `detection correlation is behind` with the reason. A large backlog
+  still needs many runs, which only new or repaired detections or the correlate route start.
+
+- **A checksum that lockfiles disagree on stays out of the inventory for every lockfile type (#2481).**
+  When two folders pinned one package version with different digests, the owned producer dropped the digest,
+  and the step that fills in missing digests then took it from the first `package-lock.json`,
+  `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `Cargo.lock`, `composer.lock`, `poetry.lock` or `Pipfile.lock`
+  it read. That step now keeps only equal digests and a digest that one lockfile alone records, also for a
+  Syft inventory. Two Python lockfiles that list different files of one release keep the smallest digest they
+  share, where a file that only one of them lists could remove it before. The producer version is now
+  `ownsbom/0.39.0`, so SBOMs cached under an earlier version are regenerated.
+
+- **A signal at the wrong moment no longer fails a sandbox run or a response action.** Very rarely, the
+  egress broker refused an approved, in-scope run although its sandbox was fine, and the host agent recorded
+  a process stop or restart as unknown. Both read an interrupted `poll` call as a failed check of the process.
+  They now repeat the call, and still refuse on every other error.
+
+- **Registry logins in Docker configuration files are reported.** The new `docker-registry-auth` rule reads the
+  `auth` values in `config.json`, `.dockercfg` and Kubernetes pull secrets, at any length and without
+  showing any part of them. Before, a short value was only a `generic-high-entropy` finding, which does not
+  fail a scan, and a long one was not reported. Empty and placeholder logins stay unreported. A login
+  gives one finding of this rule. A token of a known provider or a private key inside it is still reported
+  by its own rule. The new findings have high severity, so they can fail a `--fail-on` gate, and a
+  suppression of `generic-high-entropy` no longer covers these values.
+
+- **Assigned keys that contain symbols are detected.** `generic-secret` accepted only letters, digits and
+  base64 punctuation, so it missed a Django `SECRET_KEY`, the WordPress keys and salts, and generated
+  passwords with symbols. It now reports such a value when it looks generated, in quotes or, in
+  configuration and shell files, without them. The default value of a lookup, such as
+  `os.environ.get('SECRET_KEY', '...')`, and a `salt` with symbols are read too. Templates, environment
+  lookups, URLs, regular expressions, format strings, password hashes and sentences stay unreported,
+  and so do hexadecimal and base64 salts under a plain `salt` name. The finding shows no
+  character of a value with symbols. `commented-credential` follows the same rule. A scan can report
+  credentials that were missed before, which can fail a `--fail-on` gate.
+
+- **High-entropy values on adjacent lines are all reported, and a PuTTY key is reported once.** The
+  `generic-high-entropy` rule skipped every second token when tokens stood on consecutive lines, and
+  a token that followed another candidate after a single separator. A `.ppk` file also produced a
+  finding for most lines of its public and private halves next to the `putty-private-key` finding.
+  Lists of tokens and wrapped base64 data can show more findings that need verification than before.
+
+- **The console serves its own fonts.** It asked Google Fonts for Inter and JetBrains Mono on every page
+  load, its own security policy refused the request, and the browser logged an error and used fallback
+  fonts. Both fonts now ship with the console, so a page load makes no request to another host. (#2479)
+
+- **The project Activity page shows whole gate values and readable chart labels.** Between 1280 and
+  1440 px the gate cards cut off the threshold, so `100.0% (>= 80.0%)` read as `100.0% (>= 8`. The cards
+  now take their columns from the space they have and wrap a long value. The labels of the trend chart
+  were black in the dark theme too, and now use the text colours of the theme. (#2478)
+
+- **A DAST verifier probe with an IP address target is refused when it is proposed.** With the egress broker,
+  such a probe could be approved but never ran. The proposal now answers `400` and stores no approval, and
+  a probe approved before this change is refused before it runs. This also refuses address probes that
+  worked without the broker: add a DNS name for the host to the engagement scope and probe that name.
 - **Findings on a Kustomize patch point at the patch when its target names no resource.** A patch whose target
   gives only a kind, a pattern or a selector left its findings on the resource declaration, even when it could
   reach one resource only. They now point at the patch line, also when the patch belongs to a component. A target

@@ -39,7 +39,7 @@ func (Enricher) Enrich(ctx context.Context, dir string, doc *sbom.SBOM) ports.SB
 	gems := newGemGraph()
 	var mavenComps, gradleComps []sbom.Component
 	pnpmScopes := map[string]string{}
-	checksumsByID := map[string][]sbom.Checksum{} // ComponentID (PURL-aware) -> lockfile integrity digests
+	checksumsByID := map[string]ownsbom.LockChecksums{} // ComponentID (PURL-aware) -> what the lockfiles record
 
 	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -90,10 +90,13 @@ func (Enricher) Enrich(ctx context.Context, dir string, doc *sbom.SBOM) ports.SB
 						}
 						// Key by ComponentID (not name@version) so integrity never cross-attaches between
 						// ecosystems (npm foo@1 vs pypi foo@1) and PyPI's PEP-503 name normalization still aligns
-						// with the generator's component (both normalize the PURL).
-						if id := sbom.ComponentID(c.Name, c.Version, c.PURL); checksumsByID[id] == nil {
-							checksumsByID[id] = c.Checksums
+						// with the generator's component (both normalize the PURL). Every lockfile adds to it,
+						// so a digest two lockfiles disagree on is left out whichever one the walk reads first.
+						id := sbom.ComponentID(c.Name, c.Version, c.PURL)
+						if checksumsByID[id] == nil {
+							checksumsByID[id] = ownsbom.LockChecksums{}
 						}
+						checksumsByID[id].Add(c.Checksums)
 					}
 				}
 			}
@@ -132,10 +135,11 @@ var checksumLockParsers = map[string]lockChecksumParser{
 	"composer.lock":     ownsbom.Composer{},
 }
 
-// attachChecksums fills in a lockfile integrity digest for each generator component that has none, matched by
-// the PURL-aware ComponentID. It never overwrites a digest the generator already supplied (SHA1 or Checksums).
+// attachChecksums fills in the lockfile integrity digests for each generator component that has none, matched
+// by the PURL-aware ComponentID: those that no two lockfiles disagree about, the rule the owned producer
+// merges lockfiles with. It never overwrites a digest the generator already supplied (SHA1 or Checksums).
 // Returns the number of components given a checksum.
-func attachChecksums(doc *sbom.SBOM, byID map[string][]sbom.Checksum) int {
+func attachChecksums(doc *sbom.SBOM, byID map[string]ownsbom.LockChecksums) int {
 	if len(byID) == 0 {
 		return 0
 	}
@@ -145,7 +149,7 @@ func attachChecksums(doc *sbom.SBOM, byID map[string][]sbom.Checksum) int {
 		if len(c.Checksums) > 0 || c.SHA1 != "" {
 			continue // the generator already supplied integrity
 		}
-		if cks := byID[sbom.ComponentID(c.Name, c.Version, c.PURL)]; cks != nil {
+		if cks := byID[sbom.ComponentID(c.Name, c.Version, c.PURL)].Agreed(); cks != nil {
 			c.Checksums = cks
 			n++
 		}

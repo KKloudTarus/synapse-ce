@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/netip"
 	"strings"
 	"sync"
 	"testing"
@@ -35,9 +36,13 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/safety"
 )
 
-// probeURL is a literal public address, so the probe resolves without DNS. The tool runner in these
-// tests is a stub and sends nothing.
-const probeURL = "https://93.184.216.34/search"
+// probeURL uses a host name because a verifier probe refuses an address. resolveProbeHost answers for it
+// without DNS, and the tool runner in these tests is a stub that sends nothing.
+const probeURL = "https://probe.example.test/search"
+
+func resolveProbeHost(context.Context, string) ([]netip.Addr, error) {
+	return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+}
 
 // dastWorkerConfig turns notifications on, so a finding, its audit entry and its event commit in one
 // tenant transaction.
@@ -193,7 +198,7 @@ func (w *dastWorker) runProposedBy(tg dastTarget, j judgment.Judgment, judgments
 	}
 	verifier, err := dastverifieruc.NewService(judgments)
 	must(err)
-	runner, err := dastrunneruc.NewService(stubProbeRunner{status: status}, w.evidence, verifier, "curl", time.Second, 4096)
+	runner, err := dastrunneruc.NewService(stubProbeRunner{status: status}, w.evidence, verifier, "curl", time.Second, 4096, dastrunneruc.WithResolver(resolveProbeHost))
 	must(err)
 	store := postgres.NewApprovalStore(w.pool)
 	approvals, err := approval.NewService(store, w.audit, w.clock, agent.ModeFilter, time.Hour)
