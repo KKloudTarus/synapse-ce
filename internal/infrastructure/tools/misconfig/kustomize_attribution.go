@@ -342,9 +342,14 @@ func (a *kustomizeAttribution) collect(ctx context.Context, root, dir string, de
 				continue
 			}
 			sameKind = append(sameKind, r)
-			if key != "" && r.hasKey(key) {
+			id := key
+			if key != "" && clusterScopedKinds[r.kind] { // kustomize ignores the namespace of such a kind
+				_, namespace, _ := splitDocKey(r.key)
+				id = r.kind + "\x00" + namespace + "\x00" + smpTarget.Metadata.Name
+			}
+			if id != "" && r.hasKey(id) {
 				named = append(named, r)
-			} else if key != "" && r.mayHaveKey(key) {
+			} else if id != "" && r.mayHaveKey(id) {
 				changed = append(changed, r)
 			}
 		}
@@ -430,20 +435,20 @@ func (a *kustomizeAttribution) addPatch(ctx context.Context, root, dir, krel str
 		}
 		return complete
 	case p.Patch != "":
-		layer, target, ok := parsePatchBody(ctx, []byte(p.Patch), krel)
-		if !ok {
-			return false
-		}
-		layer.allowName(p.Options["allowNameChange"], target)
-		if entry != nil && entry.Style == yaml.LiteralStyle {
-			layer.lineOffset = entry.Line // a literal block starts on the line after its indicator
-		} else {
-			layer.lineless = true
-			if entry != nil {
-				layer.entryLine = entry.Line
+		layers, complete := patchLayers(ctx, []byte(p.Patch), krel)
+		for _, layer := range layers {
+			layer.layer.allowName(p.Options["allowNameChange"], layer.smpTarget)
+			if entry != nil && entry.Style == yaml.LiteralStyle {
+				layer.layer.lineOffset = entry.Line // a literal block starts on the line after its indicator
+			} else {
+				layer.layer.lineless = true
+				if entry != nil {
+					layer.layer.entryLine = entry.Line
+				}
 			}
+			apply(p.Target, layer.layer, layer.smpTarget)
 		}
-		apply(p.Target, layer, target)
+		return complete
 	}
 	return true
 }
@@ -493,23 +498,38 @@ type parsedPatch struct {
 // patchLayersInFile reads every patch document of a file. complete is false when one could not be read.
 func patchLayersInFile(ctx context.Context, root, abs string) (out []parsedPatch, complete bool) {
 	body, err := os.ReadFile(abs)
-	if err != nil || len(body) == 0 || int64(len(body)) > maxFileBytes || isBinary(body) || tooDeepYAML(body) {
+	if err != nil || isBinary(body) {
 		return nil, false
 	}
 	rel, err := filepath.Rel(root, abs)
 	if err != nil {
 		return nil, false
 	}
-	relSlash := filepath.ToSlash(rel)
+	return patchLayers(ctx, body, filepath.ToSlash(rel))
+}
+
+// patchLayers reads every patch document of body, which file holds. Without a document there is nothing to apply.
+func patchLayers(ctx context.Context, body []byte, file string) (out []parsedPatch, complete bool) {
+	if int64(len(body)) > maxFileBytes || tooDeepYAML(body) {
+		return nil, false
+	}
 	complete = true
 	steps := newNodeSteps(ctx, len(body))
 	dec := yaml.NewDecoder(bytes.NewReader(body))
-	for ctx.Err() == nil {
+	operations := false // whether any document is a list of operations that is not empty
+	for first := true; ctx.Err() == nil; first = false {
 		var node yaml.Node
 		if err := dec.Decode(&node); err != nil {
+			if operations { // kustomize applies no merge patch of a body that also holds operations
+				out = slices.DeleteFunc(out, func(p parsedPatch) bool { return p.layer.smp != nil })
+			}
 			return out, complete && errors.Is(err, io.EOF)
 		}
-		layer, target, ok := patchFromNode(steps, &node, relSlash)
+		layer, target, ok := patchFromNode(steps, &node, file)
+		operations = operations || ok && layer.smp == nil && len(node.Content[0].Content) != 0
+		if ok && layer.smp == nil && !first {
+			continue // kustomize reads JSON 6902 operations from the first document only
+		}
 		if ok {
 			out = append(out, parsedPatch{layer: layer, smpTarget: target})
 		} else if root := node.Content; len(root) != 1 || !isNullNode(root[0]) {
@@ -517,17 +537,6 @@ func patchLayersInFile(ctx context.Context, root, abs string) (out []parsedPatch
 		}
 	}
 	return out, false
-}
-
-func parsePatchBody(ctx context.Context, body []byte, file string) (k8sPatchLayer, *k8sDoc, bool) {
-	if len(body) == 0 || int64(len(body)) > maxFileBytes || tooDeepYAML(body) {
-		return k8sPatchLayer{}, nil, false
-	}
-	var node yaml.Node
-	if yaml.Unmarshal(body, &node) != nil {
-		return k8sPatchLayer{}, nil, false
-	}
-	return patchFromNode(newNodeSteps(ctx, len(body)), &node, file)
 }
 
 // patchFromNode reads one patch document: a JSON 6902 operation list or a strategic-merge mapping.
@@ -546,13 +555,17 @@ func patchFromNode(steps *nodeSteps, node *yaml.Node, file string) (k8sPatchLaye
 			op := k8sJSONOp{line: item.Line}
 			verb, from := "", [][]string(nil)
 			for i := 0; i+1 < len(item.Content); i += 2 {
+				var text string // what an alias names, not the name of its anchor
+				if v := resolveAlias(item.Content[i+1]); v != nil {
+					text = v.Value
+				}
 				switch item.Content[i].Value {
 				case "op":
-					verb = item.Content[i+1].Value
+					verb = text
 				case "path":
-					op.path = splitPointer(item.Content[i+1].Value)
+					op.path = splitPointer(text)
 				case "from":
-					from = append(from, splitPointer(item.Content[i+1].Value))
+					from = append(from, splitPointer(text))
 				case "value":
 					op.value = item.Content[i+1]
 				}
@@ -564,8 +577,14 @@ func patchFromNode(steps *nodeSteps, node *yaml.Node, file string) (k8sPatchLaye
 				layer.sets = append(layer.sets, op)
 				continue
 			}
-			for _, path := range append(from, op.path) {
-				layer.edits.add(path)
+			if verb == "test" {
+				continue // reads the field and changes nothing
+			}
+			layer.edits.add(op.path)
+			if verb != "copy" { // a copy leaves its source as it is; an unread verb may be a move
+				for _, path := range from {
+					layer.edits.add(path)
+				}
 			}
 		}
 		return layer, nil, true
