@@ -303,10 +303,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 - **License files in the test and fixture folders of a vendored Go module are listed only (#2483).** A
   license file in a `test`, `tests`, `fixture` or `fixtures` folder of a module was added to the
   module's licenses, so a GPL-3.0 text in the tests of an MIT module created a "Denied license"
-  finding. These folders are now treated like `testdata`, also deeper in the module: the notice is
-  listed with its path and folder, does not change the module's licenses or coverage, and is read after
-  the notices of shipped code. A notice in a folder of shipped code, such as `internal/bundled`,
-  `testing` or `spec`, is still added to the module's licenses as a folder-scoped grant.
+  finding. These folders are now treated like `testdata`, also deeper in the module: the notice stays in
+  the SBOM export with its path and folder, does not change the module's licenses or coverage, and is read
+  after the notices of shipped code. When `vendor/modules.txt` lists a package in such a folder or below
+  it, the build uses that code and its license counts; this now also holds for `testdata`, example, sample
+  and demo folders. A notice in a folder of shipped code, such as `internal/bundled`, `testing` or `spec`,
+  is still added to the module's licenses as a folder-scoped grant.
 - **Findings on a Kustomize patch point at the patch when its target names no resource.** A patch whose target
   gives only a kind, a pattern or a selector left its findings on the resource declaration, even when it could
   reach one resource only. They now point at the patch line, also when the patch belongs to a component. A target

@@ -17,7 +17,7 @@ const gplNotice = "SPDX-License-Identifier: GPL-3.0-only\n"
 func TestGoTestAndFixtureFolderNoticesStayEvidence(t *testing.T) {
 	const name = "example.org/team/tool"
 	for _, sub := range []string{
-		"testdata", "example", "examples", "_examples", "demo", "test", "tests/fixtures", // the folders in #2483
+		"testdata", "example", "examples", "_examples", "demo", "test", "tests/fixtures",
 		"tests", "fixture", "fixtures", "internal/test", "pkg/tests/data", "Tests",
 	} {
 		t.Run(sub, func(t *testing.T) {
@@ -51,6 +51,49 @@ func TestGoTestFolderNoticeDoesNotLicenseABareModule(t *testing.T) {
 		if n := New().Resolve(context.Background(), dir, cs); n != 0 || len(cs[0].Licenses) != 0 || cs[0].UnknownReason == sbom.ReasonLicenseOnlyInSubfolder {
 			t.Errorf("%s: resolved %d, module %+v, want no license and no subfolder reason", sub, n, cs[0])
 		}
+	}
+}
+
+// The build can need a package in a folder named like a test folder. vendor/modules.txt lists the packages it
+// needs, so a license there is still a license of the shipped module.
+func TestGoImportedTestPackageKeepsItsLicense(t *testing.T) {
+	const name = "example.org/team/tool"
+	for _, tc := range []struct {
+		title, sub, packages string
+		shipped              bool
+	}{
+		{"the package itself", "test", name + "\n" + name + "/test\n", true},
+		{"a package below the folder", "tests", name + "/tests/helpers/http\n", true},
+		{"files below the package", "test/assets", name + "/test\n", true},
+		{"both folders on the path", "tests/fixtures", name + "/tests/fixtures\n", true},
+		{"an example package", "example", name + "/example\n", true},
+		{"fixtures below an imported package", "test/fixtures", name + "/test\n", false},
+		{"another package of the module", "test", name + "\n" + name + "/pkg\n", false},
+		{"a package with a longer name", "test", name + "/test-kit\n" + name + "/test.v2\n" + name + "/testing\n", false},
+		{"a package of a nested module", "test", name + "\n# " + name + "/test/nested v1.0.0\n" + name + "/test/nested\n", false},
+	} {
+		t.Run(tc.title, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, dir, "vendor/modules.txt", "# "+name+" v1.0.0\n## explicit; go 1.22\n"+tc.packages)
+			writeFile(t, dir, "vendor/"+name+"/LICENSE", mitText)
+			writeFile(t, dir, "vendor/"+name+"/"+tc.sub+"/LICENSE", gplNotice)
+			cs := []sbom.Component{goModule(name, "v1.0.0"), goModule(name+"/test/nested", "v1.0.0")}
+			New().Resolve(context.Background(), dir, cs)
+			want := []string{"MIT"}
+			if tc.shipped {
+				want = append(want, "GPL-3.0-only")
+			}
+			var got []string
+			for _, l := range cs[0].Licenses {
+				got = append(got, l.SPDXID)
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("licenses %q, want %q", got, want)
+			}
+			if e, ok := evidenceAt(cs[0], "vendor/"+name+"/"+tc.sub+"/LICENSE"); !ok || e.Scope != tc.sub {
+				t.Fatalf("evidence %+v, want the notice listed with scope %q", e, tc.sub)
+			}
+		})
 	}
 }
 
