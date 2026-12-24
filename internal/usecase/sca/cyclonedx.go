@@ -135,10 +135,7 @@ func buildCycloneDXWithImage(doc *sbom.SBOM, target string, created time.Time, i
 		annotateCycloneDXImage(&out, true, img)
 		return out
 	}
-	defaultRoot := true
-	if doc.DeclaredSubject != nil {
-		defaultRoot = false
-	}
+	defaultRoot := doc.DeclaredSubject == nil
 	toolRefs := make(map[string]string, len(doc.DeclaredTools)+len(doc.DeclaredToolRefs))
 	for i, tool := range doc.DeclaredTools {
 		ref := fmt.Sprintf("synapse:tool:%d", i)
