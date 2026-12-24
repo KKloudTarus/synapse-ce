@@ -93,8 +93,13 @@ export function ProjectDependencyGraphPage() {
     return <div className="space-y-4"><ErrorState message={error} /><Button variant="secondary" onClick={refetch}>Retry dependency graph</Button></div>
   }
   if (!graph || !index) return null
+  const scopeNote = !demoBranch && (
+    <ProjectScopeNote branch={branch}>
+      This page shows the latest analysis of the project on any branch, <span className="font-mono text-primary">{graph.analysisId}</span>.
+    </ProjectScopeNote>
+  )
   if (graph.nodes.length === 0) {
-    return <Card><EmptyState icon={Package} title="No dependencies found" hint="The latest analysis contains no SBOM components to explore." /></Card>
+    return <div className="space-y-4">{scopeNote}<Card><EmptyState icon={Package} title="No dependencies found" hint="The latest analysis contains no SBOM components to explore." /></Card></div>
   }
 
   async function exportSBOM(root = '') {
@@ -113,11 +118,7 @@ export function ProjectDependencyGraphPage() {
 
   return (
     <div className="space-y-4">
-      {!demoBranch && (
-        <ProjectScopeNote branch={branch}>
-          This page shows the latest analysis of the project on any branch, <span className="font-mono text-primary">{graph.analysisId}</span>.
-        </ProjectScopeNote>
-      )}
+      {scopeNote}
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         <Metric icon={<Package className="size-4" />} label="Components" value={graph.summary.components} />
         <Metric icon={<GitBranch01 className="size-4" />} label="Direct" value={graph.summary.direct} />

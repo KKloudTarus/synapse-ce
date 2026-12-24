@@ -125,6 +125,15 @@ describe('project pages follow the chosen branch', () => {
     expect(await screen.findByText(/latest analysis of dev has no issues, or this branch has not been analyzed yet/)).toBeInTheDocument()
   })
 
+  it('states what an empty dependencies page covers', async () => {
+    vi.mocked(api.projectDependencyGraph).mockResolvedValue({
+      analysisId: 'analysis-9', roots: [], edges: [], nodes: [], summary: { components: 0, direct: 0, transitive: 0, vulnerable: 0, licenseRisk: 0, edges: 0 },
+    } as any)
+    open('dependencies?branch=dev')
+    expect(await screen.findByText('No dependencies found')).toBeInTheDocument()
+    expect(screen.getByRole('note')).toHaveTextContent(/any branch, analysis-9.*not limited to dev/)
+  })
+
   it('does not present a branch as clean when issues are left out', async () => {
     vi.mocked(api.listProjectIssues).mockResolvedValue({ ...page([]), untracked: 2 })
     open('issues?branch=dev')
