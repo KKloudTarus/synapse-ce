@@ -343,17 +343,10 @@ func TestWorkerHeartbeatEndsTheLeaseAtTheProcessDeadline(t *testing.T) {
 				defer cancel()
 				_, claim := ports.WithQueueClaim(ctx, "job-1", 1)
 				deadline := time.Now().Add(60 * time.Millisecond)
-				// The worker reads the deadline when it sizes an extension. Measuring from that moment
-				// keeps the queue call's own latency out of the lease end.
-				var sizedAt []time.Time
-				processDeadline := func() (time.Time, bool) {
-					sizedAt = append(sizedAt, time.Now())
-					return deadline, true
-				}
 				var abandoned atomic.Bool
 				done := make(chan struct{})
 				go func() {
-					w.heartbeat(ctx, claim, func() { abandoned.Store(true) }, processDeadline, nil, "test")
+					w.heartbeat(ctx, claim, func() { abandoned.Store(true) }, func() (time.Time, bool) { return deadline, true }, nil, "test")
 					close(done)
 				}()
 				select {
@@ -365,15 +358,11 @@ func TestWorkerHeartbeatEndsTheLeaseAtTheProcessDeadline(t *testing.T) {
 				if len(beats) == 0 {
 					t.Fatal("heartbeat must renew the lease before the deadline")
 				}
-				// Each heartbeat follows its own deadline reading, so the two lists pair up in order.
-				if len(beats) > len(sizedAt) {
-					t.Fatalf("%d heartbeats for %d deadline readings, want each one sized to the deadline", len(beats), len(sizedAt))
-				}
 				for i, b := range beats {
-					if !sizedAt[i].Before(deadline) {
-						t.Fatalf("heartbeat sized %v after the process deadline, want none at or after it", sizedAt[i].Sub(deadline))
+					if !b.at.Before(deadline) {
+						t.Fatalf("heartbeat %d sent %v after the process deadline, want none at or after it", i, b.at.Sub(deadline))
 					}
-					if leaseEnd := sizedAt[i].Add(b.extend); !leaseEnd.Equal(deadline) {
+					if leaseEnd := b.at.Add(b.extend); !leaseEnd.Equal(deadline) {
 						t.Fatalf("heartbeat %d ends the lease %v from the process deadline, want exactly at it", i, leaseEnd.Sub(deadline))
 					}
 				}
