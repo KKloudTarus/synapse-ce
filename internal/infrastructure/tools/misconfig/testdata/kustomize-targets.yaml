@@ -279,6 +279,21 @@ a merge patch by a name that a replacement gave: |
       - image: c:1.0
         name: c
       hostPID: true
+a merge patch by the prefixed name that an inner patch tests: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: dev-api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
 a merge patch that uses an earlier name: |
     apiVersion: v1
     kind: Pod
@@ -306,6 +321,19 @@ a merge patch that uses an earlier name: |
       - image: c:1.0
         name: c
       hostPID: true
+a merge patch without the namespace that a cluster role states: |
+    apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRole
+    metadata:
+      name: reader
+      namespace: prod
+    rules:
+    - apiGroups:
+      - ""
+      resources:
+      - pods
+      verbs:
+      - '*'
 a missing namespace behind a prefix: |
     apiVersion: v1
     kind: Pod
@@ -566,6 +594,22 @@ a namespace that an inner transformer takes a resource out of: |
       containers:
       - image: c:1.0
         name: c
+      hostPID: true
+a patch file with operations before a merge patch: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostIPC: true
       hostPID: true
 a patch of one item of a list in a base: |
     apiVersion: v1
@@ -1006,6 +1050,69 @@ a selector that no longer matches after a label: |
       - image: c:1.0
         name: c
       hostPID: true
+a selector that no longer matches after a label moved by a merged operation: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+        b: api
+        q: "y"
+      labels: {}
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a selector that no longer matches after a label moved by an aliased verb: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        b: api
+        q: api
+        z: "y"
+      labels: {}
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a selector that no longer matches after a label moved from an aliased path: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+        b: api
+        z: "y"
+      labels: {}
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a selector that no longer matches after a label removed by an aliased path: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+        z: "y"
+      labels: {}
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
 a selector that no longer matches after a merged annotation: |
     apiVersion: v1
     kind: Pod
@@ -1386,6 +1493,127 @@ a transformer written in the kustomization: |
       - image: c:1.0
         name: c
       hostPID: true
+an empty patch file: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+an inline patch that holds only a comment: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+an inline patch whose later document is broken: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+an inline patch with a merge patch before operations: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+an inline patch with an empty list before a merge patch: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+an inline patch with operations before a merge patch: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostIPC: true
+      hostPID: true
+an inline patch with two merge patches: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
 annotation selector: |
     apiVersion: v1
     kind: Pod
@@ -1618,6 +1846,88 @@ names that a patch and a prefix change: |
       - image: c:1.0
         name: c
       hostPID: true
+names that a patch copies to a label: |
+    apiVersion: v1
+    kind: Service
+    metadata:
+      labels:
+        app: back
+      name: front
+      namespace: prod
+    spec:
+      ports:
+      - port: 80
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+names that patches test: |
+    apiVersion: v1
+    kind: Service
+    metadata:
+      labels:
+        app: back
+      name: front
+      namespace: prod
+    spec:
+      ports:
+      - port: 80
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
 namespace: |
     apiVersion: v1
     kind: Pod
@@ -1658,6 +1968,21 @@ one name in two namespaces: |
         name: c
       hostPID: true
     ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+operations that are not in the first document: |
     apiVersion: v1
     kind: Pod
     metadata:

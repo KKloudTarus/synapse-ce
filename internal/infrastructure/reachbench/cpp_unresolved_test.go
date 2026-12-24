@@ -29,6 +29,10 @@ func TestCppUnresolvedReferenceReadsUnknownNotUnreached(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "main.cpp"), []byte(source), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	cSource := "#include <zlib.h>\nint stop(z_stream *s) { (void)deflateEnd(s); return inflateInit(s); }\n"
+	if err := os.WriteFile(filepath.Join(dir, "stop.c"), []byte(cSource), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	analyzer, err := symreach.New("conan", symbolcanon.Cpp, srcimports.NewCppSymbolScanner())
 	if err != nil {
 		t.Fatal(err)
@@ -44,6 +48,9 @@ func TestCppUnresolvedReferenceReadsUnknownNotUnreached(t *testing.T) {
 		{"behind a chained member", "curl::easy::Options::apply", measurement.OutcomeConditionallyReachable},
 		{"behind a using-directive", "curl::easy::perform", measurement.OutcomeConditionallyReachable},
 		{"same name outside the opened namespace", "boost::asio::perform", measurement.OutcomeNoAnalysis},
+		{"C function from a header", "deflateEnd", measurement.OutcomeConditionallyReachable},
+		{"function behind a header macro", "inflateInit_", measurement.OutcomeNoAnalysis},
+		{"C function never called", "crc32", measurement.OutcomeNoAnalysis},
 		{"never called by any name", "curl::easy::Session::cleanup", measurement.OutcomeNoAnalysis},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

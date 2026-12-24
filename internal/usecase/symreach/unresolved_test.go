@@ -92,6 +92,24 @@ func TestUnresolvedReferenceMarksTheSubjectUnknown(t *testing.T) {
 	}
 }
 
+// A subject without an owner is a global function: an unqualified call, or one under a using-directive, may
+// reach it. Neither makes it reachable, and an unqualified call says nothing about a subject with an owner.
+func TestUnqualifiedCallMarksOnlyAGlobalFunctionUnknown(t *testing.T) {
+	scanner := fakeUnresolvedScanner{unresolved: []UnresolvedReference{
+		{Member: "deflateEnd", Reason: UnresolvedUnqualifiedCall, ModulePath: "a.c", Line: 3},
+		{Member: "inflateEnd", Namespaces: []string{"std"}, Reason: UnresolvedUsingNamespace, ModulePath: "a.cpp", Line: 4},
+		{Member: "crc32", Reason: UnresolvedUnknownReceiver, ModulePath: "a.cpp", Line: 5},
+	}}
+	got := analyzeCpp(t, scanner, "deflateEnd", "inflateEnd", "crc32", "adler32", "zlib::Stream::deflateEnd")
+	want := map[string]reachability.Result{
+		"deflateEnd": {Symbol: "deflateEnd", BlindConstructs: []string{"cpp:unresolved_reference:unqualified_call"}},
+		"inflateEnd": {Symbol: "inflateEnd", BlindConstructs: []string{"cpp:unresolved_reference:using_namespace_only"}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("results = %+v, want %+v", got, want)
+	}
+}
+
 func TestUnresolvedReferenceCollectsEveryReasonOnce(t *testing.T) {
 	scanner := fakeUnresolvedScanner{unresolved: []UnresolvedReference{
 		{Member: "close", Reason: UnresolvedUnknownReceiver, ModulePath: "a.cpp", Line: 1},

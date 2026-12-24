@@ -56,6 +56,9 @@ const (
 	UnresolvedUsingNamespace = "using_namespace_only"
 	// UnresolvedChainedMember is a member call reached through another member (`a.b.close()`).
 	UnresolvedChainedMember = "chained_member"
+	// UnresolvedUnqualifiedCall is a call to a name the file neither declares nor defines, such as a C library
+	// function from an included header (`deflateEnd(&strm)`). The source does not name the library.
+	UnresolvedUnqualifiedCall = "unqualified_call"
 )
 
 // UnresolvedReference is a call the scanner saw but could not qualify. Member is the called name as written.
@@ -156,6 +159,8 @@ func (a *Analyzer) Analyze(ctx context.Context, dir string, subjects []string) (
 		if len(want.Segments) == 1 {
 			if match, ok := localMatch(want, observed); ok {
 				results = append(results, reachableLocalResult(subject, a.purlType, match))
+			} else if reasons := a.unresolvedReasons(want, unresolvedByMember); len(reasons) > 0 {
+				results = append(results, reachability.Result{Symbol: subject, Reachable: false, BlindConstructs: reasons})
 			}
 			continue
 		}
@@ -175,18 +180,27 @@ func (a *Analyzer) Analyze(ctx context.Context, dir string, subjects []string) (
 
 // unresolvedReasons returns the blind-construct labels of every unresolved reference the subject could sit
 // behind: one whose called name equals the subject's member and, for a using-namespace call, whose opened
-// namespaces include a prefix of the subject's owner. The result is a not-reachable verdict that names what
-// the scanner could not see, so a reader treats the subject as unknown. A raise-only coordinator never mints
-// it, and it never displaces a proven reference, which the caller checks first.
+// namespaces include a prefix of the subject's owner. A subject without an owner is a global function, which
+// only an unqualified or using-namespace call can name; an unqualified call taints no subject with an owner.
+// The result is a not-reachable verdict that names what the scanner could not see, so a reader treats the
+// subject as unknown. A raise-only coordinator never mints it, and it never displaces a proven reference, which
+// the caller checks first.
 func (a *Analyzer) unresolvedReasons(want symbolcanon.Symbol, byMember map[string][]UnresolvedReference) []string {
-	if len(want.Segments) < 2 || len(byMember) == 0 {
+	if len(want.Segments) == 0 || len(byMember) == 0 {
 		return nil
 	}
 	owner := want.Segments[:len(want.Segments)-1]
 	seen := map[string]bool{}
 	var reasons []string
 	for _, ref := range byMember[want.Segments[len(want.Segments)-1]] {
-		if ref.Reason == UnresolvedUsingNamespace && !a.namespaceOpensOwner(ref.Namespaces, owner) {
+		switch {
+		case len(owner) == 0: // a global function is never a member
+			if ref.Reason != UnresolvedUnqualifiedCall && ref.Reason != UnresolvedUsingNamespace {
+				continue
+			}
+		case ref.Reason == UnresolvedUnqualifiedCall:
+			continue // the call names no owner, so it is no evidence for one
+		case ref.Reason == UnresolvedUsingNamespace && !a.namespaceOpensOwner(ref.Namespaces, owner):
 			continue
 		}
 		label := unresolvedBlindConstruct(a.lang, ref.Reason)

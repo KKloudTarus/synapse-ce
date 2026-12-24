@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
@@ -203,8 +204,9 @@ func TestWorkerDrainDeadlineCancelsRun(t *testing.T) {
 			defer cancel()
 			done := startWorker(w, stop)
 			waitFor(t, started, "the handler to start")
-			cancel()
+			// Read before the stop: a delay after it must not make the drain look shorter than D.
 			stoppedAt := time.Now()
+			cancel()
 
 			select {
 			case <-done:
@@ -323,7 +325,8 @@ func TestWorkerLeaseLossDuringDrainStopsRun(t *testing.T) {
 
 // TestWorkerHeartbeatEndsTheLeaseAtTheProcessDeadline: once claims stop, every extension ends exactly
 // at the process's shutdown deadline, longer or shorter than Visibility, no heartbeat is sent at or
-// after it, and the heartbeat ends on its own.
+// after it, and the heartbeat ends on its own. The clock is synthetic, so scheduling delay cannot
+// move a tick or a lease end.
 func TestWorkerHeartbeatEndsTheLeaseAtTheProcessDeadline(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -333,40 +336,40 @@ func TestWorkerHeartbeatEndsTheLeaseAtTheProcessDeadline(t *testing.T) {
 		{"visibility shorter than the deadline", 20 * time.Millisecond},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			q := &drainQueue{}
-			w := New(q, nil, Config{Visibility: tc.visibility, Heartbeat: 5 * time.Millisecond}, nil)
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			_, claim := ports.WithQueueClaim(ctx, "job-1", 1)
-			deadline := time.Now().Add(60 * time.Millisecond)
-			var abandoned atomic.Bool
-			done := make(chan struct{})
-			go func() {
-				w.heartbeat(ctx, claim, func() { abandoned.Store(true) }, func() (time.Time, bool) { return deadline, true }, nil, "test")
-				close(done)
-			}()
-			select {
-			case <-done:
-			case <-time.After(time.Second):
-				t.Fatal("heartbeat kept running past the process deadline")
-			}
-			beats := q.heartbeatsSince(time.Time{})
-			if len(beats) == 0 {
-				t.Fatal("heartbeat must renew the lease before the deadline")
-			}
-			for _, b := range beats {
-				if !b.at.Before(deadline) {
-					t.Fatalf("heartbeat at %v, at or after the process deadline %v", b.at, deadline)
+			synctest.Test(t, func(t *testing.T) {
+				q := &drainQueue{}
+				w := New(q, nil, Config{Visibility: tc.visibility, Heartbeat: 5 * time.Millisecond}, nil)
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				_, claim := ports.WithQueueClaim(ctx, "job-1", 1)
+				deadline := time.Now().Add(60 * time.Millisecond)
+				var abandoned atomic.Bool
+				done := make(chan struct{})
+				go func() {
+					w.heartbeat(ctx, claim, func() { abandoned.Store(true) }, func() (time.Time, bool) { return deadline, true }, nil, "test")
+					close(done)
+				}()
+				select {
+				case <-done:
+				case <-time.After(time.Second):
+					t.Fatal("heartbeat kept running past the process deadline")
 				}
-				// The queue stamps the lease a moment after the worker sizes it; allow that call latency.
-				leaseEnd := b.at.Add(b.extend)
-				if leaseEnd.Before(deadline) || leaseEnd.After(deadline.Add(5*time.Millisecond)) {
-					t.Fatalf("heartbeat extended the lease to %v, want the process deadline %v", leaseEnd, deadline)
+				beats := q.heartbeatsSince(time.Time{})
+				if len(beats) == 0 {
+					t.Fatal("heartbeat must renew the lease before the deadline")
 				}
-			}
-			if abandoned.Load() {
-				t.Fatal("reaching the process deadline is not a lease loss")
-			}
+				for i, b := range beats {
+					if !b.at.Before(deadline) {
+						t.Fatalf("heartbeat %d sent %v after the process deadline, want none at or after it", i, b.at.Sub(deadline))
+					}
+					if leaseEnd := b.at.Add(b.extend); !leaseEnd.Equal(deadline) {
+						t.Fatalf("heartbeat %d ends the lease %v from the process deadline, want exactly at it", i, leaseEnd.Sub(deadline))
+					}
+				}
+				if abandoned.Load() {
+					t.Fatal("reaching the process deadline is not a lease loss")
+				}
+			})
 		})
 	}
 }
