@@ -55,7 +55,17 @@ type Service struct {
 	resolve  func(context.Context, string) ([]netip.Addr, error)
 }
 
-func NewService(runner ports.ToolRunner, ev *evidence.Service, applier resultApplier, curlBin string, timeout time.Duration, maxOut int) (*Service, error) {
+// WithResolver replaces host resolution, so tests in other packages do not depend on public DNS.
+// Resolved addresses still go through the same public-address checks. Production wiring keeps the default.
+func WithResolver(resolve func(context.Context, string) ([]netip.Addr, error)) func(*Service) {
+	return func(s *Service) {
+		if resolve != nil {
+			s.resolve = resolve
+		}
+	}
+}
+
+func NewService(runner ports.ToolRunner, ev *evidence.Service, applier resultApplier, curlBin string, timeout time.Duration, maxOut int, options ...func(*Service)) (*Service, error) {
 	if runner == nil || ev == nil || applier == nil {
 		return nil, fmt.Errorf("%w: dast runner requires runner, evidence, and verifier applier", shared.ErrValidation)
 	}
@@ -68,10 +78,14 @@ func NewService(runner ports.ToolRunner, ev *evidence.Service, applier resultApp
 	if maxOut <= 0 {
 		maxOut = 128 << 10
 	}
-	return &Service{
+	svc := &Service{
 		runner: runner, evidence: ev, applier: applier, curlBin: curlBin, timeout: timeout, maxOut: maxOut,
 		resolve: defaultResolve,
-	}, nil
+	}
+	for _, option := range options {
+		option(svc)
+	}
+	return svc, nil
 }
 
 type Probe = dastprobe.Probe
@@ -128,6 +142,9 @@ func (s *Service) Execute(ctx context.Context, admitted safety.AdmittedAction, p
 	}
 	if probe.JudgmentID == "" {
 		return Result{}, fmt.Errorf("%w: judgment id is required", shared.ErrValidation)
+	}
+	if err := dastprobe.RequireVerifierHostName(probe.URL); err != nil {
+		return Result{}, err
 	}
 	u, err := parseProbeURL(probe.URL)
 	if err != nil {
