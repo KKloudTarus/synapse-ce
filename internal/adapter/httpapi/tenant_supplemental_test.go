@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-// Historical assessment data from #2264, supplied by pho-veteran. It is
+// Historical assessment data, recorded at the commits named in the fixture files. It is
 // deliberately never converted to live harness observations or ratchet credit.
 func reconcileSupplemental(rows [][]string, denominator int) error {
 	seen := map[string]bool{}
