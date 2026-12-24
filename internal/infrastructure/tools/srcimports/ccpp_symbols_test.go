@@ -2,8 +2,10 @@ package srcimports
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -203,6 +205,186 @@ func TestCppSymbolScannerTwoUnitPanelOrderIndependent(t *testing.T) {
 	}
 }
 
+// cppLibraryUnitC and cppLibraryUnitCpp are written for this test. They hold the two call forms a public
+// compiler panel (zlib's zpipe.c and a NumPy test-data generator) showed missing: unqualified calls to C
+// functions from an included header, and static members of a template class, some inside macros.
+const cppLibraryUnitC = `#include <stdio.h>
+#include "zlib.h"
+
+#define BLOCK 4096
+
+int pack(FILE *in, z_stream *zs)
+{
+    unsigned char buf[BLOCK];
+    int rc = deflateInit(zs, 6);
+    if (rc != Z_OK)
+        return rc;
+    while (fread(buf, 1, BLOCK, in) > 0) {
+        rc = deflate(zs, Z_NO_FLUSH);
+        if (rc == Z_STREAM_ERROR) {
+            (void)deflateEnd(zs);
+            return rc;
+        }
+    }
+    /* crc32(0, buf, 1) is not called */
+    puts("adler32(0)");
+    return deflateEnd(zs);
+}
+
+int unpack(z_stream *zs, int (*compress2)(void))
+{
+    int rc = inflateInit(zs);
+    if (rc == Z_OK && inflate(zs, Z_FINISH) != Z_STREAM_END)
+        rc = compress2();
+    (void)inflateEnd(zs);
+    return rc;
+}
+`
+
+const cppLibraryUnitCpp = `#include <algorithm>
+#include <limits>
+#include <vector>
+
+#define LOWEST std::numeric_limits<T>::min()
+#define TINIEST std::numeric_limits<T>::denorm_min()
+
+template <typename T>
+std::vector<T> samples(T step)
+{
+    std::vector<T> out = {LOWEST, TINIEST};
+    out.emplace_back(std::numeric_limits<T>::max());
+    // std::numeric_limits<T>::epsilon() is not called
+    auto round = &std::numeric_limits<T>::round_error;
+    std::random_shuffle(out.begin(), out.end());
+    int n = out.size();
+    other.reserve(n);
+    return out;
+}
+`
+
+func scanCppLibraryUnits(t *testing.T, cName, cppName string) ([]string, []string) {
+	t.Helper()
+	dir := writeCppTree(t, map[string]string{cName: cppLibraryUnitC, cppName: cppLibraryUnitCpp})
+	refs, unresolved, err := NewCppSymbolScanner().ScanUnresolvedSymbolRefs(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var missed []string
+	for _, u := range unresolved {
+		missed = append(missed, fmt.Sprintf("%s:%s:%d", u.Reason, u.Member, u.Line))
+	}
+	return refs, missed
+}
+
+func TestCppSymbolScannerLibraryUnits(t *testing.T) {
+	refs, missed := scanCppLibraryUnits(t, "a_pack.c", "b_samples.cpp")
+	wantRefs := []string{
+		"std::numeric_limits::denorm_min", "std::numeric_limits::max", "std::numeric_limits::min",
+		"std::random_shuffle", "std::vector::begin", "std::vector::emplace_back", "std::vector::end", "std::vector::size",
+	}
+	if !reflect.DeepEqual(refs, wantRefs) {
+		t.Errorf("refs = %v, want %v", refs, wantRefs)
+	}
+	// deflateInit and inflateInit are macros in zlib.h, so only their source names are visible.
+	wantMissed := []string{
+		"unknown_receiver_type:reserve:17",
+		"unqualified_call:deflate:13", "unqualified_call:deflateEnd:15", "unqualified_call:deflateInit:9",
+		"unqualified_call:fread:12", "unqualified_call:inflate:27", "unqualified_call:inflateEnd:29",
+		"unqualified_call:inflateInit:26", "unqualified_call:puts:20",
+	}
+	if !reflect.DeepEqual(missed, wantMissed) {
+		t.Errorf("unresolved = %v, want %v", missed, wantMissed)
+	}
+
+	swappedRefs, swappedMissed := scanCppLibraryUnits(t, "b_pack.c", "a_samples.cpp")
+	if !reflect.DeepEqual(swappedRefs, refs) || !reflect.DeepEqual(swappedMissed, missed) {
+		t.Errorf("file order changed the result:\n%v %v\n%v %v", refs, missed, swappedRefs, swappedMissed)
+	}
+}
+
+// A template argument list in a qualifier is dropped from the reported name, and only a call is reported.
+func TestCppTemplateQualifiedCalls(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want []string
+	}{
+		{"double a() { return std::numeric_limits<double>::max(); }", []string{"std::numeric_limits::max"}},
+		{"#define TOP std::numeric_limits<T>::max()\n", []string{"std::numeric_limits::max"}},
+		{"using std::numeric_limits;\ndouble a() { return numeric_limits<double>::max(); }", []string{"std::numeric_limits::max"}},
+		{"namespace n = std;\nvoid a() { n::numeric_limits<std::vector<int>>::max(); }", []string{"std::numeric_limits::max"}},
+		{"void a() { ns::A<int>::B<char>::go(1); }", []string{"ns::A::B::go"}},
+		{"void a() { if (ok && ns::A<int>::go(1)) {} }", []string{"ns::A::go"}},
+		{"void a() { if (ns::A<int>::go() && g()) {} }", []string{"ns::A::go"}},
+		{"void a() { int b = ns::A<int>::go() & mask; }", []string{"ns::A::go"}},
+		{"void a() { int b = ns::A<int>::go() ? 1 : 2; }", []string{"ns::A::go"}},
+		{"void a() { ns::A<int>::go(); }", []string{"ns::A::go"}},
+		{"struct S { static const int top = std::numeric_limits<int>::max(); };", []string{"std::numeric_limits::max"}},
+		{"S::S() : top_(std::numeric_limits<int>::max()) {}", []string{"std::numeric_limits::max"}},
+		{"#define TOP(T) std::numeric_limits<T>::max()\n", []string{"std::numeric_limits::max"}},
+		{"#define TOP(T) \\\n  std::numeric_limits<T>::max()\n", []string{"std::numeric_limits::max"}},
+		{"#define TOP(T) \\\r\n  std::numeric_limits<T>::max()\r\n", []string{"std::numeric_limits::max"}},
+		// An earlier template type does not lend its name to a later call.
+		{"void a(std::vector<int> v, double d = std::numeric_limits<T>::max()) {}", []string{"std::numeric_limits::max"}},
+		{"void a() { std::vector<int> v = ns::A<int>::make(); }", []string{"ns::A::make"}},
+		// Definitions, uses without a call, and comparisons are not references.
+		{"template <class T> A<T>::A(int n) : n_(n) {}", nil},
+		{"template <class T> void ns::A<T>::go() {}", nil},
+		{"template <class T> std::vector<T> A<T>::items() const { }", nil},
+		{"template <class T> ns::A<T>::A() = default;", nil},
+		{"template <class T> A<T>::A(A&&) noexcept = default;", nil},
+		{"template <class T> A<T>::A(int n) noexcept(sizeof(T) > 1) : n_(n) {}", nil},
+		{"template <class T> std::vector<T> ns::A<T>::items() const& {}", nil},
+		{"template <class T> std::vector<T> ns::A<T>::items() && {}", nil},
+		{"template <class T> std::vector<T> A<T>::items() const -> int {}", nil},
+		{"template <class T> [[nodiscard]] A<T>::A() try : n_(1) {} catch (...) {}", nil},
+		{"template <class T> A<T>::A() requires D<T> {}", nil},
+		{"template <> std::vector<int> A<int>::items();", nil},
+		{"#endif\nA<int>::A() = default;", nil},
+		{"namespace n VISIBLE(default) {\ntemplate <class T> std::vector<T> A<T>::items() const& {}\n}", nil},
+		{"void a() { auto p = &std::numeric_limits<int>::max; ns::A<int>::Inner x; }", nil},
+		{"void a() { if (i<n && m>::go(x)) {} }", nil},
+		{"#define MAKE(T) A<T>::A() : n_(1) {}\n", nil},
+		{"S::S() : n_(1), A<int>::type(2) {}", nil},
+		{"void a() { if (i<n || m>::go(x)) {} }", nil},
+		{"void a() { x = i < n; y = m > ::go(1); }", nil},
+		{"#define X(a) a\nextern \"C++\" {\ntemplate <class T> std::vector<T> A<T>::it() const& {}\n}\n", nil},
+		{"void f() { typename A<int>::type (*fp)(int); }", nil},
+		{"int x = g(1, A<int>::go());", []string{"A::go"}},
+		{"template <class T> T* A<T>::go() {}", nil},
+	} {
+		refs, err := NewCppSymbolScanner().ScanSymbolRefs(context.Background(), writeTemp(t, "a.cpp", tc.body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(refs) != len(tc.want) || len(refs) > 0 && !reflect.DeepEqual(refs, tc.want) {
+			t.Errorf("%q: refs = %v, want %v", tc.body, refs, tc.want)
+		}
+	}
+}
+
+// References that do not involve a template qualifier are decided as before: the additions for unqualified and
+// template-qualified calls must neither hide nor invent one.
+func TestCppQualifiedReferencesAreUnchanged(t *testing.T) {
+	preamble := "/*" + strings.Repeat(" licence", 100) + " */\n"
+	for _, tc := range []struct {
+		body string
+		want []string
+	}{
+		{preamble + "namespace lib __attribute__((visibility(\"default\")))\n{\nFoo::Foo(curl::easy::Session s)\n{ s.setopt(); }\n}\n", []string{"curl::easy::Session::setopt"}},
+		{preamble + "class Foo ATTR(1)\n{\n  Foo(curl::easy::Session s) { s.setopt(); }\n};\n", []string{"curl::easy::Session::setopt"}},
+		{"void f() {\n#pragma omp parallel for num_threads(lib::pool::size())\n  for (;;) {}\n}\n", []string{"lib::pool::size"}},
+		{"Foo && ns::Bar::take() && { }\n", nil},
+	} {
+		refs, err := NewCppSymbolScanner().ScanSymbolRefs(context.Background(), writeTemp(t, "a.cpp", tc.body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(refs) != len(tc.want) || len(refs) > 0 && !reflect.DeepEqual(refs, tc.want) {
+			t.Errorf("%q: refs = %v, want %v", tc.body, refs, tc.want)
+		}
+	}
+}
+
 func TestBlankCppLiterals(t *testing.T) {
 	for _, tc := range []struct{ in, want string }{
 		{`f("a::b(");`, `f("     ");`},
@@ -353,7 +535,8 @@ func TestCppShadowedReceiverKeepsNoOuterType(t *testing.T) {
 // initializers, comma lists) must stay linear.
 func TestCppFileRefsAdversarialInputStaysLinear(t *testing.T) {
 	const size = 256 << 10
-	for _, unit := range []string{"T<x y,", "a::b<c d,", "auto a = ns::T(", "[s = a, ", ", x;", "a.b<c d,", "decltype(a) b,"} {
+	for _, unit := range []string{"T<x y,", "a::b<c d,", "auto a = ns::T(", "[s = a, ", ", x;", "a.b<c d,", "decltype(a) b,",
+		"a<b<c>", "a<b>::", "a<b>::c<", "x && f(a)", "(*f)(", "f(a){"} {
 		in := strings.Repeat(unit, size/len(unit))
 		start := time.Now()
 		cppFileRefs(in, func(string) {}, func(string, string, []string, int) {})

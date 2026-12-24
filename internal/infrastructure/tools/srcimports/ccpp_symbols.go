@@ -15,7 +15,8 @@ import (
 // them for symreach's raise-only tail-match against the curated affected symbols. It is source-only (no
 // build, no DWARF) and captures only references whose qualified identity the source itself states:
 //
-//   - a scope-qualified call or instantiation (`ns::Class::method(`, `ns::func<T>(`, `new ns::Class`);
+//   - a scope-qualified call or instantiation (`ns::Class::method(`, `ns::func<T>(`, `new ns::Class`), with
+//     template arguments dropped from the name (`std::numeric_limits<T>::max(` reports `std::numeric_limits::max`);
 //   - the same through a namespace alias (`namespace ce = curl::easy; ce::perform(`) or a using-declaration
 //     (`using curl::easy::perform; perform(`);
 //   - a member call whose receiver is a variable declared in an enclosing scope of the same file with a
@@ -31,16 +32,26 @@ import (
 // pointers, dlopen/dlsym, string literals, an unqualified call that only `using namespace` could resolve, a
 // member call whose receiver type is not declared in scope (`auto x = make(); x.close()`), a field reached
 // through another member (`a.b.close()`), and a bare declaration (`ns::Options o;`), which names a type
-// without calling it. The three call forms among them (using-namespace, unknown receiver, chained member)
-// are reported separately as unresolved references with their file and line, so the missing compiler
-// information stays visible instead of reading as "not referenced". That is sound because the consumer is RAISE-ONLY: a missed reference forgoes an urgency raise,
-// it never hides a finding, and the C/C++ proof actors are excluded from the deterministic-reachability set
-// so a verdict here can never become a VEX not_affected.
+// without calling it. An unqualified call to a name the file neither declares nor defines (`deflateEnd(&s)`)
+// is unresolved too: the source does not say which included header declares it, whether it is a macro there,
+// or which library provides it. The four call forms among them (using-namespace, unknown receiver, chained
+// member, unqualified call) are reported separately as unresolved references with their file and line, so the
+// missing compiler information stays visible instead of reading as "not referenced". That is sound because the
+// consumer is RAISE-ONLY: a missed reference forgoes an urgency raise, it never hides a finding, and the C/C++
+// proof actors are excluded from the deterministic-reachability set so a verdict here can never become a VEX
+// not_affected.
 var (
 	// A scope-qualified call `ns::Class::method(` or `ns::func(` (>=2 `::` segments), tolerating an optional
 	// template argument list before the paren (`ns::func<int>(`). The template args are bounded by
 	// [^;{}()] so a `<` comparison operator cannot be swallowed across a statement.
 	cppQualifiedCallRE = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)+)\s*(?:<[^;{}()]*>)?\s*\(`)
+	// A call whose qualifier carries template arguments (`ns::Class<T>::method(`). Each argument list is
+	// balanced to one nested level, so it ends at its own `>`; `|` never appears in one.
+	cppTemplateCallRE = regexp.MustCompile(`\b(` + cppNameRE + `(?:::` + cppNameRE + `)*` + cppTemplateArgsRE + `(?:::` + cppNameRE + `(?:` + cppTemplateArgsRE + `)?)*::` + cppNameRE + `)\s*(?:` + cppTemplateArgsRE + `)?\s*\(`)
+	// A `#define NAME`, whose uses are not calls to a function of that name.
+	cppDefineRE = regexp.MustCompile(`(?m)^[ \t]*#[ \t]*define[ \t]+([A-Za-z_][A-Za-z0-9_]*)`)
+	// A function pointer declared or called through its pointer, `(*name)(`.
+	cppFuncPointerRE = regexp.MustCompile(`\(\s*\*\s*(?:const\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\)\s*\(`)
 	// A scope-qualified instantiation `new ns::Class` (paren- or brace-initialized), captured by name.
 	cppNewRE = regexp.MustCompile(`\bnew\s+([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)+)`)
 	// An unqualified instantiation `new Class`, resolved only through a using-declaration or type alias.
@@ -82,6 +93,12 @@ var (
 	cppIndexedCallRE = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_]*)\s*\[[^\[\];{}]{0,64}\]\s*(\.|->)\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^;{}()]*>)?\s*\(`)
 )
 
+// cppNameRE is an identifier, and cppTemplateArgsRE a template argument list with one nested level.
+const (
+	cppNameRE         = `[A-Za-z_][A-Za-z0-9_]*`
+	cppTemplateArgsRE = `<[^;{}()<>|]*(?:<[^;{}()<>|]*>[^;{}()<>|]*)*>`
+)
+
 // cppSmartPointers are the owning wrappers whose single template argument names the receiver's type.
 var cppSmartPointers = map[string]bool{"std::unique_ptr": true, "std::shared_ptr": true}
 
@@ -116,20 +133,47 @@ func (s *CppSymbolScanner) ScanSymbolRefs(ctx context.Context, dir string) ([]st
 // could not qualify. Unresolved references are de-duplicated by reason, called name and opened namespaces;
 // each keeps its first location in path and line order, so the output does not depend on walk order.
 func (s *CppSymbolScanner) ScanUnresolvedSymbolRefs(ctx context.Context, dir string) ([]string, []symreach.UnresolvedReference, error) {
+	type missKey struct {
+		reason, member string
+		namespaces     int // index into opened
+	}
 	seen := map[string]bool{}
-	unresolved := map[string]symreach.UnresolvedReference{}
+	unresolved := map[missKey]symreach.UnresolvedReference{}
+	opened, openedIndex := []string{""}, map[string]int{"": 0} // each distinct namespace list, joined once per file
 	walker := newSourceWalker(s.limits, cppExts, cppSkipDir)
 	_, err := walker.walk(ctx, dir, func(path string, content []byte, _ *scanAccumulator) {
 		body := stripCppSource(string(content))
 		lines := newLineIndex(body)
+		var fileNamespaces []string // copies, so a record does not keep the file text in memory
+		fileIndex := 0
 		cppFileRefs(body, func(ref string) {
 			if ref = strings.TrimSpace(ref); ref != "" {
 				seen[ref] = true
 			}
 		}, func(member, reason string, namespaces []string, pos int) {
-			ref := symreach.UnresolvedReference{Member: member, Namespaces: namespaces, Reason: reason, ModulePath: path, Line: lines.line(pos)}
-			key := reason + "\x00" + member + "\x00" + strings.Join(namespaces, ",")
-			if prior, ok := unresolved[key]; !ok || ref.ModulePath < prior.ModulePath || ref.ModulePath == prior.ModulePath && ref.Line < prior.Line {
+			key := missKey{reason: reason, member: member}
+			if len(namespaces) > 0 {
+				if fileNamespaces == nil {
+					joined := strings.Join(namespaces, ",")
+					fileNamespaces = strings.Split(strings.Clone(joined), ",")
+					index, ok := openedIndex[joined]
+					if !ok {
+						joined = strings.Join(fileNamespaces, ",")
+						index = len(opened)
+						opened = append(opened, joined)
+						openedIndex[joined] = index
+					}
+					fileIndex = index
+				}
+				key.namespaces = fileIndex
+			}
+			line := lines.line(pos)
+			if prior, ok := unresolved[key]; !ok || path < prior.ModulePath || path == prior.ModulePath && line < prior.Line {
+				key.member = strings.Clone(member)
+				ref := symreach.UnresolvedReference{Member: key.member, Reason: reason, ModulePath: path, Line: line}
+				if len(namespaces) > 0 {
+					ref.Namespaces = fileNamespaces
+				}
 				unresolved[key] = ref
 			}
 		})
@@ -137,20 +181,24 @@ func (s *CppSymbolScanner) ScanUnresolvedSymbolRefs(ctx context.Context, dir str
 	if err != nil {
 		return nil, nil, err
 	}
-	out := make([]symreach.UnresolvedReference, 0, len(unresolved))
-	for _, ref := range unresolved {
-		out = append(out, ref)
+	keys := make([]missKey, 0, len(unresolved))
+	for key := range unresolved {
+		keys = append(keys, key)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		a, b := out[i], out[j]
-		if a.Reason != b.Reason {
-			return a.Reason < b.Reason
+	sort.Slice(keys, func(i, j int) bool {
+		a, b := keys[i], keys[j]
+		if a.reason != b.reason {
+			return a.reason < b.reason
 		}
-		if a.Member != b.Member {
-			return a.Member < b.Member
+		if a.member != b.member {
+			return a.member < b.member
 		}
-		return strings.Join(a.Namespaces, ",") < strings.Join(b.Namespaces, ",")
+		return opened[a.namespaces] < opened[b.namespaces]
 	})
+	out := make([]symreach.UnresolvedReference, 0, len(keys))
+	for _, key := range keys {
+		out = append(out, unresolved[key])
+	}
 	return sortedKeys(seen), out, nil
 }
 
@@ -325,27 +373,35 @@ func cppFileRefs(body string, add func(string), miss cppMiss) {
 		}
 	}
 	bare := cppBareCallRE.FindAllStringSubmatchIndex(body, -1)
-	defined := map[string]bool{}
-	for _, m := range bare {
-		if cppStandsAlone(body, m[2]) && cppDeclaresName(body, m[2]) {
+	free, defined := cppScopeRefs(body, names, bare, add, miss)
+	for _, re := range []*regexp.Regexp{cppDefineRE, cppFuncPointerRE} {
+		for _, m := range re.FindAllStringSubmatchIndex(body, -1) {
 			defined[body[m[2]:m[3]]] = true
 		}
 	}
-	for _, m := range bare {
+	for i, m := range bare {
 		name := body[m[2]:m[3]]
-		if !cppStandsAlone(body, m[2]) || cppDeclaresName(body, m[2]) {
+		// A name the file defines itself, or a keyword that takes parentheses, is not a call to report.
+		if defined[name] || cppParenKeywords[name] {
 			continue
 		}
-		if _, declared := names.declaredAt(name, m[2]); declared {
-			continue // resolved by the scope walk, which skips a name bound as a variable or local function
+		if len(names.opened) == 0 {
+			if free[i] {
+				miss(name, symreach.UnresolvedUnqualifiedCall, nil, m[2])
+			}
+			continue
 		}
-		// Only a using-directive could resolve this name. A name the file defines itself, or a keyword that
-		// takes parentheses, is not a call into a namespace.
-		if len(names.opened) > 0 && !defined[name] && !cppParenKeywords[name] {
-			miss(name, symreach.UnresolvedUsingNamespace, names.opened, m[2])
+		// A using-directive may resolve this name, also in a position the scope walk does not count as a call.
+		if !free[i] {
+			if !cppStandsAlone(body, m[2]) || cppDeclaresName(body, m[2]) {
+				continue
+			}
+			if _, declared := names.declaredAt(name, m[2]); declared {
+				continue // resolved by the scope walk, which skips a name bound as a variable or local function
+			}
 		}
+		miss(name, symreach.UnresolvedUsingNamespace, names.opened, m[2])
 	}
-	cppScopeRefs(body, names, bare, add, miss)
 }
 
 // cppDefinitionName reports whether a cppQualifiedCallRE match names a function being declared or defined,
@@ -418,6 +474,9 @@ var cppParenKeywords = map[string]bool{
 	"alignof": true, "alignas": true, "decltype": true, "typeid": true, "noexcept": true, "static_assert": true,
 	"defined": true, "throw": true, "new": true, "delete": true, "operator": true, "co_await": true,
 	"co_return": true, "co_yield": true, "requires": true, "explicit": true, "_Pragma": true, "__attribute__": true,
+	"asm": true, "__asm__": true, "typeof": true, "__typeof__": true, "_Alignof": true, "_Alignas": true,
+	"_Generic": true, "_Static_assert": true, "void": true, "bool": true, "char": true, "short": true,
+	"int": true, "long": true, "float": true, "double": true, "signed": true, "unsigned": true, "auto": true,
 	"static_cast": true, "dynamic_cast": true, "const_cast": true, "reinterpret_cast": true,
 }
 
@@ -467,6 +526,77 @@ func cppStandsAlone(body string, start int) bool {
 	return true
 }
 
+// cppFreeCallee reports whether the identifier starting at start is a whole callee inside a function body.
+// Unlike cppStandsAlone it accepts a `)` before the name, which there ends a cast or a condition
+// (`(void)close(fd)`, `if (x) close(fd)`), and the `:` of a label or a conditional operator.
+func cppFreeCallee(body string, start int) bool {
+	i := cppPrevByte(body, start)
+	if i < 0 {
+		return true
+	}
+	if body[i] == ')' || body[i] == ':' && (i == 0 || body[i-1] != ':') {
+		return true
+	}
+	return cppStandsAlone(body, start)
+}
+
+// cppOperandCall reports whether cppDeclaresName takes the name at start for a declaration although it may be
+// an operand: an operator with blanks on both sides or on neither stands before it (`mask & f(`, `ok && f(`).
+// sure is true when it cannot be a declaration, after `&&` or a member access (`p->n * f(`).
+func cppOperandCall(body string, start int) (operand, sure bool) {
+	i := start - 1
+	for i >= 0 && strings.IndexByte(" \t\r\n*&", body[i]) >= 0 {
+		i--
+	}
+	between := body[i+1 : start]
+	if !strings.ContainsAny(between, "*&") || !cppOperandSpacing(between) {
+		return false, false
+	}
+	for i >= 0 && cppIdentByte(body[i]) {
+		i--
+	}
+	return true, strings.Contains(between, "&&") || i >= 1 && body[i] == '>' && body[i-1] == '-'
+}
+
+// cppTemplateCallContext reports whether a call may stand after the byte at p outside a function body: after an
+// operator, an opening bracket, or a comma inside parentheses. Anything else there (`>`, a name, `;`, `}`, `*`,
+// `&`, `)`) also precedes an out-of-line definition.
+func cppTemplateCallContext(body string, p int, inParens bool) bool {
+	return p >= 0 && (strings.IndexByte("=(?+-/%!|~^[<", body[p]) >= 0 || body[p] == ',' && inParens)
+}
+
+// cppCallScope reports whether the brace at open starts a function body or a block inside one. It decides only
+// what cppCodeScope must not: which unqualified and template-qualified calls are reported. It is stricter for a
+// namespace head with an attribute, and it reads the end of a head longer than cppMaxScopeHead.
+func cppCallScope(body string, open int, parentCalls, inParens bool) bool {
+	head, long := cppBraceHead(body, open)
+	if cppNamespaceWordRE.MatchString(head) || !long && cppIsClassHead(head) {
+		return false
+	}
+	if parentCalls || inParens {
+		return true
+	}
+	if !long {
+		return strings.Contains(head, ")")
+	}
+	head = strings.TrimRight(head, " \t\r\n")
+	if !strings.HasSuffix(head, ")") {
+		return false
+	}
+	depth := 0
+	for i := len(head) - 1; i >= 0; i-- {
+		switch head[i] {
+		case ')':
+			depth++
+		case '(':
+			if depth--; depth == 0 {
+				return !cppClassHeadRE.MatchString(head[:i]) // `class S ATTR(x) {`
+			}
+		}
+	}
+	return false
+}
+
 // cppBinding is what a name is bound to in the scope walk. An empty typ is a name declared with a type the
 // file cannot resolve: it shadows outer bindings and resolves nothing. smart marks a std::unique_ptr or
 // std::shared_ptr of typ, whose own members (`p.reset()`) are reached with `.` and typ's with `->`.
@@ -476,6 +606,7 @@ type cppBinding struct {
 	callee bool // a using-declared or alias name; typ is the qualified name it stands for
 	array  bool // declared as an array (`T a[4]`), so its elements are reached by index
 	ptr    bool // declared through `*`, so a plain array holds pointers to typ
+	pos    int  // where the name was declared
 }
 
 // cppEvent is one ordered step of the scope walk, at the position of the name it concerns.
@@ -485,6 +616,7 @@ type cppEvent struct {
 	name    string // the declared name, the receiver, or the bare callee
 	typ     string // the declared type, or the bare callee's qualified name
 	method  string
+	index   int  // the bare-call match of a cppFree event
 	start   int  // where a declaration statement starts
 	term    byte // the byte that ended a declaration
 	smart   bool // a smart-pointer declaration, or a call through `->`
@@ -494,12 +626,14 @@ type cppEvent struct {
 }
 
 const (
-	cppDecl  = iota // a declaration; typ is "" when the type is not resolved
-	cppMore         // `, name`, which may continue a declaration statement
-	cppCall         // `recv.method(` or `recv->method(`
-	cppBare         // `name(` for a using-declared name
-	cppUsing        // a using-declaration, alias declaration or typedef, bound in its own scope
-	cppIndex        // `recv[i].method(` or `recv[i]->method(`
+	cppDecl         = iota // a declaration; typ is "" when the type is not resolved
+	cppMore                // `, name`, which may continue a declaration statement
+	cppCall                // `recv.method(` or `recv->method(`
+	cppBare                // `name(` for a using-declared name
+	cppUsing               // a using-declaration, alias declaration or typedef, bound in its own scope
+	cppFree                // `name(` for a name no using-declaration or alias binds
+	cppTemplateCall        // `ns::Class<T>::method(`
+	cppIndex               // `recv[i].method(` or `recv[i]->method(`
 )
 
 // cppParen is one open parenthesis, or the brace of a member initializer `m_{x}`, which the walk treats the
@@ -536,13 +670,15 @@ type cppScopeFrame struct {
 	multi     bool
 	opaque    bool
 	code      bool // a function body or a block inside one, where `name(` is a call
+	calls     bool // the same, as cppCallScope decides it
 }
 
 // cppMaxScopeHead bounds how far back the text that opens a brace scope is read.
 const cppMaxScopeHead = 512
 
 var (
-	cppClassHeadRE = regexp.MustCompile(`\b(?:class|struct|union)\b`)
+	cppNamespaceWordRE = regexp.MustCompile(`\bnamespace\b`)
+	cppClassHeadRE     = regexp.MustCompile(`\b(?:class|struct|union)\b`)
 	// An out-of-line definition head `R S::go(`, `S::~S(` or `R ns::S::operator+(`, read loosely: a template
 	// argument list may span anything but a parenthesis. cppMemberQualsRE reads the qualifiers themselves.
 	cppMemberHeadRE = regexp.MustCompile(`^[^(]*?((?:[A-Za-z_][A-Za-z0-9_]*\s*(?:<[^()]*>)?\s*::\s*)+)` + cppMemberNameRE)
@@ -585,7 +721,12 @@ func cppOpaqueScope(body string, open int) bool {
 //
 // A member call that is not resolved this way, other than through `this`, and a member call reached through
 // another member go to miss, so the missing information stays visible.
-func cppScopeRefs(body string, names cppNames, bare [][]int, add func(string), miss cppMiss) {
+//
+// It also returns which bare matches are calls in a function body to a name no scope binds, and the names
+// declared outside every function body. A declaration may follow the call (a class member), so the caller
+// combines the two.
+func cppScopeRefs(body string, names cppNames, bare [][]int, add func(string), miss cppMiss) (free []bool, defined map[string]bool) {
+	free, defined = make([]bool, len(bare)), map[string]bool{}
 	var decls [][]int
 	for _, m := range cppDeclRE.FindAllStringSubmatchIndex(body, -1) {
 		if !cppExpressionBefore(body, m[2]) {
@@ -647,10 +788,18 @@ func cppScopeRefs(body string, names cppNames, bare [][]int, add func(string), m
 			events = append(events, cppEvent{pos: m[2], kind: cppIndex, name: body[m[2]:m[3]], method: body[m[6]:m[7]], smart: body[m[4]:m[5]] == "->"})
 		}
 	}
-	for _, m := range bare {
+	for i, m := range bare {
 		name := body[m[2]:m[3]]
-		if bound, _ := names.declaredAt(name, m[2]); bound && cppStandsAlone(body, m[2]) && !cppDeclaresName(body, m[2]) {
+		bound, declared := names.declaredAt(name, m[2])
+		if bound && cppStandsAlone(body, m[2]) && !cppDeclaresName(body, m[2]) {
 			events = append(events, cppEvent{pos: m[2], kind: cppBare, name: name})
+		} else if !declared && !cppParenKeywords[name] && cppFreeCallee(body, m[2]) {
+			events = append(events, cppEvent{pos: m[2], kind: cppFree, name: name, index: i})
+		}
+	}
+	for _, m := range cppTemplateCallRE.FindAllStringSubmatchIndex(body, -1) {
+		if name := body[m[2]:m[3]]; !strings.Contains(name, "&&") { // `i<n && m>::go(x)` compares
+			events = append(events, cppEvent{pos: m[2], kind: cppTemplateCall, name: name})
 		}
 	}
 	usingEvent := func(pos int, name, target string) {
@@ -699,12 +848,18 @@ func cppScopeRefs(body string, names cppNames, bare [][]int, add func(string), m
 		}
 		return cppBinding{}, false, false
 	}
+	directive, directiveEnd := false, -1 // inside a preprocessor line, and where the last one ended
+	lineStart := true                    // only blanks since the last newline
+	sureCalls := map[int]bool{}          // calls that cppDeclRE reads as declarations
 	handle := func(ev cppEvent) {
 		top := &frames[len(frames)-1]
 		inParens := len(parens) > top.parenBase
 		switch ev.kind {
 		case cppDecl:
-			declared := cppBinding{typ: ev.typ, smart: ev.smart, array: ev.array, ptr: ev.ptr}
+			declared := cppBinding{typ: ev.typ, smart: ev.smart, array: ev.array, ptr: ev.ptr, pos: ev.pos}
+			if ev.term == '(' && (directive || ev.start > 0 && ev.start < directiveEnd) {
+				sureCalls[ev.pos] = true // the type is preprocessor text: `#define OK(s) (n && f(s))`, `#endif` before `M(x)`
+			}
 			switch {
 			case ev.capture:
 				bind(&pending, ev.name, cppBinding{})
@@ -754,6 +909,57 @@ func cppScopeRefs(body string, names cppNames, bare [][]int, add func(string), m
 			if b, crossed, ok := lookup(ev.name); ok && b.callee && !crossed {
 				add(b.typ)
 			}
+		case cppFree:
+			declares, prev := cppDeclaresName(body, ev.pos), cppPrevByte(body, ev.pos)
+			if !top.calls {
+				if !directive && prev >= directiveEnd && (declares || prev >= 0 && body[prev] == '>') { // `int name(`, `std::vector<T> name(`
+					defined[ev.name] = true
+				}
+				return
+			}
+			if declares {
+				operand, sure := cppOperandCall(body, ev.pos)
+				sure = sure || !directive && prev < directiveEnd // the word before is part of a preprocessor line
+				if !operand && !sure {
+					return
+				}
+				if sure {
+					sureCalls[ev.pos] = true
+				}
+			}
+			shadows := func(vars map[string]cppBinding) bool {
+				b, ok := vars[ev.name]
+				return ok && !sureCalls[b.pos]
+			}
+			if shadows(pending) {
+				return
+			}
+			for i := range frames {
+				if shadows(frames[i].vars) {
+					return
+				}
+			}
+			free[ev.index] = true
+		case cppTemplateCall:
+			at := ev.pos
+			prev := cppPrevByte(body, at)
+			for directive && prev >= 0 && body[prev] == '\\' { // a continued line
+				at, prev = prev, cppPrevByte(body, prev)
+			}
+			accept := cppTemplateCallContext(body, prev, inParens) ||
+				directive && (cppMacroBody(body, at) || prev >= 0 && body[prev] == ')')
+			if !accept && top.calls {
+				operand, _ := cppOperandCall(body, ev.pos)
+				closes := prev > 0 && body[prev] == '>' && at-prev > 1 && strings.IndexByte(" \t\r\n-", body[prev-1]) < 0 // `std::vector<T> A<T>::f(`
+				accept = operand || !closes && !cppDeclaresName(body, ev.pos)
+			}
+			segs := cppQualifiers(ev.name)
+			if !accept || segs[len(segs)-1] == segs[len(segs)-2] { // `A<T>::A(` names a constructor, which is never called
+				return
+			}
+			if q, ok := names.resolveAt(strings.Join(segs, "::"), ev.pos); ok {
+				add(q)
+			}
 		case cppUsing:
 			bind(&top.vars, ev.name, cppBinding{typ: ev.typ, callee: true})
 		}
@@ -763,6 +969,17 @@ func cppScopeRefs(body string, names cppNames, bare [][]int, add func(string), m
 		for k < len(events) && events[k].pos <= i {
 			handle(events[k])
 			k++
+		}
+		switch c := body[i]; {
+		case c == '\n':
+			if directive && !strings.HasSuffix(strings.TrimSuffix(body[max(0, i-2):i], "\r"), "\\") {
+				directive, directiveEnd = false, i
+			}
+			lineStart = true
+		case c == '#' && lineStart:
+			directive, lineStart = true, false
+		case c != ' ' && c != '\t' && c != '\r':
+			lineStart = false
 		}
 		top := &frames[len(frames)-1]
 		atBase := len(parens) == top.parenBase
@@ -793,7 +1010,8 @@ func cppScopeRefs(body string, names cppNames, bare [][]int, add func(string), m
 			}
 			inParens := !atBase
 			frames = append(frames, cppScopeFrame{vars: pending, parenBase: len(parens), control: control, multi: multi,
-				opaque: cppOpaqueScope(body, i), code: cppCodeScope(body, i, top.code, inParens)})
+				opaque: cppOpaqueScope(body, i), code: cppCodeScope(body, i, top.code, inParens),
+				calls: cppCallScope(body, i, top.calls, inParens)})
 			pending, control, multi, initList = nil, 0, false, false
 		case '}':
 			if !atBase && parens[len(parens)-1].close == '}' {
@@ -817,12 +1035,13 @@ func cppScopeRefs(body string, names cppNames, bare [][]int, add func(string), m
 					miss(ev.method, symreach.UnresolvedUnknownReceiver, nil, ev.pos)
 				}
 			}
-			return
+			return free, defined
 		}
 	}
 	for ; k < len(events); k++ {
 		handle(events[k])
 	}
+	return free, defined
 }
 
 // cppParenKind classifies the parenthesis at open. In a function body a parenthesis is a call or a grouping
