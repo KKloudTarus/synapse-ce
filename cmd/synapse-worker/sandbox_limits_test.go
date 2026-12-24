@@ -76,3 +76,16 @@ func TestClaimLoopsGetOnlyClaimableHandlers(t *testing.T) {
 		t.Fatalf("%d claim loops behind the gate use the claimable set, want 2", got)
 	}
 }
+
+// TestWorkerRunnersAwaitTheirLimits pins both runners that the worker keeps to the constructor that retries.
+func TestWorkerRunnersAwaitTheirLimits(t *testing.T) {
+	for _, path := range []string{"main.go", "../../internal/composition/scacompose/scacompose.go"} {
+		source, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Count(string(source), "sandbox.NewRunnerAwaitingLimits(limitsCtx, ") != 1 || strings.Contains(string(source), "sandbox.NewRunner(") {
+			t.Errorf("%s must build its runner with NewRunnerAwaitingLimits, not with NewRunner", path)
+		}
+	}
+}

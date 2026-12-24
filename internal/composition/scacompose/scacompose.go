@@ -157,7 +157,7 @@ func BuildExecution(ctx context.Context, cfg config.Config, log *slog.Logger, ad
 			return Execution{}, fmt.Errorf("SYNAPSE_SANDBOX_ENABLED is set but the sandbox is unavailable – refusing to run SCA/acquisition UNSANDBOXED; install bubblewrap or unset the flag: %w", serr)
 		}
 		scaSandbox = sb
-		if err := sb.CgroupLimitsError(); err != nil {
+		if err := sb.CgroupLimitsError(); err != nil && (cfg.SandboxMemMax > 0 || cfg.SandboxPidsMax > 0) {
 			log.Error("scan sandbox has no resource limits; every sandboxed scan tool with a limit is refused", "err", err)
 		}
 		// Syft and Grype carry no EgressPolicy, so they remain network-isolated. Remote
