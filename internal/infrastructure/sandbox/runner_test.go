@@ -264,7 +264,9 @@ func TestNewRunnerReadyAcceptsFallbackOnlyCgroupLimiter(t *testing.T) {
 func TestNewRunnerAwaitingLimitsDoesNotWaitWithoutConfiguredLimits(t *testing.T) {
 	unlimited := &Runner{}
 	attempts := 0
-	runner, err := newRunnerAwaitingLimits(t.Context(), time.Second, 0, 0, 0, time.Hour, func(time.Duration, int, int64, int) (*Runner, error) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	runner, err := newRunnerAwaitingLimits(ctx, time.Second, 0, 0, 0, time.Millisecond, func(time.Duration, int, int64, int) (*Runner, error) {
 		attempts++
 		return unlimited, nil
 	})

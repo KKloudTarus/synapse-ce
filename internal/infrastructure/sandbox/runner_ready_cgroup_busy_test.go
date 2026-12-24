@@ -100,3 +100,11 @@ func TestNewRunnerReadyFailsClosedWhenCgroupWriteNeverClears(t *testing.T) {
 		t.Fatalf("newRunnerReady() error = %v after %d attempts, want ErrUnavailable after retries", err, attempts)
 	}
 }
+
+func TestCgroupLimitsErrorNamesTheFailedAttach(t *testing.T) {
+	r := &Runner{memMax: 64 << 20, pidsMax: 32}
+	r.attachDelegatedCgroup(filepath.Join(t.TempDir(), "gone"))
+	if err := r.CgroupLimitsError(); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("CgroupLimitsError() = %v, want the cause of the failed attach", err)
+	}
+}
