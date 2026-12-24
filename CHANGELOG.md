@@ -314,9 +314,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `synapse-cli scan --project` never ran them and recorded a pass where a server scan of the same source
   failed. It now runs them through `synapse-ast`. When the helper is missing or fails, and for every push from
   an older CLI, the analysis is incomplete and the managed gate no longer passes on a condition that depends
-  on them. **Action needed:** the release archives, the CLI image and the GitHub Action do not contain
-  `synapse-ast`, so install it on the CI runner (see the CLI guide). The first push with these checks can
-  report existing problems as new issues, and `--fail-on` reads them too. An analysis whose baseline completed
+  on them. **Action needed:** upgrade `synapse-cli` in every pipeline that pushes to a Project before you
+  upgrade the server, and take `synapse-ast` from the same release. The Linux and Windows archives, the CLI
+  image and the GitHub Action bring it; on macOS build it (see the CLI guide). The first push with these checks
+  can report existing problems as new issues, and `--fail-on` reads them too. An analysis whose baseline completed
   different checks now says so, also on the Overview, Analysis and Activity pages. On a server too, a count
   condition such as `new_high` no longer passes when one of these checks is missing. The structural check also
   reports security problems, so without it the security grade reads as unavailable, and conditions on it, on
