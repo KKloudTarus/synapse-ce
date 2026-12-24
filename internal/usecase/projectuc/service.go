@@ -658,12 +658,12 @@ func (s *Service) projectAcquireRequest(ctx context.Context, p *project.Project)
 	}
 	// Diff against the previous analysis on the SAME branch. result.SourceRef, which becomes the
 	// stored branch, is this request's Ref, so the branch we key on here is p.SourceBinding.Ref.
-	previous, _, err := s.analyses.List(ctx, p.TenantID, p.ID, p.SourceBinding.Ref, 1, time.Time{}, "")
-	if err != nil {
-		return ports.AcquireRequest{}, fmt.Errorf("list comparison baseline: %w", err)
+	previous, err := s.analyses.Latest(ctx, p.TenantID, p.ID, p.SourceBinding.Ref)
+	if err != nil && !errors.Is(err, shared.ErrNotFound) {
+		return ports.AcquireRequest{}, fmt.Errorf("read comparison baseline: %w", err)
 	}
-	if len(previous) > 0 && previous[0].SourceRevision.Kind == projectanalysis.ScanKindGit && previous[0].SourceCommit != "" {
-		request.BaseRef, request.BaseCommit = p.SourceBinding.Ref, previous[0].SourceCommit
+	if err == nil && previous.SourceRevision.Kind == projectanalysis.ScanKindGit && previous.SourceCommit != "" {
+		request.BaseRef, request.BaseCommit = p.SourceBinding.Ref, previous.SourceCommit
 	}
 	return request, nil
 }
@@ -925,8 +925,8 @@ func (s *Service) ImportAnalysis(ctx context.Context, tenantID shared.ID, key st
 // what it adds relative to the branch it will merge into, so its baseline is the merge target branch,
 // not the PR head's own history. Any other analysis diffs against its own recording branch.
 func baselineBranchForRecording(recordingBranch string, ci *projectanalysis.CIContext) string {
-	if ci != nil && strings.TrimSpace(ci.PullRequest) != "" && strings.TrimSpace(ci.TargetBranch) != "" {
-		return strings.TrimSpace(ci.TargetBranch)
+	if target := ci.PullRequestTarget(); target != "" {
+		return target
 	}
 	return recordingBranch
 }
@@ -976,13 +976,13 @@ func (s *Service) recordProjectAnalysis(ctx context.Context, engagementID shared
 	// The New-Code baseline is the previous analysis on the SAME branch as the one being recorded,
 	// so a feature branch diffs against its own history, not whichever branch scanned last.
 	recordingBranch := projectanalysis.Analysis{SourceRef: result.SourceRef, CI: ci}.Branch()
-	previous, _, err := s.analyses.List(ctx, p.TenantID, p.ID, baselineBranchForRecording(recordingBranch, ci), 1, time.Time{}, "")
-	if err != nil {
-		return fmt.Errorf("list project analyses: %w", err)
-	}
 	var baseline *projectanalysis.Analysis
-	if len(previous) > 0 {
-		baseline = &previous[0]
+	previous, err := s.analyses.Latest(ctx, p.TenantID, p.ID, baselineBranchForRecording(recordingBranch, ci))
+	switch {
+	case err == nil:
+		baseline = &previous
+	case !errors.Is(err, shared.ErrNotFound):
+		return fmt.Errorf("read baseline analysis: %w", err)
 	}
 	// Complexity trend has a stricter baseline policy than the existing new-code counters: an empty
 	// branch is a wildcard in the store and must never accidentally compare two unrelated branches.
@@ -1064,9 +1064,10 @@ func (s *Service) recordProjectAnalysis(ctx context.Context, engagementID shared
 	newHsTotal := 0
 	newHsReviewed := 0
 
+	introduced := projectanalysis.Introduced(baseline, ci, result.FileChanges)
 	for _, c := range candidates {
 		ex, found := existingMap[c.Key]
-		isNew := !found || baseline == nil || ex.FirstSeenAt.After(baseline.CreatedAt)
+		isNew := (!found || baseline == nil || ex.FirstSeenAt.After(baseline.CreatedAt)) && introduced(c.SourceLocation, c.FindingIdentity)
 
 		if isNew {
 			newHsTotal++
@@ -1215,8 +1216,7 @@ func (s *Service) recordProjectAnalysis(ctx context.Context, engagementID shared
 	if err != nil {
 		return fmt.Errorf("build measure snapshot: %w", err)
 	}
-	analysisTruncated := result.CodeQuality != nil && result.CodeQuality.Truncated ||
-		compPtr != nil && compPtr.Truncated || dupPtr != nil && dupPtr.Truncated
+	analysisTruncated, _ := codeQualityTruncated(result)
 	analysisCoverage := cloneCoverageReport(result.LineCoverage)
 	if analysisCoverage != nil {
 		allowed := make(map[string]struct{})
@@ -1257,7 +1257,7 @@ func (s *Service) recordProjectAnalysis(ctx context.Context, engagementID shared
 		capabilities.UnifiedDiff = projectanalysis.Capability{Reason: reason}
 		capabilities.SplitDiff = projectanalysis.Capability{Reason: reason}
 	}
-	annotations := buildAnnotationsWithCatalog(ctx, detection, baseline, s.ruleCatalog)
+	annotations := buildAnnotationsWithCatalog(ctx, detection, baseline, introduced, s.ruleCatalog)
 	analysis, err := projectanalysis.Build(projectanalysis.Input{
 		ID: jobID, TenantID: p.TenantID, ProjectID: p.ID, ProjectKey: p.Key, CreatedAt: completedAt,
 		Origin: origin, CI: ci,
@@ -1268,7 +1268,7 @@ func (s *Service) recordProjectAnalysis(ctx context.Context, engagementID shared
 		Coverage: analysisCoverage, Duplication: dupPtr, Coupling: couplingPtr, BehavioralHotspots: behavioralPtr, AnalysisTruncated: analysisTruncated, Previous: baseline,
 		ComplexityBaseline: complexityBaseline, ComplexityBaselineReason: complexityBaselineReason,
 		Hotspots: overallHsSummary, NewHotspots: newHsSummary, Snapshot: snapshot,
-		RatingGaps: codeQualityRatingGaps(result),
+		RatingGaps: analysisRatingGaps(result, origin),
 	})
 	if err != nil {
 		return fmt.Errorf("build project analysis: %w", err)
@@ -1277,7 +1277,13 @@ func (s *Service) recordProjectAnalysis(ctx context.Context, engagementID shared
 	if err != nil {
 		return fmt.Errorf("marshal project analysis result: %w", err)
 	}
-	if projectionStore, ok := s.analyses.(ports.ProjectIssueProjectionStore); ok {
+	if analysis.ChangedLinesOnly() {
+		// The issue and hotspot lists describe the Project. Projecting a change into them would also mark its
+		// issues as seen before, so the next full analysis would not list them as new.
+		if err := s.analyses.SaveWithResult(ctx, analysis, data); err != nil {
+			return fmt.Errorf("save project analysis: %w", err)
+		}
+	} else if projectionStore, ok := s.analyses.(ports.ProjectIssueProjectionStore); ok {
 		if err := projectionStore.SaveWithResultAndProjections(ctx, analysis, data, candidates, issueCandidates); err != nil {
 			return fmt.Errorf("save project analysis and projections: %w", err)
 		}
@@ -1528,10 +1534,10 @@ func (s *Service) resolveManagedGate(ctx context.Context, tenantID shared.ID, ke
 }
 
 func buildAnnotations(findings []finding.Finding, baseline *projectanalysis.Analysis) []projectanalysis.Annotation {
-	return buildAnnotationsWithCatalog(context.Background(), findings, baseline, nil)
+	return buildAnnotationsWithCatalog(context.Background(), findings, baseline, projectanalysis.Introduced(baseline, nil, nil), nil)
 }
 
-func buildAnnotationsWithCatalog(ctx context.Context, findings []finding.Finding, baseline *projectanalysis.Analysis, catalog ports.RuleCatalog) []projectanalysis.Annotation {
+func buildAnnotationsWithCatalog(ctx context.Context, findings []finding.Finding, baseline *projectanalysis.Analysis, introduced func(*finding.SourceLocation, string) bool, catalog ports.RuleCatalog) []projectanalysis.Annotation {
 	metadata := make(map[string]rule.Rule)
 	for _, item := range findings {
 		key := strings.TrimSpace(item.RuleKey)
@@ -1574,7 +1580,7 @@ func buildAnnotationsWithCatalog(ctx context.Context, findings []finding.Finding
 		resolved := metadata[item.RuleKey]
 		out = append(out, projectanalysis.Annotation{
 			FindingKey: key, RuleKey: item.RuleKey, RuleName: resolved.Name, RuleType: resolved.Type, Message: item.Description,
-			Kind: item.Kind, Severity: item.Severity, Status: item.Status, Location: *location, New: baseline == nil,
+			Kind: item.Kind, Severity: item.Severity, Status: item.Status, Location: *location, New: baseline == nil && introduced(location, key),
 		})
 		if _, existed := previous[key]; !existed && baseline != nil {
 			out[len(out)-1].New = true

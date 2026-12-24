@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"math"
 	"strings"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/qualitygate"
@@ -41,22 +40,7 @@ func conditionSettledUnderCap(cr qualitygate.ConditionResult) bool {
 	if cr.Unmeasured || !sastRaisedMetrics[metric] {
 		return true
 	}
-	if metric == qualitygate.MetricSecurityRating {
-		return gradeConditionSettled(cr)
-	}
-	actual, threshold := cr.Actual, cr.Condition.Threshold
-	switch cr.Condition.Op {
-	case qualitygate.OpGE, qualitygate.OpGT:
-		return cr.Passed // a pass stays a pass as the value grows; a failure may become a pass
-	case qualitygate.OpLE, qualitygate.OpLT:
-		return !cr.Passed // a failure stays a failure as the value grows; a pass may become a failure
-	case qualitygate.OpEQ:
-		// A count is a whole number, so a fractional threshold is never met; otherwise only a value
-		// already past the threshold cannot come back to it.
-		return !cr.Passed && (actual > threshold || threshold != math.Trunc(threshold))
-	default:
-		return true // an unknown operator fails closed whatever the value
-	}
+	return qualitygate.SettledUnderMoreFindings(cr)
 }
 
 // scopedTotalNote is the line the gate prints when --new-code-only scoped static analysis to the changed
@@ -178,39 +162,6 @@ func cappedGateNoVerdict(v cappedGateVerdict) error {
 	}
 	return fmt.Errorf("quality gate has no verdict: %s, and %d condition(s) could still change with the findings it did not report (%s); %s",
 		cappedSASTNote, len(v.unsettled), v.unsettledConditions(), action)
-}
-
-// gradeConditionSettled decides a security_rating condition over the grades the missed findings can
-// still produce. The grade is a whole number from 1 (A) to worstGradeValue (E), and missed findings can
-// only make it worse, so the reachable values are the displayed grade and every whole grade above it up
-// to E. The condition is settled when each of them gives the displayed grade's result: with a displayed B,
-// "<= 5" always passes and "> 5" or "== 2.5" always fail, while "<= 2" may still fail.
-func gradeConditionSettled(cr qualitygate.ConditionResult) bool {
-	for grade := math.Floor(cr.Actual) + 1; grade <= worstGradeValue; grade++ {
-		if gradeCompare(grade, cr.Condition.Op, cr.Condition.Threshold) != cr.Passed {
-			return false
-		}
-	}
-	return true
-}
-
-// gradeCompare applies a gate operator to one reachable grade. It matches the gate's own comparison, and
-// an unknown operator never passes.
-func gradeCompare(grade float64, op qualitygate.Op, threshold float64) bool {
-	switch op {
-	case qualitygate.OpLE:
-		return grade <= threshold
-	case qualitygate.OpGE:
-		return grade >= threshold
-	case qualitygate.OpEQ:
-		return grade == threshold
-	case qualitygate.OpLT:
-		return grade < threshold
-	case qualitygate.OpGT:
-		return grade > threshold
-	default:
-		return false
-	}
 }
 
 // ratingOutput is the rating JSON document. The grades keep their place at the top level; the two fields

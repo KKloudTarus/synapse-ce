@@ -2,7 +2,7 @@ import { render, screen } from '@testing-library/react'
 import { createMemoryRouter, RouterProvider } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../../lib/api'
-import { buildAnalyzedOverview, buildFailedGate } from '../../test/projectOverviewFixtures'
+import { buildAnalyzedOverview, buildFailedGate, buildPassedGate } from '../../test/projectOverviewFixtures'
 import { CodeQualityProject } from './CodeQualityProject'
 import { ProjectOverviewPage } from './ProjectOverviewPage'
 
@@ -64,6 +64,39 @@ describe('Project Overview failed new-code gate conditions', () => {
     expect(screen.getByText(/20%, expected <= 3%/)).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Quality metrics' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'View Security details' })).toBeInTheDocument()
+  })
+
+  it.each([
+    ['passed', buildPassedGate()],
+    ['failed', buildFailedGate()],
+    ['incomplete', buildPassedGate({ status: 'incomplete' })],
+  ])('says the counts are a lower bound when a check stopped and the gate is %s', async (_status, gate) => {
+    const overview = buildAnalyzedOverview({ gate })
+    overview.latestAnalysis!.gaps = [
+      { dimension: 'maintainability', missing: [{ check: 'structural', status: 'unavailable', reason: 'not_requested' }] },
+      { dimension: 'reliability', missing: [{ check: 'structural', status: 'unavailable', reason: 'not_requested' }] },
+      { dimension: 'security', missing: [{ check: 'static_analysis', status: 'failed', reason: 'truncated' }] },
+    ]
+    vi.mocked(api.projectOverview).mockResolvedValue(overview)
+    renderProjectRoute('/code-quality/projects/synapse')
+    expect(await screen.findByText(/lower bound/)).toHaveTextContent(
+      'Not every check completed: structural check unavailable (not requested); static analysis incomplete. The counts and grades below are a lower bound.',
+    )
+  })
+
+  it('names the checks that differ from the baseline beside the new issue count', async () => {
+    const overview = buildAnalyzedOverview()
+    overview.latestAnalysis!.newCode.addedChecks = ['bugs']
+    vi.mocked(api.projectOverview).mockResolvedValue(overview)
+    renderProjectRoute('/code-quality/projects/synapse')
+    expect(await screen.findByText(/did not complete the same checks/)).toHaveTextContent('Not in the baseline: bug check (')
+    expect(screen.queryByText(/Only in the baseline/)).not.toBeInTheDocument()
+  })
+
+  it('adds neither note to a complete analysis', async () => {
+    renderProjectRoute('/code-quality/projects/synapse')
+    expect(await screen.findByText('Quality Gate Failed')).toBeInTheDocument()
+    expect(screen.queryByText(/lower bound|did not complete the same checks/)).not.toBeInTheDocument()
   })
 
   it('shows the measured percentage against the threshold for a new-code duplication failure', async () => {

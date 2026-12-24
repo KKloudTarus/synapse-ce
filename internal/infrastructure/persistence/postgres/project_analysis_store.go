@@ -27,6 +27,17 @@ import (
 // validation error.
 type ProjectAnalysisStore struct{ pool *pgxpool.Pool }
 
+// wholeProject excludes the analyses Analysis.ChangedLinesOnly reports.
+// It reads the payload, which can be hundreds of kilobytes, so a query that uses it walks an index from the
+// newest analysis and stops at the first match.
+const wholeProject = ` AND NOT payload @> '{"rating":{"gaps":[{"missing":[{"check":"static_analysis","reason":"changed_lines"}]}]}}'`
+
+const latestForProjectsSQL = `SELECT p.project_id, latest.payload FROM unnest($2::text[]) AS p(project_id)
+	CROSS JOIN LATERAL (
+		SELECT payload FROM project_analyses WHERE tenant_id=$1 AND project_id=p.project_id` + wholeProject + `
+		ORDER BY created_at DESC, id COLLATE "C" DESC LIMIT 1
+	) AS latest`
+
 func NewProjectAnalysisStore(pool *pgxpool.Pool) *ProjectAnalysisStore {
 	return &ProjectAnalysisStore{pool: pool}
 }
@@ -100,7 +111,7 @@ func (r *ProjectAnalysisStore) LatestForProjects(ctx context.Context, tenantID s
 	}
 	out := map[shared.ID]projectanalysis.Analysis{}
 	if err := requireTenant(ctx, r.pool, tenantID, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT DISTINCT ON (project_id) project_id, payload FROM project_analyses WHERE tenant_id=$1 AND project_id = ANY($2) ORDER BY project_id, created_at DESC, id COLLATE "C" DESC`, tenantID.String(), ids)
+		rows, err := tx.Query(ctx, latestForProjectsSQL, tenantID.String(), ids)
 		if err != nil {
 			return fmt.Errorf("list latest project analyses: %w", err)
 		}
@@ -131,7 +142,7 @@ func (r *ProjectAnalysisStore) LatestWithResult(ctx context.Context, tenantID, p
 	)
 	if err := requireTenant(ctx, r.pool, tenantID, func(tx pgx.Tx) error {
 		var payload []byte
-		query := `SELECT payload, result FROM project_analyses WHERE tenant_id=$1 AND project_id=$2 AND result IS NOT NULL`
+		query := `SELECT payload, result FROM project_analyses WHERE tenant_id=$1 AND project_id=$2 AND result IS NOT NULL` + wholeProject
 		args := []any{tenantID.String(), projectID.String()}
 		if branch != "" {
 			query += ` AND branch=$3`
@@ -154,6 +165,31 @@ func (r *ProjectAnalysisStore) LatestWithResult(ctx context.Context, tenantID, p
 		return projectanalysis.Analysis{}, nil, err
 	}
 	return analysis, result, nil
+}
+
+func (r *ProjectAnalysisStore) Latest(ctx context.Context, tenantID, projectID shared.ID, branch string) (projectanalysis.Analysis, error) {
+	var analysis projectanalysis.Analysis
+	if err := requireTenant(ctx, r.pool, tenantID, func(tx pgx.Tx) error {
+		query := `SELECT payload FROM project_analyses WHERE tenant_id=$1 AND project_id=$2` + wholeProject
+		args := []any{tenantID.String(), projectID.String()}
+		if branch != "" {
+			query += ` AND branch=$3`
+			args = append(args, branch)
+		}
+		query += ` ORDER BY created_at DESC, id COLLATE "C" DESC LIMIT 1`
+		found, err := scanProjectAnalysis(tx.QueryRow(ctx, query, args...))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return shared.ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("latest project analysis: %w", err)
+		}
+		analysis = found
+		return nil
+	}); err != nil {
+		return projectanalysis.Analysis{}, err
+	}
+	return analysis, nil
 }
 
 func (r *ProjectAnalysisStore) List(ctx context.Context, tenantID, projectID shared.ID, branch string, limit int, beforeCreatedAt time.Time, beforeID shared.ID) ([]projectanalysis.Analysis, bool, error) {
@@ -196,7 +232,8 @@ func (r *ProjectAnalysisStore) List(ctx context.Context, tenantID, projectID sha
 }
 
 // Branches returns the distinct branch values recorded for the project, sorted.
-// PruneBranchAnalyses deletes all but the newest keep analyses on one branch, tenant-scoped. It uses the
+// PruneBranchAnalyses deletes all but the newest keep analyses on one branch, tenant-scoped, and spares the
+// newest whole-Project one. It uses the
 // (tenant_id, project_id, branch, created_at DESC, id DESC) index from migration 0136, and orders id with
 // COLLATE "C" to match that index and List's tie-break so exactly the newest keep rows survive.
 func (r *ProjectAnalysisStore) PruneBranchAnalyses(ctx context.Context, tenantID, projectID shared.ID, branch string, keep int) (int, error) {
@@ -212,6 +249,12 @@ func (r *ProjectAnalysisStore) PruneBranchAnalyses(ctx context.Context, tenantID
 				WHERE tenant_id=$1 AND project_id=$2 AND branch=$3
 				ORDER BY created_at DESC, id COLLATE "C" DESC
 				LIMIT $4
+			  )
+			  AND id NOT IN (
+				SELECT id FROM project_analyses
+				WHERE tenant_id=$1 AND project_id=$2 AND branch=$3`+wholeProject+`
+				ORDER BY created_at DESC, id COLLATE "C" DESC
+				LIMIT 1
 			  )`, tenantID.String(), projectID.String(), branch, keep)
 		if err != nil {
 			return fmt.Errorf("prune project analysis branch: %w", err)

@@ -223,7 +223,12 @@ export function GateEvidence({
 const ratingCheckLabels: Record<string, string> = {
   structural: 'structural check',
   bugs: 'bug check',
-  duplication: 'duplication walk',
+  duplication: 'duplication check',
+  code_quality: 'code quality analysis',
+}
+
+function checkLabel(check: string) {
+  return ratingCheckLabels[check] ?? check.replaceAll('_', ' ')
 }
 
 const ratingCheckStatusLabels: Record<string, string> = {
@@ -234,12 +239,41 @@ const ratingCheckStatusLabels: Record<string, string> = {
 
 /** describeRatingGap says which required checks a grade lacks, for a tooltip next to the grade. */
 export function describeRatingGap(gap: RatingGap): string {
-  const parts = gap.missing.map((m) => {
-    const label = ratingCheckLabels[m.check] ?? m.check.replaceAll('_', ' ')
+  return `This grade counts only the checks that ran. Missing: ${describeMissingChecks([gap])}.`
+}
+
+function describeMissingChecks(gaps: RatingGap[]): string {
+  const parts = gaps.flatMap((gap) => gap.missing).map((m) => {
+    if (m.reason === 'truncated') return `${checkLabel(m.check)} incomplete`
     const status = ratingCheckStatusLabels[m.status] ?? m.status.replaceAll('_', ' ')
-    return m.reason ? `${label} ${status} (${m.reason.replaceAll('_', ' ')})` : `${label} ${status}`
+    return m.reason ? `${checkLabel(m.check)} ${status} (${m.reason.replaceAll('_', ' ')})` : `${checkLabel(m.check)} ${status}`
   })
-  return `This grade counts only the checks that ran. Missing: ${parts.join('; ')}.`
+  return [...new Set(parts)].join('; ')
+}
+
+/** LowerBoundNote names the checks that did not complete, whatever the gate decided. */
+export function LowerBoundNote({ gaps = [] }: { gaps?: RatingGap[] }) {
+  if (gaps.length === 0) return null
+  return (
+    <p className="flex w-full items-start gap-2 text-xs font-medium text-warning-primary">
+      <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+      <span className="min-w-0 break-words">
+        Not every check completed: {describeMissingChecks(gaps)}. The counts and grades below are a lower bound.
+      </span>
+    </p>
+  )
+}
+
+/** CheckChangeNote says why new or missing issues can come from a change in checks rather than in code. */
+export function CheckChangeNote({ added = [], dropped = [], className }: { added?: string[]; dropped?: string[]; className?: string }) {
+  if (added.length === 0 && dropped.length === 0) return null
+  return (
+    <p className={cn('w-full break-words text-xs text-secondary', className)}>
+      This analysis and its baseline did not complete the same checks.
+      {added.length > 0 && ` Not in the baseline: ${added.map(checkLabel).join(', ')} (existing problems found this way count as new).`}
+      {dropped.length > 0 && ` Only in the baseline: ${dropped.map(checkLabel).join(', ')} (issues found this way are missing, not fixed).`}
+    </p>
+  )
 }
 
 /** ratingGapFailed reports whether a gap holds a check that was meant to run and could not. */

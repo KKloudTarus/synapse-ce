@@ -82,6 +82,9 @@ func (s *overviewAnalysisStoreSpy) LatestForProjects(_ context.Context, tenantID
 	}
 	return s.latest, nil
 }
+func (s *overviewAnalysisStoreSpy) Latest(context.Context, shared.ID, shared.ID, string) (projectanalysis.Analysis, error) {
+	panic("unexpected Latest")
+}
 func (s *overviewAnalysisStoreSpy) List(context.Context, shared.ID, shared.ID, string, int, time.Time, shared.ID) ([]projectanalysis.Analysis, bool, error) {
 	panic("unexpected List")
 }

@@ -59,6 +59,9 @@ type projectAnalysisResponse struct {
 	// had no eligible code lines (true, a measured 0): the duplication object is the zero report in both.
 	DuplicationAvailable bool          `json:"duplication_available"`
 	Rating               rating.Report `json:"rating"`
+	// ChangedLinesOnly says the pipeline limited the findings to changed lines, so this analysis is neither
+	// the Project's current state nor a baseline.
+	ChangedLinesOnly bool `json:"changed_lines_only,omitempty"`
 }
 
 func projectAnalysisDTO(analysis projectanalysis.Analysis) projectAnalysisResponse {
@@ -76,6 +79,7 @@ func projectAnalysisDTO(analysis projectanalysis.Analysis) projectAnalysisRespon
 		Gate: gate, GateInfo: analysis.GateInfo, Issues: analysis.Issues, NewCode: analysis.NewCode, Delta: analysis.Delta,
 		Measures: analysis.Measures, Coverage: analysis.Coverage, Duplication: analysis.Duplication,
 		DuplicationAvailable: duplicationMeasured(analysis), Rating: analysis.Rating,
+		ChangedLinesOnly: analysis.ChangedLinesOnly(),
 	}
 }
 

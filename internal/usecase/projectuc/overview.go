@@ -110,6 +110,9 @@ type OverviewNewCodePeriod struct {
 	FirstAnalysis      bool
 	HasBaseline        bool
 	BaselineAnalysisID *string
+	// AddedChecks and DroppedChecks are the checks only this analysis or only the baseline completed.
+	AddedChecks   []string
+	DroppedChecks []string
 }
 
 type OverviewAnalysis struct {
@@ -118,6 +121,9 @@ type OverviewAnalysis struct {
 	SourceRef    string
 	SourceCommit string
 	NewCode      OverviewNewCodePeriod
+	// Gaps lists the grades that rest on checks which did not run or stopped early. With an unavailable or
+	// failed check among them, the counts and grades are a lower bound whatever the gate decided.
+	Gaps []rating.Gap
 }
 
 type OverviewGateCondition struct {
@@ -328,11 +334,11 @@ func overviewAnalysis(analysis projectanalysis.Analysis) (OverviewAnalysis, erro
 		if previous == "" {
 			return OverviewAnalysis{}, fmt.Errorf("baseline analysis id is required")
 		}
-		period = OverviewNewCodePeriod{HasBaseline: true, BaselineAnalysisID: &previous}
+		period = OverviewNewCodePeriod{HasBaseline: true, BaselineAnalysisID: &previous, AddedChecks: analysis.NewCode.AddedChecks, DroppedChecks: analysis.NewCode.DroppedChecks}
 	}
 	return OverviewAnalysis{
 		ID: id, CreatedAt: analysis.CreatedAt, SourceRef: analysis.SourceRef,
-		SourceCommit: analysis.SourceCommit, NewCode: period,
+		SourceCommit: analysis.SourceCommit, NewCode: period, Gaps: analysis.Rating.Gaps,
 	}, nil
 }
 
@@ -368,7 +374,7 @@ func noAnalysisLens() OverviewLens {
 }
 
 func overallLens(analysis projectanalysis.Analysis) (OverviewLens, error) {
-	security, err := ratingMetric(analysis.Rating.Security)
+	security, err := supportedRatingMetric(analysis.Rating, rating.Security, analysis.Rating.Security)
 	if err != nil {
 		return OverviewLens{}, fmt.Errorf("invalid overall security rating: %w", err)
 	}
@@ -405,7 +411,7 @@ func overallLens(analysis projectanalysis.Analysis) (OverviewLens, error) {
 }
 
 func newCodeLens(analysis projectanalysis.Analysis) (OverviewLens, error) {
-	security, err := ratingMetric(analysis.NewCode.Rating.Security)
+	security, err := supportedRatingMetric(analysis.Rating, rating.Security, analysis.NewCode.Rating.Security)
 	if err != nil {
 		return OverviewLens{}, fmt.Errorf("invalid new-code security rating: %w", err)
 	}
@@ -479,7 +485,7 @@ func ratingMetric(grade rating.Grade) (RatingMetric, error) {
 // supportedRatingMetric reports grade as unavailable when a check it requires was meant to run and did
 // not, because the grade would otherwise read as a pass the analysis cannot support.
 func supportedRatingMetric(rep rating.Report, dim rating.Dimension, grade rating.Grade) (RatingMetric, error) {
-	if rep.Unsupported(dim) {
+	if rep.Undecided(dim, grade) {
 		return unavailableRating(ReasonRatingNotAvailable), nil
 	}
 	return ratingMetric(grade)

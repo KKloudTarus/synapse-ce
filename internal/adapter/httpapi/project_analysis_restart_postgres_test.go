@@ -17,6 +17,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/measure"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/projectanalysis"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/qualitygate"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/rating"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/postgres"
@@ -125,6 +126,9 @@ func TestProjectAnalysisGapsSurviveRestartPostgres(t *testing.T) {
 		{key: "with-gaps", gaps: failedBugs, wantGaps: true, wantIncomple: true},
 		{key: "all-checks-ran", wantGaps: false, wantIncomple: false},
 	}
+	// The findings meet this condition and the bug check that did not run could still break it, so only the
+	// missing check decides whether the gate is incomplete.
+	gate := qualitygate.Gate{Name: "Reliability", Conditions: []qualitygate.Condition{{Metric: qualitygate.MetricReliability, Op: qualitygate.OpLE, Threshold: 4}}}
 	type saved struct {
 		analysisID   string
 		projectID    string
@@ -155,7 +159,7 @@ func TestProjectAnalysisGapsSurviveRestartPostgres(t *testing.T) {
 			analysis, err := projectanalysis.Build(projectanalysis.Input{
 				ID: "restart-analysis-" + tc.key + "-" + v.name, TenantID: tenant, ProjectID: shared.ID(created.ID), ProjectKey: tc.key,
 				CreatedAt: time.Unix(1_800_000_000+int64(i)*3600, 0).UTC().Add(v.offset), LinesOfCode: 100, RatingGaps: gaps,
-				Coverage: &coverage, Findings: v.findings,
+				Coverage: &coverage, Findings: v.findings, Gate: gate,
 			})
 			if err != nil {
 				t.Fatal(err)

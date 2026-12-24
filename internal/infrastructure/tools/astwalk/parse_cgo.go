@@ -267,9 +267,8 @@ func FunctionsFor(ctx context.Context, root string) (Result, error) {
 // cyclomatic and cognitive complexity.
 func MetricsFor(ctx context.Context, root string) (Metrics, error) {
 	var (
-		m               Metrics
-		parserTruncated bool
-		err             error
+		m   Metrics
+		err error
 	)
 	m.Functions = []FunctionMetric{}
 	m.Files = []FileMetricCoverage{}
@@ -296,7 +295,6 @@ func MetricsFor(ctx context.Context, root string) (Metrics, error) {
 			return
 		}
 		if rootNode.HasError() {
-			parserTruncated = true
 			m.Files = append(m.Files, FileMetricCoverage{
 				File:       rel,
 				Language:   lang,
@@ -314,7 +312,6 @@ func MetricsFor(ctx context.Context, root string) (Metrics, error) {
 		}
 		for _, fn := range collectFunctions(rootNode, sp) {
 			if fn.HasError() {
-				parserTruncated = true
 				continue
 			}
 			cyc, cog := complexity(fn, sp, content)
@@ -334,7 +331,8 @@ func MetricsFor(ctx context.Context, root string) (Metrics, error) {
 	sort.Slice(m.Files, func(i, j int) bool {
 		return m.Files[i].File < m.Files[j].File
 	})
-	m.Truncated = walkTruncated || parserTruncated
+	// A file that does not parse cleanly is not a stopped walk: its own coverage record says so.
+	m.Truncated = walkTruncated
 	return m, nil
 }
 

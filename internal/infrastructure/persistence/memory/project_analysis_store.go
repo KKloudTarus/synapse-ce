@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"maps"
+	"math"
 	"slices"
 	"sort"
 	"sync"
@@ -150,7 +151,7 @@ func (s *ProjectAnalysisStore) LatestForProjects(_ context.Context, tenantID sha
 	for _, stored := range s.data {
 		analysis := stored.analysis
 		id := shared.ID(analysis.ProjectID)
-		if !wanted[id] || (!tenantID.IsZero() && analysis.TenantID != tenantID.String()) {
+		if !wanted[id] || analysis.ChangedLinesOnly() || (!tenantID.IsZero() && analysis.TenantID != tenantID.String()) {
 			continue
 		}
 		if current, ok := out[id]; !ok || analysis.CreatedAt.After(current.CreatedAt) || (analysis.CreatedAt.Equal(current.CreatedAt) && analysis.ID > current.ID) {
@@ -169,7 +170,7 @@ func (s *ProjectAnalysisStore) LatestWithResult(_ context.Context, tenantID, pro
 		if current.analysis.ProjectID != projectID.String() || (!tenantID.IsZero() && current.analysis.TenantID != tenantID.String()) || len(current.result) == 0 {
 			continue
 		}
-		if branch != "" && current.analysis.Branch() != branch {
+		if current.analysis.ChangedLinesOnly() || branch != "" && current.analysis.Branch() != branch {
 			continue
 		}
 		if latest == nil || current.analysis.CreatedAt.After(latest.analysis.CreatedAt) || (current.analysis.CreatedAt.Equal(latest.analysis.CreatedAt) && current.analysis.ID > latest.analysis.ID) {
@@ -180,6 +181,19 @@ func (s *ProjectAnalysisStore) LatestWithResult(_ context.Context, tenantID, pro
 		return projectanalysis.Analysis{}, nil, shared.ErrNotFound
 	}
 	return cloneProjectAnalysis(latest.analysis), slices.Clone(latest.result), nil
+}
+
+func (s *ProjectAnalysisStore) Latest(ctx context.Context, tenantID, projectID shared.ID, branch string) (projectanalysis.Analysis, error) {
+	all, _, err := s.List(ctx, tenantID, projectID, branch, math.MaxInt, time.Time{}, "")
+	if err != nil {
+		return projectanalysis.Analysis{}, err
+	}
+	for _, analysis := range all {
+		if !analysis.ChangedLinesOnly() {
+			return analysis, nil
+		}
+	}
+	return projectanalysis.Analysis{}, shared.ErrNotFound
 }
 
 func (s *ProjectAnalysisStore) List(_ context.Context, tenantID, projectID shared.ID, branch string, limit int, beforeCreatedAt time.Time, beforeID shared.ID) ([]projectanalysis.Analysis, bool, error) {
@@ -244,6 +258,7 @@ func (s *ProjectAnalysisStore) PruneBranchAnalyses(_ context.Context, tenantID, 
 		idx       int
 		createdAt time.Time
 		id        string
+		whole     bool
 	}
 	if tenantID.IsZero() {
 		// The postgres path rejects a zero tenant (requireTenant); a delete must be tenant-scoped, so a
@@ -259,7 +274,7 @@ func (s *ProjectAnalysisStore) PruneBranchAnalyses(_ context.Context, tenantID, 
 		if a.Branch() != branch {
 			continue
 		}
-		refs = append(refs, ref{idx: i, createdAt: a.CreatedAt, id: a.ID})
+		refs = append(refs, ref{idx: i, createdAt: a.CreatedAt, id: a.ID, whole: !a.ChangedLinesOnly()})
 	}
 	if len(refs) <= keep {
 		return 0, nil
@@ -272,8 +287,13 @@ func (s *ProjectAnalysisStore) PruneBranchAnalyses(_ context.Context, tenantID, 
 		return refs[i].createdAt.After(refs[j].createdAt)
 	})
 	doomed := make(map[int]bool, len(refs)-keep)
-	for _, r := range refs[keep:] {
-		doomed[r.idx] = true
+	spared := false // the newest whole-Project analysis stays, wherever it sorts
+	for i, r := range refs {
+		newestWhole := r.whole && !spared
+		spared = spared || r.whole
+		if i >= keep && !newestWhole {
+			doomed[r.idx] = true
+		}
 	}
 	kept := s.data[:0:0]
 	for i := range s.data {

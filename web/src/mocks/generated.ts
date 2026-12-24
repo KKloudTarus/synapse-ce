@@ -15138,6 +15138,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     "updated_at": "2026-10-03T09:00:00Z"
   },
   "POST /api/v1/projects/{key}/analyses/import": {
+    "changed_lines_only": true,
     "ci": {
       "actor": "demo.operator",
       "branch": "main",
@@ -15168,7 +15169,18 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     "measures": {
       "demo": 1.5
     },
-    "new_code": {},
+    "new_code": {
+      "added_checks": [
+        "demo",
+        "demo",
+        "demo"
+      ],
+      "dropped_checks": [
+        "demo",
+        "demo",
+        "demo"
+      ]
+    },
     "origin": "server",
     "rating": {},
     "source_commit": "9f1c2b7d4e5a6f8091a2b3c4d5e6f708192a3b4c",

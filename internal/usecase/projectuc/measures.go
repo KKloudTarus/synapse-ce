@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/measure"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/projectanalysis"
@@ -281,14 +280,11 @@ func (s *Service) GetMeasures(ctx context.Context, tenantID, projectKey, branch,
 }
 
 func (s *Service) latestMeasuredAnalysis(ctx context.Context, tenantID, projectID shared.ID, branch string) (projectanalysis.Analysis, bool, error) {
-	if branch != "" {
-		return s.overviewLatestAnalysis(ctx, tenantID, projectID, branch)
+	latest, err := s.analyses.Latest(ctx, tenantID, projectID, branch)
+	if errors.Is(err, shared.ErrNotFound) {
+		return projectanalysis.Analysis{}, false, nil
 	}
-	analyses, _, err := s.analyses.List(ctx, tenantID, projectID, "", 1, time.Time{}, "")
-	if err != nil || len(analyses) == 0 {
-		return projectanalysis.Analysis{}, false, err
-	}
-	return analyses[0], true, nil
+	return latest, err == nil, err
 }
 
 func toPtr(s string) *string { return &s }
@@ -564,7 +560,7 @@ func mapDomainMeasures(n *measure.Node, domains map[string]bool, analysis *proje
 				Reliability:     MeasureGradeMetric{Availability: AvailabilityAvailable, Grade: toPtr(string(analysis.Rating.Reliability)), Reason: nil},
 				Maintainability: MeasureGradeMetric{Availability: AvailabilityAvailable, Grade: toPtr(string(analysis.Rating.Maintainability)), Reason: nil},
 			}
-			if analysis.Rating.Security == "" {
+			if analysis.Rating.Security == "" || analysis.Rating.Undecided(rating.Security, analysis.Rating.Security) {
 				mn.Ratings.Security = MeasureGradeMetric{Availability: AvailabilityUnavailable, Reason: toPtr("rating_not_available")}
 			}
 			if analysis.Rating.Reliability == "" || analysis.Rating.Unsupported(rating.Reliability) {

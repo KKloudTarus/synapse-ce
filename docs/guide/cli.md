@@ -254,7 +254,7 @@ synapse-cli scan <path|image-ref> [flags]
 | `--offline` | Make the scan run without network egress. Detection uses the local sources only, the owned advisory store, plus Grype's pre-synced database when `SYNAPSE_DETECTION_SOURCES` names it (Grype is not in the default set), and every network-capable resolver and enricher is switched off: npm, composer, poetry, Bundler, Maven, Gradle, the Maven Central JAR SHA-1 lookup, KEV/EPSS, online NVD CVSS backfill, deps.dev and PyPI license metadata, and AI false-positive triage. `SYNAPSE_OFFLINE=true` does the same. Recall drops in exchange; the run makes no outbound request. The owned advisory store is read from Postgres, so an offline scan needs `SYNAPSE_DB_DSN` pointing at a corpus loaded with `sync-advisories`, or Grype listed in `SYNAPSE_DETECTION_SOURCES` with its database pre-synced. With neither, a `full` or `vulnerabilities` scan stops with exit code 3 and `no detection sources resolved` rather than report a dependency scan that matched nothing; `--mode licenses` needs neither. Target acquisition is the one step outside the flag: a registry `--image` reference or a remote git URL is still fetched, so on an air-gapped runner point the scan at a local path or a local OCI layout. |
 | `--ignore-unfixed` | Ignore vulnerabilities that have no fix available. |
 | `--min-confidence low\|medium\|high\|very_high` | Drop findings below this confidence. Findings that carry no confidence (SAST/misconfig) are kept. Useful to cut lower-signal secret matches. |
-| `--base <ref>` | Scope line-anchored findings (SAST, secret, misconfig) to code changed vs this git ref (Clean-as-You-Code), so a repo with a backlog gates the pipeline only on what a change introduces. Dependency/license findings are not line-attributable and are kept, baseline those with `.synapseignore`. Local git repos only (not `--image`). |
+| `--base <ref>` | Scope line-anchored findings (SAST, secret, misconfig) to code changed vs this git ref (Clean-as-You-Code), so a repo with a backlog gates the pipeline only on what a change introduces. Dependency/license findings are not line-attributable and are kept, baseline those with `.synapseignore`. Local git repos only (not `--image`). With `--project`, the server records the result as partial; see [Changed-lines results in a Project](#changed-lines-results-in-a-project). |
 | `--detection-priority comprehensive\|precise` | `comprehensive` (default) reports every match. `precise` moves single-source, non-KEV findings into a needs-verify queue that does not trip `--fail-on`. |
 | `--include-test` | Also gate on findings in test, fixture, and example paths, and on dependencies a manifest declares test-only (a Maven `<scope>test</scope>` dependency, a Gradle dependency used only by test configurations). They are reported but gate-exempt by default. |
 | `--verify-secrets` | Actively confirm each detected credential is live by making one minimal read-only API call to its provider's public host (GitHub, GitLab, OpenAI), stamping the finding verified/unverified/unknown. Opt-in and off by default, and IGNORED under `--offline` (which forbids network egress). It sends the raw leaked secret over the network to the public provider host, so use it only against credentials you are authorized to test; a self-managed-instance token is still sent to the public host and yields `unknown`. The secret is never logged or written to output; a verified live credential is raised to `very_high` confidence, and an unverified or unknown verdict never removes a finding. |
@@ -443,17 +443,75 @@ export SYNAPSE_API_TOKEN="$CI_SECRET_SYNAPSE_TOKEN"
 synapse-cli scan . --fail-on high --server https://synapse.example.com --project payments-api
 ```
 
-What happens on the server is exactly what happens for an analysis the server runs itself. The
-result goes through the same recorder, so it takes its place in the project's history, moves the
-trend on the Activity page, is evaluated against the project's **managed** quality gate, and carries
-ratings, issues and hotspots. The analysis is marked `origin: ci` and shows the branch, the run and
+The result goes through the same recorder as an analysis the server runs itself, so it takes its place
+in the project's history, moves the trend on the Activity page, is evaluated against the project's
+**managed** quality gate, and carries ratings, issues and hotspots. The analysis is marked `origin: ci` and shows the branch, the run and
 the actor the pipeline reported, with a link back to the run.
 
-Two things are different from a server-run analysis, and the console says so. The branch and commit
-are the pipeline's own account, since the server did not clone anything. And the gate that decides
-is the server's: the CLI's `--fail-on` threshold still sets this process's exit code for the
-pipeline, and the server's managed gate verdict is printed alongside it. If they disagree, both are
-right about what they measure, and the server's is the one the console records.
+A pushed scan runs the same checks as a server scan: the rule engine, duplication, coupling, complexity,
+and the structural and bug checks. These differences remain:
+
+- **The structural and bug checks need the [`synapse-ast` helper](#the-synapse-ast-helper) on the CI runner.**
+  If the helper is missing, was built without its parser, or fails, the analysis is recorded as
+  incomplete: a gate condition that reads a grade, a count of new or critical issues, new vulnerabilities or
+  reviewed security hotspots cannot pass, and the CLI prints `INCOMPLETE` with the checks that are missing.
+- **Static analysis must stay on.** With `SYNAPSE_SAST_ENABLED=false` on the runner, a pushed analysis is
+  incomplete as well. A server that has it switched off keeps its gate, because there the operator chose it.
+- **The helper parses the source without a sandbox**, as it does for complexity. A server runs these two checks
+  only in its sandbox.
+- **An older CLI does not run these two checks.** The server records them as missing, so its gate reads
+  incomplete instead of passed until the CLI and the helper are upgraded. Upgrade the server first, then the
+  CLI in the pipelines: a server up to v0.5.0 rejects every push from a newer CLI with `400`, and the CLI exits
+  with code `3`. The v0.5.0 CLI prints `FAILED` for an analysis that the server records as incomplete.
+- **Static analysis must finish.** When it reaches a limit, the analysis is incomplete. The default finding limits
+  are 500 for a Project and 50 for a file; raise `SYNAPSE_SAST_MAX_FINDINGS` and
+  `SYNAPSE_SAST_MAX_FINDINGS_PER_FILE` on the runner, up to 2000. The CLI output names the limit.
+- **A file that does not parse completely does not make the analysis incomplete**, on a server neither. Findings
+  and functions in such a file, for example a test fixture with a syntax error, can be missing.
+- **`.synapseignore` and `--min-confidence` remove findings from the pushed result.** They do not remove
+  code-quality findings.
+- **Git history in a shallow checkout is shorter**, so behavioral hotspots can be unavailable.
+- **The branch and commit are the pipeline's own account**, since the server did not clone anything.
+
+The first full push that runs the structural and bug checks can report issues earlier pushes never looked
+for. They count as new once, as they do on a server that starts to run these checks (see
+[Measures, ratings, and overview](project-code-quality.md#measures-ratings-and-overview)), and `--fail-on`
+reads them too. The same happens when a project mixes scans with and without the helper. The analysis then
+names the checks only one side completed, as `new_code.added_checks` and `new_code.dropped_checks`, and the
+CLI prints them: an issue missing because its check did not run is not fixed.
+
+The gate that decides is the server's. The CLI's `--fail-on` threshold still sets this process's exit
+code for the pipeline, and the server's managed gate verdict is printed alongside it. If they disagree,
+both are right about what they measure, and the server's is the one the console records.
+
+#### Changed-lines results in a Project
+
+A Project analysis describes the whole Project, and `--base` leaves out every line-anchored finding outside
+the change. When both are given, the server keeps the result in the project's history as partial
+(`changed_lines_only: true` in the analysis response):
+
+- It is compared with the latest full analysis, so its new issues are the ones the change adds. A finding
+  that breaks a gate condition fails the managed gate. Otherwise the gate reports incomplete, never passed.
+- It is not a baseline. The next full push is compared with the last full analysis.
+- The Project overview, the project list, the measures and the issue and hotspot lists do not change. A
+  project whose only analyses are partial reads as not analyzed.
+- The console's Activity page keeps the result in the timeline, marks it "changed lines only" and leaves it out
+  of the quality trend.
+
+To record the state of a branch, push it without `--base`. In a pull-request pipeline the CLI finds the
+target branch by itself and needs no `--base`: the local report, `--fail-on` and SARIF cover the changed
+lines, while the server receives the full result and compares it with the latest analysis of the target
+branch. While the target branch has no analysis, only findings on the changed lines, and findings without a
+line such as vulnerable dependencies, count as new. If the CLI cannot read the target branch, for example in a
+shallow checkout, or if the change only deletes lines, every finding counts as new until the target branch is
+analyzed. The changed lines also let the server measure coverage and duplication on new code. Releases up to
+v0.5.0 sent only the changed lines there. The managed gate of a pull request now also
+reads whole-Project conditions, such as `security_rating`, over the whole Project, as it does for a pull
+request the server scans itself.
+
+This needs a server and a CLI newer than v0.5.0; upgrade the server first. A CLI from an earlier release does not say that
+`--base` limited its result, and the server cannot tell, because `.synapseignore` and `--min-confidence`
+shorten a result in the same way. Upgrade the CLI in every pipeline that uses `--base` with `--project`.
 
 A push that fails is an error whatever the local gate says. A pipeline that asked for its result to
 be recorded must not go green because the record silently did not happen.

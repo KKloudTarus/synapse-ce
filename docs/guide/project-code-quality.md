@@ -123,30 +123,52 @@ the code. The measures cover rule-based findings only, so dependency vulnerabili
 list but not here. Severity counts in the measures include security hotspots.
 
 Each grade names the checks it depends on. Maintainability needs the duplication walk and the structural
-check; reliability needs the structural and bug checks; security comes from the rule engine, which runs
-on every analysis. When a required check did not run, the analysis `rating.gaps` lists the dimension and
-each missing check with a status: `unavailable` (for example `confined_tool_runner_unavailable` when no
-sandbox runner is configured), `failed`, or `not_requested`. The stored grade is unchanged and reads as
+check; reliability needs the structural and bug checks; security needs the structural check, next to the
+rule engines that run on every analysis. When a required check did not run, the analysis `rating.gaps`
+lists the dimension and each missing check with a status: `unavailable` (for example
+`confined_tool_runner_unavailable` when no sandbox runner is configured), `failed`, or `not_requested`. The stored grade is unchanged and reads as
 a lower bound. When a required check is `unavailable` or `failed`, the Project overview and the measures
 API report that grade, overall and on new code, as unavailable with `rating_not_available` instead of
 a letter, and the analysis page marks the grade `incomplete` with a tooltip naming the missing checks
 (`partial` for a check nobody requested). An `unavailable` or `failed` check marks the `code_quality`
 engine coverage partial (reason `unavailable` or `engine_error`), and a quality gate with a condition
-on that grade reports the analysis incomplete instead of passing: the analysis response carries
+on that grade reports the analysis incomplete instead of passing. When the structural or bug check is
+missing, a condition on a count of new or critical issues does the same. Without the structural check, so do
+conditions on new vulnerabilities and on reviewed security hotspots. The analysis response carries
 `gate.incomplete: true` and the console shows "Gate incomplete". A failed check does not fail the
 scan: the rule engine, the duplication walk and every check that ran keep their findings, and the
-scan records a warning naming the failed check. A check that was deliberately not requested leaves
-engine coverage and the gate unchanged. The API and worker run the structural and bug checks through
-the same confined `synapse-ast` runner as complexity; complexity stays metrics-only there, so it adds
+scan records a warning naming the failed check. A check that a server deliberately did not request leaves
+engine coverage and the gate unchanged. In a pushed analysis such a check is recorded as `unavailable` with
+the reason `not_requested`, so it is judged as missing; see
+[Push results to the console](cli.md#push-results-to-the-console). The API and worker run the structural
+and bug checks through the same confined `synapse-ast` runner as complexity; complexity stays metrics-only there, so it adds
 no maintainability findings. A `code_quality` engine that the scan time budget stopped
 (`deadline_exceeded`) or skipped (`budget_exhausted`) ran none of its checks, so the analysis lists
-duplication, structural and bugs as `unavailable` with that reason, and a gate with a condition on the
-maintainability or reliability grade reports the analysis incomplete.
+duplication, structural and bugs as `unavailable` with that reason, and a gate with a condition on a
+grade or a count that needs them reports the analysis incomplete.
+
+Static analysis that stops at a file, source-byte or finding limit, meets a path it cannot read, or runs out
+of scan time leaves findings out, so every count and grade built on it is a lower bound. The analysis then
+carries a `security` gap for the check `static_analysis` with the reason (for example `truncated`), and the
+managed gate cannot pass, whichever conditions it has. A code-quality walk that stops early is recorded the
+same way as `code_quality` under maintainability and, when it can have missed findings, reliability and
+security. A file that does not parse completely is not a stopped walk: its own complexity coverage gives the
+reason `parse_error`, and the gate is judged on what was found. A failure the findings already prove still counts: one new critical finding fails
+`new_critical <= 0` however many more there are, so that gate reads failed, not incomplete. The Project overview returns the gaps under
+`latest_analysis.gaps` and reports the security grade as unavailable, unless it is already E and cannot get
+worse. The Overview page names the missing checks and says that the counts are a lower bound, whatever the
+gate decided. The pull request comment says the gate has no verdict and names the check. Server scans, worker scans
+and CLI pushes follow the same rule. Analyses recorded before this release keep the verdict they were
+stored with.
 
 The first analysis after upgrading to a release with these checks can report structural and bug findings
 that earlier analyses never looked for. They have no match in the previous analysis, so they count as new
 issues once and can fail new-code gate conditions such as `new_high`. No automatic baseline exists for
-newly enabled checks; triage those findings through the issue statuses above.
+newly enabled checks; triage those findings through the issue statuses above. When an analysis and its
+baseline completed different checks, for example because a project mixes server scans with pushes from a
+runner without `synapse-ast`, the analysis lists them in `new_code.added_checks` (their existing problems
+count as new) and `new_code.dropped_checks` (their issues are missing, not fixed). The console's
+Overview, Analysis and Activity pages, the CLI and the pull request comment repeat this.
 
 A metric is reported as unavailable rather than guessed when its analyzer could not run. Complexity and
 structural metrics need the `synapse-ast` sidecar; without it they degrade to Go-only counts instead of

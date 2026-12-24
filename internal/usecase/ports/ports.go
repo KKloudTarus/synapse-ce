@@ -264,16 +264,23 @@ type QualityGateMutator interface {
 type ProjectAnalysisStore interface {
 	Save(ctx context.Context, analysis projectanalysis.Analysis) error
 	SaveWithResult(ctx context.Context, analysis projectanalysis.Analysis, result []byte) error
+	// The Latest methods skip an analysis limited to changed lines (Analysis.ChangedLinesOnly): it does not
+	// describe the Project, so it is neither its current state nor a baseline. List and Get still return it.
+
 	// LatestWithResult returns the newest completed analysis for the project. An empty branch means
 	// the latest across all branches; a non-empty branch restricts the result to that branch.
 	LatestWithResult(ctx context.Context, tenantID, projectID shared.ID, branch string) (projectanalysis.Analysis, []byte, error)
 	LatestForProjects(ctx context.Context, tenantID shared.ID, projectIDs []shared.ID) (map[shared.ID]projectanalysis.Analysis, error)
+	// Latest returns the newest analysis without its stored result, or shared.ErrNotFound. Branch has the
+	// meaning it has in LatestWithResult.
+	Latest(ctx context.Context, tenantID, projectID shared.ID, branch string) (projectanalysis.Analysis, error)
 	// List pages a project's analysis history newest first. An empty branch means all branches; a
 	// non-empty branch restricts the page to analyses produced on that branch.
 	List(ctx context.Context, tenantID, projectID shared.ID, branch string, limit int, beforeCreatedAt time.Time, beforeID shared.ID) ([]projectanalysis.Analysis, bool, error)
 	// Branches returns the distinct non-deleted branch values recorded for the project, sorted.
 	Branches(ctx context.Context, tenantID, projectID shared.ID) ([]string, error)
-	// PruneBranchAnalyses deletes all but the newest keep analyses on one branch of a project, and
+	// PruneBranchAnalyses deletes all but the newest keep analyses on one branch of a project, always
+	// keeping the one Latest returns for the branch so a changed-lines analysis cannot evict it, and
 	// returns how many were deleted. It is used to retire stale short-lived-branch history. keep must
 	// be >= 1 (a keep < 1 is a no-op that deletes nothing, so pruning can be disabled by configuration).
 	PruneBranchAnalyses(ctx context.Context, tenantID, projectID shared.ID, branch string, keep int) (int, error)

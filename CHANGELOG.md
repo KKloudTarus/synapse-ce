@@ -310,6 +310,43 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A pushed Project scan runs the structural and bug checks, or its gate says they are missing.**
+  `synapse-cli scan --project` never ran them and recorded a pass where a server scan of the same source
+  failed. It now runs them through `synapse-ast`. When the helper is missing or fails, and for every push from
+  an older CLI, the analysis is incomplete and the managed gate no longer passes on a condition that depends
+  on them. **Action needed:** upgrade the server first, then `synapse-cli` in every pipeline that pushes to a
+  Project: a v0.5.0 server rejects a push from a newer CLI. Until its CLI is upgraded, a pipeline still pushes,
+  but its gate reads incomplete. Take `synapse-ast` from the release of the CLI. The Linux and Windows archives, the CLI
+  image and the GitHub Action bring it; on macOS build it (see the CLI guide). The first push with these checks
+  can report existing problems as new issues, and `--fail-on` reads them too. An analysis whose baseline completed
+  different checks now says so, also on the Overview, Analysis and Activity pages. On a server too, a count
+  condition such as `new_high` no longer passes when one of these checks is missing. The structural check also
+  reports security problems, so without it the security grade reads as unavailable, and conditions on it, on
+  new vulnerabilities or on reviewed hotspots do not pass either. A push from a runner with
+  `SYNAPSE_SAST_ENABLED=false` is incomplete too.
+
+- **A scan limited to changed lines no longer replaces the Project baseline.** `synapse-cli scan --base`
+  with `--project` recorded only the findings on changed lines as a full analysis, so the overview showed them
+  as the Project total and the next full push reported the whole backlog as new. The server now keeps such a
+  result in the history as partial. Activity marks it and leaves it out of the trend. It is never a baseline,
+  does not change the overview, measures, issue or hotspot lists, and its gate fails on what it proves or
+  reports incomplete. In a pull-request pipeline without
+  `--base`, the CLI now sends the full result with the changed lines and scopes only its local report, so
+  whole-Project gate conditions apply to pull requests as well. Changed lines in files whose names contain
+  spaces or non-ASCII characters are found too. While the target branch has no analysis, only
+  findings on the changed lines and findings without a line count as new. The server cannot recognize a
+  changed-lines result from an older CLI, so upgrade the CLI in pipelines that use `--base`.
+
+- **A capped static analysis no longer passes the Project gate.** When static analysis stopped at a file,
+  source-byte or finding limit, the Project analysis recorded the shortened findings as complete, so the
+  managed gate could pass and the overview could show an A for security. The analysis now names static
+  analysis as incomplete, the gate reports incomplete instead of passed, and the overview says the counts are
+  a lower bound. A condition the findings already fail still fails the gate. Server scans, worker scans and
+  CLI pushes behave the same, and the CLI prints `INCOMPLETE` with the check that stopped. The default finding
+  limits are 500 for a Project and 50 for a file; raise `SYNAPSE_SAST_MAX_FINDINGS` and
+  `SYNAPSE_SAST_MAX_FINDINGS_PER_FILE`, up to 2000, when a Project reaches them. A source file that does not parse
+  completely, such as a test fixture with a syntax error, no longer makes the analysis incomplete.
+
 - **A worker no longer claims scans with a sandbox that has no resource limits.** The worker's own sandbox
   runners tried once to enable the delegated cgroup controllers. When the self-check process was still
   exiting, the kernel refused, every analyzer was then refused too, and a Project analysis ended as

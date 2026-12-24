@@ -13,7 +13,7 @@ import { useState } from 'react'
 import { overallDuplicationDensity } from '../../lib/projectDuplication'
 import type { ProjectAnalysis } from '../../lib/types'
 import { Button, Card, EmptyState, Pill, Select, cn } from '../ui'
-import { GateEvidence, GateStatus, gradeNumber, metricLabel } from './qualityPresentation'
+import { CheckChangeNote, GateEvidence, GateStatus, gradeNumber, metricLabel } from './qualityPresentation'
 
 type Mode = 'overall' | 'new'
 type MetricKey =
@@ -73,16 +73,18 @@ export function ProjectActivityView({
   }
 
   const options = mode === 'overall' ? overallMetrics : newMetrics
-  const chronological = [...analyses].reverse()
+  // A changed-lines result is not the Project's state, so it never moves the trend.
+  const full = analyses.filter((analysis) => !analysis.changedLinesOnly)
+  const chronological = [...full].reverse()
   const points = chronological
     .map((analysis) => pointOf(analysis, mode, metric))
     .filter((point): point is TrendPoint => point !== null)
 
-  const latestPoint = pointOf(analyses[0], mode, metric)
-  const previousPoint = pointOf(analyses[1], mode, metric)
+  const latestPoint = pointOf(full[0], mode, metric)
+  const previousPoint = pointOf(full[1], mode, metric)
   const direction =
     latestPoint && previousPoint ? trendDirection(latestPoint.value, previousPoint.value, metric) : null
-  const hasCoverageArtifact = analyses.some((analysis) => analysis.coverage !== null)
+  const hasCoverageArtifact = full.some((analysis) => analysis.coverage !== null)
   const coverageUnavailable = hasCoverageArtifact
     ? 'Line coverage is unavailable. No executable lines were recorded.'
     : 'Line coverage is unavailable because no coverage artifact was supplied.'
@@ -126,13 +128,18 @@ export function ProjectActivityView({
         }
         bodyClass="p-0"
       >
-        {mode === 'overall' && metric !== 'coverage' && !hasCoverageArtifact && (
+        {full.length > 0 && mode === 'overall' && metric !== 'coverage' && !hasCoverageArtifact && (
           <span className="sr-only">
             {coverageUnavailable}
           </span>
         )}
 
-        {(metric === 'coverage' || metric === 'duplication') && points.length === 0 ? (
+        {full.length === 0 ? (
+          <div className="m-4 flex items-center gap-2.5 rounded-lg border border-dashed border-secondary bg-secondary px-4 py-4 text-xs text-tertiary">
+            <InfoCircle className="size-4 shrink-0 text-fg-tertiary" aria-hidden="true" />
+            <span>No full analysis is loaded. Results limited to changed lines are not part of the trend.</span>
+          </div>
+        ) : (metric === 'coverage' || metric === 'duplication') && points.length === 0 ? (
           <div className="m-4 flex items-center gap-2.5 rounded-lg border border-dashed border-secondary bg-secondary px-4 py-4 text-xs text-tertiary">
             <InfoCircle className="size-4 shrink-0 text-fg-tertiary" aria-hidden="true" />
             <span>{percentageUnavailable}</span>
@@ -158,11 +165,19 @@ export function ProjectActivityView({
         bodyClass="p-3.5"
       >
         <ol className="space-y-2.5">
-          {analyses.map((analysis, index) => {
+          {analyses.map((analysis) => {
             const open = expanded === analysis.id
-            const first = index === analyses.length - 1 && !hasOlder
+            const first = analysis === full[full.length - 1] && !hasOlder
             const { passed, incomplete } = analysis.gate
             const isIncomplete = !passed && incomplete === true
+            const previousId = analysis.newCode.previousId.slice(0, 12)
+            const comparison = analysis.changedLinesOnly
+              ? previousId
+                ? `New issues are compared with full analysis ${previousId}.`
+                : 'No full analysis exists to compare with.'
+              : analysis.delta
+                ? `Signed changes are compared with analysis ${previousId}.`
+                : 'Baseline analysis: no previous successful result exists, so no delta is shown.'
 
             return (
               <li
@@ -200,6 +215,11 @@ export function ProjectActivityView({
                         {first && (
                           <span className="rounded-md border border-secondary bg-primary px-2 py-0.5 text-[11px] font-medium text-tertiary">
                             first analysis
+                          </span>
+                        )}
+                        {analysis.changedLinesOnly && (
+                          <span className="rounded-md border border-secondary bg-primary px-2 py-0.5 text-[11px] font-medium text-secondary">
+                            changed lines only
                           </span>
                         )}
                         {analysis.origin === 'ci' && (
@@ -262,34 +282,17 @@ export function ProjectActivityView({
                           <h3 className="text-xs font-bold uppercase tracking-wider text-secondary">
                             Changes in this analysis
                           </h3>
-                          {analysis.delta ? (
-                            <span
-                              className="text-tertiary hover:text-primary cursor-help"
-                              title={`Signed changes are compared with analysis ${analysis.newCode.previousId.slice(0, 12)}.`}
-                            >
-                              <HelpCircle className="size-3.5 text-fg-tertiary" aria-hidden="true" />
-                              <span className="sr-only">
-                                Signed changes are compared with analysis {analysis.newCode.previousId.slice(0, 12)}.
-                              </span>
-                            </span>
-                          ) : (
-                            <span
-                              className="text-tertiary hover:text-primary cursor-help"
-                              title="Baseline analysis: no previous successful result exists, so no delta is shown."
-                            >
-                              <HelpCircle className="size-3.5 text-fg-tertiary" aria-hidden="true" />
-                              <span className="sr-only">
-                                Baseline analysis: no previous successful result exists, so no delta is shown.
-                              </span>
-                            </span>
-                          )}
+                          <span className="text-tertiary hover:text-primary cursor-help" title={comparison}>
+                            <HelpCircle className="size-3.5 text-fg-tertiary" aria-hidden="true" />
+                            <span className="sr-only">{comparison}</span>
+                          </span>
                         </div>
 
                         <div className="mt-2.5 grid grid-cols-2 gap-2.5">
                           <AuditMetric
-                            label="Total issues"
+                            label={analysis.changedLinesOnly ? 'Issues in this result' : 'Total issues'}
                             value={analysis.issues.total}
-                            delta={analysis.delta?.issues.total}
+                            delta={analysis.changedLinesOnly ? undefined : analysis.delta?.issues.total}
                           />
                           <AuditMetric
                             label="New issues"
@@ -304,6 +307,12 @@ export function ProjectActivityView({
                             value={analysis.newCode.counts.bySeverity.high ?? 0}
                           />
                         </div>
+                        {analysis.changedLinesOnly && (
+                          <p className="mt-2.5 text-xs text-secondary">
+                            This result leaves out findings outside the changed lines. It is not a baseline, and the trend does not include it.
+                          </p>
+                        )}
+                        <CheckChangeNote className="mt-2.5" added={analysis.newCode.addedChecks} dropped={analysis.newCode.droppedChecks} />
                       </div>
                     </div>
                   </div>

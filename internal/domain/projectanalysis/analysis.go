@@ -4,7 +4,9 @@ package projectanalysis
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
@@ -67,6 +69,25 @@ type NewCode struct {
 	PreviousID string        `json:"previous_id,omitempty"`
 	Counts     Counts        `json:"counts"`
 	Rating     NewCodeRating `json:"rating"`
+	// AddedChecks completed in this analysis but not in its baseline, so existing problems they find count as
+	// new. DroppedChecks completed only in the baseline, so their issues are absent without being fixed.
+	AddedChecks   []string `json:"added_checks,omitempty"`
+	DroppedChecks []string `json:"dropped_checks,omitempty"`
+}
+
+// CheckChangeNote says how the compared analyses differ in checks, or "" when they do not.
+func (n NewCode) CheckChangeNote() string {
+	var parts []string
+	if len(n.AddedChecks) > 0 {
+		parts = append(parts, "not in the baseline: "+strings.Join(n.AddedChecks, ", ")+" (existing problems they find count as new)")
+	}
+	if len(n.DroppedChecks) > 0 {
+		parts = append(parts, "only in the baseline: "+strings.Join(n.DroppedChecks, ", ")+" (their issues are missing, not fixed)")
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "this analysis and its baseline did not complete the same checks; " + strings.Join(parts, "; ")
 }
 
 // NewCodeRating omits maintainability until Project scans retain changed-line LOC.
@@ -123,6 +144,8 @@ type Analysis struct {
 	Hotspots           hotspot.Summary                   `json:"hotspots"`
 	NewHotspots        hotspot.Summary                   `json:"new_hotspots"`
 	Snapshot           measure.Snapshot                  `json:"snapshot"`
+	// ChecksRecorded is false on analyses stored before Rating.Gaps existed, where no gaps means unknown.
+	ChecksRecorded bool `json:"checks_recorded,omitempty"`
 }
 
 // UnmarshalJSON handles legacy decoding where Snapshot might be empty or missing.
@@ -196,6 +219,12 @@ func (a Analysis) Branch() string {
 		return a.CI.Branch
 	}
 	return ""
+}
+
+// ChangedLinesOnly reports whether a pipeline kept only the findings on the lines a change touched. Such an
+// analysis stays in the history, but it is never a baseline and never stands for the Project's state.
+func (a Analysis) ChangedLinesOnly() bool {
+	return a.Rating.ChangedLinesOnly()
 }
 
 // Input supplies one completed scan's project-facing facts. Findings must be the
@@ -279,9 +308,10 @@ func Build(in Input) (Analysis, error) {
 	newFindings := make([]finding.Finding, 0, len(issues))
 	gateFindings := make([]finding.Finding, 0, len(normalized))
 	gateNewFindings := make([]finding.Finding, 0, len(normalized))
+	introduced := Introduced(in.Previous, in.CI, in.FileChanges)
 	for _, issue := range issues {
 		current := currentByKey[issue.Key]
-		isNew := materiallyNew(issue, previous[issue.Key], previous[issue.Key].Key == "")
+		isNew := materiallyNew(issue, previous[issue.Key], previous[issue.Key].Key == "") && introduced(current.SourceLocation, current.DedupKey)
 		if isNew {
 			newIssues = append(newIssues, issue)
 			newFindings = append(newFindings, current)
@@ -317,26 +347,40 @@ func Build(in Input) (Analysis, error) {
 		}
 	}
 	gate := qualitygate.Evaluate(gateDef, measures)
-	gate.Incomplete = in.AnalysisTruncated || gatesUnsupportedRating(gateDef, overallRating)
-	gate.Passed = gate.Passed && !gate.Incomplete
+	// Findings are missing, so the counts and grades are a lower bound. That withholds a pass, but it cannot
+	// undo a failure the findings already prove.
+	staticAnalysisStopped := slices.ContainsFunc(overallRating.MissingChecks(), func(o rating.CheckOutcome) bool { return o.Check == rating.CheckStaticAnalysis })
+	lowerBound := in.AnalysisTruncated || staticAnalysisStopped || gatesUnsupportedRating(gateDef, overallRating)
+	gate.Incomplete = lowerBound && !gate.ProvenFailure(in.AnalysisTruncated)
+	gate.Passed = gate.Passed && !lowerBound
 
 	origin := in.Origin
 	if !origin.Valid() {
 		origin = OriginServer
 	}
-	return Analysis{
+	newCode := NewCode{PreviousID: previousID, Counts: newCounts, Rating: NewCodeRating{Security: newRating.Security, Reliability: newRating.Reliability}}
+	if in.Previous != nil {
+		now, before := incompleteChecks(overallRating), baselineIncompleteChecks(in.Previous)
+		newCode.AddedChecks, newCode.DroppedChecks = without(before, now), without(now, before)
+	}
+	analysis := Analysis{
 		ID: in.ID, TenantID: in.TenantID.String(), ProjectID: in.ProjectID.String(),
 		ProjectKey: in.ProjectKey, CreatedAt: in.CreatedAt, Origin: origin, CI: in.CI, SourceRef: in.SourceRef,
 		SourceCommit: in.SourceCommit, SourceRevision: in.SourceRevision,
 		Capabilities: in.Capabilities, SourceManifest: in.SourceManifest, SourceBackend: in.SourceBackend, Comparison: in.Comparison, FileChanges: in.FileChanges, Annotations: in.Annotations,
 		Measures: measures, Gate: gate,
 		GateInfo: GateInfo{Key: gateDef.Key, Name: gateName, Source: gateSource}, Issues: counts,
-		InternalIssues: issues, NewCode: NewCode{PreviousID: previousID, Counts: newCounts, Rating: NewCodeRating{Security: newRating.Security, Reliability: newRating.Reliability}},
+		InternalIssues: issues, NewCode: newCode,
 		Delta: buildDelta(counts, measures, overallRating, in.Previous, in.Snapshot, in.ComplexityBaseline, in.ComplexityBaselineReason), Coverage: in.Coverage,
 		Duplication: derefDuplication(in.Duplication), Coupling: in.Coupling, BehavioralHotspots: in.BehavioralHotspots, Rating: overallRating,
 		Hotspots: in.Hotspots, NewHotspots: in.NewHotspots,
-		Snapshot: in.Snapshot,
-	}, nil
+		Snapshot: in.Snapshot, ChecksRecorded: true,
+	}
+	if analysis.ChangedLinesOnly() {
+		// Subtracting the whole Project from a change would read as issues fixed.
+		analysis.Delta = nil
+	}
+	return analysis, nil
 }
 
 type issueFinding struct {
@@ -488,6 +532,28 @@ func ChangedLineSet(changes []FileChange) map[string]map[int]bool {
 		}
 	}
 	return out
+}
+
+// Introduced returns a function that reports whether the change under analysis can have added a finding that
+// previous lacks. Only a pull request whose target branch has no analysis yet answers no: with nothing to
+// compare with, a finding on a line the pull request did not touch belongs to the backlog. A finding without a
+// line, such as a vulnerable dependency, still counts, and so does every finding when the changed lines are
+// not known.
+func Introduced(previous *Analysis, ci *CIContext, changes []FileChange) func(location *finding.SourceLocation, key string) bool {
+	var changed map[string]map[int]bool
+	if previous == nil && ci.PullRequestTarget() != "" {
+		changed = ChangedLineSet(changes)
+	}
+	if len(changed) == 0 {
+		return func(*finding.SourceLocation, string) bool { return true }
+	}
+	return func(location *finding.SourceLocation, key string) bool {
+		if location != nil && location.Validate() == nil {
+			return changed[location.File][location.StartLine]
+		}
+		file, line, ok := qualitygate.FileLineOf(key)
+		return !ok || changed[file][line]
+	}
 }
 
 // derefDuplication keeps the persisted Analysis shape: a missing walk is stored as the zero report, as it
@@ -667,19 +733,65 @@ func (a Analysis) SourceBackendOrLocal() string {
 	return a.SourceBackend
 }
 
-// ratingGateMetrics maps the gate metrics that read a grade to the graded dimension.
-var ratingGateMetrics = map[string]rating.Dimension{
-	qualitygate.MetricSecurityRating:  rating.Security,
-	qualitygate.MetricReliability:     rating.Reliability,
-	qualitygate.MetricMaintainability: rating.Maintainability,
+// incompleteChecks names the checks behind the grades that did not complete, whatever the reason.
+func incompleteChecks(rep rating.Report) []string {
+	var out []string
+	for _, g := range rep.Gaps {
+		for _, o := range g.Missing {
+			out = append(out, o.Check)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
-// gatesUnsupportedRating reports whether the gate holds a condition on a grade whose required check was
-// unavailable or failed. Such a grade is a lower bound, so the gate cannot pass on it. A check that was
-// not requested leaves the grade qualified in the report but does not block the gate.
+// baselineIncompleteChecks is incompleteChecks for a stored baseline. A CLI that pushed before checks were
+// recorded never ran the structural and bug checks.
+func baselineIncompleteChecks(previous *Analysis) []string {
+	if !previous.ChecksRecorded && previous.Origin == OriginCI && len(previous.Rating.Gaps) == 0 {
+		return []string{"bugs", "structural"}
+	}
+	return incompleteChecks(previous.Rating)
+}
+
+// without returns the entries of a that b lacks.
+func without(a, b []string) []string {
+	var out []string
+	for _, v := range a {
+		if !slices.Contains(b, v) {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// gateMetricDimensions maps the gate metrics that read one dimension's findings to that dimension. They need
+// the checks its grade needs.
+var gateMetricDimensions = map[string]rating.Dimension{
+	qualitygate.MetricSecurityRating:              rating.Security,
+	qualitygate.MetricNewVulnerability:            rating.Security,
+	qualitygate.MetricSecurityHotspotsReviewed:    rating.Security,
+	qualitygate.MetricNewSecurityHotspotsReviewed: rating.Security,
+	qualitygate.MetricReliability:                 rating.Reliability,
+	qualitygate.MetricMaintainability:             rating.Maintainability,
+}
+
+// severityCountMetrics count findings of every kind, so a missing bug or structural check lowers them.
+var severityCountMetrics = map[string]bool{
+	qualitygate.MetricNewCritical: true, qualitygate.MetricNewHigh: true, qualitygate.MetricNewMedium: true,
+	qualitygate.MetricNewIssues: true, qualitygate.MetricTotalCritical: true,
+}
+
+// gatesUnsupportedRating reports whether the gate holds a condition on a grade, a finding count or a hotspot
+// review whose check was unavailable or failed. Such a value is a lower bound, so the gate cannot pass on it. A check that
+// was not requested leaves the grade qualified in the report but does not block the gate.
 func gatesUnsupportedRating(gate qualitygate.Gate, rep rating.Report) bool {
+	findingsMissing := slices.ContainsFunc(rep.MissingChecks(), func(o rating.CheckOutcome) bool { return o.Check == "bugs" || o.Check == "structural" })
 	for _, c := range gate.Conditions {
-		if dim, ok := ratingGateMetrics[c.Metric]; ok && rep.Unsupported(dim) {
+		if findingsMissing && severityCountMetrics[c.Metric] {
+			return true
+		}
+		if dim, ok := gateMetricDimensions[c.Metric]; ok && rep.Unsupported(dim) {
 			return true
 		}
 	}

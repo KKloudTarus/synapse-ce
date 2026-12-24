@@ -30,13 +30,12 @@ import type {
   ProjectIssue,
   QualityGate,
   QualityProfile,
-  RatingCheckOutcome,
-  RatingGap,
   RuleType,
   ScanJob,
   Severity,
 } from '../types'
 import { mapProjectOverviewResponse, type ProjectOverview } from '../projectOverview'
+import { mapCheckNames, mapRatingGaps } from '../ratingGaps'
 import {
   mapBehavioralHotspotsResponse,
   mapProjectMeasureResponse,
@@ -116,29 +115,6 @@ function mapProjectSummaryAnalysis(r: any): ProjectAnalysis {
   return { id: r.id ?? '', createdAt: r.created_at ?? '', origin: r.origin === 'ci' ? 'ci' : 'server', ci: null, sourceRef: '', sourceCommit: r.source_commit ?? '', gate: { passed: r.gate_status ? r.gate_status === 'passed' : r.gate_passed ?? false, incomplete: r.gate_status === 'incomplete', results: [] }, gateInfo: { key: r.gate_info?.key ?? '', name: r.gate_info?.name ?? 'Quality gate', source: r.gate_info?.source ?? '' }, issues: counts(r.issues), qualityCounts: r.quality_counts ?? null, newCode: { previousId: '', counts: { ...counts(null), total: r.new_issues ?? 0 }, rating: { security: '?', reliability: '?', maintainability: null } }, delta: null, measures: {}, coverage: null, duplication: { blocks: [], duplicatedLines: 0, totalLines: 0, files: 0 }, rating: grade(r.rating) }
 }
 
-const RATING_DIMENSIONS: readonly RatingGap['dimension'][] = ['security', 'reliability', 'maintainability']
-const RATING_CHECK_STATUSES: readonly RatingCheckOutcome['status'][] = ['completed', 'unavailable', 'failed', 'not_requested']
-
-// mapRatingGaps keeps only well-formed gaps. A gap with an unknown dimension is dropped; a check with an
-// unknown status reads as unavailable, so an unrecognised outcome never lets a grade look fully supported.
-export function mapRatingGaps(value: unknown): RatingGap[] {
-  if (!Array.isArray(value)) return []
-  const out: RatingGap[] = []
-  for (const raw of value as any[]) {
-    const dimension = raw?.dimension
-    if (!RATING_DIMENSIONS.includes(dimension)) continue
-    const missing: RatingCheckOutcome[] = (Array.isArray(raw?.missing) ? raw.missing : [])
-      .filter((m: any) => typeof m?.check === 'string' && m.check !== '')
-      .map((m: any) => ({
-        check: m.check,
-        status: RATING_CHECK_STATUSES.includes(m.status) ? m.status : 'unavailable',
-        reason: typeof m.reason === 'string' ? m.reason : '',
-      }))
-    if (missing.length > 0) out.push({ dimension, missing })
-  }
-  return out
-}
-
 function mapProjectAnalysis(r: any): ProjectAnalysis {
   const counts = (value: any) => ({ total: value?.total ?? 0, byKind: value?.by_kind ?? {}, bySeverity: value?.by_severity ?? {}, byStatus: value?.by_status ?? {} })
   const rating = (value: any): CodeRating => ({
@@ -154,7 +130,8 @@ function mapProjectAnalysis(r: any): ProjectAnalysis {
     id: r.id ?? '', createdAt: r.created_at ?? '', origin, ci, sourceRef: r.source_ref ?? '', sourceCommit: r.source_commit ?? '',
     gate: { passed: r.gate?.passed ?? false, incomplete: r.gate?.incomplete === true, results: (r.gate?.results ?? []).map((result: any) => ({ condition: { metric: result.metric ?? '', op: result.op ?? '', threshold: result.threshold ?? 0 }, actual: result.actual ?? 0, passed: result.passed ?? false, unmeasured: result.unmeasured === true })) },
     gateInfo: { key: r.gate_info?.key ?? '', name: r.gate_info?.name ?? 'Quality gate', source: r.gate_info?.source ?? '' },
-    issues: counts(r.issues), newCode: { previousId: r.new_code?.previous_id ?? '', counts: counts(r.new_code?.counts), rating: { security: (r.new_code?.rating?.security ?? '?') as Grade, reliability: (r.new_code?.rating?.reliability ?? '?') as Grade, maintainability: r.new_code?.rating?.maintainability ? r.new_code.rating.maintainability as Grade : null } },
+    issues: counts(r.issues), newCode: { previousId: r.new_code?.previous_id ?? '', counts: counts(r.new_code?.counts), rating: { security: (r.new_code?.rating?.security ?? '?') as Grade, reliability: (r.new_code?.rating?.reliability ?? '?') as Grade, maintainability: r.new_code?.rating?.maintainability ? r.new_code.rating.maintainability as Grade : null },
+      addedChecks: mapCheckNames(r.new_code?.added_checks), droppedChecks: mapCheckNames(r.new_code?.dropped_checks) },
     delta: r.delta ? { issues: counts(r.delta.issues), measures: r.delta.measures ?? {}, ratings: r.delta.ratings ?? {} } : null, measures: r.measures ?? {},
     coverage: r.coverage ? { coveredLines: r.coverage.covered_lines ?? 0, totalLines: r.coverage.total_lines ?? 0 } : null,
     duplication: { blocks: [], duplicatedLines: r.duplication?.duplicated_lines ?? 0, totalLines: r.duplication?.total_lines ?? 0, files: r.duplication?.files ?? 0 },
@@ -162,6 +139,7 @@ function mapProjectAnalysis(r: any): ProjectAnalysis {
       ? r.duplication_available
       : (r.duplication?.total_lines ?? 0) > 0 || Object.prototype.hasOwnProperty.call(r.measures ?? {}, 'duplication_density'),
     rating: rating(r.rating),
+    changedLinesOnly: r.changed_lines_only === true,
   }
 }
 

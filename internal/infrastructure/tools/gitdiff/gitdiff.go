@@ -7,10 +7,13 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/projectanalysis"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/gitrepo"
 )
 
@@ -21,6 +24,24 @@ type ChangedLines map[string]map[int]bool
 func (c ChangedLines) Has(file string, line int) bool {
 	m, ok := c[file]
 	return ok && m[line]
+}
+
+// FileChanges returns the changed lines as sorted ranges per file, for an analysis that records which lines a
+// change touched. A diff without its hunks does not say how a file changed, so each one reads as modified.
+func (c ChangedLines) FileChanges() []projectanalysis.FileChange {
+	var out []projectanalysis.FileChange
+	for _, file := range slices.Sorted(maps.Keys(c)) {
+		var ranges []projectanalysis.LineRange
+		for _, line := range slices.Sorted(maps.Keys(c[file])) {
+			if n := len(ranges); n > 0 && ranges[n-1].End == line-1 {
+				ranges[n-1].End = line
+				continue
+			}
+			ranges = append(ranges, projectanalysis.LineRange{Start: line, End: line})
+		}
+		out = append(out, projectanalysis.FileChange{Status: projectanalysis.FileStatusModified, OldPath: file, NewPath: file, Added: ranges})
+	}
+	return out
 }
 
 var hunkRe = regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@`)
@@ -63,26 +84,21 @@ func Changed(ctx context.Context, dir, base string) (ChangedLines, error) {
 func parseDiff(out []byte) ChangedLines {
 	changed := ChangedLines{}
 	var file string
+	added := 0 // added lines left in the current hunk, so that "++ b/x" in a file is not read as a header
 	for _, raw := range strings.Split(string(out), "\n") {
 		switch {
-		case strings.HasPrefix(raw, "+++ b/"):
-			file = strings.TrimPrefix(raw, "+++ b/")
+		case added > 0 && strings.HasPrefix(raw, "+"):
+			added--
 		case strings.HasPrefix(raw, "+++ "):
-			file = "" // /dev/null or unusual header
+			file = newPath(strings.TrimPrefix(raw, "+++ "))
 		case strings.HasPrefix(raw, "@@"):
-			if file == "" {
-				continue
-			}
 			m := hunkRe.FindStringSubmatch(raw)
 			if m == nil {
 				continue
 			}
-			start, _ := strconv.Atoi(m[1])
-			count := 1
-			if m[2] != "" {
-				count, _ = strconv.Atoi(m[2])
-			}
-			if count == 0 {
+			start, count := hunkNumbers(m[1], m[2])
+			added = count
+			if file == "" || count == 0 {
 				continue // a pure deletion hunk adds no lines on the new side
 			}
 			set := changed[file]
@@ -96,4 +112,22 @@ func parseDiff(out []byte) ChangedLines {
 		}
 	}
 	return changed
+}
+
+// newPath reads the path of a "+++" header, or "" when the header names no new file. Git ends a path that
+// contains a space with a tab, and quotes one with special characters like a C string.
+func newPath(header string) string {
+	header = strings.TrimSuffix(header, "\t")
+	if strings.HasPrefix(header, `"`) {
+		unquoted, err := strconv.Unquote(header)
+		if err != nil {
+			return ""
+		}
+		header = unquoted
+	}
+	path, ok := strings.CutPrefix(header, "b/")
+	if !ok {
+		return ""
+	}
+	return path
 }

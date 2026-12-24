@@ -33,8 +33,9 @@ export function ProjectCodePage() {
     if (selection.changed) setParams(selection.params, { replace: true })
   }, [selection.changed, selection.params, setParams])
 
-  const { data: latestAnalysisPage } = useFetch(
-    () => api.projectAnalyses(projectKey, null, branch),
+  // The overview names the latest full analysis. The history can start with any number of changed-lines results.
+  const { data: overview } = useFetch(
+    () => api.projectOverview(projectKey, branch),
     { enabled: !selection.analysisId, deps: [analysisRevision, projectKey, branch] },
   )
 
@@ -43,10 +44,8 @@ export function ProjectCodePage() {
       setLatestAnalysisId(null)
       return
     }
-    if (latestAnalysisPage) {
-      setLatestAnalysisId(latestAnalysisPage.items[0]?.id ?? null)
-    }
-  }, [selection.analysisId, latestAnalysisPage])
+    if (overview) setLatestAnalysisId(overview.latestAnalysis?.id ?? null)
+  }, [selection.analysisId, overview])
 
   const { data: fetchedIndex, loading, error: indexError } = useFetch(
     (signal) => api.listProjectCodeFiles(projectKey, analysisId!, signal),

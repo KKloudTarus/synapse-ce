@@ -11,11 +11,15 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/projectanalysis"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/rating"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/codequality"
 	scauc "github.com/KKloudTarus/synapse-ce/internal/usecase/sca"
 )
 
@@ -135,19 +139,40 @@ type pushedAnalysis struct {
 	Origin    string `json:"origin"`
 	CreatedAt string `json:"created_at"`
 	Gate      struct {
-		Passed bool `json:"passed"`
+		Passed     bool `json:"passed"`
+		Incomplete bool `json:"incomplete"`
 	} `json:"gate"`
-	GateInfo struct {
+	Rating           rating.Report `json:"rating"`
+	ChangedLinesOnly bool          `json:"changed_lines_only"`
+	GateInfo         struct {
 		Name string `json:"name"`
 	} `json:"gate_info"`
 	Issues struct {
 		Total int `json:"total"`
 	} `json:"issues"`
-	NewCode struct {
-		Counts struct {
-			Total int `json:"total"`
-		} `json:"counts"`
-	} `json:"new_code"`
+	NewCode projectanalysis.NewCode `json:"new_code"`
+}
+
+// projectResult returns what a Project analysis records for a scan whose local report may be limited to
+// changed lines: the full findings and the changed lines when the caller kept them, or a result marked as
+// limited by a rating gap.
+func projectResult(res *scauc.ScanResult, full []finding.Finding, changes []projectanalysis.FileChange, changedLinesOnly bool) *scauc.ScanResult {
+	out := *res
+	switch {
+	case changedLinesOnly:
+		report := codequality.Report{}
+		if res.CodeQuality != nil {
+			report = *res.CodeQuality
+			// This second list of the code-quality findings covers the whole tree. The ones on changed lines are in
+			// res.Findings.
+			report.Findings = nil
+		}
+		report.Rating.Gaps = rating.AddGap(report.Rating.Gaps, rating.Security, rating.ChangedLines())
+		out.CodeQuality = &report
+	case full != nil:
+		out.Findings, out.FileChanges = full, changes
+	}
+	return &out
 }
 
 // pushAnalysis records the scan result as the project's next analysis on the server and returns what
@@ -479,16 +504,33 @@ func githubPullRequestNumber(ref string) string {
 	return ""
 }
 
-// reportPush prints the server's verdict for the pipeline log. It is written to stderr so the
+// reportPush prints the server's verdict for the pipeline log. The caller passes stderr so the
 // --json/--sarif/--sbom stdout contracts stay intact.
-func reportPush(analysis pushedAnalysis, console string) {
+func reportPush(w io.Writer, analysis pushedAnalysis, console string) {
 	verdict := "PASSED"
-	if !analysis.Gate.Passed {
+	switch {
+	case analysis.Gate.Passed:
+	case analysis.Gate.Incomplete:
+		verdict = "INCOMPLETE"
+	default:
 		verdict = "FAILED"
 	}
-	fmt.Fprintf(os.Stderr, "synapse-cli: recorded analysis %s on the server (origin %s); managed gate %q %s; issues %d, new %d\n",
+	_, _ = fmt.Fprintf(w, "synapse-cli: recorded analysis %s on the server (origin %s); managed gate %q %s; issues %d, new %d\n",
 		analysis.ID, analysis.Origin, analysis.GateInfo.Name, verdict, analysis.Issues.Total, analysis.NewCode.Counts.Total)
-	fmt.Fprintf(os.Stderr, "synapse-cli: console: %s\n", console)
+	if missing := analysis.Rating.MissingChecks(); len(missing) > 0 {
+		names := make([]string, len(missing))
+		for i, outcome := range missing {
+			names[i] = outcome.String()
+		}
+		_, _ = fmt.Fprintf(w, "synapse-cli: warning: the recorded analysis is incomplete, so its counts and grades are a lower bound: %s\n", strings.Join(names, ", "))
+		if slices.ContainsFunc(missing, func(o rating.CheckOutcome) bool { return o.Check == "structural" || o.Check == "bugs" }) {
+			_, _ = fmt.Fprintf(w, "synapse-cli: the structural and bug checks run in the synapse-ast helper. Put the one from the release of this CLI next to synapse-cli or on PATH, or set SYNAPSE_AST_BIN; the macOS archives do not contain it, so build it there with a C compiler: `CGO_ENABLED=1 go install github.com/KKloudTarus/synapse-ce/cmd/synapse-ast@<version of this CLI>`\n")
+		}
+	}
+	if note := analysis.NewCode.CheckChangeNote(); note != "" {
+		_, _ = fmt.Fprintf(w, "synapse-cli: note: %s\n", note)
+	}
+	_, _ = fmt.Fprintf(w, "synapse-cli: console: %s\n", console)
 }
 
 func pushHTTPClient() *http.Client {

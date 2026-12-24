@@ -15,7 +15,7 @@ import { useSearchParams } from 'react-router-dom'
 import { FindingExplorer } from '../../components/codequality/FindingExplorer'
 import { ProjectAnalysisFocusController } from '../../components/codequality/ProjectAnalysisFocusController'
 import { ProjectCoverageDetail } from '../../components/codequality/ProjectCoverageDetail'
-import { GateEvidence, describeRatingGap, ratingGapFailed } from '../../components/codequality/qualityPresentation'
+import { CheckChangeNote, GateEvidence, describeRatingGap, ratingGapFailed } from '../../components/codequality/qualityPresentation'
 import { Button, Card, ErrorState, InfoNote, Pill, cn } from '../../components/ui'
 import { api } from '../../lib/api'
 import { useFetch } from '../../hooks'
@@ -168,6 +168,7 @@ function LatestAnalysisView({
           </div>
         }
       >
+        <CheckChangeNote className="mb-3" added={snapshot.newCode.addedChecks} dropped={snapshot.newCode.droppedChecks} />
         {/* Row 1: Key metrics */}
         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
           <MetricCell label="Total Issues" value={snapshot.issues.total} icon={Virus} />
