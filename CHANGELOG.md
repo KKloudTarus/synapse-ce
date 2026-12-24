@@ -300,6 +300,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A worker no longer claims scans with a sandbox that has no resource limits.** The worker's own sandbox
+  runners tried once to enable the delegated cgroup controllers. When the self-check process was still
+  exiting, the kernel refused, every analyzer was then refused too, and a Project analysis ended as
+  succeeded with its checks recorded as failed. The worker now retries as the launch gate does. If a runner
+  still has no limits, the worker logs the reason and does not claim the jobs that need it; an enforcing
+  worker stops with status 3. See `docs/guide/deployment.md`.
+
 - **Project cards show the right counts, and an incomplete gate reads as incomplete.** The card filed findings
   by severity, so a high severity bug counted as a security problem. Security, Reliability and Maintainability
   now count the vulnerabilities, bugs and code smells of the latest analysis, and a missing count shows a
