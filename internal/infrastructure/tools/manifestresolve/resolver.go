@@ -175,6 +175,9 @@ func (r *Resolver) ResolveGraph(ctx context.Context, dir string) ([]sbom.Compone
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s resolve: parse generated lock: %w", r.spec.ecosystem, err)
 	}
+	for i := range comps {
+		comps[i].Checksums = ownsbom.OneChecksumPerAlgorithm(comps[i].Checksums)
+	}
 	return comps, deps, nil
 }
 

@@ -312,6 +312,25 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   f-string. It stays reported when `executable=`, `env=` or unpacked arguments are not constant. In other
   languages the rule still reads one line.
 
+- **Correlation continues when a page cites more timeline references than one step may fetch (#2494).** A page
+  of up to 100 detections that cited more than 500 causal timeline references, or one detection that cited
+  more than 32, failed as saturated, and every later step read the same page again, so new detections got
+  no incident. Such a page is now staged over several steps. A detection over its own limit is correlated
+  without its timeline; the API or worker logs it, and the audit entry counts it in `timeline_skipped`. The
+  per-detection default rises from 32 to 64, the most a stock agent sends, and a snapshot that an earlier
+  release left on such a page continues with the next run after the upgrade. A background run that ends
+  before its snapshot is finished logs `detection correlation is behind` with the reason. A large backlog
+  still needs many runs, which only new or repaired detections or the correlate route start.
+
+- **A checksum that lockfiles disagree on stays out of the inventory for every lockfile type (#2481).**
+  When two folders pinned one package version with different digests, the owned producer dropped the digest,
+  and the step that fills in missing digests then took it from the first `package-lock.json`,
+  `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `Cargo.lock`, `composer.lock`, `poetry.lock` or `Pipfile.lock`
+  it read. That step now keeps only equal digests and a digest that one lockfile alone records, also for a
+  Syft inventory. Two Python lockfiles that list different files of one release keep the smallest digest they
+  share, where a file that only one of them lists could remove it before. The producer version is now
+  `ownsbom/0.39.0`, so SBOMs cached under an earlier version are regenerated.
+
 - **A signal at the wrong moment no longer fails a sandbox run or a response action.** Very rarely, the
   egress broker refused an approved, in-scope run although its sandbox was fine, and the host agent recorded
   a process stop or restart as unknown. Both read an interrupted `poll` call as a failed check of the process.

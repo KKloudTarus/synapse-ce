@@ -3169,7 +3169,7 @@ func main() {
 			corr, cerr := detectioncompose.NewCorrelator(cfg, detectioncompose.CorrelatorDeps{
 				Detections: detectionRecordStore, Provenance: detectionProvenanceStore, Timeline: endpointTimelineStore,
 				State: correlationStateStore, Incidents: incidentSvc, Reassessor: triScore,
-				Transactions: vulnerabilityTransactions, Audit: auditLog, Clock: clock,
+				Transactions: vulnerabilityTransactions, Audit: auditLog, Clock: clock, Log: log,
 			})
 			if cerr != nil {
 				log.Error("correlation service init failed", "err", cerr)
