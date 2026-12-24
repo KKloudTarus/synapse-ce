@@ -300,6 +300,18 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A Python command call is reported when its arguments start on the next line (#2482).**
+  `generic-command-injection-sink` read only the line of the call, so `subprocess.run(` with every argument
+  on the lines below, the way Black writes a long call, was not reported. A Python command call is now read
+  up to the line that closes it, at most 24 lines below and without comments, and is reported on the line of
+  the call with the data flow and confidence of the same call on one line. `python-quoted-option-injection`
+  reads it the same way. An `executable=` or `env=` on a later line is now judged too, so a fully quoted
+  command with constant values there is no longer reported. A project formatted with Black can get many more
+  findings, the same ones that its calls would give on one line. A constant command without a shell, such as
+  `["git", "diff", "--cached"]`, is no longer reported in any form; the rule took the end of `"diff"` for an
+  f-string. It can still be reported when `executable=`, `env=` or unpacked arguments are not constant. In other
+  languages the rule still reads one line.
+
 - **License files in the test and fixture folders of a vendored Go module are listed only (#2483).** A
   license file in a `test`, `tests`, `fixture` or `fixtures` folder of a module was added to the
   module's licenses, so a GPL-3.0 text in the tests of an MIT module created a "Denied license"

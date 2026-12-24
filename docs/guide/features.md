@@ -107,6 +107,15 @@ dataflow analyzer, and does not reason about framework routing, aliasing, or san
 not claim parity with a dataflow product. Its precision is pinned to a labelled corpus by the
 `TestLabelledCorpusPrecisionAndRecall` gate. Confirmed hits emit `Kind=sast` findings.
 
+A Python command call (`os.system`, `subprocess.run`, `Popen`, `call`, `check_output`) is read with
+the lines that hold its arguments, up to 24 lines below the call, so `generic-command-injection-sink`
+and `python-quoted-option-injection` judge a call that Black writes one argument per line as if it were
+on one line. A call longer than that, or than 4 KB, is judged on the line that opens it. A command of string
+literals only is not reported by `generic-command-injection-sink`, unless it runs with `shell=True`. It can
+still be reported when its `executable=`, `env=` or unpacked arguments are not constant, when it uses triple
+quotes, or when a string in it names a command call. In other languages
+`generic-command-injection-sink` reads one line, so it does not see arguments that start below the call.
+
 Swift has its own pack of `swift-` rules for iOS and macOS sinks: interpolated SQL and `NSPredicate`
 format strings, weak CryptoKit and CommonCrypto primitives, server trust accepted in an authentication
 challenge, cleartext URLs, credentials in `UserDefaults` or logs, `WKWebView` file access and script
