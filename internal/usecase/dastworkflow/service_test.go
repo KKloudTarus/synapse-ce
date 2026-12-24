@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -137,7 +138,9 @@ func workflowForTest(t *testing.T, runner *fakeRunner, applier *fakeApplier) (*S
 	if err != nil {
 		t.Fatal(err)
 	}
-	dr, err := dastrunner.NewService(runner, ev, applier, "curl", time.Second, 4096)
+	dr, err := dastrunner.NewService(runner, ev, applier, "curl", time.Second, 4096, dastrunner.WithResolver(func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("203.0.113.10")}, nil
+	}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +154,7 @@ func workflowForTest(t *testing.T, runner *fakeRunner, applier *fakeApplier) (*S
 
 func testProbe() dastrunner.Probe {
 	return dastrunner.Probe{
-		JudgmentID: "j-1", URL: "https://203.0.113.10/search?q=synapse-canary", Method: "GET",
+		JudgmentID: "j-1", URL: "https://scan.example.test/search?q=synapse-canary", Method: "GET",
 		ExpectedStatus: 200, ExpectedBodyContains: "synapse-canary",
 		ScoreIfConfirmed: 85, ScoreIfRefuted: 30, ExpectedVersion: 2,
 		Rationale: "approved safe canary verifier",
