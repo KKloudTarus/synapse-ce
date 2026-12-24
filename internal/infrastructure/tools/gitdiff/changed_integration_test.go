@@ -78,20 +78,27 @@ func TestChangedKeepsEveryFileNameAndIgnoresHeadersInContent(t *testing.T) {
 		}
 	}
 	git("init", "-q")
-	git("commit", "--no-gpg-sign", "--allow-empty", "-qm", "test: seed diff fixture")
 	want := ChangedLines{}
 	names := []string{"plain.c", "my new.c", "näu.c", "tệp mới.c"}
 	if runtime.GOOS != "windows" {
 		names = append(names, "quote\"back\\slash\ttab.c")
 	}
-	for _, name := range names {
-		// The second line reads as a header of another file once git puts its "+" in front.
-		if err := os.WriteFile(filepath.Join(root, name), []byte("int a;\n++ b/other.c\n@@ -1 +90 @@\nint b;\n"), 0o600); err != nil {
-			t.Fatal(err)
+	write := func(content string) {
+		t.Helper()
+		for _, name := range names {
+			if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
 		}
-		want[name] = map[int]bool{1: true, 2: true, 3: true, 4: true}
 	}
+	write("int a;\nint kept;\nint b;\n")
 	git("add", ".")
+	git("commit", "--no-gpg-sign", "-qm", "test: seed diff fixture")
+	// The first line reads as the header of another file once git puts its "+" in front.
+	write("++ b/other.c\nint kept;\nint c;\n")
+	for _, name := range names {
+		want[name] = map[int]bool{1: true, 3: true}
+	}
 	got, err := Changed(t.Context(), root, "HEAD")
 	if err != nil {
 		t.Fatal(err)

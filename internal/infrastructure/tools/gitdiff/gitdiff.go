@@ -44,7 +44,7 @@ func (c ChangedLines) FileChanges() []projectanalysis.FileChange {
 	return out
 }
 
-var hunkRe = regexp.MustCompile(`^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
+var hunkRe = regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@`)
 
 // Changed returns the added/changed lines between base and the working tree of dir. base is a git ref
 // (branch, tag, sha); e.g. "origin/main" or a merge-base. It runs `git -C dir diff --unified=0 base -- .`.
@@ -84,11 +84,9 @@ func Changed(ctx context.Context, dir, base string) (ChangedLines, error) {
 func parseDiff(out []byte) ChangedLines {
 	changed := ChangedLines{}
 	var file string
-	removed, added := 0, 0 // lines left in the current hunk, so that content is never read as a header
+	added := 0 // added lines left in the current hunk, so that "++ b/x" in a file is not read as a header
 	for _, raw := range strings.Split(string(out), "\n") {
 		switch {
-		case removed > 0 && strings.HasPrefix(raw, "-"):
-			removed--
 		case added > 0 && strings.HasPrefix(raw, "+"):
 			added--
 		case strings.HasPrefix(raw, "+++ "):
@@ -98,8 +96,7 @@ func parseDiff(out []byte) ChangedLines {
 			if m == nil {
 				continue
 			}
-			_, removed = hunkNumbers("0", m[1])
-			start, count := hunkNumbers(m[2], m[3])
+			start, count := hunkNumbers(m[1], m[2])
 			added = count
 			if file == "" || count == 0 {
 				continue // a pure deletion hunk adds no lines on the new side
