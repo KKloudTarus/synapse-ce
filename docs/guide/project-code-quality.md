@@ -67,6 +67,13 @@ GET  /api/v1/projects/{key}/issues/{id}/history
 POST /api/v1/projects/{key}/issues/{id}/transitions
 ```
 
+The list covers every issue the project has recorded. Add `?branch=<name>` to list only the issues in
+that branch's latest analysis, with the file, line, severity and new-code state from that analysis. The
+status is shared: an issue accepted on one branch is accepted on every branch that has it. A branch
+without an analysis returns an empty list. When the analysis is older than issue tracking, `untracked` in the
+response says how many of its issues cannot be listed. A paging cursor stops working when a newer analysis of the
+branch completes; start again from the first page.
+
 Every transition is recorded, so `history` explains how an issue reached its current status and who
 decided.
 
@@ -100,6 +107,9 @@ GET /api/v1/projects/{key}/measures     latest measures for one path, with pagin
 GET /api/v1/projects/{key}/analyses/{analysisID}/behavioral-hotspots
                                         ranked files from one immutable analysis
 ```
+
+`overview` and `measures` accept `?branch=<name>` and then read that branch's latest analysis. Without it
+they read the latest analysis of any branch.
 
 Measure pagination cursors are signed with `SYNAPSE_MEASURE_CURSOR_SECRET`, which is required in
 production. Ratings are A–E grades for security, reliability, and maintainability, computed

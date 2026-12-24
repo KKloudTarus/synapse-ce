@@ -305,6 +305,8 @@ type ProjectFindingStatusStore interface {
 // projections and their append-only triage lifecycle. It mirrors ProjectHotspotStore.
 type ProjectIssueStore interface {
 	ListIssues(ctx context.Context, tenantID, projectID shared.ID, filter issue.ListFilter) (issue.Page, error)
+	// IssuesByKeys returns the Project's issues whose keys are in keys, by key.
+	IssuesByKeys(ctx context.Context, tenantID, projectID shared.ID, keys []string) (map[string]issue.Issue, error)
 	GetIssue(ctx context.Context, tenantID, projectID, issueID shared.ID) (issue.Issue, error)
 	TransitionIssue(ctx context.Context, cmd issue.TransitionCommand) (issue.Issue, issue.ReviewEvent, error)
 	IssueHistory(ctx context.Context, tenantID, projectID, issueID shared.ID) ([]issue.ReviewEvent, error)

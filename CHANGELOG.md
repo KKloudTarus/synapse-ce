@@ -300,6 +300,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Project pages show the branch chosen in the header.** Analysis details, Code, Measures and Issues
+  ignored the branch selector and showed the latest scan of any branch, and changing tab dropped the
+  choice. They now follow it, and the choice stays in the address across tabs and reloads.
+  `GET /api/v1/projects/{key}/measures` and `GET /api/v1/projects/{key}/issues` accept `branch`; an
+  issue listed for a branch shows the file, line and severity from that branch's own analysis even when
+  another branch was scanned later. Security Hotspots, Dependencies and Source findings cannot be
+  limited to a branch and now say what they show. (#2476)
+
 - **A Python command call is reported when its arguments start on the next line (#2482).**
   `generic-command-injection-sink` read only the line of the call, so `subprocess.run(` with every argument
   on the lines below, the way Black writes a long call, was not reported. A Python command call is now read
