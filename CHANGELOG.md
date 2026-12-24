@@ -308,7 +308,7 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   per-detection default rises from 32 to 64, the most a stock agent sends, and a snapshot that an earlier
   release left on such a page continues with the next run after the upgrade. A background run that ends
   before its snapshot is finished logs `detection correlation is behind` with the reason. A large backlog
-  still needs several runs, which only new or repaired detections or the correlate route start.
+  still needs many runs, which only new or repaired detections or the correlate route start.
 
 - **A signal at the wrong moment no longer fails a sandbox run or a response action.** Very rarely, the
   egress broker refused an approved, in-scope run although its sandbox was fine, and the host agent recorded

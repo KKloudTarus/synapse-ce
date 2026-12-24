@@ -704,7 +704,8 @@ behind` with the tenant, the engagement and the reason: `step_failed` with the e
 that finishes its snapshot logs nothing, also when more detections arrived in the meantime. Nothing
 continues the remaining work by itself: the next batch that seals detections, or the next repaired
 detection, starts another run, and `POST /api/v1/fleet/engagements/{id}/correlate` runs one step on
-demand. An engagement with a large backlog and no new detections needs several of these calls.
+demand. An engagement with a large backlog and no new detections needs many of these calls, hundreds for
+a few thousand detections.
 
 ### Response settings
 

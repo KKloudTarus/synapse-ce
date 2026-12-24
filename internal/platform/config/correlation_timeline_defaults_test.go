@@ -28,7 +28,7 @@ func TestLoadCorrelationTimelineDefaultFollowsALowerPageLimit(t *testing.T) {
 		{"1", "", 1, true},
 		{"40", "20", 20, true},
 		{"40", "41", 41, false},
-		{"0", "", 1, false},
+		{"0", "", 64, false},
 	} {
 		t.Run("page "+tc.page+", detection "+tc.detection, func(t *testing.T) {
 			t.Setenv("SYNAPSE_FLEET_CORRELATION_ENABLED", "true")
