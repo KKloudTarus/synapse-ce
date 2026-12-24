@@ -419,6 +419,25 @@ func compactIssuesOnly(in []finding.Finding) []Issue {
 	return issues
 }
 
+// NewIssueKeys returns the keys of the issues that are new in this analysis compared with previous,
+// by the same rule that produced the stored new-code counts. A nil previous makes every issue new.
+func (a Analysis) NewIssueKeys(previous *Analysis) map[string]bool {
+	before := map[string]Issue{}
+	if previous != nil {
+		for _, item := range previous.InternalIssues {
+			before[item.Key] = item
+		}
+	}
+	out := map[string]bool{}
+	for _, item := range a.InternalIssues {
+		old, found := before[item.Key]
+		if materiallyNew(item, old, !found) {
+			out[item.Key] = true
+		}
+	}
+	return out
+}
+
 func materiallyNew(current, previous Issue, missingPrevious bool) bool {
 	if missingPrevious {
 		return true

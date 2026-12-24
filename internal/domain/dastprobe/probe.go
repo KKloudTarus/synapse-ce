@@ -107,6 +107,17 @@ func RequireHostName(raw string) error {
 	return nil
 }
 
+// RequireVerifierHostName applies the shared address policy to verifier probes.
+func RequireVerifierHostName(raw string) error {
+	if err := ValidateURL(raw); err != nil {
+		return err
+	}
+	if err := RequireHostName(raw); err != nil {
+		return fmt.Errorf("%w: DAST verifier probe must use a host name, not an IP address; add a DNS name for the host to the engagement scope and probe that name", shared.ErrValidation)
+	}
+	return nil
+}
+
 // numericHost reports whether every dot-separated label is a decimal, octal or hexadecimal
 // number. No DNS name has a numeric top-level label, so this never refuses a real host name.
 func numericHost(host string) bool {

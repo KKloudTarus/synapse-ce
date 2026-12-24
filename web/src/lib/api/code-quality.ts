@@ -46,9 +46,9 @@ import {
 import { ApiError, errorFromResponse } from './errors'
 import { blobDownload, req, snapshotAuth } from './client'
 
-// Branch arguments on measures, issues, hotspots, dependency graphs/subtree exports
-// and latest-analysis reads serve playground fixtures only. Keep those call sites
-// gated until the server supports them; project overview already supports branch.
+// Branch arguments on hotspots and on dependency graphs/subtree exports serve playground
+// fixtures only: the server does not limit those reads to a branch. Keep those call sites
+// gated until it does. Overview, analyses, measures and issues support branch.
 
 import type { ProjectWire } from './wire'
 import { mapScanJob, mapCodeQualityReport } from './scan'
@@ -112,7 +112,7 @@ function mapProject(r: ProjectWire): Project {
 function mapProjectSummaryAnalysis(r: any): ProjectAnalysis {
   const counts = (value: any) => ({ total: value?.total ?? 0, byKind: value?.by_kind ?? {}, bySeverity: value?.by_severity ?? {}, byStatus: value?.by_status ?? {} })
   const grade = (value: any): CodeRating => ({ security: (value?.security ?? '?') as CodeRating['security'], reliability: (value?.reliability ?? '?') as CodeRating['reliability'], maintainability: (value?.maintainability ?? '?') as CodeRating['maintainability'], techDebtMinutes: 0, debtRatioPct: 0, linesOfCode: 0 })
-  return { id: r.id ?? '', createdAt: r.created_at ?? '', origin: r.origin === 'ci' ? 'ci' : 'server', ci: null, sourceRef: '', sourceCommit: r.source_commit ?? '', gate: { passed: r.gate_passed ?? false, results: [] }, gateInfo: { key: r.gate_info?.key ?? '', name: r.gate_info?.name ?? 'Quality gate', source: r.gate_info?.source ?? '' }, issues: counts(r.issues), newCode: { previousId: '', counts: { ...counts(null), total: r.new_issues ?? 0 }, rating: { security: '?', reliability: '?', maintainability: null } }, delta: null, measures: {}, coverage: null, duplication: { blocks: [], duplicatedLines: 0, totalLines: 0, files: 0 }, rating: grade(r.rating) }
+  return { id: r.id ?? '', createdAt: r.created_at ?? '', origin: r.origin === 'ci' ? 'ci' : 'server', ci: null, sourceRef: '', sourceCommit: r.source_commit ?? '', gate: { passed: r.gate_status ? r.gate_status === 'passed' : r.gate_passed ?? false, incomplete: r.gate_status === 'incomplete', results: [] }, gateInfo: { key: r.gate_info?.key ?? '', name: r.gate_info?.name ?? 'Quality gate', source: r.gate_info?.source ?? '' }, issues: counts(r.issues), qualityCounts: r.quality_counts ?? null, newCode: { previousId: '', counts: { ...counts(null), total: r.new_issues ?? 0 }, rating: { security: '?', reliability: '?', maintainability: null } }, delta: null, measures: {}, coverage: null, duplication: { blocks: [], duplicatedLines: 0, totalLines: 0, files: 0 }, rating: grade(r.rating) }
 }
 
 function mapProjectAnalysis(r: any): ProjectAnalysis {
@@ -628,6 +628,7 @@ export const codeQualityApi = {
         open: res.summary?.open ?? 0,
         resolved: res.summary?.resolved ?? 0,
       },
+      untracked: res.untracked ?? 0,
     }
   },
 

@@ -1238,7 +1238,7 @@ func main() {
 		detectionSources = []ports.DetectionSource{dispatchOnly}
 		log.Info("SCA execution adapters omitted from dispatch-only API")
 	} else {
-		execution, eerr := scacompose.BuildExecution(cfg, log, advisoryStore, scmConnectorStore)
+		execution, eerr := scacompose.BuildExecution(context.Background(), cfg, log, advisoryStore, scmConnectorStore)
 		if eerr != nil {
 			log.Error(eerr.Error())
 			os.Exit(1)
@@ -3169,7 +3169,7 @@ func main() {
 			corr, cerr := detectioncompose.NewCorrelator(cfg, detectioncompose.CorrelatorDeps{
 				Detections: detectionRecordStore, Provenance: detectionProvenanceStore, Timeline: endpointTimelineStore,
 				State: correlationStateStore, Incidents: incidentSvc, Reassessor: triScore,
-				Transactions: vulnerabilityTransactions, Audit: auditLog, Clock: clock,
+				Transactions: vulnerabilityTransactions, Audit: auditLog, Clock: clock, Log: log,
 			})
 			if cerr != nil {
 				log.Error("correlation service init failed", "err", cerr)

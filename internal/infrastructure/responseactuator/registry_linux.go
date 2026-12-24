@@ -349,9 +349,7 @@ func replacementStillPinned(process *trackedProcess, startNanos uint64) bool {
 	if process.replacementPIDFD < 0 || process.replacementStartTick == 0 || startNanos/linuxUserTickNanos != process.replacementStartTick {
 		return false
 	}
-	fds := []unix.PollFd{{Fd: int32(process.replacementPIDFD), Events: unix.POLLIN}}
-	n, err := unix.Poll(fds, 0)
-	if err != nil || n != 0 {
+	if exited, err := pidfdExited(process.replacementPIDFD); err != nil || exited {
 		return false
 	}
 	current, err := readProcessStartTick(process.replacementPID)
@@ -549,16 +547,24 @@ func processExited(process *trackedProcess) (bool, error) {
 	if process.exited {
 		return true, nil
 	}
-	fds := []unix.PollFd{{Fd: int32(process.pidfd), Events: unix.POLLIN}}
-	ready, err := unix.Poll(fds, 0)
+	exited, err := pidfdExited(process.pidfd)
 	if err != nil {
 		return false, fmt.Errorf("poll process pidfd: %w", err)
 	}
-	if ready != 0 {
-		process.exited = true
-		return true, nil
+	process.exited = exited
+	return exited, nil
+}
+
+// pidfdExited repeats a poll that a signal interrupted: the Go runtime signals its own threads, and that says
+// nothing about the process.
+func pidfdExited(pidfd int) (bool, error) {
+	fds := []unix.PollFd{{Fd: int32(pidfd), Events: unix.POLLIN}}
+	for {
+		ready, err := unix.Poll(fds, 0)
+		if !errors.Is(err, unix.EINTR) {
+			return ready != 0, err
+		}
 	}
-	return false, nil
 }
 
 func validateRestartableProcess(process *trackedProcess) error {

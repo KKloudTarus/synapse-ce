@@ -143,7 +143,7 @@ func TestMeasuresWithholdAnUndecidedSecurityGrade(t *testing.T) {
 			if _, err := svc.ImportAnalysis(context.Background(), "tenant", "project", ImportAnalysisInput{Actor: "ci-bot", Result: &tc.result}); err != nil {
 				t.Fatal(err)
 			}
-			res, err := svc.GetMeasures(context.Background(), "tenant", "project", "", []string{"ratings"}, 50, "")
+			res, err := svc.GetMeasures(context.Background(), "tenant", "project", "", "", []string{"ratings"}, 50, "")
 			if err != nil || res.Node == nil || res.Node.Ratings == nil {
 				t.Fatalf("measures=%+v err=%v", res, err)
 			}

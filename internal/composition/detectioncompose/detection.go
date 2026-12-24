@@ -114,6 +114,9 @@ type CorrelatorDeps struct {
 	Transactions ports.TenantTransactionRunner
 	Audit        ports.AuditLogger
 	Clock        ports.Clock
+	// Log receives the warning for a detection correlated without its causal timeline; nil keeps
+	// slog.Default.
+	Log *slog.Logger
 }
 
 // NewCorrelator builds the correlation service (#594 C2/C3) that folds sealed detections into incidents.
@@ -138,6 +141,7 @@ func NewCorrelator(cfg config.Config, d CorrelatorDeps) (*correlationuc.Service,
 	if d.Transactions != nil {
 		corr.SetTransactionRunner(d.Transactions)
 	}
+	corr.SetLogger(d.Log)
 	return corr, nil
 }
 

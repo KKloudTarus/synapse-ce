@@ -312,12 +312,16 @@ type ProjectFindingStatusStore interface {
 // projections and their append-only triage lifecycle. It mirrors ProjectHotspotStore.
 type ProjectIssueStore interface {
 	ListIssues(ctx context.Context, tenantID, projectID shared.ID, filter issue.ListFilter) (issue.Page, error)
+	// IssuesByKeys returns the Project's issues whose keys are in keys, by key.
+	IssuesByKeys(ctx context.Context, tenantID, projectID shared.ID, keys []string) (map[string]issue.Issue, error)
 	GetIssue(ctx context.Context, tenantID, projectID, issueID shared.ID) (issue.Issue, error)
 	TransitionIssue(ctx context.Context, cmd issue.TransitionCommand) (issue.Issue, issue.ReviewEvent, error)
 	IssueHistory(ctx context.Context, tenantID, projectID, issueID shared.ID) ([]issue.ReviewEvent, error)
 	// ResolvedIssueKeys returns the projection keys currently in a resolved (gate-exempt)
 	// status for a Project, so a subsequent analysis can carry the triage forward.
 	ResolvedIssueKeys(ctx context.Context, tenantID, projectID shared.ID) (map[string]bool, error)
+	// CountIssuesByType counts, for each Project, the issues last seen by the given analysis, in one read.
+	CountIssuesByType(ctx context.Context, tenantID shared.ID, analyses map[shared.ID]projectanalysis.Analysis) (map[shared.ID]map[rule.Type]int, error)
 }
 
 // ProjectHotspotStore reads tenant- and Project-scoped hotspot projections.
@@ -2680,6 +2684,10 @@ type MisconfigRawFinding struct {
 	// resources can share one authored File:Line (two overlays over one base), so storage keys on this and
 	// on Resource as well. Empty for a file scanned as written.
 	Rendered string
+	// ListItem names the object, as "namespace/name", when the file declares it as an item of a Kubernetes
+	// List. Several items can share one File:Line in a compact file or a chart template, so storage keys on
+	// this and on Resource as well. Empty for an object declared in its own document.
+	ListItem string
 }
 
 // Location values for a finding on a rendered manifest.
@@ -2757,6 +2765,8 @@ type MisconfigScanReport struct {
 	// UnassessedInputs counts the inputs a rendering or parsing capability could not evaluate at all: a
 	// Kustomize overlay left unrendered because the capability is off, absent, or failed. The raw manifests
 	// behind such an input are still scanned, so this is a coverage gap rather than a lost scan.
+	// It also counts each file whose Kubernetes List held an item that could not be read, and each Kubernetes
+	// manifest with an object that took too much work to read.
 	UnassessedInputs int
 	// UnassessedReasons holds up to a few distinct reasons for UnassessedInputs, so a reader learns what to
 	// enable rather than only that something was skipped.

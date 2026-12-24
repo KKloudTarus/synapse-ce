@@ -13,7 +13,6 @@ const windowStart = (line: number | null) => line ? Math.floor((line - 1) / PROJ
 
 export function ProjectCodePage() {
   const { projectKey, branch, analysisRevision, isRunning } = useProjectRouteContext()
-  const demoBranch = import.meta.env.VITE_PLAYGROUND === '1' ? branch : ''
   const [params, setParams] = useSearchParams()
   const selection = normalizeProjectCodeSearch(params)
   const [latestAnalysisId, setLatestAnalysisId] = useState<string | null>(null)
@@ -36,8 +35,8 @@ export function ProjectCodePage() {
 
   // The overview names the latest full analysis. The history can start with any number of changed-lines results.
   const { data: overview } = useFetch(
-    () => api.projectOverview(projectKey, demoBranch),
-    { enabled: !selection.analysisId, deps: [analysisRevision, projectKey, demoBranch] },
+    () => api.projectOverview(projectKey, branch),
+    { enabled: !selection.analysisId, deps: [analysisRevision, projectKey, branch] },
   )
 
   useEffect(() => {

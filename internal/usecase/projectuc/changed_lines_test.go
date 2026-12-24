@@ -19,10 +19,6 @@ import (
 	scauc "github.com/KKloudTarus/synapse-ce/internal/usecase/sca"
 )
 
-type steppingClock struct{ now time.Time }
-
-func (c *steppingClock) Now() time.Time { c.now = c.now.Add(time.Minute); return c.now }
-
 // critical returns the findings numbered from up to, not including, to.
 func critical(from, to int) []finding.Finding {
 	var out []finding.Finding
@@ -40,6 +36,7 @@ func TestChangedLinesResultNeverStandsForTheProject(t *testing.T) {
 	ctx := context.Background()
 	svc, analyses, _, _ := newImportService(t)
 	svc.clock = &steppingClock{now: time.Date(2026, 9, 5, 12, 0, 0, 0, time.UTC)}
+	svc.SetIssueStore(analyses)
 	if err := svc.SetCursorSecret(testCursorKey); err != nil {
 		t.Fatal(err)
 	}
@@ -66,13 +63,17 @@ func TestChangedLinesResultNeverStandsForTheProject(t *testing.T) {
 		if err != nil || latest.Analysis.ID != want {
 			t.Fatalf("latest analysis=%s err=%v", latest.Analysis.ID, err)
 		}
-		measures, err := svc.GetMeasures(ctx, "tenant", "project", "", []string{"issues"}, 50, "")
-		if err != nil || measures.Analysis == nil || measures.Analysis.ID != want {
-			t.Fatalf("measures=%+v err=%v", measures.Analysis, err)
+		for _, branch := range []string{"", latest.Analysis.Branch()} {
+			measures, err := svc.GetMeasures(ctx, "tenant", "project", branch, "", []string{"issues"}, 50, "")
+			if err != nil || measures.Analysis == nil || measures.Analysis.ID != want {
+				t.Fatalf("branch %q measures=%+v err=%v", branch, measures.Analysis, err)
+			}
 		}
-		page, err := analyses.ListIssues(ctx, "tenant", shared.ID(mustProjectID(t, svc)), issue.ListFilter{Limit: 200})
-		if err != nil || page.Summary.Total != issues {
-			t.Fatalf("issue list total=%d err=%v, want %d", page.Summary.Total, err, issues)
+		for _, branch := range []string{"", latest.Analysis.Branch()} {
+			page, err := svc.ListIssues(ctx, "tenant", "project", branch, issue.ListFilter{Limit: 200})
+			if err != nil || page.Summary.Total != issues {
+				t.Fatalf("branch %q issue list total=%d err=%v, want %d", branch, page.Summary.Total, err, issues)
+			}
 		}
 	}
 

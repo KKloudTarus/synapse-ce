@@ -43,14 +43,13 @@ const LANGUAGE_COLORS = [
 
 export function ProjectAnalysisPage() {
   const { projectKey, branch, isRunning, analysisRevision } = useProjectRouteContext()
-  const demoBranch = import.meta.env.VITE_PLAYGROUND === '1' ? branch : ''
   const [searchParams, setSearchParams] = useSearchParams()
   const navigation = normalizeProjectAnalysisSearch(searchParams)
   const normalizedSearch = navigation.params.toString()
 
   const { data: latest, loading, error, refetch } = useFetch(
-    () => demoBranch ? api.latestProjectAnalysis(projectKey, demoBranch) : api.latestProjectAnalysis(projectKey),
-    { deps: [projectKey, analysisRevision, demoBranch] },
+    () => api.latestProjectAnalysis(projectKey, branch),
+    { deps: [projectKey, analysisRevision, branch] },
   )
 
   useEffect(() => {

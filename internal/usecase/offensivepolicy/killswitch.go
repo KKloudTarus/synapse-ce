@@ -257,6 +257,11 @@ func (k *KillSwitch) Halt(ctx context.Context, tenantID shared.ID, actor, reason
 		if order == nil || order.State.Terminal() || !k.isOffensive(order) {
 			continue
 		}
+		// These two change nothing on a host. A halt order carries this halt to an agent, and an observation
+		// order is the only way to verify a command that was dispatched before it.
+		if order.Capability == workorder.CapabilityResponseHalt || order.Capability == workorder.CapabilityResponseObserve {
+			continue
+		}
 		err := k.orders.Transition(ctx, tenantID, order.ID, workorder.StateCancelled,
 			"offensive kill switch: "+reason, order.State, k.now().UTC())
 		switch {

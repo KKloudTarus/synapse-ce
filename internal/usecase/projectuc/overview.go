@@ -491,6 +491,15 @@ func supportedRatingMetric(rep rating.Report, dim rating.Dimension, grade rating
 	return ratingMetric(grade)
 }
 
+// SupportedRatingGrade gives compact portfolio responses the same withheld grades as the Overview.
+func SupportedRatingGrade(rep rating.Report, dim rating.Dimension, grade rating.Grade) rating.Grade {
+	metric, err := supportedRatingMetric(rep, dim, grade)
+	if err != nil || metric.Grade == nil {
+		return rating.Grade("?")
+	}
+	return grade
+}
+
 func availableRating(grade OverviewGrade) RatingMetric {
 	g := grade
 	return RatingMetric{Availability: MetricAvailable, Grade: &g}
@@ -582,13 +591,19 @@ func finitePercent(value float64) bool {
 	return !math.IsNaN(value) && !math.IsInf(value, 0) && value >= 0 && value <= 100
 }
 
-func overviewGate(gate qualitygate.Result, info projectanalysis.GateInfo) (OverviewGate, error) {
+// OverviewGateStatusFor is shared by the Overview and compact portfolio decisions.
+func OverviewGateStatusFor(gate qualitygate.Result) OverviewGateStatus {
 	status := OverviewGateFailed
 	if gate.Incomplete {
 		status = OverviewGateIncomplete
 	} else if gate.Passed {
 		status = OverviewGatePassed
 	}
+	return status
+}
+
+func overviewGate(gate qualitygate.Result, info projectanalysis.GateInfo) (OverviewGate, error) {
+	status := OverviewGateStatusFor(gate)
 	source, err := overviewGateSource(info.Source)
 	if err != nil {
 		return OverviewGate{}, err

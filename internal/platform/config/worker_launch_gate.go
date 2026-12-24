@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // Launch gate modes (#1559 section 5).
@@ -46,6 +47,16 @@ func (c Config) ResolveWorkerLaunchGate() (string, error) {
 	default:
 		return "", fmt.Errorf("SYNAPSE_WORKER_LAUNCH_GATE must be %q or %q (got %q)", LaunchGateEnforce, LaunchGateReport, c.WorkerLaunchGate)
 	}
+}
+
+// SandboxLimitsWait bounds how long a process waits at startup until its own sandbox runners can apply
+// resource limits: as long as an enforcing launch gate waits for them, and briefly in report mode, so that a
+// development host without a delegated cgroup still starts.
+func (c Config) SandboxLimitsWait() time.Duration {
+	if mode, err := c.ResolveWorkerLaunchGate(); err == nil && mode == LaunchGateReport {
+		return 5 * time.Second
+	}
+	return 60 * time.Second
 }
 
 // ValidateWorkerLaunchGate checks the gate mode, the declared units and the declared tools. A

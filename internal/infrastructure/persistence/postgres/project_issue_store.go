@@ -416,6 +416,34 @@ func (r *ProjectAnalysisStore) CurrentFindingStatuses(ctx context.Context, tenan
 	return out, nil
 }
 
+// IssuesByKeys reads the Project's issues with the given keys through the (tenant, project, key) key.
+func (r *ProjectAnalysisStore) IssuesByKeys(ctx context.Context, tenantID, projectID shared.ID, keys []string) (map[string]issue.Issue, error) {
+	out := make(map[string]issue.Issue, len(keys))
+	if len(keys) == 0 {
+		return out, nil
+	}
+	if err := requireTenant(ctx, r.pool, tenantID, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT id, tenant_id, project_id, issue_key, finding_identity, rule_key, issue_type, title, description, severity, finding_kind, cwe, language, file, location, source_file, start_line, end_line, start_column, end_column,
+		status, version, is_new, first_seen_analysis_id, last_seen_analysis_id, first_seen_at, last_seen_at, created_at, updated_at, last_reviewed_by, last_reviewed_at
+		FROM project_issues WHERE tenant_id=$1 AND project_id=$2 AND issue_key = ANY($3)`, tenantID.String(), projectID.String(), keys)
+		if err != nil {
+			return fmt.Errorf("issues by key: %w", err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			item, err := scanIssue(rows)
+			if err != nil {
+				return fmt.Errorf("scan project issue: %w", err)
+			}
+			out[item.Key] = item
+		}
+		return rows.Err()
+	}); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (r *ProjectAnalysisStore) ResolvedIssueKeys(ctx context.Context, tenantID, projectID shared.ID) (map[string]bool, error) {
 	out := map[string]bool{}
 	if err := requireTenant(ctx, r.pool, tenantID, func(tx pgx.Tx) error {
@@ -431,6 +459,46 @@ func (r *ProjectAnalysisStore) ResolvedIssueKeys(ctx context.Context, tenantID, 
 				return fmt.Errorf("scan resolved issue key: %w", err)
 			}
 			out[key] = true
+		}
+		return rows.Err()
+	}); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (r *ProjectAnalysisStore) CountIssuesByType(ctx context.Context, tenantID shared.ID, analyses map[shared.ID]projectanalysis.Analysis) (map[shared.ID]map[rule.Type]int, error) {
+	out := map[shared.ID]map[rule.Type]int{}
+	if len(analyses) == 0 {
+		return out, nil
+	}
+	var projectIDs, analysisIDs []string
+	var createdAt []time.Time
+	for projectID, analysis := range analyses {
+		projectIDs = append(projectIDs, projectID.String())
+		analysisIDs = append(analysisIDs, analysis.ID)
+		createdAt = append(createdAt, analysis.CreatedAt)
+	}
+	if err := requireTenant(ctx, r.pool, tenantID, func(tx pgx.Tx) error {
+		// last_seen_at is the analysis time, and is what the (tenant, project, last_seen_at) index covers.
+		rows, err := tx.Query(ctx, `SELECT i.project_id, i.issue_type, count(*)
+			FROM unnest($2::text[], $3::text[], $4::timestamptz[]) AS a(project_id, analysis_id, created_at)
+			JOIN project_issues i ON i.tenant_id=$1 AND i.project_id=a.project_id AND i.last_seen_at=a.created_at AND i.last_seen_analysis_id=a.analysis_id
+			GROUP BY i.project_id, i.issue_type`, tenantID.String(), projectIDs, analysisIDs, createdAt)
+		if err != nil {
+			return fmt.Errorf("count project issues by type: %w", err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var projectID, issueType string
+			var n int
+			if err := rows.Scan(&projectID, &issueType, &n); err != nil {
+				return fmt.Errorf("scan project issue count: %w", err)
+			}
+			if out[shared.ID(projectID)] == nil {
+				out[shared.ID(projectID)] = map[rule.Type]int{}
+			}
+			out[shared.ID(projectID)][rule.Type(issueType)] = n
 		}
 		return rows.Err()
 	}); err != nil {

@@ -28,7 +28,7 @@ func (m mockBehavioralHotspotsService) GetBehavioralHotspots(context.Context, sh
 	return m.res, m.err
 }
 
-func (m mockMeasureService) GetMeasures(_ context.Context, _, _, _ string, _ []string, _ int, cursorStr string) (projectuc.ProjectMeasureResponse, error) {
+func (m mockMeasureService) GetMeasures(_ context.Context, _, _, _, _ string, _ []string, _ int, cursorStr string) (projectuc.ProjectMeasureResponse, error) {
 	return m.res, m.err
 }
 
@@ -118,6 +118,18 @@ func TestGetProjectMeasures(t *testing.T) {
 			name:       "duplicate scalar param",
 			key:        "demo",
 			extraQuery: "limit=10&limit=20",
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "branch param",
+			key:        "demo",
+			extraQuery: "branch=main",
+			wantStatus: http.StatusOK,
+		},
+		{
+			name:       "duplicate branch param",
+			key:        "demo",
+			extraQuery: "branch=main&branch=dev",
 			wantStatus: http.StatusBadRequest,
 		},
 		{

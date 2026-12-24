@@ -114,6 +114,17 @@ describe('Project Overview routes', () => {
     expect(router.state.location.search).toContain('branch=develop')
   })
 
+  it.each(['main', 'feature/branch'])('keeps the chosen branch %s across result tabs', async (branch) => {
+    const query = new URLSearchParams({ branch }).toString()
+    const router = renderProjectRoute(`/code-quality/projects/synapse?${query}`)
+    await screen.findByLabelText('Branch')
+    expect(screen.getByRole('link', { name: /^Code$/ })).toHaveAttribute('href', `/code-quality/projects/synapse/code?${query}`)
+    expect(await screen.findByRole('link', { name: 'View Security details' })).toHaveAttribute('href', expect.stringContaining(query))
+    fireEvent.click(screen.getByRole('link', { name: /^Analysis details$/ }))
+    await waitFor(() => expect(api.latestProjectAnalysis).toHaveBeenCalledWith('synapse', branch))
+    expect(router.state.location.search).toBe(`?${query}`)
+  })
+
   it('keeps the selected playground branch when navigating project result tabs', async () => {
     vi.stubEnv('VITE_PLAYGROUND', '1')
     try {
@@ -192,7 +203,7 @@ describe('Project Overview routes', () => {
   it('scopes Analysis and Activity requests to their routes', async () => {
     renderProjectRoute('/code-quality/projects/synapse/analysis')
     expect(await screen.findByText('No completed analysis yet')).toBeInTheDocument()
-    expect(api.latestProjectAnalysis).toHaveBeenCalledWith('synapse')
+    expect(api.latestProjectAnalysis).toHaveBeenCalledWith('synapse', 'main')
     expect(api.projectOverview).not.toHaveBeenCalled()
     expect(api.projectAnalyses).not.toHaveBeenCalled()
 
@@ -241,7 +252,7 @@ describe('Project Overview drill-down routes', () => {
     expect(screen.queryByRole('button', { name: /Maintainability finding/i })).not.toBeInTheDocument()
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Analysis findings' })).toHaveFocus())
     expect(api.latestProjectAnalysis).toHaveBeenCalledTimes(1)
-    expect(api.latestProjectAnalysis).toHaveBeenCalledWith('synapse')
+    expect(api.latestProjectAnalysis).toHaveBeenCalledWith('synapse', 'main')
     expect(api.projectAnalyses).not.toHaveBeenCalled()
   })
 
@@ -409,7 +420,7 @@ describe('Project Overview drill-down routes', () => {
     vi.mocked(api.getProject).mockImplementation((key) => Promise.resolve(buildProject(key, key === 'alpha' ? 'Alpha' : 'Beta')))
     vi.mocked(api.latestProjectAnalysis).mockImplementation((key) => key === 'alpha' ? alphaLatest.promise : Promise.resolve(betaLatest))
     const router = renderProjectRoute('/code-quality/projects/alpha/analysis?focus=security&lens=overall')
-    await waitFor(() => expect(api.latestProjectAnalysis).toHaveBeenCalledWith('alpha'))
+    await waitFor(() => expect(api.latestProjectAnalysis).toHaveBeenCalledWith('alpha', 'main'))
 
     await act(async () => {
       await router.navigate('/code-quality/projects/beta/analysis?focus=reliability&lens=overall')

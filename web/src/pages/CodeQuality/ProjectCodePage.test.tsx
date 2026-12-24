@@ -3,7 +3,7 @@ import { MemoryRouter, useLocation } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ProjectCodePage } from './ProjectCodePage'
 
-let context = { projectKey: 'project', analysisRevision: 0, isRunning: false }
+let context = { projectKey: 'project', branch: 'dev', analysisRevision: 0, isRunning: false }
 
 vi.mock('../../lib/api', () => ({ api: {
   projectAnalyses: vi.fn(),
@@ -41,7 +41,7 @@ function renderPage(initialEntry = '/code') {
 describe('ProjectCodePage', () => {
   beforeEach(() => {
     vi.resetAllMocks()
-    context = { projectKey: 'project', analysisRevision: 0, isRunning: false }
+    context = { projectKey: 'project', branch: 'dev', analysisRevision: 0, isRunning: false }
     vi.mocked(api.listProjectCodeFiles).mockImplementation(async (_key, analysisId) => index(analysisId))
     vi.mocked(api.projectCodeFile).mockResolvedValue({} as never)
     vi.mocked(api.projectCodeDiff).mockResolvedValue({} as never)
@@ -58,7 +58,7 @@ describe('ProjectCodePage', () => {
     vi.mocked(api.projectOverview).mockResolvedValueOnce({ latestAnalysis: { id: 'full' } } as never)
     renderPage('/code')
     expect(await screen.findByText('Analysis full')).toBeInTheDocument()
-    expect(api.projectOverview).toHaveBeenCalledWith('project', '')
+    expect(api.projectOverview).toHaveBeenCalledWith('project', 'dev')
     expect(api.projectAnalyses).not.toHaveBeenCalled()
   })
 

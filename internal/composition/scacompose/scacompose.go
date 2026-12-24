@@ -122,7 +122,7 @@ func ProjectArchiveObjects(cfg config.Config, objects ports.ObjectStore) ports.O
 	return objects
 }
 
-func BuildExecution(cfg config.Config, log *slog.Logger, advisoryStore ports.AdvisoryStore, gitCreds ports.GitCredentialResolver) (Execution, error) {
+func BuildExecution(ctx context.Context, cfg config.Config, log *slog.Logger, advisoryStore ports.AdvisoryStore, gitCreds ports.GitCredentialResolver) (Execution, error) {
 	if err := validateProductionNetworkedTools(cfg); err != nil {
 		return Execution{}, err
 	}
@@ -144,9 +144,11 @@ func BuildExecution(cfg config.Config, log *slog.Logger, advisoryStore ports.Adv
 	// when the sandbox is enabled they run in an ISOLATED sandbox (read-only FS, no
 	// network, dropped caps) – no egress/vault needed. Build/parse output is unchanged.
 	syftGen := syft.New(cfg.SyftBin)
-	grypeSrc := grype.New(cfg.GrypeBin, cfg.GrypeDBDir)
+	grypeSrc := grype.New(cfg.GrypeBin, cfg.GrypeDBDir).WithOffline(cfg.Offline)
 	if cfg.SandboxEnabled {
-		sb, serr := sandbox.NewRunner(cfg.ScanTimeout, cfg.ReconMaxOutput, cfg.SandboxMemMax, cfg.SandboxPidsMax)
+		limitsCtx, cancelLimits := context.WithTimeout(ctx, cfg.SandboxLimitsWait())
+		sb, serr := sandbox.NewRunnerAwaitingLimits(limitsCtx, cfg.ScanTimeout, cfg.ReconMaxOutput, cfg.SandboxMemMax, cfg.SandboxPidsMax, 250*time.Millisecond)
+		cancelLimits()
 		if serr != nil {
 			// Fail CLOSED (re-audit fix): the operator explicitly asked for the sandbox
 			// (SYNAPSE_SANDBOX_ENABLED=true); if it cannot be built we must NOT silently
@@ -155,6 +157,9 @@ func BuildExecution(cfg config.Config, log *slog.Logger, advisoryStore ports.Adv
 			return Execution{}, fmt.Errorf("SYNAPSE_SANDBOX_ENABLED is set but the sandbox is unavailable – refusing to run SCA/acquisition UNSANDBOXED; install bubblewrap or unset the flag: %w", serr)
 		}
 		scaSandbox = sb
+		if err := sb.CgroupLimitsError(); err != nil && (cfg.SandboxMemMax > 0 || cfg.SandboxPidsMax > 0) {
+			log.Error("scan sandbox has no resource limits; every sandboxed scan tool with a limit is refused", "err", err)
+		}
 		// Syft and Grype carry no EgressPolicy, so they remain network-isolated. Remote
 		// acquisition is still attached to this exact runner, but its legacy HostNetwork
 		// request is rejected before Bubblewrap starts until scan grants have an authoritative

@@ -201,4 +201,7 @@ type Page struct {
 	Facets  Facets
 	Next    *Cursor
 	Summary Summary
+	// Untracked counts the issues of a branch's analysis that have no stored issue and so are not listed.
+	// Filters do not change it.
+	Untracked int
 }
