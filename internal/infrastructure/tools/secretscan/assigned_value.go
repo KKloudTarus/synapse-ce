@@ -47,6 +47,10 @@ var (
 		`|^\{[a-z0-9-]+\}|^(?:pbkdf2|scrypt|bcrypt|argon2|scram|md5|crypt)|sha-?[0-9]{1,3}[:$-]|[0-9]\.[0-9]+\.[0-9]|^[0-9]{4}-[0-9]{2}-[0-9]{2}[t ][0-9:.,+z -]*$|^(?:[0-9a-f]{2}[:-]){7}`)
 	// callValueRe matches an unquoted value that is a call or an index expression.
 	callValueRe = regexp.MustCompile(`^[A-Za-z_][\w.]*(?:\(.*\)|\[.*\][\w.]*)[;,]?$`)
+	// nextSettingRe matches the start of another setting on the same line, such as ,db.host=db1 or ;HttpOnly. A name
+	// starts like a word, and a flag without a value consists of words, so that a random value is rarely cut.
+	nextSettingRe = regexp.MustCompile(`[,;&](?:[A-Za-z][a-z]|[A-Z]{2})[\w.\[\]-]*=|[,;](?:[A-Za-z][a-z]|[A-Z]{2})[\w.\[\]-]*:` +
+		`|[,;](?:[A-Z]?[a-z]{3,}|[A-Z]{4,})+(?:[,;]|$)`)
 )
 
 // assignsWordPressKey reports whether generic-secret reports a value on a line with a WordPress key. A long line
@@ -102,7 +106,7 @@ func assignedValues(key *regexp.Regexp) func(rel, text string, decoded bool) [][
 			}
 			if assignment && !plain {
 				// The allow-list may drop the literal for a part that is not the credential, as in
-				// password=...,host=db.example.com. The plain value at its start is reported then.
+				// password="...;host=db.example.com". The plain value at its start is reported then.
 				if start, end = run.valueAt(text, m[1]); start < end {
 					out = append(out, assignedSpan{start, end, false})
 				}
@@ -181,7 +185,7 @@ func (r *plainRun) valueAt(text string, at int) (int, int) {
 }
 
 // literalAt returns the bounds of the literal at offset at: the text between matching quotes, or, when bare is
-// set, the text up to the next whitespace. It returns an empty range when there is no such literal.
+// set, the text up to the next whitespace or setting. It returns an empty range when there is no such literal.
 func literalAt(text string, at int, bare bool) (int, int) {
 	escaped := at < len(text) && text[at] == '\\' // a string inside JSON text: \"value\"
 	open := at
@@ -195,6 +199,9 @@ func literalAt(text string, at int, bare bool) (int, int) {
 		end := at
 		for end < len(text) && end-at <= maxAssignedValue && strings.IndexByte(" \t\r\n", text[end]) < 0 {
 			end++
+		}
+		if next := nextSettingRe.FindStringIndex(text[at:end]); next != nil {
+			end = at + next[0]
 		}
 		return at, end
 	}

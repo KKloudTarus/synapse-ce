@@ -186,6 +186,16 @@ func TestGenericSecretBeforeAnotherSetting(t *testing.T) {
 			t.Errorf("%s: want the password once as %s, got %s", tc.format, tc.rule, findingKeys(got))
 		}
 	}
+	symbols := synthBody("setting symbols", 32, passwordAlphabet)
+	for _, tc := range []struct{ file, format string }{
+		{"deploy.sh", "helm install app --set password=%s,db.host=db1.prod.invalid"},
+		{"deploy.sh", "helm install app --set password=%s,hosts[0]=db1"},
+		{"app.env", "DB_PASSWORD=%s;SSL_MODE=require"},
+		{"app.env", "DB_PASSWORD=%s;Secure"},
+		{"values.yaml", "db: {password: %s,maxPoolSize: 5}"},
+	} {
+		requireWholeValue(t, scanText(t, tc.file, fmt.Sprintf(tc.format, symbols)+"\n"), "generic-secret", symbols, 1)
+	}
 	whole := password + ";x9=B4!k2"
 	requireWholeValue(t, scanText(t, "app.env", "DB_PASSWORD="+whole+"\n"), "generic-secret", whole, 1)
 }
@@ -200,6 +210,11 @@ func TestGenericSecretSymbolValueNegatives(t *testing.T) {
 		"prose":                  {"notes.txt", `The password: it must have 12+ characters, 1 digit & 1 symbol.`},
 		"shell variable":         {"a.sh", `TOKEN="${CI_JOB_TOKEN_V2:-$FALLBACK_1}"`},
 		"digits in a variable":   {"a.yml", "token: $E2E_GITHUB_TOKEN\nsecret: $AUTH0_CLIENT_SECRET\npassword: \"$K8S_DEPLOY_TOKEN\""},
+		"variable and setting":   {"deploy.sh", "helm install app --set password=$K8S_DB_PASSWORD,host=db1.prod.invalid"},
+		"name and settings":      {"deploy.sh", "helm install app --set existingSecret=app-db-secret,db.port=5432,db.user=app1"},
+		"path and setting":       {"app.env", "TOKEN_FILE=/run/secrets/db_password;MODE=2\n# TOKEN_FILE=/run/secrets/db_password;MODE=2"},
+		"cookie":                 {"notes.txt", "token=abc;Path=/;Max-Age=3600;HttpOnly;SameSite=Lax\ntoken=abc;HttpOnly;Path=/;Max-Age=3600;SameSite=Lax"},
+		"form fields":            {"notes.txt", "token=abc&grant_type=password&client_id=App1&scope=a1:B2"},
 		"version pin":            {"requirements.txt", "salt==3006.1;python_version<\"3.9\"\ntokenize-rt==6.1;python_version<\"3.9\""},
 		"salt comparison":        {"a.py", `if salt == "` + symbols + `": pass`},
 		"variables in a string":  {"a.sh", `SECRET="$user1:$pass2@$host3:$port4"`},
