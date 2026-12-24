@@ -304,6 +304,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   load, its own security policy refused the request, and the browser logged an error and used fallback
   fonts. Both fonts now ship with the console, so a page load makes no request to another host. (#2479)
 
+- **The project Activity page shows whole gate values and readable chart labels.** Between 1280 and
+  1440 px the gate cards cut off the threshold, so `100.0% (>= 80.0%)` read as `100.0% (>= 8`. The cards
+  now take their columns from the space they have and wrap a long value. The labels of the trend chart
+  were black in the dark theme too, and now use the text colours of the theme. (#2478)
+
 - **A DAST verifier probe with an IP address target is refused when it is proposed.** With the egress broker,
   such a probe could be approved but never ran. The proposal now answers `400` and stores no approval, and
   a probe approved before this change is refused before it runs. This also refuses address probes that
