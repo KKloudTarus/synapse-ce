@@ -1,7 +1,7 @@
 import { DEMO_ISSUES, DEMO_PACKAGES, SEVERITY_RISK } from '../scenario/catalog'
 import { actionWire, advisoryWire, occurrenceWire, closureManifest, closurePreview, comparisonItems, comparisonWire, cycleWire, inComparisonScope, members, snapshotWire, sourceWire, syncWire } from '../scenario/data'
 import { COMPARISON_ID, INITIAL_ID, RETEST_ID, retest } from '../scenario/store'
-import { analysis, overview, project } from '../workflows/data'
+import { analysis, overview, project, qualityCounts } from '../workflows/data'
 import { QUALITY_ISSUES, counts } from '../workflows/catalog'
 import { type QualityAnalysis } from '../workflows/store'
 import { ADDED_FINDING_INDICES, GATE_KEY, PROFILE_KEY, type IntelligenceState, type IntelRun, type PolicyState, type RemediationState } from './store'
@@ -68,5 +68,5 @@ export function policyAnalysis(p: PolicyState, a: QualityAnalysis) {
     delta: improved ? { issues: { total: -QUALITY_ISSUES.length }, measures: { coverage: 22, duplicated_lines_density: -4 }, ratings: {} } : null,
     gate: { passed: results.every(r => r.passed), results }, gate_info: { key: custom ? GATE_KEY : 'default', name: custom ? custom.name : 'Synapse Way', source: custom ? 'managed' : 'default' } }
 }
-export function policyProject(p: PolicyState) { const wire = project(p.quality)!; const latest = [...p.quality.analyses].reverse().find(a => a.finishedAt); return { ...wire, decorate_pull_requests: p.decoration, default_profile_by_lang: Object.fromEntries(policyProfiles(p).filter(v => v.built_in).map(v => [v.language, v.language === 'typescript' && p.profileAssigned ? PROFILE_KEY : v.key])), latest_analysis: latest ? { ...policyAnalysis(p, latest), gate_passed: policyAnalysis(p, latest).gate.passed, new_issues: latest.ref === 'improved' ? 0 : QUALITY_ISSUES.length } : null } }
+export function policyProject(p: PolicyState) { const wire = project(p.quality)!; const latest = [...p.quality.analyses].reverse().find(a => a.finishedAt); return { ...wire, decorate_pull_requests: p.decoration, default_profile_by_lang: Object.fromEntries(policyProfiles(p).filter(v => v.built_in).map(v => [v.language, v.language === 'typescript' && p.profileAssigned ? PROFILE_KEY : v.key])), latest_analysis: latest ? { ...policyAnalysis(p, latest), gate_passed: policyAnalysis(p, latest).gate.passed, quality_counts: qualityCounts(latest.ref === 'improved'), new_issues: latest.ref === 'improved' ? 0 : QUALITY_ISSUES.length } : null } }
 export function policyOverview(p: PolicyState, branch = '') { const wire = overview(p.quality, branch), a = [...p.quality.analyses].reverse().find(a => a.finishedAt && (!branch || a.ref === branch)); if (!a) return wire; const result = policyAnalysis(p, a); return { ...wire, latest_analysis: { ...wire.latest_analysis!, source_ref: result.source_ref }, gate: { status: result.gate.passed ? 'passed' : 'failed', ...result.gate_info, failed_conditions: result.gate.results.filter(c => !c.passed).map(c => ({ ...c, operator: c.op })) } } }

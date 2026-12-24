@@ -8,7 +8,7 @@ import { useFetch } from '../../hooks'
 import { api, ApiError } from '../../lib/api'
 import { formatOverviewPercentage } from '../../lib/projectOverviewPresentation'
 import type { HotspotListFilter, HotspotPage } from '../../lib/types'
-import { useProjectRouteContext } from './CodeQualityProject'
+import { ProjectScopeNote, useProjectRouteContext } from './CodeQualityProject'
 
 function getGradeColor(grade: string) {
   switch (grade) {
@@ -98,6 +98,7 @@ export function SecurityHotspotsPage() {
 
   return (
     <div className="flex h-[calc(100vh-16rem)] flex-col gap-4 overflow-hidden">
+      {!demoBranch && <ProjectScopeNote branch={branch}>This page lists the security hotspots of the whole project, from every analyzed branch.</ProjectScopeNote>}
       {page?.summary && (
         <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-secondary bg-primary p-4 shadow-xs">
           <div className="flex flex-wrap items-center gap-6">

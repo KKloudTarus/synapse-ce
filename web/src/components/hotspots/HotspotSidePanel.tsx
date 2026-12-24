@@ -10,9 +10,9 @@ import {
   XClose as X,
 } from '@untitledui/icons'
 import { copyText } from '../../lib/clipboard'
-import { projectCodePath } from '../../lib/projectCodeNavigation'
+import { projectCodePath, projectCodeRoot } from '../../lib/projectCodeNavigation'
 import { useEffect, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { api, ApiError } from '../../lib/api'
 import { CanTransitionTo, type CurrentUser, type Hotspot, type HotspotReviewEvent, type HotspotStatus } from '../../lib/types'
 import { Button, ErrorState, Spinner, cn } from '../ui'
@@ -34,6 +34,7 @@ export function HotspotSidePanel({
   onClose: () => void
   onTransition?: (hotspot: Hotspot) => void
 }) {
+  const [params] = useSearchParams()
   const [hotspot, setHotspot] = useState<Hotspot | null>(null)
   const [history, setHistory] = useState<HotspotReviewEvent[]>([])
   const [me, setMe] = useState<CurrentUser | null>(null)
@@ -237,7 +238,7 @@ export function HotspotSidePanel({
               <span>{copied ? 'Copied' : 'Copy'}</span>
             </button>
             <Link
-              to={import.meta.env.VITE_PLAYGROUND === '1' ? projectCodePath(projectKey, { analysisId: hotspot.lastSeenAnalysisId, path: hotspot.location.replace(/:\d+$/, ''), view: 'source', line: Number(hotspot.location.match(/:(\d+)$/)?.[1]) || null, findingId: hotspot.id }, demoBranch) : `/code-quality/projects/${encodeURIComponent(projectKey)}/code`}
+              to={import.meta.env.VITE_PLAYGROUND === '1' ? projectCodePath(projectKey, { analysisId: hotspot.lastSeenAnalysisId, path: hotspot.location.replace(/:\d+$/, ''), view: 'source', line: Number(hotspot.location.match(/:(\d+)$/)?.[1]) || null, findingId: hotspot.id }, demoBranch) : projectCodeRoot(projectKey, params.get('branch'))}
               className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-semibold text-brand-secondary hover:underline"
             >
               <span>View Code</span>

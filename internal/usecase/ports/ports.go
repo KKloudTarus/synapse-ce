@@ -305,12 +305,16 @@ type ProjectFindingStatusStore interface {
 // projections and their append-only triage lifecycle. It mirrors ProjectHotspotStore.
 type ProjectIssueStore interface {
 	ListIssues(ctx context.Context, tenantID, projectID shared.ID, filter issue.ListFilter) (issue.Page, error)
+	// IssuesByKeys returns the Project's issues whose keys are in keys, by key.
+	IssuesByKeys(ctx context.Context, tenantID, projectID shared.ID, keys []string) (map[string]issue.Issue, error)
 	GetIssue(ctx context.Context, tenantID, projectID, issueID shared.ID) (issue.Issue, error)
 	TransitionIssue(ctx context.Context, cmd issue.TransitionCommand) (issue.Issue, issue.ReviewEvent, error)
 	IssueHistory(ctx context.Context, tenantID, projectID, issueID shared.ID) ([]issue.ReviewEvent, error)
 	// ResolvedIssueKeys returns the projection keys currently in a resolved (gate-exempt)
 	// status for a Project, so a subsequent analysis can carry the triage forward.
 	ResolvedIssueKeys(ctx context.Context, tenantID, projectID shared.ID) (map[string]bool, error)
+	// CountIssuesByType counts, for each Project, the issues last seen by the given analysis, in one read.
+	CountIssuesByType(ctx context.Context, tenantID shared.ID, analyses map[shared.ID]projectanalysis.Analysis) (map[shared.ID]map[rule.Type]int, error)
 }
 
 // ProjectHotspotStore reads tenant- and Project-scoped hotspot projections.

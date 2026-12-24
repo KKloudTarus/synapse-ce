@@ -1,7 +1,7 @@
 import { cn } from '../../../components/ui'
 import type { Grade, Project } from '../../../lib/types'
 
-export type Health = 'all' | 'failing' | 'passing' | 'analyzing' | 'failed' | 'unanalyzed'
+export type Health = 'all' | 'failing' | 'passing' | 'incomplete' | 'analyzing' | 'failed' | 'unanalyzed'
 export type SortOption = 'recent' | 'name' | 'issues' | 'failed'
 
 export function formatLang(key: string): string {
@@ -37,6 +37,7 @@ export function projectHealth(project: Project): Exclude<Health, 'all'> {
   if (project.latestJob?.status === 'running') return 'analyzing'
   if (project.latestJob?.status === 'failed') return 'failed'
   if (!project.latestAnalysis) return 'unanalyzed'
+  if (project.latestAnalysis.gate.incomplete) return 'incomplete'
   return project.latestAnalysis.gate.passed ? 'passing' : 'failing'
 }
 

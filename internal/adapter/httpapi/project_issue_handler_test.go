@@ -11,7 +11,7 @@ import (
 
 func TestProjectIssueListParams(t *testing.T) {
 	t.Run("valid facets", func(t *testing.T) {
-		r := httptest.NewRequest("GET", "/?lens=new-code&status=accepted&type=bug&severity=high&rule=r1&language=Go&path=cmd&new_code=true&search=x&limit=10", nil)
+		r := httptest.NewRequest("GET", "/?lens=new-code&status=accepted&type=bug&severity=high&rule=r1&language=Go&path=cmd&new_code=true&search=x&limit=10&branch=main", nil)
 		f, err := projectIssueListParams(r)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -29,6 +29,7 @@ func TestProjectIssueListParams(t *testing.T) {
 
 	cases := []struct{ name, query string }{
 		{"unknown param", "/?bogus=1"},
+		{"duplicate branch", "/?branch=main&branch=dev"},
 		{"invalid status", "/?status=weird"},
 		{"invalid type", "/?type=weird"},
 		{"invalid severity", "/?severity=weird"},
