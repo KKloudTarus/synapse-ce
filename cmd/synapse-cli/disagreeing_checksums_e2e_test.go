@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 )
 
@@ -34,15 +33,14 @@ func writeMinimistService(t *testing.T, dir string, digest [sha512.Size]byte) {
 
 // Two services lock minimist 1.2.5. Through the real CLI, when their lockfiles record different digests,
 // neither the JSON inventory nor the CycloneDX export gives the package a digest, whichever folder holds which
-// one, and both outputs say that the lockfiles disagree. Lockfiles that record the same digest keep it in
-// both outputs, with no warning.
+// one. Lockfiles that record the same digest keep it in both outputs. Neither case is a source warning, which
+// would mark the inventory partial.
 func TestCLILeavesOutAChecksumThatLockfilesDisagreeOn(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds the CLI")
 	}
 	bin := buildCLI(t)
 	work := t.TempDir()
-	const note = "lockfiles record different SHA512 digests for pkg:npm/minimist@1.2.5; the inventory lists none of them"
 	first, second := sha512.Sum512([]byte("first")), sha512.Sum512([]byte("second"))
 	for _, tc := range []struct {
 		name    string
@@ -57,7 +55,6 @@ func TestCLILeavesOutAChecksumThatLockfilesDisagreeOn(t *testing.T) {
 			project := filepath.Join(work, tc.name)
 			writeMinimistService(t, filepath.Join(project, "svc-a"), tc.digests[0])
 			writeMinimistService(t, filepath.Join(project, "svc-b"), tc.digests[1])
-			warned := tc.want == nil
 
 			out, stderr, code := runOfflineLicenseScan(t, bin, work, project, "", "--json")
 			if code != 0 {
@@ -97,8 +94,8 @@ func TestCLILeavesOutAChecksumThatLockfilesDisagreeOn(t *testing.T) {
 			if found != 1 || !slices.Equal(inventory, wantInventory) {
 				t.Fatalf("JSON minimist components = %d with checksums %v, want 1 with %v", found, inventory, wantInventory)
 			}
-			if got := slices.Contains(report.SourceWarnings, note); got != warned {
-				t.Fatalf("JSON source_warnings = %q, want the disagreement named: %v", report.SourceWarnings, warned)
+			if len(report.SourceWarnings) != 0 {
+				t.Fatalf("JSON source_warnings = %q, want none", report.SourceWarnings)
 			}
 
 			out, stderr, code = runOfflineLicenseScan(t, bin, work, project, "", "--sbom")
@@ -108,9 +105,6 @@ func TestCLILeavesOutAChecksumThatLockfilesDisagreeOn(t *testing.T) {
 			export, present := cycloneDXDigests(t, out)["pkg:npm/minimist@1.2.5"]
 			if !present || !slices.Equal(export, wantExport) {
 				t.Fatalf("CycloneDX minimist SHA-512 = %v (present %v), want %v", export, present, wantExport)
-			}
-			if got := strings.Contains(stderr, "synapse-cli: warning: "+note); got != warned {
-				t.Fatalf("--sbom stderr names the disagreement: %v, want %v\nstderr: %.2000s", got, warned, stderr)
 			}
 		})
 	}

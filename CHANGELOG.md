@@ -305,8 +305,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   and the step that fills in missing digests then took it from the first `package-lock.json`,
   `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `Cargo.lock`, `composer.lock`, `poetry.lock` or `Pipfile.lock`
   it read. That step now keeps only equal digests and a digest that one lockfile alone records, also for a
-  Syft inventory. The owned producer names the package and the algorithm in a source warning. Its version is
-  now `ownsbom/0.39.0`, so SBOMs cached under an earlier version are regenerated.
+  Syft inventory. Two Python lockfiles that list different files of one release keep the smallest digest they
+  share, where a file that only one of them lists could remove it before. The producer version is now
+  `ownsbom/0.39.0`, so SBOMs cached under an earlier version are regenerated.
 - **Findings on a Kustomize patch point at the patch when its target names no resource.** A patch whose target
   gives only a kind, a pattern or a selector left its findings on the resource declaration, even when it could
   reach one resource only. They now point at the patch line, also when the patch belongs to a component. A target

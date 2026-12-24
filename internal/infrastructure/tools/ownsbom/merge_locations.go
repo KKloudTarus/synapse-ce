@@ -24,51 +24,48 @@ func (p *lockPins) add(c sbom.Component) {
 
 // apply lists every lockfile on c, sorted, and keeps the checksums that no two lockfiles disagree about. A
 // pnpm workspace member has one manifest however many lockfiles cover it, so its Locations stay as parsed.
-// It returns the algorithms that two lockfiles record different digests for.
-func (p *lockPins) apply(c *sbom.Component) (disputed []string) {
+func (p *lockPins) apply(c *sbom.Component) {
 	slices.Sort(p.paths)
 	if paths := slices.Compact(p.paths); len(paths) > 1 {
 		c.Locations = paths
 	}
 	c.Checksums = p.checksums.Agreed()
-	return p.checksums.disputed()
 }
 
-// LockChecksums collects the checksums that the lockfiles of one package version record, keyed by upper-case
-// algorithm. A zero value marks an algorithm that two lockfiles disagree about. It stays for the rest of the
-// walk, so a later lockfile cannot settle the conflict. The registry merges the copies of a version with it,
-// and the manifest enricher fills another producer's components with it, so neither takes a digest from
-// whichever lockfile it read first.
-type LockChecksums map[string]sbom.Checksum
+// LockChecksums collects the digests that the lockfiles of one package version record, keyed by upper-case
+// algorithm. A Python lockfile lists one digest per artifact file, and two lockfiles can list different files of
+// one release, so it holds the sorted digests that every lockfile with that algorithm records. An empty list
+// marks an algorithm on which the lockfiles share none. It stays for the rest of the walk, so a later lockfile
+// cannot settle the conflict. The registry merges the copies of a version with it, and the manifest enricher
+// fills another producer's components with it, so neither takes a digest from whichever lockfile it read first.
+type LockChecksums map[string][]string
 
 // Add records the checksums that one lockfile lists for the version.
 func (l LockChecksums) Add(sums []sbom.Checksum) {
+	recorded := map[string][]string{}
 	for _, sum := range sums {
 		algorithm := strings.ToUpper(sum.Algorithm)
-		if held, ok := l[algorithm]; ok && held.Value != sum.Value {
-			sum = sbom.Checksum{}
+		recorded[algorithm] = append(recorded[algorithm], sum.Value)
+	}
+	for algorithm, values := range recorded {
+		if held, ok := l[algorithm]; ok {
+			values = slices.DeleteFunc(values, func(value string) bool {
+				_, shared := slices.BinarySearch(held, value)
+				return !shared
+			})
 		}
-		l[algorithm] = sum
+		slices.Sort(values)
+		l[algorithm] = values
 	}
 }
 
-// Agreed returns the checksums that no two lockfiles disagree about, sorted by algorithm, or nil.
+// Agreed returns the smallest shared digest of each algorithm, sorted by algorithm, or nil. One digest is
+// enough for integrity, and the smallest does not depend on the order of the lockfiles or of their lists.
 func (l LockChecksums) Agreed() []sbom.Checksum {
 	var out []sbom.Checksum
 	for _, algorithm := range slices.Sorted(maps.Keys(l)) {
-		if sum := l[algorithm]; sum.Value != "" {
-			out = append(out, sum)
-		}
-	}
-	return out
-}
-
-// disputed returns the algorithms that two lockfiles record different digests for, sorted.
-func (l LockChecksums) disputed() []string {
-	var out []string
-	for _, algorithm := range slices.Sorted(maps.Keys(l)) {
-		if l[algorithm] == (sbom.Checksum{}) {
-			out = append(out, algorithm)
+		if values := l[algorithm]; len(values) > 0 {
+			out = append(out, sbom.Checksum{Algorithm: algorithm, Value: values[0]})
 		}
 	}
 	return out

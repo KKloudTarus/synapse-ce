@@ -65,29 +65,17 @@ func (p pipfilePkg) report(sources *lockSources, name string) bool {
 }
 
 // pyHashChecksums converts a Python lockfile hash list ("<alg>:<hex>", e.g. "sha256:abc…", as Pipfile.lock
-// and poetry.lock record one per artifact file) into component Checksums, keeping the SMALLEST hash of each
-// algorithm (the files share an algorithm but differ per wheel/sdist, and one representative digest is enough
-// for integrity). The smallest does not depend on the order of the list, so two lockfiles with the same files
-// agree. Malformed entries are skipped; returns nil when none parse.
+// and poetry.lock record one per artifact file) into component Checksums. It returns all of them, because the
+// registry needs them to compare lockfiles, and LockChecksums keeps one per algorithm. Malformed entries are
+// skipped; returns nil when none parse.
 func pyHashChecksums(hashes []string) []sbom.Checksum {
-	seen := map[string]int{} // algorithm -> position in out
 	var out []sbom.Checksum
 	for _, h := range hashes {
-		i := strings.IndexByte(h, ':')
-		if i <= 0 || i == len(h)-1 {
-			continue // not "<alg>:<value>"
+		alg, val, _ := strings.Cut(h, ":")
+		alg, val = strings.ToUpper(strings.TrimSpace(alg)), strings.TrimSpace(val)
+		if alg != "" && val != "" {
+			out = append(out, sbom.Checksum{Algorithm: alg, Value: val})
 		}
-		alg := strings.ToUpper(strings.TrimSpace(h[:i]))
-		val := strings.TrimSpace(h[i+1:])
-		if alg == "" || val == "" {
-			continue
-		}
-		if i, ok := seen[alg]; ok {
-			out[i].Value = min(out[i].Value, val)
-			continue
-		}
-		seen[alg] = len(out)
-		out = append(out, sbom.Checksum{Algorithm: alg, Value: val})
 	}
 	return out
 }

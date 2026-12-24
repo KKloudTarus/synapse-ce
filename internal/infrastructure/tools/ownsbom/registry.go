@@ -11,7 +11,6 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -80,8 +79,8 @@ const (
 	// 0.38.0: two lockfiles that disagree about a checksum drop it whatever the folder order, a Python package
 	// keeps the smallest of its recorded hashes, and a pnpm member that two lockfiles cover lists its manifest
 	// once. An SBOM cached under 0.37.0 can differ in all three.
-	// 0.39.0: a package version whose lockfiles record different digests is named in a source warning. An
-	// SBOM cached under 0.38.0 has no warning to replay, and a document with one is not cached.
+	// 0.39.0: Python lockfiles that list different files of one release keep the smallest digest they share.
+	// An SBOM cached under 0.38.0 can lack it, and can hold a digest that the lockfiles disagree on.
 	ownsbomVersion = "ownsbom/0.39.0"
 	// maxManifestBytes caps a single manifest read so a hostile/corrupt repo cannot OOM the scan with an
 	// absurd file. Real manifests are KB–low-MB; exceeding this is malicious or wrong, so it fails loud.
@@ -357,7 +356,7 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 				evidence.Merge(i, &comps[i], c)
 				// Every lockfile that pins this version owns the finding, so all of them are kept.
 				if pins[i] == nil {
-					pins[i] = &lockPins{checksums: map[string]sbom.Checksum{}}
+					pins[i] = &lockPins{checksums: LockChecksums{}}
 					pins[i].add(comps[i])
 				}
 				pins[i].add(c)
@@ -391,11 +390,13 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 	if walkErr != nil {
 		return nil, walkErr
 	}
-	// In component order, so the notes do not depend on map order.
-	for _, i := range slices.Sorted(maps.Keys(pins)) {
-		if disputed := pins[i].apply(&comps[i]); len(disputed) > 0 {
-			notes.add("lockfiles record different " + strings.Join(disputed, " and ") + " digests for " +
-				sbom.ComponentID(comps[i].Name, comps[i].Version, comps[i].PURL) + "; the inventory lists none of them")
+	for i := range comps {
+		if pins[i] != nil {
+			pins[i].apply(&comps[i])
+		} else if len(comps[i].Checksums) > 1 {
+			sums := LockChecksums{}
+			sums.Add(comps[i].Checksums)
+			comps[i].Checksums = sums.Agreed()
 		}
 	}
 	// A nested manifest can describe an installed workspace. Resolve owners

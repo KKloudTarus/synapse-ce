@@ -268,6 +268,10 @@ func TestEnrichComparesLockfileDigestsPerPackageAndAlgorithm(t *testing.T) {
 	const pythonDigest = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 	pypiMinimist := map[string]string{"poetry.lock": "[[package]]\nname = \"minimist\"\nversion = \"1.2.5\"\nfiles = [\n" +
 		"    {file = \"minimist-1.2.5.tar.gz\", hash = \"sha256:" + pythonDigest + "\"},\n]\n"}
+	pipfile := func(hashes ...string) map[string]string {
+		return map[string]string{"Pipfile.lock": `{"_meta":{},"default":{"minimist":{"version":"==1.2.5","hashes":["sha256:` + strings.Join(hashes, `","sha256:`) + `"]}},"develop":{}}`}
+	}
+	wheel, otherWheel := strings.Repeat("a", 64), strings.Repeat("d", 64)
 	const npmPURL, pypiPURL = "pkg:npm/minimist@1.2.5", "pkg:pypi/minimist@1.2.5"
 	syftNPM := sbom.Component{Name: "minimist", Version: "1.2.5", PURL: npmPURL}
 	for _, tc := range []struct {
@@ -288,6 +292,12 @@ func TestEnrichComparesLockfileDigestsPerPackageAndAlgorithm(t *testing.T) {
 			map[string][]sbom.Checksum{npmPURL: {sriChecksum(x)}, pypiPURL: {{Algorithm: "SHA256", Value: pythonDigest}}}},
 		{"SHA-1 agrees and SHA-512 differs", []map[string]string{npm.files(x + " " + weak), npm.files(y + " " + weak)}, []sbom.Component{syftNPM}, true,
 			map[string][]sbom.Checksum{npmPURL: {{Algorithm: "SHA1", Value: strings.TrimPrefix(weak, "sha1-")}}}},
+		{"Python lockfiles list different files of one release", []map[string]string{pipfile(wheel, pythonDigest), pypiMinimist},
+			[]sbom.Component{{Name: "minimist", Version: "1.2.5", PURL: pypiPURL}}, true,
+			map[string][]sbom.Checksum{pypiPURL: {{Algorithm: "SHA256", Value: pythonDigest}}}},
+		{"Python lockfiles share no file", []map[string]string{pipfile(wheel, otherWheel), pypiMinimist},
+			[]sbom.Component{{Name: "minimist", Version: "1.2.5", PURL: pypiPURL}}, true,
+			map[string][]sbom.Checksum{pypiPURL: nil}},
 		{"the other producer supplied a digest", []map[string]string{npm.files(x), npm.files(y)},
 			[]sbom.Component{{Name: "minimist", Version: "1.2.5", PURL: npmPURL, Checksums: []sbom.Checksum{sriChecksum(y)}}}, false,
 			map[string][]sbom.Checksum{npmPURL: {sriChecksum(y)}}},
