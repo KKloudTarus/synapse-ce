@@ -58,6 +58,13 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # synapse-ast is the one binary that needs a C compiler. The runner already has the one for amd64.
+      - name: Install the C cross compilers
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross gcc-mingw-w64-x86-64
+
       - name: Run goreleaser
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
@@ -151,11 +158,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      # No QEMU, because nothing here is emulated: the Go Dockerfiles cross-compile with CGO_ENABLED=0 from
-      # a native builder, and Dockerfile.web pins its Node stage to $BUILDPLATFORM because its output is
+      # No QEMU, because nothing here is emulated: the Go Dockerfiles cross-compile from a native builder
+      # (Dockerfile.cli uses a C cross compiler for the tree-sitter helper), and Dockerfile.web pins its Node stage to $BUILDPLATFORM because its output is
       # static assets. That pin was missing at first and a linux/arm64 leg emulated `pnpm install` under
-      # QEMU for an hour before it was cancelled. The one CGO stage, the tree-sitter helper in
-      # deploy/Dockerfile, is why the control-plane image stays single-arch.
+      # QEMU for an hour before it was cancelled. The native CGO stage for that helper in
+      # deploy/Dockerfile is why the control-plane image stays single-arch.
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
