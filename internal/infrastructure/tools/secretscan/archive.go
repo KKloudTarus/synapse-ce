@@ -128,7 +128,7 @@ func (s *Scanner) scanMember(ctx context.Context, memberPath string, r io.Reader
 	if isBinary(data) {
 		return false
 	}
-	return s.scanContent(memberPath, data, seen, out, limit, vf)
+	return s.scanContent(ctx, memberPath, data, seen, out, limit, vf)
 }
 
 func (s *Scanner) scanZip(ctx context.Context, displayPath string, data []byte, seen map[string]bool, out *[]ports.SecretRawFinding, limit int, budget *archiveBudget, depth int, vf *verifyState) bool {

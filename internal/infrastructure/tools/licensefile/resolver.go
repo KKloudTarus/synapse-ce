@@ -77,7 +77,7 @@ func (r *Resolver) Resolve(ctx context.Context, wsDir string, comps []sbom.Compo
 		return 0
 	}
 	defer func() { _ = root.Close() }()
-	goModules := goNoticeIndex(root, comps)
+	goModules, goPackages := goNoticeIndex(root, comps)
 	npmDirs := make(map[string]int)
 	var firstParty []int
 	for i := range comps {
@@ -180,7 +180,7 @@ func (r *Resolver) Resolve(ctx context.Context, wsDir string, comps []sbom.Compo
 				}
 			} else if i, sub, ok := goNoticeOwner(goModules, path.Dir(file)); ok && sub != "" {
 				if info, err := d.Info(); err == nil && info.Mode().IsRegular() {
-					subfolderNotices = append(subfolderNotices, goSubfolderNotice{index: i, rel: rel, sub: sub, info: info})
+					subfolderNotices = append(subfolderNotices, goSubfolderNotice{index: i, rel: rel, sub: sub, info: info, packages: goPackages[i]})
 				}
 				return nil
 			}

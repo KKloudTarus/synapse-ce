@@ -172,7 +172,7 @@ func newControlCorrelator(cfg config.Config, pool *pgxpool.Pool, repo *postgres.
 	return detectioncompose.NewCorrelator(cfg, detectioncompose.CorrelatorDeps{
 		Detections: records, Provenance: provenance, Timeline: postgres.NewEndpointTimelineRepository(pool),
 		State: postgres.NewCorrelationStateRepository(pool), Incidents: incidents, Reassessor: triScore,
-		Transactions: postgres.NewTenantTransactionRunner(pool), Audit: auditLog, Clock: clock,
+		Transactions: postgres.NewTenantTransactionRunner(pool), Audit: auditLog, Clock: clock, Log: log,
 	})
 }
 

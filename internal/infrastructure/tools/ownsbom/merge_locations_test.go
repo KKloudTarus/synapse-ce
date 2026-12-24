@@ -187,7 +187,7 @@ func TestLockPinsMergeChecksums(t *testing.T) {
 	}
 	merge := func(first, second []sbom.Checksum) []sbom.Checksum {
 		c := sbom.Component{Checksums: first}
-		pins := lockPins{checksums: map[string]sbom.Checksum{}}
+		pins := lockPins{checksums: LockChecksums{}}
 		pins.add(c)
 		pins.add(sbom.Component{Checksums: second})
 		pins.apply(&c)

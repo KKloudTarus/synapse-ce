@@ -249,7 +249,10 @@ func TestCorrelationSnapshotExcludesConcurrentDetectionUntilNextSnapshot(t *test
 	}
 }
 
-func TestCorrelationFanoutSaturationDoesNotAdvanceMaterialization(t *testing.T) {
+// A detection over its own reference limit does not freeze the snapshot: the detection signal is
+// staged without its timeline, which is not fetched (the timeline store holds neither event, so a fetch
+// would fail the step), and the source cursor moves past it.
+func TestCorrelationFanoutOverDetectionLimitStillAdvancesMaterialization(t *testing.T) {
 	base := time.Unix(1_700_000_000, 0).UTC()
 	ctx := testCtx()
 	provenance := memory.NewDetectionProvenanceStore()
@@ -272,12 +275,17 @@ func TestCorrelationFanoutSaturationDoesNotAdvanceMaterialization(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.CorrelateEngagement(ctx, "operator", "eng-1"); !errors.Is(err, shared.ErrSaturated) {
-		t.Fatalf("fanout saturation error=%v", err)
+	result, err := svc.CorrelateEngagement(ctx, "operator", "eng-1")
+	if err != nil || result.Phase != correlation.PhaseConsume || !result.HasMore {
+		t.Fatalf("over-limit detection must not stop materialization: result=%+v err=%v", result, err)
 	}
 	after, err := state.LoadCorrelationState(ctx, "eng-1", nil, 10)
-	if err != nil || after.Checkpoint != before.Checkpoint || len(recorder.events) != 0 {
-		t.Fatalf("fanout saturation mutated state=%+v before=%+v events=%+v err=%v", after.Checkpoint, before.Checkpoint, recorder.events, err)
+	if err != nil || after.Checkpoint.Revision != before.Checkpoint.Revision+1 || after.Checkpoint.SourceCursor.ID != record.ID || len(recorder.events) != 0 {
+		t.Fatalf("materialization state=%+v before=%+v events=%+v err=%v", after.Checkpoint, before.Checkpoint, recorder.events, err)
+	}
+	staged, more, err := state.ListStagedCorrelationSignals(ctx, "eng-1", after.Checkpoint.Snapshot, correlation.SignalPosition{}, 10)
+	if err != nil || more || len(staged) != 1 || staged[0].ID != record.ID || staged[0].Timeline != nil {
+		t.Fatalf("staged=%+v more=%v err=%v, want only the detection signal", staged, more, err)
 	}
 }
 

@@ -47,8 +47,14 @@ catalog is never served. The cache directory must be operator-owned.
 
 **Secret scanning.** A read-only scan of the workspace flags hardcoded credentials using
 keyword prefilters, per-rule regular expressions, and a Shannon-entropy gate for generic
-secrets. Every match is redacted before it is stored, so the raw secret never reaches a log,
-the evidence ledger, or a report.
+secrets. A value assigned to a credential name is reported when it has at least 16 characters
+and is either letters, digits and base64 punctuation or, like a Django `SECRET_KEY` or a
+WordPress salt, a generated-looking mix with symbols. The default value in a lookup such as
+`os.environ.get('SECRET_KEY', '...')` counts as assigned when it looks generated. Templates,
+environment lookups, URLs and password hashes are left out. A registry login in a Docker
+`config.json`, a `.dockercfg` file or a Kubernetes pull secret is reported as
+`docker-registry-auth`. A key block, PEM or PuTTY, gives one finding. Every match is redacted
+before it is stored, so the raw secret never reaches a log, the evidence ledger, or a report.
 
 **Misconfiguration and IaC scanning.** Owned checks over parsed Dockerfiles, Kubernetes
 manifests, Helm charts, Kustomize overlays, Docker Compose, GitHub Actions workflows, Terraform
@@ -100,6 +106,15 @@ built by string concatenation, an unsafe deserializer. It is not an interprocedu
 dataflow analyzer, and does not reason about framework routing, aliasing, or sanitizers, so it does
 not claim parity with a dataflow product. Its precision is pinned to a labelled corpus by the
 `TestLabelledCorpusPrecisionAndRecall` gate. Confirmed hits emit `Kind=sast` findings.
+
+A Python command call (`os.system`, `subprocess.run`, `Popen`, `call`, `check_output`) is read with
+the lines that hold its arguments, up to 24 lines below the call, so `generic-command-injection-sink`
+and `python-quoted-option-injection` judge a call that Black writes one argument per line as if it were
+on one line. A call longer than that, or than 4 KB, is judged on the line that opens it. A command of string
+literals only is not reported by `generic-command-injection-sink`, unless it runs with `shell=True`. It can
+still be reported when its `executable=`, `env=` or unpacked arguments are not constant, when it uses triple
+quotes, or when a string in it names a command call. In other languages
+`generic-command-injection-sink` reads one line, so it does not see arguments that start below the call.
 
 Swift has its own pack of `swift-` rules for iOS and macOS sinks: interpolated SQL and `NSPredicate`
 format strings, weak CryptoKit and CommonCrypto primitives, server trust accepted in an authentication
@@ -206,7 +221,13 @@ are attributed correctly rather than lost.
 
 For vendored Go modules, a license file in a subfolder is listed with its path and the folder it
 covers. A different license there, such as GPL-3.0, is judged by the same policy and can create a
-"Denied license" finding; notices in test data and example folders are listed only. A module does not
+"Denied license" finding. A notice in a folder named `test`, `tests`, `testdata`, `fixture`,
+`fixtures`, `example`, `examples`, `sample`, `samples`, `demo` or `demos`, at any depth, or in a
+folder the Go tool ignores (`_x`, `.x`), does not change the module's license, unless
+`vendor/modules.txt` lists a package in that folder or below it, because its code is then needed to build
+or test the application. When the module has a license of its own, a different license in such a notice
+appears in the `--sbom` export only, not in the report or in `--json`. This also holds for a file in such
+a folder that a package includes with `go:embed`. Folders named `testing` or `spec` often hold shipped packages and are not on this list. A module does not
 count as covered (`license_file_unrecognized`) when one of its license files matches no known license,
 is larger than 1 MiB, or was not read because the scan ended early or passed its 16 MiB limit for
 subfolder notices. Files such as `LICENSE` and `COPYING` are read before notices for a named part. A

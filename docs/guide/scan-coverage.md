@@ -49,6 +49,20 @@ inputs bypass both cache lookup and storage; generation still runs. With a sandb
 runner, use an absolute Syft path to identify its executable rather than assuming
 the host and sandbox resolve a bare PATH name identically.
 
+## Lockfile digests
+
+A component carries the artifact digests its lockfiles record. When several lockfiles pin one package
+version and record different digests for one algorithm, the component carries none for that algorithm,
+whichever lockfile the scan reads first. Different digests can mean a changed or wrong artifact, so compare
+the lockfiles in the component's locations. The scan gives no warning for this, because the inventory itself
+is complete. With `SYNAPSE_SBOM_PRODUCER=syft`, a digest that Syft leaves out is filled from the lockfiles
+under the same rule. A version that one lockfile splits into several graph nodes, such as pnpm peer variants
+or Bun copies, keeps that lockfile's digest on those nodes.
+
+A Python lockfile lists one digest for each file of a release, and two lockfiles can list different files.
+The component carries the smallest digest that all of them list. If they have no file in common, it carries
+none, although no file has two different digests.
+
 ## Declared requests on dependency links
 
 A dependency row records the version a parent requested for each target beside the

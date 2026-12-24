@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
 func TestNoOpWithoutManifest(t *testing.T) {
@@ -83,5 +86,35 @@ func must(t *testing.T, path, body string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// lockWriter is a tool runner that writes a lockfile where the tool would.
+type lockWriter struct {
+	ports.ToolRunner
+	name, body string
+}
+
+func (w lockWriter) Run(_ context.Context, spec ports.ToolSpec) (ports.ToolResult, error) {
+	return ports.ToolResult{}, os.WriteFile(filepath.Join(spec.Workdir, w.name), []byte(w.body), 0o600)
+}
+
+// A Poetry lockfile lists one digest per artifact file, and the inventory carries the smallest of them.
+func TestPoetryResolveKeepsOneChecksum(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "pyproject.toml"), []byte("[tool.poetry]\nname = \"svc\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	low, high := strings.Repeat("1", 64), strings.Repeat("2", 64)
+	lock := "[[package]]\nname = \"idna\"\nversion = \"3.7\"\nfiles = [\n" +
+		"    {file = \"idna-3.7.whl\", hash = \"sha256:" + high + "\"},\n" +
+		"    {file = \"idna-3.7.tar.gz\", hash = \"sha256:" + low + "\"},\n]\n"
+	comps, err := New("poetry", "").WithRunner(lockWriter{name: "poetry.lock", body: lock}).Resolve(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := sbom.Checksum{Algorithm: "SHA256", Value: low}
+	if len(comps) != 1 || len(comps[0].Checksums) != 1 || comps[0].Checksums[0] != want {
+		t.Fatalf("components = %+v, want idna with only %+v", comps, want)
 	}
 }

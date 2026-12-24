@@ -160,7 +160,7 @@ export function GateEvidence({
   const results = [...gate.results].sort((a, b) => Number(a.passed) - Number(b.passed))
 
   return (
-    <div className="space-y-3">
+    <div className="@container space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-secondary pb-2.5">
         <div>
           <span className="text-sm font-bold text-primary">{info.name || 'Quality gate'}</span>
@@ -173,7 +173,8 @@ export function GateEvidence({
         </p>
       )}
 
-      <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+      {/* Columns follow the space this panel gets, not the window: Activity gives it half the page. */}
+      <div className="grid gap-2.5 @md:grid-cols-2 @2xl:grid-cols-3">
         {results.map((result, index) => {
           const isPassed = result.passed
           const { actual: actualFormatted, threshold: thresholdFormatted } = conditionValues(
@@ -192,11 +193,11 @@ export function GateEvidence({
                   : 'border-error bg-error-primary hover:bg-error-secondary',
               )}
             >
-              <div className="min-w-0 flex-1 truncate">
-                <div className="text-xs font-bold text-primary truncate">
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-bold text-primary wrap-anywhere">
                   {metricLabel(result.condition.metric)}
                 </div>
-                <div className="flex items-center gap-1.5 font-mono text-xs tabular-nums mt-1">
+                <div className="mt-1 flex flex-wrap items-center gap-x-1.5 font-mono text-xs tabular-nums">
                   <span className={cn('font-black text-sm', isPassed ? 'text-success-primary' : 'text-error-primary')}>
                     {actualFormatted}
                   </span>
