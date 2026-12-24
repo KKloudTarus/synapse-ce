@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/issue"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/measure"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/projectanalysis"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/rule"
@@ -73,7 +74,8 @@ func TestPullRequestWithoutATargetAnalysisCountsOnlyItsOwnFindingsAsNew(t *testi
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
-			svc, _, _, _ := newImportService(t)
+			svc, analyses, _, _ := newImportService(t)
+			svc.SetIssueStore(analyses)
 			svc.SetRuleCatalog(projectRuleCatalog{rules: map[rule.Key]rule.Rule{"hot": {Key: "hot", Type: rule.TypeSecurityHotspot}}})
 			if tc.mainHasA {
 				base := prQualityResult("0123456789abcdef0123456789abcdef0123aaaa", "quality:code-smell:src/a.go:1")
@@ -100,6 +102,19 @@ func TestPullRequestWithoutATargetAnalysisCountsOnlyItsOwnFindingsAsNew(t *testi
 				if a.New {
 					marked++
 				}
+			}
+			page, err := svc.ListIssues(ctx, "tenant", "project", analysis.Branch(), issue.ListFilter{Limit: 200})
+			if err != nil {
+				t.Fatal(err)
+			}
+			listedNew := 0
+			for _, item := range page.Items {
+				if item.IsNew {
+					listedNew++
+				}
+			}
+			if page.Summary.Total != 4 || listedNew != tc.new {
+				t.Fatalf("branch issue list: total=%d new=%d, want 4 and %d", page.Summary.Total, listedNew, tc.new)
 			}
 			// Every new issue but the dependency has a line, and so does every new hotspot.
 			if want := tc.new - 1 + tc.hotspots; marked != want {

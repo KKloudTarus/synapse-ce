@@ -82,7 +82,7 @@ func (s *Service) branchIssues(ctx context.Context, p *project.Project, analysis
 	if err != nil {
 		return nil, 0, fmt.Errorf("read branch issue triage: %w", err)
 	}
-	isNew, err := s.branchNewIssues(ctx, p, analysis, rows)
+	isNew, err := s.branchNewIssues(ctx, p, analysis, kept, rows)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -112,10 +112,16 @@ func (s *Service) branchIssues(ctx context.Context, p *project.Project, analysis
 }
 
 // branchNewIssues compares the analysis with the baseline it was recorded against, which is the
-// previous analysis of the branch or the target branch of a pull request.
-func (s *Service) branchNewIssues(ctx context.Context, p *project.Project, analysis projectanalysis.Analysis, rows map[string]issue.Issue) (map[string]bool, error) {
+// previous analysis of the branch or the target branch of a pull request. Without one, the analysis counted
+// the issues its change introduced, so the list marks the same ones.
+func (s *Service) branchNewIssues(ctx context.Context, p *project.Project, analysis projectanalysis.Analysis, kept []finding.Finding, rows map[string]issue.Issue) (map[string]bool, error) {
+	out := map[string]bool{}
 	if analysis.NewCode.PreviousID == "" {
-		return analysis.NewIssueKeys(nil), nil
+		introduced := projectanalysis.Introduced(nil, analysis.CI, analysis.FileChanges)
+		for _, item := range kept {
+			out[finding.Identity(item)] = introduced(item.SourceLocation, item.DedupKey)
+		}
+		return out, nil
 	}
 	previous, err := s.analyses.Get(ctx, p.TenantID, p.ID, shared.ID(analysis.NewCode.PreviousID))
 	if err == nil {
@@ -125,7 +131,6 @@ func (s *Service) branchNewIssues(ctx context.Context, p *project.Project, analy
 		return nil, fmt.Errorf("get new-code baseline analysis: %w", err)
 	}
 	// Retention removed the baseline. An issue first recorded by this analysis is still known to be new.
-	out := map[string]bool{}
 	for key, row := range rows {
 		out[key] = row.FirstSeenAnalysisID == analysis.ID
 	}
