@@ -43,8 +43,12 @@ var (
 	// notRandomValueRe matches structured values that change character class as often as a random one: a URL
 	// or path, a date or its format, a regular expression, ciphertext or a vault reference, a password hash, a digest or
 	// fingerprint, and a version or IP address.
-	notRandomValueRe = regexp.MustCompile(`(?i)://|^(?:~|\$\w+|%\(\w+\)s|[a-z]:\\?)[/\\]|yyyy|hh:mm|%[ymdh][-:/]?%[ymdh]|a-z|0-9|\\[dws]|\(\?[:=!<ip]|^(?:enc[\[(]|(?:vault|arn|urn):)|^\$[0-9a-z-]{1,12}\$[./a-z0-9$=,+-]+[;)\]}]*$` +
+	notRandomValueRe = regexp.MustCompile(`(?i)://|^(?:~|\$\w+|%\(\w+\)s|[a-z]:\\?)[/\\]|yyyy|hh:mm|%[ymdh][-:/]?%[ymdh]|a-z|0-9|\\[dws]|\(\?[:=!<ip]|^(?:enc[\[(]|(?:vault|arn|urn):)|(?:^|:)\$[0-9a-z-]{1,12}\$[./a-z0-9$=,+-]+[;)\]}]*$` +
 		`|^\{[a-z0-9-]+\}|^(?:pbkdf2|scrypt|bcrypt|argon2|scram|md5|crypt)|sha-?[0-9]{1,3}[:$-]|[0-9]\.[0-9]+\.[0-9]|^[0-9]{4}-[0-9]{2}-[0-9]{2}[t ][0-9:.,+z -]*$|^(?:[0-9a-f]{2}[:-]){7}`)
+	// passwordSymbolRe matches a symbol that addresses, paths, selectors and references do not use. The equals sign
+	// covers a selector such as type!=name.
+	passwordSymbolRe = regexp.MustCompile(`[\^*$~%+]|![^=]|!$`)
+	wordRe           = regexp.MustCompile(`^(?:(?:[A-Z]?[a-z]{2,}|[A-Z]{2,})[0-9]*|[0-9]{4,})$`)
 	// callValueRe matches an unquoted value that is a call or an index expression.
 	callValueRe = regexp.MustCompile(`^[A-Za-z_][\w.]*(?:\(.*\)|\[.*\][\w.]*)[;,]?$`)
 	// nextSettingRe matches the start of another setting on the same line, such as ,db.host=db1 or ;HttpOnly. A name
@@ -312,7 +316,7 @@ func randomSymbolValue(value string) bool {
 		}
 	}
 	switch {
-	case !seen[lowerChar] && !seen[upperChar]:
+	case !seen[lowerChar] && !seen[upperChar], mostlyWords(value):
 		return false
 	case strings.Contains(value, " "): // usually a sentence, so it needs more evidence
 		return len(value) >= 32 && seen[digitChar] && changes*20 >= len(value)*9
@@ -320,4 +324,20 @@ func randomSymbolValue(value string) bool {
 		return seen[lowerChar] && seen[upperChar] && changes*2 >= len(value)
 	}
 	return changes*10 >= len(value)*3
+}
+
+// mostlyWords reports whether at least half of the letters and digits of a value belong to words and numbers, as in
+// registry1.corp:5000/app2:v3 or file:/run/secrets/db1. Its separators make such a value look irregular.
+func mostlyWords(value string) bool {
+	if passwordSymbolRe.MatchString(value) {
+		return false
+	}
+	words, total := 0, 0
+	for _, part := range strings.FieldsFunc(value, func(r rune) bool { return r > '~' || charClass(byte(r)) == symbolChar }) {
+		total += len(part)
+		if wordRe.MatchString(part) {
+			words += len(part)
+		}
+	}
+	return words*2 >= total
 }
