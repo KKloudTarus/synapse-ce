@@ -71,7 +71,7 @@ export function ProjectCard({ project }: { project: Project }) {
               return (
                 <span
                   key={dim}
-                  aria-label={`${dim.charAt(0).toUpperCase() + dim.slice(1)} rating ${available ? grade : 'unavailable'}`}
+                  aria-label={`${dim.charAt(0).toUpperCase() + dim.slice(1)} rating ${available ? grade : 'unavailable'}, ${count === '—' ? 'issue count unavailable' : `${count} issues`}`}
                   className={cn(
                     'inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-bold ring-1 ring-inset shadow-2xs',
                     gradeStyle(grade),

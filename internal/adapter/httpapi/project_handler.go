@@ -125,7 +125,8 @@ type projectSummaryAnalysisResponse struct {
 	GateStatus   projectuc.OverviewGateStatus `json:"gate_status"`
 	GateInfo     projectanalysis.GateInfo     `json:"gate_info"`
 	Issues       projectanalysis.Counts       `json:"issues"`
-	// QualityCounts is null when the analysis recorded no counts by kind.
+	// QualityCounts holds the stored vulnerabilities, bugs and code smells. It is null when they are not
+	// all stored.
 	QualityCounts map[rating.Dimension]int `json:"quality_counts"`
 	NewIssues     int                      `json:"new_issues"`
 	Rating        struct {
@@ -159,6 +160,17 @@ type projectSummaryResponse struct {
 	LatestJob            *projectSummaryJobResponse      `json:"latest_job"`
 }
 
+func qualityCounts(types map[rule.Type]int) map[rating.Dimension]int {
+	if types == nil {
+		return nil
+	}
+	return map[rating.Dimension]int{
+		rating.Security:        types[rule.TypeVulnerability],
+		rating.Reliability:     types[rule.TypeBug],
+		rating.Maintainability: types[rule.TypeCodeSmell],
+	}
+}
+
 func (rt *Router) listProjects(w http.ResponseWriter, r *http.Request) {
 	list, err := rt.projects.ListSummaries(r.Context(), shared.ID(TenantFrom(r.Context())))
 	if err != nil {
@@ -184,7 +196,7 @@ func (rt *Router) listProjects(w http.ResponseWriter, r *http.Request) {
 				ID: analysis.ID, CreatedAt: analysis.CreatedAt, Origin: origin, SourceCommit: analysis.SourceCommit,
 				GatePassed: analysis.Gate.Passed, GateInfo: analysis.GateInfo, Issues: analysis.Issues,
 				GateStatus:    projectuc.OverviewGateStatusFor(analysis.Gate),
-				QualityCounts: rating.DimensionCounts(analysis.Issues.ByKind),
+				QualityCounts: qualityCounts(summary.IssueTypes),
 				NewIssues:     analysis.NewCode.Counts.Total,
 				Rating: struct {
 					Security        string `json:"security"`

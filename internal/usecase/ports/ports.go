@@ -311,6 +311,8 @@ type ProjectIssueStore interface {
 	// ResolvedIssueKeys returns the projection keys currently in a resolved (gate-exempt)
 	// status for a Project, so a subsequent analysis can carry the triage forward.
 	ResolvedIssueKeys(ctx context.Context, tenantID, projectID shared.ID) (map[string]bool, error)
+	// CountIssuesByType counts, for each Project, the issues last seen by the given analysis, in one read.
+	CountIssuesByType(ctx context.Context, tenantID shared.ID, analyses map[shared.ID]projectanalysis.Analysis) (map[shared.ID]map[rule.Type]int, error)
 }
 
 // ProjectHotspotStore reads tenant- and Project-scoped hotspot projections.

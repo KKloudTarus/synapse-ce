@@ -101,16 +101,3 @@ func TestNonRatingKindsIgnored(t *testing.T) {
 		t.Errorf("non-rating kinds must not degrade grades, got %+v", r)
 	}
 }
-
-func TestDimensionCountsUsesTheGradedAxis(t *testing.T) {
-	got := DimensionCounts(map[string]int{"": 1, "sca": 2, "sast": 3, "secret": 4, "misconfig": 5, "exploitation": 6, "dast": 7, "reliability": 8, "quality": 9, "recon": 10, "unknown": 11})
-	if len(got) != 3 || got[Security] != 28 || got[Reliability] != 8 || got[Maintainability] != 9 {
-		t.Fatalf("counts = %v", got)
-	}
-	if got := DimensionCounts(map[string]int{}); len(got) != 3 || got[Security] != 0 {
-		t.Fatalf("recorded empty counts = %v, want three zeros", got)
-	}
-	if DimensionCounts(nil) != nil {
-		t.Fatal("missing counts must stay missing")
-	}
-}

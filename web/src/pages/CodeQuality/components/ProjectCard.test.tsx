@@ -30,20 +30,20 @@ function card(latestAnalysis = analysis) {
 describe('project card decision evidence', () => {
   it('shows the count of each graded axis even when severity counts disagree', () => {
     card()
-    expect(within(screen.getByLabelText('Security rating A')).getByText('5')).toBeInTheDocument()
-    expect(within(screen.getByLabelText('Reliability rating unavailable')).getByText('13')).toBeInTheDocument()
-    expect(within(screen.getByLabelText('Maintainability rating B')).getByText('8')).toBeInTheDocument()
+    expect(within(screen.getByLabelText(/^Security rating A,/)).getByText('5')).toBeInTheDocument()
+    expect(within(screen.getByLabelText(/^Reliability rating unavailable,/)).getByText('13')).toBeInTheDocument()
+    expect(within(screen.getByLabelText(/^Maintainability rating B,/)).getByText('8')).toBeInTheDocument()
   })
 
   it('leaves a missing count unavailable rather than substituting severity', () => {
     card({ ...analysis, qualityCounts: null })
-    expect(within(screen.getByLabelText('Security rating A')).getByText('—')).toBeInTheDocument()
+    expect(within(screen.getByLabelText('Security rating A, issue count unavailable')).getByText('—')).toBeInTheDocument()
   })
 
   it('identifies an incomplete gate and withholds its unsupported grade', () => {
     card()
     expect(screen.getByText('Gate incomplete')).toBeInTheDocument()
     expect(screen.queryByText('Gate failed')).not.toBeInTheDocument()
-    expect(within(screen.getByLabelText('Reliability rating unavailable')).getByText('—')).toBeInTheDocument()
+    expect(within(screen.getByLabelText(/^Reliability rating unavailable,/)).getByText('—')).toBeInTheDocument()
   })
 })

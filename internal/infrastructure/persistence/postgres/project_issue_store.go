@@ -438,3 +438,43 @@ func (r *ProjectAnalysisStore) ResolvedIssueKeys(ctx context.Context, tenantID, 
 	}
 	return out, nil
 }
+
+func (r *ProjectAnalysisStore) CountIssuesByType(ctx context.Context, tenantID shared.ID, analyses map[shared.ID]projectanalysis.Analysis) (map[shared.ID]map[rule.Type]int, error) {
+	out := map[shared.ID]map[rule.Type]int{}
+	if len(analyses) == 0 {
+		return out, nil
+	}
+	var projectIDs, analysisIDs []string
+	var createdAt []time.Time
+	for projectID, analysis := range analyses {
+		projectIDs = append(projectIDs, projectID.String())
+		analysisIDs = append(analysisIDs, analysis.ID)
+		createdAt = append(createdAt, analysis.CreatedAt)
+	}
+	if err := requireTenant(ctx, r.pool, tenantID, func(tx pgx.Tx) error {
+		// last_seen_at is the analysis time, and is what the (tenant, project, last_seen_at) index covers.
+		rows, err := tx.Query(ctx, `SELECT i.project_id, i.issue_type, count(*)
+			FROM unnest($2::text[], $3::text[], $4::timestamptz[]) AS a(project_id, analysis_id, created_at)
+			JOIN project_issues i ON i.tenant_id=$1 AND i.project_id=a.project_id AND i.last_seen_at=a.created_at AND i.last_seen_analysis_id=a.analysis_id
+			GROUP BY i.project_id, i.issue_type`, tenantID.String(), projectIDs, analysisIDs, createdAt)
+		if err != nil {
+			return fmt.Errorf("count project issues by type: %w", err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var projectID, issueType string
+			var n int
+			if err := rows.Scan(&projectID, &issueType, &n); err != nil {
+				return fmt.Errorf("scan project issue count: %w", err)
+			}
+			if out[shared.ID(projectID)] == nil {
+				out[shared.ID(projectID)] = map[rule.Type]int{}
+			}
+			out[shared.ID(projectID)][rule.Type(issueType)] = n
+		}
+		return rows.Err()
+	}); err != nil {
+		return nil, err
+	}
+	return out, nil
+}

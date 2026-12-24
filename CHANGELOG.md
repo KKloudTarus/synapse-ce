@@ -302,7 +302,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 - **Project cards show the right counts, and an incomplete gate reads as incomplete.** The card filed findings
   by severity, so a high severity bug counted as a security problem. Security, Reliability and Maintainability
-  now count the findings each grade is about, and a missing count shows a dash. An incomplete gate has its own
+  now count the vulnerabilities, bugs and code smells of the latest analysis, as the Issues page does, and a
+  missing count shows a dash. An incomplete gate has its own
   state on the card, in the summary and in the filter, and a grade that the Overview withholds is withheld
   on the card too.
 
