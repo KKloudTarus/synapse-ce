@@ -1,0 +1,5 @@
+| Route | Owner | Stored result | Second tenant, before and after |
+| --- | --- | --- | --- |
+| `POST /api/v1/engagements/{id}/dast/proposals` | 202 | 1 pending approval | 404, nothing stored |
+| `POST /api/v1/engagements/{id}/dast/proposals/{aid}/run` | 200 | 17 evidence records | 404, nothing stored, no request to the target |
+| `POST /api/v1/engagements/{id}/judgments/{jid}/runtime-verification/proposals/{aid}/run` | 202 | 1 queued run | 404, nothing stored |
