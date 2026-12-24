@@ -571,6 +571,16 @@ line per check with its name, status and reason:
 | `dependencies` | Every binary an enabled engine runs exists and matches its `SYNAPSE_TOOL_HASHES` pin when one exists. The gate takes each path from the same setting the worker hands the engine and resolves a bare name on PATH as the sandbox runner does, so it hashes the file the worker will execute: `SYNAPSE_SANDBOX_CHECK_BIN`; `synapse-ast` (`SYNAPSE_AST_BIN`, or the sidecar next to the worker), which code-quality complexity runs on every execution worker; `SYNAPSE_SYFT_BIN` when `SYNAPSE_SBOM_PRODUCER=syft`; `SYNAPSE_GRYPE_BIN` when `SYNAPSE_DETECTION_SOURCES` selects `grype`; `SYNAPSE_MVN_BIN`, `SYNAPSE_GRADLE_BIN` and `SYNAPSE_NPM_BIN` when their resolvers are enabled; the CSPM helper when `SYNAPSE_CSPM_ENABLED=true` (which also requires a pin); and each extra tool in `SYNAPSE_WORKER_LAUNCH_REQUIRED_TOOLS`. A disabled engine adds nothing. The worker never runs the DAST helper or the taint call-graph builder, so neither is checked. In production with a non-empty pin set, the conformance helper must be pinned. |
 | `sandbox` | `synapse-sandbox-check -mode=full -strict` reports exactly the full suite: strict, cgroup limits enforced, and every check of the suite ran once and passed. The gate never runs a helper that failed its own dependency check. |
 
+The gate tests the sandbox in a separate process, so the worker also checks its own sandbox runners. At
+startup it retries until they can apply the memory and PID limits, for up to 60 seconds in `enforce` mode
+and 5 seconds in `report` mode. A runner that still has no limits refuses every tool, so the worker logs
+`worker sandbox has no resource limits` with the reason and does not claim the job kinds that need it: in
+`enforce` mode, or when no other kind is left, it stops with status 3, and otherwise those jobs stay
+queued for another worker. Limits that become available later are used only after a restart. A scan or
+recon run that no worker claims within its timeout plus five minutes
+is marked failed. None of this applies to scans in development without a sandbox, or when both limits are
+set to `0`.
+
 In `enforce` mode a failed check stops the worker with status 3 before it claims anything, so the host
 never enters service. The systemd unit restarts it within a bounded start limit, and a host whose worker
 never passes is marked unhealthy for replacement (see
@@ -633,7 +643,8 @@ exit would hit every host's start limit together and replace the fleet. The wait
 parse error is logged as `SYNAPSE_DB_DSN could not be parsed` without its text.
 
 `synapse-worker.service` sets `StartLimitIntervalSec=30min` and `StartLimitBurst=4` in `[Unit]`. A local
-failure takes at most one database attempt (2 minutes) plus the gate (3 minutes) plus `RestartSec=5s`,
+failure takes at most one database attempt (2 minutes) plus the wait for sandbox limits (2 minutes) plus
+the gate (3 minutes) plus `RestartSec=5s`,
 so the fifth start falls inside 30 minutes and systemd refuses it: the unit ends `failed/failed` with
 `NRestarts=4`, or fewer when the boot start or a manual start or restart falls inside the same 30
 minutes, since the limit counts those starts and `NRestarts` does not. systemd keeps the last run's `Result` (`exit-code`, `signal`), so `Result` alone does not

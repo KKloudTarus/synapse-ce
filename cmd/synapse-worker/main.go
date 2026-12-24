@@ -12,9 +12,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -689,7 +691,7 @@ func main() {
 		log.Info("SCA execution adapters omitted from integrations worker; stored report reads use fail-closed dispatch-only ports")
 	} else {
 		var eerr error
-		scaExecution, eerr = scacompose.BuildExecution(cfg, log, postgres.NewAdvisoryRepository(pool), scmConnectorStore)
+		scaExecution, eerr = scacompose.BuildExecution(ctx, cfg, log, postgres.NewAdvisoryRepository(pool), scmConnectorStore)
 		if eerr != nil {
 			log.Error(eerr.Error())
 			os.Exit(1)
@@ -1165,7 +1167,9 @@ func main() {
 	}
 
 	// The sandbox is REQUIRED here – the worker exists to run recon contained.
-	sb, serr := newWorkerSandbox(ctx, cfg, log)
+	limitsCtx, cancelLimits := context.WithTimeout(ctx, cfg.SandboxLimitsWait())
+	sb, serr := sandbox.NewRunnerAwaitingLimits(limitsCtx, cfg.ReconTimeout, cfg.ReconMaxOutput, cfg.SandboxMemMax, cfg.SandboxPidsMax, 250*time.Millisecond)
+	cancelLimits()
 	if serr != nil {
 		log.Error("synapse-worker requires the sandbox (bubblewrap) – install it", "err", serr)
 		os.Exit(1)
@@ -1589,6 +1593,21 @@ func main() {
 		maintenanceTasks = append(maintenanceTasks, staleSweepTask("recon stale-run", cfg.ReconTimeout+5*time.Minute, reconService.SweepStaleRuns, log))
 	}
 
+	// The launch gate below tests the sandbox in a helper process. This worker's own runners can still lack
+	// limits, and then every tool they start is refused, so the kinds that need them are not claimed.
+	claimable := claimableHandlers(handlers, runnerUsable(cfg, scaSandbox), runnerUsable(cfg, sb), egressLive)
+	if len(claimable) < len(handlers) {
+		if ctx.Err() != nil {
+			log.Info("worker stopped while waiting for its sandbox limits; claimed nothing")
+			return
+		}
+		log.Error("worker sandbox has no resource limits; not claiming the work that needs it", "claimed", slices.Sorted(maps.Keys(claimable)), "composed", slices.Sorted(maps.Keys(handlers)), "tool_runner_err", sb.CgroupLimitsError())
+		// A claim loop without kinds would claim every kind, so a worker with nothing left stops as well.
+		if mode, modeErr := cfg.ResolveWorkerLaunchGate(); modeErr != nil || mode == config.LaunchGateEnforce || len(claimable) == 0 {
+			os.Exit(exitLaunchGateFailed)
+		}
+	}
+
 	// The launch gate (#1559 section 5, AC14) runs after composition and before any claim loop for both
 	// roles that reach this point, execution and all. Data-only roles returned above and never reach it.
 	gateErr := runLaunchGate(ctx, cfg, broker, launchReady, telemetry, log)
@@ -1601,7 +1620,6 @@ func main() {
 		log.Error("worker failed its launch gate; refusing to claim work", "err", gateErr)
 		os.Exit(exitLaunchGateFailed)
 	}
-	limits := workerSandboxLimits(cfg, sb, scaSandbox)
 
 	if cfg.WorkerProfile == config.WorkerProfileExecution {
 		// The execution role (#1559): only the kinds that run a tool, and no lease. SIEM export below is
@@ -1611,8 +1629,7 @@ func main() {
 			log.Error("execution worker claim set is wrong", "err", err)
 			os.Exit(1)
 		}
-		handlers = withholdUnenforcedRunnerKinds(handlers, limits, log)
-		runWorkerRuntime(shutdown, cfg, queue, handlers, maintenanceTasks, ownsSingletons(cfg), leaderStore, auditLog, clock, ids, visibility, telemetry, log)
+		runWorkerRuntime(shutdown, cfg, queue, claimable, maintenanceTasks, ownsSingletons(cfg), leaderStore, auditLog, clock, ids, visibility, telemetry, log)
 		return
 	}
 
@@ -1625,34 +1642,7 @@ func main() {
 		log.Error("worker claim set is wrong", "err", err)
 		os.Exit(1)
 	}
-	handlers = withholdUnenforcedRunnerKinds(handlers, limits, log)
-	runWorkerRuntime(shutdown, cfg, queue, handlers, maintenanceTasks, ownsSingletons(cfg), leaderStore, auditLog, clock, ids, visibility, telemetry, log)
-}
-
-const (
-	workerSandboxReadyWait     = 60 * time.Second
-	workerSandboxReadyInterval = 250 * time.Millisecond
-)
-
-// newWorkerSandbox builds the worker's sandbox runner, retrying until cgroup limits are enforced
-// like the launch gate does. If the readiness window closes without limits, it still returns the
-// probe-validated runner so the caller can log the absence and withhold execution work that needs
-// those limits. A permanently unusable sandbox still fails startup through NewRunner.
-func newWorkerSandbox(ctx context.Context, cfg config.Config, log *slog.Logger) (*sandbox.Runner, error) {
-	readyCtx, cancel := context.WithTimeout(ctx, workerSandboxReadyWait)
-	defer cancel()
-	sb, err := sandbox.NewRunnerReady(readyCtx, cfg.ReconTimeout, cfg.ReconMaxOutput, cfg.SandboxMemMax, cfg.SandboxPidsMax, workerSandboxReadyInterval)
-	if err == nil {
-		return sb, nil
-	}
-	sb, fallbackErr := sandbox.NewRunner(cfg.ReconTimeout, cfg.ReconMaxOutput, cfg.SandboxMemMax, cfg.SandboxPidsMax)
-	if fallbackErr != nil {
-		return nil, fallbackErr
-	}
-	if log != nil {
-		log.Warn("worker sandbox cgroup resource limits are NOT enforced; work that needs the sandbox will not be claimed", "err", err)
-	}
-	return sb, nil
+	runWorkerRuntime(shutdown, cfg, queue, claimable, maintenanceTasks, ownsSingletons(cfg), leaderStore, auditLog, clock, ids, visibility, telemetry, log)
 }
 
 // configureWorkerJudgmentScanners is the worker's production configuration gate.
@@ -1779,6 +1769,7 @@ func runWorkerRuntime(
 	// The shutdown context is the stop-claim context: SIGTERM stops claims at once, and each in-flight
 	// run drains for up to SYNAPSE_WORKER_DRAIN_TIMEOUT before it is cancelled (#1559 section 5).
 	if len(handlers) == 0 {
+		// A claim without kinds takes every kind.
 		log.Warn("worker has no claimable kinds; claiming nothing")
 		<-ctx.Done()
 		return

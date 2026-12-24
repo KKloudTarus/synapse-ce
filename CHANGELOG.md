@@ -300,13 +300,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
-- **A worker retries cgroup setup before claiming sandboxed work (#2442).** Its recon, DAST, CSPM,
-  agent and SCA runners now use the retrying readiness constructor the launch gate uses, so an
-  `EBUSY` write while a bubblewrap probe leaves the service cgroup no longer leaves a runner without
-  limits. When a runner still cannot enforce limits, the worker logs which runner is unenforced and
-  withholds the job kinds that need it, while control work stays claimable. This prevents a Project
-  analysis from reporting success with tool results missing because the sandbox runner had no
-  resource limits.
+- **A worker no longer claims scans with a sandbox that has no resource limits.** The worker's own sandbox
+  runners tried once to enable the delegated cgroup controllers. When the self-check process was still
+  exiting, the kernel refused, every analyzer was then refused too, and a Project analysis ended as
+  succeeded with its checks recorded as failed. The worker now retries as the launch gate does. If a runner
+  still has no limits, the worker logs the reason and does not claim the jobs that need it; an enforcing
+  worker stops with status 3. See `docs/guide/deployment.md`.
 
 - **A Python command call is reported when its arguments start on the next line (#2482).**
   `generic-command-injection-sink` read only the line of the call, so `subprocess.run(` with every argument

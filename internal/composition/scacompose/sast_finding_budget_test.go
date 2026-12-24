@@ -1,6 +1,7 @@
 package scacompose
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"strings"
@@ -22,7 +23,7 @@ func TestBuildExecutionRefusesAnInvalidSASTFindingBudget(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := BuildExecution(tc.cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), nil, nil)
+			_, err := BuildExecution(context.Background(), tc.cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), nil, nil)
 			if err == nil || !strings.Contains(err.Error(), "SYNAPSE_SAST_MAX_FINDINGS") {
 				t.Fatalf("BuildExecution err = %v, want the finding budget refused", err)
 			}
