@@ -43,7 +43,7 @@ var (
 	// notRandomValueRe matches structured values that change character class as often as a random one: a URL
 	// or path, a date or its format, a regular expression, ciphertext or a vault reference, a password hash, a digest or
 	// fingerprint, and a version or IP address.
-	notRandomValueRe = regexp.MustCompile(`(?i)://|^(?:~|\$\w+|%\(\w+\)s|[a-z]:\\?)[/\\]|yyyy|hh:mm|%[ymdh][-:/]?%[ymdh]|a-z|0-9|\\[dws]|\(\?[:=!<ip]|^(?:enc[\[(]|(?:vault|arn|urn):)|(?:^|:)\$[0-9a-z-]{1,12}\$[./a-z0-9$=,+-]+[;)\]}]*$` +
+	notRandomValueRe = regexp.MustCompile(`(?i)://|^(?:~|\$\w+|%\(\w+\)s|[a-z]:\\?)[/\\]|yyyy|hh:mm|%[ymdh][-:/]?%[ymdh]|a-z|0-9|\\[dws]|\(\?[:=!<ip]|^(?:enc[\[(]|(?:vault|arn|urn):)|(?:^|:)(?:\\?\$)+[0-9a-z-]{1,12}(?:\\?\$)+[./a-z0-9$\\=,+-]+[;)\]}]*$` +
 		`|^\{[a-z0-9-]+\}|^(?:pbkdf2|scrypt|bcrypt|argon2|scram|md5|crypt)|sha-?[0-9]{1,3}[:$-]|[0-9]\.[0-9]+\.[0-9]|^[0-9]{4}-[0-9]{2}-[0-9]{2}[t ][0-9:.,+z -]*$|^(?:[0-9a-f]{2}[:-]){7}`)
 	// passwordSymbolRe matches a symbol that addresses, paths, selectors and references do not use. The equals sign
 	// covers a selector such as type!=name.
