@@ -249,7 +249,7 @@ func TestCorrelationSnapshotExcludesConcurrentDetectionUntilNextSnapshot(t *test
 	}
 }
 
-// A detection over its own reference limit no longer freezes the snapshot (#2494): the detection signal is
+// A detection over its own reference limit does not freeze the snapshot: the detection signal is
 // staged without its timeline, which is not fetched (the timeline store holds neither event, so a fetch
 // would fail the step), and the source cursor moves past it.
 func TestCorrelationFanoutOverDetectionLimitStillAdvancesMaterialization(t *testing.T) {

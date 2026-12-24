@@ -30,7 +30,7 @@ func stockCorrelation() correlation.Config {
 	return correlation.Config{Window: 30 * time.Minute, AllowedLateness: 5 * time.Minute, MaxPerIncident: 100}
 }
 
-// earlierStockPolicyDigest is the snapshot policy a release before #2494 stored for stockCorrelation,
+// earlierStockPolicyDigest is the snapshot policy that earlier releases stored for stockCorrelation,
 // when the per-detection default was 32: sha256("v1|30m0s|100|300000000000|100|500|32|500"),
 // computed outside Go.
 const earlierStockPolicyDigest = "bf7e9613b403740884ae03e4fa09991c66dd3ee5e8021984f27c99f36bd10f7b"

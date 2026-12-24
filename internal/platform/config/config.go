@@ -940,6 +940,10 @@ func Load() Config {
 	if completionTimeout <= 0 {
 		completionTimeout = time.Minute
 	}
+	// A stock agent cites up to 64 references for one detection. A lower limit per page also lowers this default,
+	// so a deployment that sets only that limit still starts.
+	timelineRefsPerPage := getint("SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_PAGE", 500)
+	timelineRefsPerDetection := getint("SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_DETECTION", min(64, max(1, timelineRefsPerPage)))
 	cfg := Config{
 		HTTPAddr:                         getenv("SYNAPSE_HTTP_ADDR", ":8080"),
 		MetricsEnabled:                   getbool("SYNAPSE_METRICS_ENABLED", false),
@@ -1101,8 +1105,8 @@ func Load() Config {
 		FleetCorrelationMaxPerIncident:    getint("SYNAPSE_FLEET_CORRELATION_MAX_PER_INCIDENT", 100),
 		FleetCorrelationPageSize:          getint("SYNAPSE_FLEET_CORRELATION_PAGE_SIZE", 100),
 		FleetCorrelationMaxActiveSessions: getint("SYNAPSE_FLEET_CORRELATION_MAX_ACTIVE_SESSIONS", 500),
-		FleetCorrelationMaxTimelineRefsPerDetection: getint("SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_DETECTION", 64),
-		FleetCorrelationMaxTimelineRefsPerPage:      getint("SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_PAGE", 500),
+		FleetCorrelationMaxTimelineRefsPerDetection: timelineRefsPerDetection,
+		FleetCorrelationMaxTimelineRefsPerPage:      timelineRefsPerPage,
 		JSReachabilityEnabled:                       getbool("SYNAPSE_JSREACH_ENABLED", true),
 		JSSymbolReachabilityEnabled:                 getbool("SYNAPSE_JSREACH_TIER2_ENABLED", false),
 		JSInterprocSuppressionEnabled:               getbool("SYNAPSE_JSREACH_INTERPROC_TIER2_ENABLED", false),

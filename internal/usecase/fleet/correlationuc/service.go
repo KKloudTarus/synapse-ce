@@ -366,7 +366,7 @@ func (s *Service) auditResult(ctx context.Context, actor string, engagementID sh
 	return result, nil
 }
 
-// earlierTimelineRefsPerDetection is the MaxTimelineRefsPerDetection default before #2494.
+// earlierTimelineRefsPerDetection is the MaxTimelineRefsPerDetection default of earlier releases.
 const earlierTimelineRefsPerDetection = 32
 
 // continuesPolicy reports whether a snapshot that began under digest may go on under the current

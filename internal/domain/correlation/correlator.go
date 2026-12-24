@@ -56,12 +56,12 @@ func (c Config) Normalize() Config {
 	if c.MaxActiveSessions == 0 {
 		c.MaxActiveSessions = 500
 	}
-	if c.MaxTimelineRefsPerDetection == 0 {
-		// A stock agent cites one reference per evidence event, at most detection.MaxEvidence (64).
-		c.MaxTimelineRefsPerDetection = 64
-	}
 	if c.MaxTimelineRefsPerPage == 0 {
 		c.MaxTimelineRefsPerPage = 500
+	}
+	if c.MaxTimelineRefsPerDetection == 0 {
+		// A stock agent cites one reference per evidence event, at most detection.MaxEvidence (64).
+		c.MaxTimelineRefsPerDetection = min(64, c.MaxTimelineRefsPerPage)
 	}
 	return c
 }
