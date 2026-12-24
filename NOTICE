@@ -22,6 +22,12 @@ under its own license, including (non-exhaustively): Syft and Grype
 These remain the property of their respective owners and are used under their
 respective licenses.
 
+The dashboard bundles Inter and JetBrains Mono through @fontsource-variable.
+Both fonts are licensed under the SIL Open Font License, Version 1.1. Their
+copyright notices and full licenses ship with the dashboard at
+licenses/Inter-OFL.txt and licenses/JetBrainsMono-OFL.txt (source files in
+web/public/licenses/).
+
 ---
 
 internal/infrastructure/tools/astwalk uses the Swift tree-sitter grammar bundled
