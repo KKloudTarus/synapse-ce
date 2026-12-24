@@ -62,6 +62,8 @@ type projectIssuePageResponse struct {
 	Next    *projectIssueCursorResponse `json:"next"`
 	Facets  projectIssueFacetsResponse  `json:"facets"`
 	Summary projectIssueSummaryResponse `json:"summary"`
+	// Untracked is set only for a branch whose analysis has issues that are not stored and so not listed.
+	Untracked int `json:"untracked,omitempty"`
 }
 
 type projectIssueEventResponse struct {
@@ -82,7 +84,7 @@ type transitionIssueRequest struct {
 var projectIssueQueryParameters = map[string]bool{
 	"lens": true, "status": true, "type": true, "severity": true, "rule": true,
 	"language": true, "path": true, "new_code": true, "search": true,
-	"limit": true, "before_last_seen_at": true, "before_id": true,
+	"limit": true, "before_last_seen_at": true, "before_id": true, "branch": true,
 }
 
 func (rt *Router) listProjectIssues(w http.ResponseWriter, r *http.Request) {
@@ -91,7 +93,7 @@ func (rt *Router) listProjectIssues(w http.ResponseWriter, r *http.Request) {
 		writeError(w, rt.log, err)
 		return
 	}
-	page, err := rt.projects.ListIssues(r.Context(), shared.ID(TenantFrom(r.Context())), r.PathValue("key"), filter)
+	page, err := rt.projects.ListIssues(r.Context(), shared.ID(TenantFrom(r.Context())), r.PathValue("key"), strings.TrimSpace(r.URL.Query().Get("branch")), filter)
 	if err != nil {
 		writeError(w, rt.log, err)
 		return
@@ -102,7 +104,8 @@ func (rt *Router) listProjectIssues(w http.ResponseWriter, r *http.Request) {
 			Types: page.Facets.Types, Statuses: page.Facets.Statuses, Severities: page.Facets.Severities,
 			RuleKeys: page.Facets.RuleKeys, Languages: page.Facets.Languages,
 		},
-		Summary: projectIssueSummaryResponse{Total: page.Summary.Total, Open: page.Summary.Open, Resolved: page.Summary.Resolved},
+		Summary:   projectIssueSummaryResponse{Total: page.Summary.Total, Open: page.Summary.Open, Resolved: page.Summary.Resolved},
+		Untracked: page.Untracked,
 	}
 	names := rt.ruleNames(r, page.Items)
 	for i, item := range page.Items {
@@ -204,6 +207,9 @@ func projectIssueListParams(r *http.Request) (issue.ListFilter, error) {
 		}
 	}
 	q := r.URL.Query()
+	if len(q["branch"]) > 1 {
+		return issue.ListFilter{}, fmt.Errorf("%w: duplicate query parameter: branch", shared.ErrValidation)
+	}
 	filter := issue.ListFilter{
 		Lens:        issue.LensOverall,
 		RuleKey:     strings.TrimSpace(q.Get("rule")),

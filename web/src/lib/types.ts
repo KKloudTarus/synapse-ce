@@ -2196,6 +2196,8 @@ export interface IssuePage {
   next: { beforeLastSeenAt: string; beforeId: string } | null
   facets: IssueFacets
   summary: IssueSummary
+  /** Issues of the branch's analysis that are not stored, and so not listed. */
+  untracked?: number
 }
 
 export interface IssueReviewEvent {

@@ -250,13 +250,14 @@ function getMetricColor(card: OverviewMetricCardModel): string {
 }
 
 function MetricCardsSection({ projectKey, lens, metrics }: { projectKey: string; lens: CodeLens; metrics: ProjectOverviewLens }) {
+  const [searchParams] = useSearchParams()
   const cards = metricCardsForLens(metrics)
   return (
     <section aria-labelledby="overview-metrics-heading">
       <h2 id="overview-metrics-heading" className="sr-only">Quality metrics</h2>
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
         {cards.map((card) => {
-          const detailTarget = overviewDetailTarget(projectKey, lens, card)
+          const detailTarget = overviewDetailTarget(projectKey, lens, card, searchParams.get('branch'))
           const metric = card.metric
           const available = metric.availability === 'available'
           const value = card.kind === 'rating'

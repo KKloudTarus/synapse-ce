@@ -302,10 +302,17 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 - **Project cards show the right counts, and an incomplete gate reads as incomplete.** The card filed findings
   by severity, so a high severity bug counted as a security problem. Security, Reliability and Maintainability
-  now count the vulnerabilities, bugs and code smells of the latest analysis, as the Issues page does, and a
-  missing count shows a dash. An incomplete gate has its own
-  state on the card, in the summary and in the filter, and a grade that the Overview withholds is withheld
-  on the card too.
+  now count the vulnerabilities, bugs and code smells of the latest analysis, and a missing count shows a
+  dash. An incomplete gate has its own state on the card, in the summary and in the filter, and a grade that
+  the Overview withholds is withheld on the card too.
+
+- **Project pages show the branch chosen in the header.** Analysis details, Code, Measures and Issues
+  ignored the branch selector and showed the latest scan of any branch, and changing tab dropped the
+  choice. They now follow it, and the choice stays in the address across tabs and reloads.
+  `GET /api/v1/projects/{key}/measures` and `GET /api/v1/projects/{key}/issues` accept `branch`; an
+  issue listed for a branch shows the file, line and severity from that branch's own analysis even when
+  another branch was scanned later. Security Hotspots, Dependencies and Source findings cannot be
+  limited to a branch and now say what they show. (#2476)
 
 - **A Python command call is reported when its arguments start on the next line (#2482).**
   `generic-command-injection-sink` read only the line of the call, so `subprocess.run(` with every argument

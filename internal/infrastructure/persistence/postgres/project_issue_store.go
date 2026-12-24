@@ -416,6 +416,34 @@ func (r *ProjectAnalysisStore) CurrentFindingStatuses(ctx context.Context, tenan
 	return out, nil
 }
 
+// IssuesByKeys reads the Project's issues with the given keys through the (tenant, project, key) key.
+func (r *ProjectAnalysisStore) IssuesByKeys(ctx context.Context, tenantID, projectID shared.ID, keys []string) (map[string]issue.Issue, error) {
+	out := make(map[string]issue.Issue, len(keys))
+	if len(keys) == 0 {
+		return out, nil
+	}
+	if err := requireTenant(ctx, r.pool, tenantID, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT id, tenant_id, project_id, issue_key, finding_identity, rule_key, issue_type, title, description, severity, finding_kind, cwe, language, file, location, source_file, start_line, end_line, start_column, end_column,
+		status, version, is_new, first_seen_analysis_id, last_seen_analysis_id, first_seen_at, last_seen_at, created_at, updated_at, last_reviewed_by, last_reviewed_at
+		FROM project_issues WHERE tenant_id=$1 AND project_id=$2 AND issue_key = ANY($3)`, tenantID.String(), projectID.String(), keys)
+		if err != nil {
+			return fmt.Errorf("issues by key: %w", err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			item, err := scanIssue(rows)
+			if err != nil {
+				return fmt.Errorf("scan project issue: %w", err)
+			}
+			out[item.Key] = item
+		}
+		return rows.Err()
+	}); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (r *ProjectAnalysisStore) ResolvedIssueKeys(ctx context.Context, tenantID, projectID shared.ID) (map[string]bool, error) {
 	out := map[string]bool{}
 	if err := requireTenant(ctx, r.pool, tenantID, func(tx pgx.Tx) error {
