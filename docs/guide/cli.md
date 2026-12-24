@@ -462,7 +462,7 @@ and the structural and bug checks. These differences remain:
 - **An older CLI does not run these two checks.** The server records them as missing, so its gate reads
   incomplete instead of passed until the CLI and the helper are upgraded. Upgrade the server first, then the
   CLI in the pipelines: a server up to v0.5.0 rejects every push from a newer CLI with `400`, and the CLI exits
-  with code `3`.
+  with code `3`. The v0.5.0 CLI prints `FAILED` for an analysis that the server records as incomplete.
 - **Static analysis must finish.** When it reaches a limit, the analysis is incomplete. The default finding limits
   are 500 for a Project and 50 for a file; raise `SYNAPSE_SAST_MAX_FINDINGS` and
   `SYNAPSE_SAST_MAX_FINDINGS_PER_FILE` on the runner, up to 2000. The CLI output names the limit.

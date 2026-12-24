@@ -344,7 +344,7 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   a lower bound. A condition the findings already fail still fails the gate. Server scans, worker scans and
   CLI pushes behave the same, and the CLI prints `INCOMPLETE` with the check that stopped. The default finding
   limits are 500 for a Project and 50 for a file; raise `SYNAPSE_SAST_MAX_FINDINGS` and
-  `SYNAPSE_SAST_MAX_FINDINGS_PER_FILE` when a Project reaches them. A source file that does not parse
+  `SYNAPSE_SAST_MAX_FINDINGS_PER_FILE`, up to 2000, when a Project reaches them. A source file that does not parse
   completely, such as a test fixture with a syntax error, no longer makes the analysis incomplete.
 
 - **A worker no longer claims scans with a sandbox that has no resource limits.** The worker's own sandbox
