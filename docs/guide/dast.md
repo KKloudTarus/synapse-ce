@@ -216,6 +216,12 @@ to it to the engagement scope and scan that name; scope and authorization checks
 as usual. A run whose body carries an address target is refused the same way before the helper is
 started.
 
+Verifier probes also require a host name. IP address proposals return `400` with
+"DAST verifier probe must use a host name, not an IP address" and store no approval.
+This also refuses address probes that previously worked without the egress broker,
+and refuses previously approved address probes before execution, with or without the broker.
+Add a DNS name for the host to the engagement scope and probe that name instead.
+
 The run response carries `active.findings`, one entry per sealed proof, with its judgment ID, its
 proof evidence ID, whether the verifier confirmed it, and `verify_error` when it did not.
 

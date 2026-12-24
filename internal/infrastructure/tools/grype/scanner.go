@@ -6,13 +6,11 @@
 package grype
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -21,6 +19,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/vulnerability"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/anchore"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
@@ -29,6 +28,8 @@ type Source struct {
 	bin    string
 	dbDir  string           // pre-synced vulnerability DB cache dir; "" = Grype's default
 	runner ports.ToolRunner // optional; when set, Grype runs inside the sandbox
+
+	offline bool // never download a vulnerability DB
 
 	mu        sync.Mutex
 	version   string // grype binary version (from the scan descriptor)
@@ -40,6 +41,9 @@ type Source struct {
 // Grype is offline (pinned DB, auto-update off), so the isolated sandbox fits and the
 // findings are unchanged. nil keeps the direct exec.
 func (s *Source) WithRunner(r ports.ToolRunner) *Source { s.runner = r; return s }
+
+// WithOffline keeps Grype from downloading a vulnerability DB. It then uses the one it already has.
+func (s *Source) WithOffline(offline bool) *Source { s.offline = offline; return s }
 
 // New returns a Grype detection source using the given binary (defaults to "grype").
 // dbDir, when set, pins the vulnerability DB to a pre-synced cache directory and
@@ -82,7 +86,7 @@ func (s *Source) Scan(ctx context.Context, doc *sbom.SBOM) ([]vulnerability.RawF
 	}
 	defer cleanup()
 
-	stdout, ok := s.run(ctx, path)
+	stdout, ok := s.run(ctx, path, doc.TargetRef)
 	if !ok {
 		// Missing binary or a DB/runtime error: record Grype unavailable + contribute
 		// nothing – the scan still succeeds (graceful degrade, regression-preserving).
@@ -119,40 +123,51 @@ func componentsByPURL(comps []sbom.Component) map[string]sbom.Component {
 }
 
 // run executes Grype (sandboxed when a runner is set, else direct) and returns its stdout
-// + whether it ran. The GRYPE_DB_* pins make it offline + reproducible.
-func (s *Source) run(ctx context.Context, sbomPath string) ([]byte, bool) {
+// + whether it ran. The GRYPE_DB_* pins make it offline + reproducible. scanned is the folder the
+// inventory describes, when it describes one.
+func (s *Source) run(ctx context.Context, sbomPath, scanned string) ([]byte, bool) {
+	// Grype loads .grype.yaml from its working folder, so it starts in an empty one and needs absolute paths.
+	dir, err := anchore.WorkFolder("grype")
+	if err != nil {
+		return nil, false
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	if sbomPath, err = filepath.Abs(sbomPath); err != nil {
+		return nil, false
+	}
 	// Reconstructed SBOMs lack the CPEs needed to find advisories outside distro fix feeds.
 	args := []string{"sbom:" + sbomPath, "-o", "json", "-q", "--add-cpes-if-none"}
-	var env []string
-	if s.dbDir != "" {
-		env = []string{"GRYPE_DB_CACHE_DIR=" + s.dbDir, "GRYPE_DB_AUTO_UPDATE=false", "GRYPE_DB_VALIDATE_AGE=false"}
+	env := []string{"GRYPE_CHECK_FOR_APP_UPDATE=false"}
+	if s.offline {
+		env = append(env, "GRYPE_DB_AUTO_UPDATE=false")
+	}
+	dbDir := s.dbDir
+	if dbDir != "" {
+		if dbDir, err = filepath.Abs(dbDir); err != nil {
+			return nil, false
+		}
+		env = append(env, "GRYPE_DB_CACHE_DIR="+dbDir, "GRYPE_DB_AUTO_UPDATE=false", "GRYPE_DB_VALIDATE_AGE=false")
 	}
 	if s.runner != nil {
 		// Sandboxed: the SBOM lives under /tmp (masked by the sandbox tmpfs), so bind its
 		// dir read-only. The pre-synced vulnerability DB (F2: the sandbox no longer binds
 		// the whole host root, and the DB lives under $HOME/.cache which is NOT bound) must
-		// also be bound read-only explicitly. GRYPE_DB_* reach Grype via the controlled env.
+		// also be bound read-only explicitly. GRYPE_* reach Grype via the controlled env.
 		ro := []string{filepath.Dir(sbomPath)}
-		if s.dbDir != "" {
-			ro = append(ro, s.dbDir)
+		if dbDir != "" {
+			ro = append(ro, dbDir)
 		}
-		res, err := s.runner.Run(ctx, ports.ToolSpec{Name: s.bin, Args: args, Env: env, ReadOnlyPaths: ro})
+		res, err := s.runner.Run(ctx, ports.ToolSpec{Name: s.bin, Args: args, Env: env, ReadOnlyPaths: ro, Workdir: dir})
 		if err != nil || res.ExitCode != 0 {
 			return nil, false
 		}
 		return res.Stdout, true
 	}
-	var stdout, stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, s.bin, args...)
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if env != nil {
-		cmd.Env = append(os.Environ(), env...)
-	}
-	if err := cmd.Run(); err != nil {
+	res, err := anchore.Run(ctx, "grype", s.bin, dir, scanned, env, args...)
+	if err != nil {
 		return nil, false
 	}
-	return stdout.Bytes(), true
+	return res.Stdout, true
 }
 
 func (s *Source) setProvenance(version, dbVersion string) {

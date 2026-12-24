@@ -457,9 +457,9 @@ restore as intact.
 | Variable | Default | Description |
 | --- | --- | --- |
 | `SYNAPSE_SBOM_PRODUCER` | `ownsbom` | `ownsbom` (default; detection-independent owned parsers across 23 ecosystems with dep-graph edges, so no third-party scanner binary is required) or `syft` (the pinned Syft binary, an opt-in cross-check). Set `syft` to roll back. |
-| `SYNAPSE_SYFT_BIN` | `syft` | Syft executable, resolved on PATH. Synapse starts it in an empty temporary folder, so a `.syft.yaml` in the current folder is not read. Outside the sandbox, `SYFT_CONFIG` and the files in your home and XDG folders still work, unless the file lies inside the scanned folder. Relative paths inside such a file refer to the temporary folder. Synapse always sets `SYFT_GOLANG_USE_PACKAGES_LIB=false`, so Syft does not run `go` in the scanned folder, and `SYFT_CHECK_FOR_APP_UPDATE=false`. |
-| `SYNAPSE_GRYPE_BIN` | `grype` | Grype executable. Missing means detection degrades to the live source only. |
-| `SYNAPSE_GRYPE_DB_DIR` | (online) | Pin Grype's vulnerability database to a pre-synced directory for offline, reproducible scans. |
+| `SYNAPSE_SYFT_BIN` | `syft` | Syft executable, resolved on PATH. Synapse starts it in an empty temporary folder, so a `.syft.yaml` in the current folder is not read. Outside the sandbox, `SYFT_CONFIG` and the files in your home and XDG folders still work, unless the file lies inside the scanned folder or a link to it passes through that folder. If a CI job sets `HOME` to a folder that contains the scanned one, files in that home folder are read, so point `HOME` elsewhere when the repository can write there. Relative paths inside such a file refer to the temporary folder. Synapse always sets `SYFT_GOLANG_USE_PACKAGES_LIB=false`, so Syft does not run `go` in the scanned folder, and `SYFT_CHECK_FOR_APP_UPDATE=false`. |
+| `SYNAPSE_GRYPE_BIN` | `grype` | Grype executable. Missing means detection degrades to the live source only. Synapse starts it in an empty temporary folder, so a `.grype.yaml` in the current folder is not read; `GRYPE_CONFIG` and the files in your home and XDG folders follow the same rules as those of Syft. Synapse always sets `GRYPE_CHECK_FOR_APP_UPDATE=false`. |
+| `SYNAPSE_GRYPE_DB_DIR` | (online) | Pin Grype's vulnerability database to a pre-synced directory for offline, reproducible scans. When it is empty, an offline scan uses the database Grype already has and does not download one. |
 | `SYNAPSE_DETECTION_SOURCES` | (owned default) | Comma list selecting and ordering the vulnerability detection sources from `grype`, `osv`, `advisory-store` (Synapse's own advisory corpus). Empty selects the owned-only default: `osv` unless offline, then `advisory-store` when `SYNAPSE_OWNED_ADVISORY` (the default), with Grype dropped to an opt-in cross-check. Dropping Grype does not silently lower OS-package recall: the OS-distro coverage guard marks a scan not-confident when an OS-package's distro is not covered by the owned store and Grype is absent. When set it is authoritative, so an operator restores Grype with `osv,grype,advisory-store`. Unknown names fail closed at startup. |
 | `SYNAPSE_STRICT_SOURCES` | `false` | Fail closed on a detection-source error. Default degrades: a source that errors (a transient OSV.dev outage, an advisory-store read blip) is skipped with a warning and the remaining sources still run, matching how Grype self-degrades when its binary or database is absent. |
 | `SYNAPSE_SCAN_TIMEOUT` | `10m` | Per-scan timeout. 0 disables. |
@@ -500,7 +500,7 @@ Most of these ship ON by default (safe, best-effort). See [Features](features.md
 | Variable | Default | Description |
 | --- | --- | --- |
 | `SYNAPSE_SECRET_SCAN_ENABLED` | `true` | Secret scanning over the workspace (regex plus entropy). Matches are redacted; the raw secret never reaches logs, evidence, or the report. |
-| `SYNAPSE_SECRET_HISTORY_ENABLED` | `false` | Also scan git history (every blob reachable from all refs) for a secret committed then removed. Best-effort on a git repository; matches redacted. |
+| `SYNAPSE_SECRET_HISTORY_ENABLED` | `false` | Also scan git history (every blob reachable from all refs) for a secret committed then removed. Best-effort on a git repository; matches redacted. Git does not use the configuration or hooks of the scanned repository, and a partial clone is scanned without the objects it lacks. |
 | `SYNAPSE_SECRET_VERIFY_ENABLED` | `false` | Opt-in active verification for GitHub, GitLab, OpenAI, AWS, and Vault credentials. SECURITY-SENSITIVE: it sends raw detected material over the network to the issuing provider, so enable it only for an authorized assessment. AWS is checked only when a unique nearby access-key/secret-key pair (and an `ASIA` session token) can be correlated; ambiguous/incomplete pairs make no request. Requests use SSRF-hardened, rate-limited clients with no proxy or redirects, raw values are never logged/sealed/reported, and at most 100 distinct credentials are checked per scan. A verified credential raises confidence; unknown/unverified never suppresses the finding. `--offline` disables verification. |
 | `SYNAPSE_SECRET_VERIFY_RPS` | `5` | Cap on the secret verifier's outbound provider requests per second. Only meaningful when `SYNAPSE_SECRET_VERIFY_ENABLED` is `true`. |
 | `SYNAPSE_SECRET_VERIFY_VAULT_ADDR` | (none) | Optional absolute HTTPS Vault base address. Required only for Vault-token verification. Private RFC1918 addresses are permitted, while loopback, link-local, multicast, redirects, and ambient proxies remain blocked. |
@@ -654,8 +654,8 @@ defaults to `720h` from receipt even if ingestion is later switched off.
 | `SYNAPSE_FLEET_CORRELATION_MAX_PER_INCIDENT` | `100` | Cap on candidate signals one incident reflects individually: the initial signal, detection signals and distinct detection–timeline event pairs share one count. Beyond it, assignments are recorded as suppressed and summarized in one note per affected incident and page. See [how timeline references count](#correlation-signal-limit). |
 | `SYNAPSE_FLEET_CORRELATION_PAGE_SIZE` | `100` | Source materialization and staged consumption rows per bounded invocation (1–1000). |
 | `SYNAPSE_FLEET_CORRELATION_MAX_ACTIVE_SESSIONS` | `500` | Maximum active session summaries loaded into one correlation transaction (1–10000). |
-| `SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_DETECTION` | `32` | Maximum causal timeline references fetched for one detection (1–1000). Bounds materialization and is separate from the per-incident signal limit. |
-| `SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_PAGE` | `500` | Maximum causal timeline references fetched by one materialization page; at least the per-detection cap (1–10000). Bounds materialization and is separate from the per-incident signal limit. |
+| `SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_DETECTION` | `64`, or the limit per page if lower | Maximum causal timeline references fetched for one detection (1–1000). A detection that cites more is correlated without its causal timeline. The default fits the largest detection a stock agent sends: one reference for each of up to 64 evidence events. Bounds materialization and is separate from the per-incident signal limit. |
+| `SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_PAGE` | `500` | Maximum causal timeline references fetched by one materialization step; at least the per-detection cap (1–10000). A source page whose detections cite more is staged over several steps. Bounds materialization and is separate from the per-incident signal limit. |
 | `SYNAPSE_FLEET_KEY_REGISTRATION_ENABLED` | `false` | Serve agent signing-key registration (`POST /api/v1/fleet/keys`) + operator key list/revoke (A4, A0.2). |
 | `SYNAPSE_FLEET_STALE_AFTER` | `10m` | An agent older than this reads as stale (`<=0` disables the staleness view). |
 | `SYNAPSE_FLEET_COVERAGE_FRESHNESS_TARGET` | `24h` | Coverage freshness SLO. |
@@ -689,8 +689,23 @@ the 36 distinct timeline events referenced by the 95 attached timeline signals.
 `SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_DETECTION` and
 `SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_PAGE` bound materialization before correlation,
 not the incident signal limit: the first caps causal timeline references fetched for one detection,
-and the second caps their total across one source page (and must be at least the per-detection
-cap). Exceeding either fails the page as saturated instead of suppressing individual signals.
+and the second caps their total in one materialization step (and must be at least the per-detection
+cap). A source page whose detections cite more references than the per-page cap is staged over
+several steps, each within the cap. A detection that cites more than the per-detection cap is still
+correlated, without its causal timeline, and the detections after it are not held back. The API or
+worker logs the warning `correlation staged a detection without its causal timeline` with the
+engagement, the detection, its reference count and the limit, and the `fleet.correlate_engagement`
+audit entry counts it in `timeline_skipped`.
+
+A correlation run after a detection batch or a detection repair takes at most 16 steps. When a run
+ends before its snapshot of detections is finished, the API or worker logs `detection correlation is
+behind` with the tenant, the engagement and the reason: `step_failed` with the error, or
+`iteration_budget_exhausted` with the phase and, when the last steps conflicted, the last conflict. A run
+that finishes its snapshot logs nothing, also when more detections arrived in the meantime. Nothing
+continues the remaining work by itself: the next batch that seals detections, or the next repaired
+detection, starts another run, and `POST /api/v1/fleet/engagements/{id}/correlate` runs one step on
+demand. An engagement with a large backlog and no new detections needs many of these calls, hundreds for
+a few thousand detections.
 
 ### Response settings
 
@@ -979,7 +994,7 @@ rejects private addresses.
 | `SYNAPSE_PROJECT_UPLOAD_DIR` | `data/project-uploads` | Server-owned directory for uploaded project source bundles. With `SYNAPSE_BLOB_ENDPOINT` set, the API also copies each upload to the object store and a worker that lacks the file fetches it here for the analysis; without one, share this directory between the API and every worker. See [deployment](deployment.md#uploaded-project-archives-and-workers-on-other-hosts). |
 | `SYNAPSE_PROJECT_ANALYSIS_COMPLETION_TIMEOUT` | `SYNAPSE_SCAN_TIMEOUT` | Maximum wait for project-analysis completion. The default follows `SYNAPSE_SCAN_TIMEOUT`, which is `10m` unless changed. The wait is one minute when the value that applies is zero or negative. |
 | `SYNAPSE_APPROVAL_SWEEP_INTERVAL` | `1m` | Sweep interval for expired pending approvals. |
-| `SYNAPSE_PROMOTION_RECONCILE_INTERVAL` | `1m` | Interval for deterministic promotion-rule reevaluation. |
+| `SYNAPSE_PROMOTION_RECONCILE_INTERVAL` | `1m` | Interval for deterministic promotion-rule reevaluation and for recording DAST findings that confirmed judgments are missing. |
 
 ### Advisory, NVD, and resolver access
 
@@ -992,10 +1007,10 @@ allowlist; an empty or overly broad allowlist must not become an implicit networ
 | `SYNAPSE_NVD_API_KEY` | empty | NVD API key. Keep it in the process environment or secret manager; never put it in source. |
 | `SYNAPSE_NVD_BUDGET` | `20s` | Per-request NVD enrichment budget. |
 | `SYNAPSE_NVD_CVSS_DB` | empty | CLI path to an offline CVSS database built with `build-cvss-db`. |
-| `SYNAPSE_MAVEN_RESOLVE_ENABLED` | `false` | Resolve Maven metadata from allowlisted repositories. |
+| `SYNAPSE_MAVEN_RESOLVE_ENABLED` | `false` | Resolve Maven metadata from allowlisted repositories. Runs `mvn` on the project, so its POM files, plugins and extensions can run code, and a project with several modules is compiled. The API requires the sandbox; the CLI runs it directly, so use it there only on projects you trust. |
 | `SYNAPSE_MAVEN_REPO_HOSTS` | empty | Comma-separated Maven host allowlist. |
 | `SYNAPSE_MAVEN_LOCAL_REPO` | platform default | Local Maven repository override. |
-| `SYNAPSE_GRADLE_RESOLVE_ENABLED` | `false` | Resolve Gradle metadata. Requires an isolated Gradle home and approved hosts. |
+| `SYNAPSE_GRADLE_RESOLVE_ENABLED` | `false` | Resolve Gradle metadata. Requires an isolated Gradle home and approved hosts. Gradle evaluates `settings.gradle` and `build.gradle`, i.e. runs project code. The API requires the sandbox; the CLI runs it directly, so use it there only on projects you trust. |
 | `SYNAPSE_GRADLE_HOME` | empty | Isolated Gradle user-home directory. |
 | `SYNAPSE_GRADLE_HTTP_TIMEOUT_MS` | implementation default | Gradle HTTP timeout in milliseconds. |
 | `SYNAPSE_NPM_RESOLVE_ENABLED` | `false` | Resolve npm manifests from allowlisted registries. |

@@ -16,10 +16,33 @@ import (
 // goSubfolderNotice is a license file below a vendored module's root. It covers only that
 // subfolder, so it is recorded after the walk, once the module's root notice is known.
 type goSubfolderNotice struct {
-	index int    // component that owns the module
-	rel   string // workspace-relative path of the notice
-	sub   string // folder below the module root, slash separated
-	info  fs.FileInfo
+	index    int    // component that owns the module
+	rel      string // workspace-relative path of the notice
+	sub      string // folder below the module root, slash separated
+	info     fs.FileInfo
+	packages []string // sorted import paths of the module that the build needs, when modules.txt lists them
+}
+
+// shipped reports whether the notice covers code of the shipped module. A folder with a non-shipping name
+// counts as shipped when the build needs a package in it or below it.
+func (n goSubfolderNotice) shipped() bool {
+	folder := strings.TrimSuffix(strings.TrimPrefix(path.Dir(n.rel), "vendor/"), "/"+n.sub)
+	for _, segment := range strings.Split(n.sub, "/") {
+		folder += "/" + segment
+		if nonShippingName(segment) && !holdsPackage(n.packages, folder) {
+			return false
+		}
+	}
+	return true
+}
+
+// holdsPackage reports whether a sorted list of import paths names folder or a package below it.
+func holdsPackage(packages []string, folder string) bool {
+	if _, found := slices.BinarySearch(packages, folder); found {
+		return true
+	}
+	i, _ := slices.BinarySearch(packages, folder+"/")
+	return i < len(packages) && strings.HasPrefix(packages[i], folder+"/")
 }
 
 // goNoticeOwner returns the module that owns a vendored path and the folder below its root.
@@ -40,18 +63,17 @@ func goNoticeOwner(modules map[string]int, dir string) (index int, sub string, o
 	return 0, "", false
 }
 
-// nonShippingFolder reports whether a module subfolder holds test data, examples or other
-// files the Go tool never builds into the module. Their notices are kept as evidence only.
-func nonShippingFolder(sub string) bool {
-	for _, segment := range strings.Split(sub, "/") {
-		lower := strings.ToLower(segment)
-		if strings.HasPrefix(lower, "_") || strings.HasPrefix(lower, ".") {
-			return true
-		}
-		switch lower {
-		case "testdata", "example", "examples", "sample", "samples", "demo", "demos":
-			return true
-		}
+// nonShippingName reports whether a folder name stands for tests, test data, fixtures, examples or files
+// the Go tool ignores, which are usually not part of the shipped module. Their notices are kept as
+// evidence only. Names of common shipped packages, such as testing or spec, are not on the list.
+func nonShippingName(folder string) bool {
+	lower := strings.ToLower(folder)
+	if strings.HasPrefix(lower, "_") || strings.HasPrefix(lower, ".") {
+		return true
+	}
+	switch lower {
+	case "test", "tests", "testdata", "fixture", "fixtures", "example", "examples", "sample", "samples", "demo", "demos":
+		return true
 	}
 	return false
 }
@@ -78,9 +100,9 @@ func unclassifiedNotice(rel string, read bool) (listed, code bool) {
 }
 
 // noticeRank orders the reads, so a byte limit drops the least likely licenses first: files that cover a
-// whole package, such as LICENSE or COPYING, then notices for a named part, then test data and examples.
+// whole package, such as LICENSE or COPYING, then notices for a named part, then tests, test data and examples.
 func noticeRank(n goSubfolderNotice) int {
-	if nonShippingFolder(n.sub) {
+	if !n.shipped() {
 		return 2
 	}
 	if _, part, code := licensetext.NoticeName(n.rel); part != "" || !code {
@@ -114,8 +136,8 @@ func classifyNotice(ctx context.Context, data []byte) []licensetext.Grant {
 // module's main license. A notice for shipped code is recorded as a grant scoped to its
 // folder when the module already has a license; otherwise it stays evidence and the module
 // stays unknown, because the rest of its files carry no license. A notice that repeats a
-// license the module already has is evidence only. Notices in test data and example folders
-// are always evidence only. At most budget bytes are read, in the order of noticeRank; a notice that is
+// license the module already has is evidence only. Notices in test, test data, fixture and example
+// folders are evidence only, unless the build needs a package there. At most budget bytes are read, in the order of noticeRank; a notice that is
 // not read or not recognized is listed as such and keeps its module out of license coverage.
 func recordGoSubfolderNotices(ctx context.Context, root *os.Root, comps []sbom.Component, notices []goSubfolderNotice, budget int64) {
 	slices.SortFunc(notices, func(a, b goSubfolderNotice) int {
@@ -130,7 +152,7 @@ func recordGoSubfolderNotices(ctx context.Context, root *os.Root, comps []sbom.C
 	gaps := map[int]bool{}
 	for _, n := range notices {
 		c := &comps[n.index]
-		shipped := !nonShippingFolder(n.sub)
+		shipped := n.shipped()
 		var grants []licensetext.Grant
 		read := false
 		if size := n.info.Size(); ctx.Err() == nil && size <= maxLicenseBytes && size <= budget {

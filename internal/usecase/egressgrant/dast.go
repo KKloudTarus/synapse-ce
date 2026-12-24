@@ -58,6 +58,9 @@ func (s *Service) authorizeDAST(ctx context.Context, tenant shared.ID, req Reque
 	if err != nil {
 		return "", err
 	}
+	if err := dastprobe.RequireVerifierHostName(auth.Job.Probe.URL); err != nil {
+		return "", err
+	}
 	u, err := dastprobe.ParseURL(auth.Job.Probe.URL)
 	if err != nil {
 		return "", err

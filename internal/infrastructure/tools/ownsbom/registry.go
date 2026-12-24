@@ -79,7 +79,9 @@ const (
 	// 0.38.0: two lockfiles that disagree about a checksum drop it whatever the folder order, a Python package
 	// keeps the smallest of its recorded hashes, and a pnpm member that two lockfiles cover lists its manifest
 	// once. An SBOM cached under 0.37.0 can differ in all three.
-	ownsbomVersion = "ownsbom/0.38.0"
+	// 0.39.0: Python lockfiles that list different files of one release keep the smallest digest they share.
+	// An SBOM cached under 0.38.0 can lack it.
+	ownsbomVersion = "ownsbom/0.39.0"
 	// maxManifestBytes caps a single manifest read so a hostile/corrupt repo cannot OOM the scan with an
 	// absurd file. Real manifests are KB–low-MB; exceeding this is malicious or wrong, so it fails loud.
 	maxManifestBytes = 64 << 20
@@ -307,7 +309,8 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 	var goGraph string
 	workspaces := make(map[npmWorkspace]bool)
 	nestedRoots := make(map[int]string)
-	index := map[string]int{}   // component identity -> position in comps
+	index := map[string]int{} // component identity -> position in comps
+	evidence := sbom.LicenseEvidenceIndex{}
 	pins := map[int]*lockPins{} // position in comps -> what each lockfile records, for a version several pin
 	// Notes are per generation, so one scan's unresolved coordinates never reach another scan's report.
 	notes := &producerNotes{}
@@ -350,10 +353,10 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 			// DependencyRef; those copies stay separate so their edges do not merge.
 			id := c.DependencyID()
 			if i, dup := index[id]; dup {
-				comps[i].MergeLicenseData(c)
+				evidence.Merge(i, &comps[i], c)
 				// Every lockfile that pins this version owns the finding, so all of them are kept.
 				if pins[i] == nil {
-					pins[i] = &lockPins{checksums: map[string]sbom.Checksum{}}
+					pins[i] = &lockPins{checksums: LockChecksums{}}
 					pins[i].add(comps[i])
 				}
 				pins[i].add(c)
@@ -387,8 +390,12 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 	if walkErr != nil {
 		return nil, walkErr
 	}
-	for i, p := range pins {
-		p.apply(&comps[i])
+	for i := range comps {
+		if pins[i] != nil {
+			pins[i].apply(&comps[i])
+		} else {
+			comps[i].Checksums = OneChecksumPerAlgorithm(comps[i].Checksums)
+		}
 	}
 	// A nested manifest can describe an installed workspace. Resolve owners
 	// after the walk so a parent lock sorted later can identify that workspace.

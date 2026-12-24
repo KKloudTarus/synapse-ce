@@ -87,6 +87,9 @@ func TestRegistryKeepsOnePythonChecksumWhateverTheHashOrder(t *testing.T) {
 		{"Pipfile.lock and poetry.lock", map[string]string{"a/Pipfile.lock": pipfile(low, high), "b/poetry.lock": poetry(high, low)}, kept},
 		{"both poetry.lock layouts", map[string]string{"a/poetry.lock": poetry(low, high), "b/poetry.lock": poetryV1(high, low)}, kept},
 		{"one Pipfile.lock", map[string]string{"Pipfile.lock": pipfile(high, low)}, kept},
+		{"one lockfile lists another file", map[string]string{"a/poetry.lock": poetry(other, low, high), "b/poetry.lock": poetry(other, high)}, []sbom.Checksum{{Algorithm: "SHA256", Value: high}}},
+		{"one lockfile lists another file, swapped folders", map[string]string{"a/poetry.lock": poetry(other, high), "b/poetry.lock": poetry(other, low, high)}, []sbom.Checksum{{Algorithm: "SHA256", Value: high}}},
+		{"no file in all three lockfiles", map[string]string{"a/Pipfile.lock": pipfile(low, high), "b/Pipfile.lock": pipfile(high, other), "c/Pipfile.lock": pipfile(low, other)}, nil},
 		{"different hashes", map[string]string{"a/Pipfile.lock": pipfile(low), "b/Pipfile.lock": pipfile(other)}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -127,7 +130,7 @@ func TestLockPinsAllocateInProportionToTheLockfiles(t *testing.T) {
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	c := sbom.Component{Location: paths[0]}
-	pins := lockPins{checksums: map[string]sbom.Checksum{}}
+	pins := lockPins{checksums: LockChecksums{}}
 	for _, path := range paths {
 		pins.add(sbom.Component{Location: path})
 	}

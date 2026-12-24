@@ -185,7 +185,10 @@ func (s *Service) verify(ctx context.Context, verifier string, engagementID, jud
 			}
 			return cur, nil
 		}
-		s.emitFinding(ctx, verifier, cur, runtimeProof)
+		// The stored confirmation stands, but a probe that did not confirm it proves no runtime finding.
+		if !runtimeProof || verdict.MeetsBar(score) {
+			s.emitFinding(ctx, verifier, cur, runtimeProof)
+		}
 		return cur, nil
 	}
 	// Pure transition first: re-asserts gated + self-confirm + proposed-state, so an ineligible
@@ -253,36 +256,80 @@ func (s *Service) reviewConfirmedProof(ctx context.Context, engagementID shared.
 	return nil
 }
 
+var (
+	// errNoFindingRecorder is the projection failure of a process that confirms without a recorder.
+	errNoFindingRecorder = errors.New("no finding recorder is configured")
+	// errProbeSelfApproved is why a confirmation whose probe its own proposer approved gets no finding.
+	errProbeSelfApproved = errors.New("the probe was approved by its proposer")
+)
+
+// emitFinding records the finding of a confirmed judgment. A failure never undoes the confirmation, so it
+// leaves an audit entry instead.
 func (s *Service) emitFinding(ctx context.Context, verifier string, saved judgment.Judgment, runtimeProof bool) {
-	if s.threatRecorder != nil && saved.Capability == judgment.CapThreat {
-		if err := s.threatRecorder.RecordConfirmedThreat(ctx, verifier, saved); err != nil {
-			s.recordProjectionFailure(ctx, verifier, "threat", saved)
+	var kind string
+	err := errNoFindingRecorder
+	switch {
+	case saved.Capability == judgment.CapThreat:
+		kind = "threat"
+		if s.threatRecorder != nil {
+			err = s.threatRecorder.RecordConfirmedThreat(ctx, verifier, saved)
 		}
-	}
-	switch saved.Capability {
-	case judgment.CapDAST:
+	case saved.Capability == judgment.CapDAST, saved.Capability == judgment.CapSAST && runtimeProof:
+		kind = "dast"
 		if s.dastRecorder != nil {
-			if err := s.dastRecorder.RecordConfirmedDAST(ctx, verifier, saved); err != nil {
-				s.recordProjectionFailure(ctx, verifier, "dast", saved)
-			}
+			err = s.dastRecorder.RecordConfirmedDAST(ctx, verifier, saved)
 		}
-	case judgment.CapSAST:
-		if runtimeProof && s.dastRecorder != nil {
-			if err := s.dastRecorder.RecordConfirmedDAST(ctx, verifier, saved); err != nil {
-				s.recordProjectionFailure(ctx, verifier, "dast", saved)
-			}
-		} else if !runtimeProof && s.sastRecorder != nil {
-			if err := s.sastRecorder.RecordConfirmedSAST(ctx, verifier, saved); err != nil {
-				s.recordProjectionFailure(ctx, verifier, "sast", saved)
-			}
+	case saved.Capability == judgment.CapSAST:
+		kind = "sast"
+		if s.sastRecorder != nil {
+			err = s.sastRecorder.RecordConfirmedSAST(ctx, verifier, saved)
 		}
+	default:
+		return
+	}
+	if err != nil {
+		s.recordProjectionFailure(ctx, verifier, kind, saved, err)
 	}
 }
 
-func (s *Service) recordProjectionFailure(ctx context.Context, verifier, kind string, j judgment.Judgment) {
-	_ = s.audit.Record(ctx, ports.AuditEntry{
-		Actor: verifier, Action: kind + "_finding.emit_failed", Target: j.ID.String(),
-		Metadata: map[string]string{"engagement": j.EngagementID.String()}, At: s.clock.Now(),
+// EmitRuntimeFinding records the DAST finding of a judgment that a runtime probe already confirmed, for a
+// caller that found it missing. It moves no score and seals nothing. The verifier who confirmed the
+// judgment stays the actor.
+func (s *Service) EmitRuntimeFinding(ctx context.Context, j judgment.Judgment) error {
+	if !j.Publishable() || j.VerifiedBy == "" || j.VerifiedBy == j.ProposedBy {
+		return fmt.Errorf("%w: judgment %s has no distinct confirmation", shared.ErrValidation, j.ID)
+	}
+	if err := s.reviewConfirmedProof(ctx, j.EngagementID, j); err != nil {
+		return err
+	}
+	s.emitFinding(ctx, j.VerifiedBy, j, true)
+	return nil
+}
+
+// RefuseSelfApprovedFinding audits that j keeps no DAST finding because one person proposed and approved
+// the probe that confirmed it.
+func (s *Service) RefuseSelfApprovedFinding(ctx context.Context, j judgment.Judgment) {
+	s.recordProjectionFailure(ctx, j.VerifiedBy, "dast", j, errProbeSelfApproved)
+}
+
+// recordProjectionFailure audits a missing finding once per judgment version and reason, so a recovery
+// loop that keeps failing does not fill the audit chain.
+func (s *Service) recordProjectionFailure(ctx context.Context, verifier, kind string, j judgment.Judgment, cause error) {
+	reason := "record_failed"
+	switch {
+	case errors.Is(cause, errNoFindingRecorder):
+		reason = "recorder_not_configured"
+	case errors.Is(cause, errProbeSelfApproved):
+		reason = "probe_self_approved"
+	}
+	action := kind + "_finding.emit_failed"
+	_ = s.audit.RecordOnce(ctx, ports.AuditEntry{
+		Actor: verifier, Action: action, Target: j.ID.String(),
+		Metadata: map[string]string{
+			"idempotency_key": action + ":" + j.ID.String() + ":" + strconv.Itoa(j.Version) + ":" + reason,
+			"engagement":      j.EngagementID.String(), "reason": reason,
+		},
+		At: s.clock.Now(),
 	})
 }
 
@@ -323,17 +370,17 @@ func (s *Service) recordPromotion(ctx context.Context, j judgment.Judgment) erro
 	return nil
 }
 
-// SetThreatRecorder wires the optional confirmed-threat → finding promoter. nil ⇒ no finding is
-// emitted on confirm. Composition-root only.
+// SetThreatRecorder wires the optional confirmed-threat → finding promoter. nil ⇒ the missing finding is
+// audited on confirm. Composition-root only.
 func (s *Service) SetThreatRecorder(r ports.ConfirmedThreatRecorder) { s.threatRecorder = r }
 
-// SetSASTRecorder wires the optional confirmed-CapSAST → finding promoter. nil ⇒ no finding is
-// emitted on confirm. Composition-root only.
+// SetSASTRecorder wires the optional confirmed-CapSAST → finding promoter. nil ⇒ the missing finding is
+// audited on confirm. Composition-root only.
 func (s *Service) SetSASTRecorder(r ports.ConfirmedSASTRecorder) { s.sastRecorder = r }
 
 // SetDASTRecorder wires the optional runtime-confirmed-CapSAST → Kind=dast finding promoter, used only by
-// the VerifyRuntime path. nil ⇒ a runtime confirmation still confirms the judgment but emits no DAST
-// finding. Composition-root only.
+// the VerifyRuntime path. nil ⇒ a runtime confirmation still confirms the judgment and audits the
+// missing DAST finding. Composition-root only.
 func (s *Service) SetDASTRecorder(r ports.ConfirmedDASTRecorder) { s.dastRecorder = r }
 
 func (s *Service) SetPromotionRecorder(r ports.ConfirmedPromotionRecorder) { s.promotionRecorder = r }

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"os/exec"
 	"regexp"
 	"sort"
 	"strconv"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/measure"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/projectanalysis"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/gitrepo"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
@@ -39,7 +39,12 @@ func FileAtRevision(ctx context.Context, dir, revision, path string) ([]byte, er
 	if err != nil || canonical == "" || canonical != path {
 		return nil, fmt.Errorf("gitdiff: invalid path")
 	}
-	return gitOutput(ctx, dir, "show", "--no-ext-diff", "--end-of-options", revision+":"+path)
+	repo, err := gitrepo.Open(ctx, dir)
+	if err != nil {
+		return nil, fmt.Errorf("gitdiff: %w", err)
+	}
+	defer func() { _ = repo.Close() }()
+	return gitOutput(ctx, repo, "show", "--no-ext-diff", "--end-of-options", revision+":"+path)
 }
 
 // FileChanges returns normalized immutable Git changes between two already-resolved
@@ -51,7 +56,12 @@ func FileChanges(ctx context.Context, dir, base, head string) ([]projectanalysis
 	if err := validRevision(head); err != nil {
 		return nil, fmt.Errorf("gitdiff: invalid head: %w", err)
 	}
-	raw, err := gitOutput(ctx, dir, "diff", "--raw", "-z", "--find-renames", "--find-copies", "--no-ext-diff", "--no-color", "--end-of-options", base, head, "--", ".")
+	repo, err := gitrepo.Open(ctx, dir)
+	if err != nil {
+		return nil, fmt.Errorf("gitdiff: %w", err)
+	}
+	defer func() { _ = repo.Close() }()
+	raw, err := gitOutput(ctx, repo, "diff", "--raw", "-z", "--find-renames", "--find-copies", "--no-ext-diff", "--no-color", "--end-of-options", base, head, "--", ".")
 	if err != nil {
 		return nil, err
 	}
@@ -68,7 +78,7 @@ func FileChanges(ctx context.Context, dir, base, head string) ([]projectanalysis
 		}
 		patchArgs := []string{"diff", "--no-ext-diff", "--no-color", "--unified=100", "--find-renames", "--find-copies", "--diff-filter=" + diffFilter(changes[i].Status), "--end-of-options", base, head, "--"}
 		patchArgs = append(patchArgs, paths...)
-		patch, err := gitOutput(ctx, dir, patchArgs...)
+		patch, err := gitOutput(ctx, repo, patchArgs...)
 		if err != nil {
 			return nil, err
 		}
@@ -124,8 +134,8 @@ func validRevision(revision string) error {
 	return nil
 }
 
-func gitOutput(ctx context.Context, dir string, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+func gitOutput(ctx context.Context, repo *gitrepo.Repository, args ...string) ([]byte, error) {
+	cmd := repo.Command(ctx, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {

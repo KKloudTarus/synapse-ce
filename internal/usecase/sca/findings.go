@@ -581,6 +581,8 @@ func buildMisconfigFindings(engagementID shared.ID, raws []ports.MisconfigRawFin
 			// overlays over one base, or two containers that both fall back to the resource declaration.
 			// The render and the resource keep each its own stored row; the display keeps the shared line.
 			dedup += ":" + mr.Rendered + ":" + mr.Resource
+		} else if mr.ListItem != "" {
+			dedup += ":" + mr.ListItem + ":" + mr.Resource
 		}
 		scope := rootRelativeFileScope(mr.File)
 		location := sourceLocation(mr.File, mr.Line)
@@ -617,6 +619,9 @@ func misconfigDescription(mr ports.MisconfigRawFinding) string {
 	out := fmt.Sprintf("[%s] %s", mr.RuleID, mr.Description)
 	if res != "" {
 		out = fmt.Sprintf("%s [%s]. %s", res, mr.RuleID, mr.Description)
+	}
+	if mr.ListItem != "" {
+		out += " List item: " + mr.ListItem + "."
 	}
 	if note := misconfigLocationNote(mr.Location); note != "" {
 		out += " " + note

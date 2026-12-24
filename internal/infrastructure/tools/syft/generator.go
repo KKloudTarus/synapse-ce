@@ -20,6 +20,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/anchore"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
@@ -91,9 +92,9 @@ func (g *Generator) SBOMProducerIdentity(ctx context.Context, targetRef string) 
 	}
 	binaryHash := h.Sum(nil)
 
-	dir, err := os.MkdirTemp("", "synapse-syft-")
+	dir, err := anchore.WorkFolder("syft")
 	if err != nil {
-		return "", false, fmt.Errorf("create syft working folder: %w", err)
+		return "", false, err
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 	result, err := g.start(ctx, dir, targetRef, 10*time.Second, 1<<20, "config", "--load")
@@ -213,9 +214,9 @@ func (g *Generator) run(ctx context.Context, targetRef string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve syft target: %w", err)
 	}
-	dir, err := os.MkdirTemp("", "synapse-syft-")
+	dir, err := anchore.WorkFolder("syft")
 	if err != nil {
-		return nil, fmt.Errorf("create syft working folder: %w", err)
+		return nil, err
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 	res, err := g.start(ctx, dir, target, 0, 0, "scan", sourceScheme(target)+":"+target, "-o", "cyclonedx-json", "-q")
@@ -244,110 +245,7 @@ func (g *Generator) start(ctx context.Context, dir, target string, timeout time.
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
-	bin, err := exec.LookPath(g.bin)
-	if err != nil {
-		return ports.ToolResult{}, err
-	}
-	if bin, err = filepath.Abs(bin); err != nil {
-		return ports.ToolResult{}, err
-	}
-	config, err := operatorConfig(ctx, bin, dir, target)
-	if err != nil {
-		return ports.ToolResult{}, err
-	}
-	return execSyft(ctx, bin, dir, config, args...)
-}
-
-func execSyft(ctx context.Context, bin, dir string, env []string, args ...string) (ports.ToolResult, error) {
-	var stdout, stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, bin, args...)
-	cmd.Dir = dir
-	cmd.Env = append(append(append(os.Environ(), "PWD="+dir), fixedEnv...), env...)
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	cmd.WaitDelay = 3 * time.Second
-	err := cmd.Run()
-	return ports.ToolResult{Stdout: stdout.Bytes(), Stderr: stderr.Bytes()}, err
-}
-
-// operatorConfig keeps the operator's own Syft configuration and drops every file that lies inside the scanned
-// folder, which can happen when the home folder is inside it. It returns no entry when Syft can find the files itself.
-func operatorConfig(ctx context.Context, bin, dir, target string) ([]string, error) {
-	var keep []string
-	named := strings.TrimSpace(os.Getenv("SYFT_CONFIG")) != ""
-	override := named
-	if named {
-		for _, file := range strings.Split(os.Getenv("SYFT_CONFIG"), ",") {
-			if file = strings.TrimSpace(file); file == "" {
-				continue
-			}
-			if rest, ok := strings.CutPrefix(file, "~"); ok {
-				home, err := os.UserHomeDir()
-				if err != nil {
-					return nil, fmt.Errorf("resolve syft configuration: %w", err)
-				}
-				file = home + rest
-			}
-			file, err := filepath.Abs(file)
-			if err != nil {
-				return nil, fmt.Errorf("resolve syft configuration: %w", err)
-			}
-			if !insideFolder(file, target) {
-				keep = append(keep, file)
-			}
-		}
-	} else {
-		// Only Syft knows the locations for each platform. One that cannot list them gets the empty configuration.
-		locations, err := execSyft(ctx, bin, dir, nil, "config", "locations", "--all")
-		override = err != nil
-		for file := range strings.Lines(string(locations.Stdout)) {
-			file = strings.TrimSpace(file)
-			if info, err := os.Stat(file); !filepath.IsAbs(file) || err != nil || info.IsDir() {
-				continue
-			}
-			if insideFolder(file, target) {
-				override = true
-			} else {
-				keep = append(keep, file)
-			}
-		}
-	}
-	if !override {
-		return nil, nil
-	}
-	if len(keep) == 0 {
-		empty := filepath.Join(dir, "empty.yaml")
-		if err := os.WriteFile(empty, nil, 0o600); err != nil {
-			return nil, fmt.Errorf("write empty syft configuration: %w", err)
-		}
-		keep = []string{empty}
-	}
-	return []string{"SYFT_CONFIG=" + strings.Join(keep, ",")}, nil
-}
-
-// insideFolder reports whether path, or the file it links to, lies in folder. It compares files, not names, so
-// links and letter case do not matter.
-func insideFolder(path, folder string) bool {
-	root, err := os.Stat(folder)
-	if err != nil {
-		return false
-	}
-	paths := []string{path}
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		paths = append(paths, resolved)
-	}
-	for _, p := range paths {
-		for {
-			if info, err := os.Stat(p); err == nil && os.SameFile(info, root) {
-				return true
-			}
-			parent := filepath.Dir(p)
-			if parent == p {
-				break
-			}
-			p = parent
-		}
-	}
-	return false
+	return anchore.Run(ctx, "syft", g.bin, dir, target, fixedEnv, args...)
 }
 
 // --- CycloneDX JSON (minimal subset we consume) ---
