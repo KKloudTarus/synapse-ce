@@ -39,6 +39,13 @@ func targetCases() []targetCase {
 	named := patchedBy("a.yaml, b.yaml, s.yaml", "kind: Pod", "name: api")
 	untouched := map[string]string{"api": change, "web": "b.yaml:9 field"}
 	on := strings.Replace(one["a.yaml"], "hostPID: false", "hostPID: true", 1)
+	// An operation on another field, and a merge patch that kustomize does not apply beside it.
+	otherField := strings.Replace(targetPatch, "hostPID", "hostIPC", 1)
+	merge := renamePatch("api") + "  namespace: prod\nspec:\n  hostPID: true\n"
+	inline := func(body, more string) string {
+		return "resources: [a.yaml]\npatches:\n  - patch: |\n      " + strings.ReplaceAll(strings.TrimSuffix(body, "\n"), "\n", "\n      ") + "\n" + more
+	}
+	const toAPI = "    target: {kind: Pod, name: api}\n"
 	cases := []targetCase{
 		{name: "kind alone", files: with(one, "kustomization.yaml", patchedBy("a.yaml", "kind: Pod")), want: map[string]string{"api": change}},
 		{name: "kind and name", files: with(one, "kustomization.yaml", patchedBy("a.yaml", "kind: Pod", "name: api")), want: map[string]string{"api": change}},
@@ -354,6 +361,90 @@ func targetCases() []targetCase {
 			files: map[string]string{"a.yaml": targetPod("api", "prod", ""), "labels.yaml": relabel("api"), "kustomization.yaml": "namespace: default\nresources: [a.yaml]\npatches:\n  - path: labels.yaml\n    target: {kind: Pod}\n"},
 			want:  map[string]string{"api": "a.yaml:2 resource"},
 		},
+		{
+			name: "names that patches test",
+			files: with(beside, "api.yaml", "- {op: test, path: /metadata/name, value: api}\n", "web.yaml", "- {op: test, path: /metadata/name, value: web}\n", "kustomization.yaml", named+
+				"  - path: api.yaml\n    target: {kind: Pod, name: api}\n  - path: web.yaml\n    target: {kind: Pod, name: web}\n"),
+			want: untouched,
+		},
+		{
+			name:  "names that a patch copies to a label",
+			files: with(beside, "copy.yaml", "- {op: copy, from: /metadata/name, path: /metadata/labels/app}\n", "kustomization.yaml", named+"  - path: copy.yaml\n    target: {kind: Pod}\n"),
+			want:  untouched,
+		},
+		{
+			name: "a merge patch by the prefixed name that an inner patch tests",
+			files: map[string]string{"base/a.yaml": one["a.yaml"], "base/test.yaml": "- {op: test, path: /metadata/name, value: api}\n",
+				"base/kustomization.yaml": "namePrefix: dev-\nresources: [a.yaml]\npatches:\n  - path: test.yaml\n    target: {kind: Pod, name: api}\n",
+				"merge.yaml":              renamePatch("dev-api") + "  namespace: prod\nspec:\n  hostPID: true\n", "kustomization.yaml": "resources: [base]\npatches:\n  - path: merge.yaml\n"},
+			want: map[string]string{"dev-api": "merge.yaml:7 field"},
+		},
+		{
+			name:  "an empty patch file",
+			files: with(one, "none.yaml", "", "kustomization.yaml", patchedBy("a.yaml", "kind: Pod", "name: api")+"  - path: none.yaml\n"),
+			want:  map[string]string{"api": change},
+		},
+		{
+			name:  "an inline patch that holds only a comment",
+			files: with(one, "kustomization.yaml", patchedBy("a.yaml", "kind: Pod", "name: api")+"  - patch: |\n      # nothing yet\n"),
+			want:  map[string]string{"api": change},
+		},
+		{
+			name: "an inline patch with two merge patches",
+			files: with(beside, "kustomization.yaml", "resources: [a.yaml, b.yaml]\npatches:\n  - patch: |\n"+
+				"      kind: Pod\n      apiVersion: v1\n      metadata: {name: api, namespace: prod}\n      spec: {hostPID: true}\n      ---\n"+
+				"      kind: Pod\n      apiVersion: v1\n      metadata: {name: web, namespace: prod}\n      spec: {hostPID: true}\n"),
+			want: map[string]string{"api": "kustomization.yaml:7 field", "web": "kustomization.yaml:12 field"},
+		},
+		{
+			name:  "operations that are not in the first document",
+			files: map[string]string{"a.yaml": on, "pid.yaml": "---\n# nothing yet\n---\n" + targetPatch, "kustomization.yaml": patchedBy("a.yaml", "kind: Pod", "name: api")},
+			want:  map[string]string{"api": "a.yaml:9 field"},
+		},
+		{
+			name: "a merge patch without the namespace that a cluster role states", rule: "kubernetes-rbac-wildcard-permissions",
+			files: map[string]string{"role.yaml": clusterRole("  namespace: prod\n", "get"), "merge.yaml": clusterRole("", "'*'"), "kustomization.yaml": "resources: [role.yaml]\npatches:\n  - path: merge.yaml\n"},
+			want:  map[string]string{"ClusterRole/reader": "merge.yaml:5 field"},
+		},
+		{
+			name:  "an inline patch with operations before a merge patch",
+			files: map[string]string{"a.yaml": on, "kustomization.yaml": inline(otherField+"---\n"+merge, toAPI)},
+			want:  map[string]string{"api": "a.yaml:9 field"},
+		},
+		{
+			name:  "an inline patch with a merge patch before operations",
+			files: map[string]string{"a.yaml": on, "kustomization.yaml": inline("# later\n---\n---\n"+merge+"---\n"+targetPatch, "")},
+			want:  map[string]string{"api": "a.yaml:9 field"},
+		},
+		{
+			name:  "a patch file with operations before a merge patch",
+			files: map[string]string{"a.yaml": on, "pid.yaml": otherField + "---\n" + merge, "kustomization.yaml": patchedBy("a.yaml", "kind: Pod", "name: api")},
+			want:  map[string]string{"api": "a.yaml:9 field"},
+		},
+		{
+			name:  "an inline patch whose later document is broken",
+			files: map[string]string{"a.yaml": one["a.yaml"], "kustomization.yaml": inline(targetPatch+"---\na: [\n", toAPI)},
+			want:  map[string]string{"api": "kustomization.yaml:6 field"},
+		},
+		{
+			name:  "an inline patch with an empty list before a merge patch",
+			files: map[string]string{"a.yaml": one["a.yaml"], "kustomization.yaml": inline("[]\n---\n"+merge, "")},
+			want:  map[string]string{"api": "kustomization.yaml:12 field"},
+		},
+	}
+	// An alias or a merge key gives the verb or a path of the operation that takes a label away.
+	for name, ops := range map[string]string{
+		"a label moved by an aliased verb":    "- {op: &m move, from: /metadata/annotations/app, path: /metadata/annotations/q}\n- {op: *m, from: /metadata/labels/app, path: /metadata/annotations/b}\n",
+		"a label removed by an aliased path":  "- {op: test, path: &l /metadata/labels/app, value: api}\n- {op: remove, path: *l}\n",
+		"a label moved from an aliased path":  "- {op: test, path: &l /metadata/labels/app, value: api}\n- {op: move, from: *l, path: /metadata/annotations/b}\n",
+		"a label moved by a merged operation": "- &m {op: move, from: /metadata/annotations/z, path: /metadata/annotations/q}\n- {<<: *m, from: /metadata/labels/app, path: /metadata/annotations/b}\n",
+	} {
+		cases = append(cases, targetCase{
+			name: "a selector that no longer matches after " + name,
+			files: map[string]string{"a.yaml": strings.Replace(on, "annotations: {", "annotations: {z: y, ", 1), "change.yaml": ops, "pid.yaml": targetPatch,
+				"kustomization.yaml": "resources: [a.yaml]\npatches:\n  - path: change.yaml\n" + toAPI + "  - path: pid.yaml\n    target: {labelSelector: app=api}\n"},
+			want: map[string]string{"api": "a.yaml:2 resource"},
+		})
 	}
 	// The first patch takes the label or annotation away that the second one selects.
 	for name, tc := range map[string][2]string{
@@ -384,6 +475,10 @@ func targetCases() []targetCase {
 // replacePodName is a replacement that names a Pod after one of its own fields.
 func replacePodName(field, name string) string {
 	return "replacements:\n  - source: {kind: Pod, name: " + name + ", fieldPath: " + field + "}\n    targets:\n      - select: {kind: Pod, name: " + name + "}\n        fieldPaths: [metadata.name]\n"
+}
+
+func clusterRole(namespace, verb string) string {
+	return "apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata:\n  name: reader\n" + namespace + "rules:\n  - {apiGroups: [\"\"], resources: [pods], verbs: [" + verb + "]}\n"
 }
 
 // service is a resource without findings of the rule these cases look at.
