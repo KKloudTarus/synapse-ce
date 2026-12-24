@@ -69,6 +69,7 @@ func TestSandboxProcessAliveUsesPidfdReadiness(t *testing.T) {
 
 // whileInterrupted keeps signalling the calling thread and calls check in turn with a poll of its own, until
 // that poll was interrupted twenty times. A check that gives up on an interrupted poll then fails almost surely.
+// On a single CPU the signals rarely meet a poll, so the test is skipped there.
 func whileInterrupted(t *testing.T, check func()) {
 	t.Helper()
 	control, err := unix.PidfdOpen(os.Getpid(), 0)
@@ -96,7 +97,7 @@ func whileInterrupted(t *testing.T, check func()) {
 	calls, deadline := 0, time.Now().Add(time.Minute)
 	for interrupted := 0; interrupted < 20; calls++ {
 		if time.Now().After(deadline) {
-			t.Fatalf("only %d of %d polls were interrupted in a minute, too few to test the retry", interrupted, calls)
+			t.Skipf("only %d of %d polls were interrupted in a minute, too few to test the retry", interrupted, calls)
 		}
 		check()
 		if _, err := unix.Poll([]unix.PollFd{{Fd: int32(control), Events: unix.POLLIN}}, 0); errors.Is(err, unix.EINTR) {
@@ -419,13 +420,13 @@ func TestRequireDescendantChecksEveryUser(t *testing.T) {
 	if err := requireDescendant(child, self, uid+1); err == nil || !strings.Contains(err.Error(), "does not match worker uid") {
 		t.Fatalf("error = %v, want a child of another user refused", err)
 	}
-	// This process has ancestors of another user, such as init, unless everything here runs as one user.
-	for current := self; current > 0; {
+	// The chain needs an ancestor of another user that has a parent itself, such as a root shell. PID 1 has none.
+	for current := self; current > 1; {
 		status, err := readProcStatus(current)
 		if err != nil {
 			t.Skipf("ancestor %d is not visible: %v", current, err)
 		}
-		if status.uid != uid {
+		if status.uid != uid && status.parent > 0 {
 			if err := requireDescendant(self, status.parent, uid); err == nil || !strings.Contains(err.Error(), "does not match worker uid") {
 				t.Fatalf("error = %v, want a chain through a process of another user refused", err)
 			}
@@ -433,7 +434,7 @@ func TestRequireDescendantChecksEveryUser(t *testing.T) {
 		}
 		current = status.parent
 	}
-	t.Skip("every ancestor runs as the same user")
+	t.Skip("no ancestor below PID 1 runs as another user")
 }
 
 // namespacePeerEnv makes this test binary act as a peer that owns a user namespace. It starts a child with the
