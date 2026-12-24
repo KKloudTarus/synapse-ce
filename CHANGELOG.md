@@ -305,8 +305,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   choice. They now follow it, and the choice stays in the address across tabs and reloads.
   `GET /api/v1/projects/{key}/measures` and `GET /api/v1/projects/{key}/issues` accept `branch`; an
   issue listed for a branch shows the file, line and severity from that branch's own analysis even when
-  another branch was scanned later. Security Hotspots and Dependencies cannot be limited to a branch
-  and now say what they show. (#2476)
+  another branch was scanned later. Security Hotspots, Dependencies and Source findings cannot be
+  limited to a branch and now say what they show. (#2476)
 
 - **Correlation continues when a page cites more timeline references than one step may fetch (#2494).** A page
   of up to 100 detections that cited more than 500 causal timeline references, or one detection that cited

@@ -7,6 +7,7 @@ import { CodeQualityProject } from './CodeQualityProject'
 import { ProjectDependencyGraphPage } from './ProjectDependencyGraphPage'
 import { ProjectIssuesPage } from './ProjectIssues'
 import { ProjectMeasuresPage } from './ProjectMeasuresPage'
+import { ProjectSourceFindings } from './ProjectSourceFindings'
 import { SecurityHotspotsPage } from './SecurityHotspots'
 
 vi.mock('../../lib/api', () => ({
@@ -21,8 +22,12 @@ vi.mock('../../lib/api', () => ({
     getProjectIssueHistory: vi.fn(),
     listProjectHotspots: vi.fn(),
     projectDependencyGraph: vi.fn(),
+    listProjectSourceFindings: vi.fn(),
+    getProjectSourceFinding: vi.fn(),
+    me: vi.fn(),
   },
 }))
+vi.mock('../EngagementDetail/components/TicketsPanel', () => ({ TicketsPanel: () => null }))
 
 const BASE = '/code-quality/projects/synapse'
 
@@ -32,6 +37,10 @@ function issue(id: string, title: string): ProjectIssue {
     language: 'go', file: `src/${id}.go`, location: `src/${id}.go:1`, sourceLocation: null, status: 'open', version: 1, isNew: false,
     firstSeenAnalysisId: 'a1', lastSeenAnalysisId: 'a1', firstSeenAt: '2026-07-18T00:00:00Z', lastSeenAt: '2026-07-18T00:00:00Z',
   } as unknown as ProjectIssue
+}
+
+function sourceFinding(id: string) {
+  return { id, title: `Finding ${id}`, description: '', severity: 'high', status: 'open', cwe: '', fixedVersion: '', sources: ['osv'], version: 1 } as any
 }
 
 function page(items: ProjectIssue[], next: IssuePage['next'] = null): IssuePage {
@@ -50,6 +59,7 @@ function open(path: string) {
       { path: 'measures', element: <ProjectMeasuresPage /> },
       { path: 'hotspots', element: <SecurityHotspotsPage /> },
       { path: 'dependencies', element: <ProjectDependencyGraphPage /> },
+      { path: 'source-findings', element: <ProjectSourceFindings /> },
     ],
   }], { initialEntries: [`${BASE}/${path}`] })
   render(<RouterProvider router={router} />)
@@ -74,6 +84,9 @@ describe('project pages follow the chosen branch', () => {
       analysisId: 'analysis-9', roots: ['app'], edges: [], summary: { components: 1, direct: 1, transitive: 0, vulnerable: 0, licenseRisk: 0, edges: 0 },
       nodes: [{ id: 'app', name: 'app', version: '1', purl: '', ecosystem: '', scope: '', direct: true, depth: 0, licenses: [], licenseRisk: false, licenseVerdict: '', vulnerabilityCount: 0, worstSeverity: '', vulnerabilities: [] }],
     } as any)
+    vi.mocked(api.me).mockResolvedValue({ role: 'reviewer' } as never)
+    vi.mocked(api.listProjectSourceFindings).mockImplementation(async (_key, after) => ({ items: [sourceFinding(after ? 'late' : 'early')], nextCursor: after ? '' : 'p2' }))
+    vi.mocked(api.getProjectSourceFinding).mockImplementation(async (_key, id) => sourceFinding(id))
   })
 
   it('lists the default branch, then only the branch chosen in the header', async () => {
@@ -112,6 +125,36 @@ describe('project pages follow the chosen branch', () => {
     expect(await screen.findByText(/latest analysis of dev has no issues, or this branch has not been analyzed yet/)).toBeInTheDocument()
   })
 
+  it('does not present a branch as clean when issues are left out', async () => {
+    vi.mocked(api.listProjectIssues).mockResolvedValue({ ...page([]), untracked: 2 })
+    open('issues?branch=dev')
+    expect(await screen.findByRole('note')).toHaveTextContent(/2 issues in the latest analysis of dev cannot be listed/)
+    expect(screen.getByText(/does not mean that the branch is clean/)).toBeInTheDocument()
+    expect(screen.queryByText(/has no issues, or this branch/)).not.toBeInTheDocument()
+  })
+
+  it('starts again after a page that can no longer be loaded', async () => {
+    vi.mocked(api.listProjectIssues).mockImplementation(async (_key, filter) => {
+      if (filter.before_id) throw new Error('the analysis was replaced')
+      return page([issue('on-dev', 'Issue')], { beforeLastSeenAt: '2026-07-18T00:00:00Z', beforeId: 'x' })
+    })
+    open('issues?branch=dev')
+    fireEvent.click(await screen.findByRole('button', { name: 'Load more issues' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
+    expect((await screen.findAllByText(/on-dev\.go/)).length).toBeGreaterThan(0)
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+  })
+
+  it('keeps the branch and the page when a source finding is selected', async () => {
+    const router = open('source-findings?branch=dev')
+    fireEvent.click(await screen.findByRole('button', { name: /^Next/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /Finding late/ }))
+    await waitFor(() => expect(router.state.location.hash).toBe('#finding-late'))
+    expect(router.state.location.search).toBe('?branch=dev')
+    expect(await screen.findByRole('button', { name: /Finding late/ })).toHaveAttribute('aria-current', 'true')
+    expect(screen.queryByRole('button', { name: /Finding early/ })).not.toBeInTheDocument()
+  })
+
   it('keeps the branch when the measures path of another branch is left behind', async () => {
     const router = open('measures?path=src&domain=issues')
     await waitFor(() => expect(api.projectMeasures).toHaveBeenCalledWith('synapse', expect.objectContaining({ branch: 'main', path: 'src' }), expect.anything()))
@@ -125,6 +168,7 @@ describe('project pages follow the chosen branch', () => {
 
   it.each([
     ['hotspots', /security hotspots of the whole project.*not limited to dev/],
+    ['source-findings', /source findings of the whole project.*not limited to dev/],
     ['dependencies', /latest analysis of the project on any branch, analysis-9.*not limited to dev/],
   ])('states what the %s page covers', async (path, text) => {
     open(`${path}?branch=dev`)

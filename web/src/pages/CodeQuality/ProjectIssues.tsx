@@ -64,7 +64,9 @@ export function ProjectIssuesPage() {
   )
 
   useEffect(() => {
-    if (initialPage) setPage(initialPage)
+    if (!initialPage) return
+    setPage(initialPage)
+    setError(null)
   }, [initialPage])
 
   useEffect(() => {
@@ -101,6 +103,8 @@ export function ProjectIssuesPage() {
   const groupedIssues = useMemo(() => groupIssuesByFile(page?.items || []), [page?.items])
   const filePaths = Object.keys(groupedIssues)
   const hasActiveFilters = Boolean(status || type || severity || language || search || newCode)
+
+  const untracked = page?.untracked ?? 0
 
   const vulnCount = page?.facets?.types?.vulnerability || 0
   const bugCount = page?.facets?.types?.bug || 0
@@ -341,6 +345,11 @@ export function ProjectIssuesPage() {
 
         {/* Center: Issues Stream & Controls */}
         <div className={cn("min-w-0 space-y-3.5", selected && "order-3 xl:order-2")}>
+          {untracked > 0 && (
+            <p role="note" className="rounded-lg border border-secondary bg-secondary/50 px-4 py-2.5 text-sm text-secondary wrap-anywhere">
+              {untracked === 1 ? '1 issue' : `${untracked} issues`} in the latest analysis of <span className="font-mono text-primary">{branch}</span> cannot be listed, because the analysis is older than issue tracking. Analyze the branch again to list everything it finds.
+            </p>
+          )}
           {initialLoading && !page ? (
             <div className="flex items-center justify-center p-12 rounded-xl border border-secondary bg-primary">
               <Spinner className="size-6 text-brand" />
@@ -357,7 +366,9 @@ export function ProjectIssuesPage() {
                 title={hasActiveFilters ? 'No issues match these filters' : 'No issues to show'}
                 hint={hasActiveFilters
                   ? 'Try resetting your filters or search keywords.'
-                  : branch
+                  : untracked > 0
+                    ? 'This does not mean that the branch is clean. See the note above.'
+                    : branch
                     ? `The latest analysis of ${branch} has no issues, or this branch has not been analyzed yet.`
                     : 'The latest analysis has no issues, or this project has not been analyzed yet.'}
               />

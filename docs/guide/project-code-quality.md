@@ -70,7 +70,8 @@ POST /api/v1/projects/{key}/issues/{id}/transitions
 The list covers every issue the project has recorded. Add `?branch=<name>` to list only the issues in
 that branch's latest analysis, with the file, line, severity and new-code state from that analysis. The
 status is shared: an issue accepted on one branch is accepted on every branch that has it. A branch
-without an analysis returns an empty list. A paging cursor stops working when a newer analysis of the
+without an analysis returns an empty list. When the analysis is older than issue tracking, `untracked` in the
+response says how many of its issues cannot be listed. A paging cursor stops working when a newer analysis of the
 branch completes; start again from the first page.
 
 Every transition is recorded, so `history` explains how an issue reached its current status and who

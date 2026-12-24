@@ -34,14 +34,17 @@ func (s *Service) listBranchIssues(ctx context.Context, p *project.Project, bran
 	if !filter.BeforeLastSeenAt.IsZero() && !filter.BeforeLastSeenAt.Equal(analysis.CreatedAt) {
 		return issue.Page{}, fmt.Errorf("%w: cursor does not belong to the latest analysis of this branch", shared.ErrValidation)
 	}
-	items, err := s.branchIssues(ctx, p, analysis, result)
+	items, untracked, err := s.branchIssues(ctx, p, analysis, result)
 	if err != nil {
 		return issue.Page{}, err
 	}
-	return issue.List(items, filter), nil
+	page := issue.List(items, filter)
+	page.Untracked = untracked
+	return page, nil
 }
 
-func (s *Service) branchIssues(ctx context.Context, p *project.Project, analysis projectanalysis.Analysis, result []byte) ([]issue.Issue, error) {
+// branchIssues also returns how many issues of the analysis it left out because they have no stored issue.
+func (s *Service) branchIssues(ctx context.Context, p *project.Project, analysis projectanalysis.Analysis, result []byte) ([]issue.Issue, int, error) {
 	var scan struct {
 		Findings    []finding.Finding `json:"findings"`
 		CodeQuality *struct {
@@ -49,7 +52,7 @@ func (s *Service) branchIssues(ctx context.Context, p *project.Project, analysis
 		} `json:"code_quality"`
 	}
 	if err := json.Unmarshal(result, &scan); err != nil {
-		return nil, fmt.Errorf("decode project analysis result: %w", err)
+		return nil, 0, fmt.Errorf("decode project analysis result: %w", err)
 	}
 	detection := scan.Findings
 	if scan.CodeQuality != nil {
@@ -73,37 +76,39 @@ func (s *Service) branchIssues(ctx context.Context, p *project.Project, analysis
 	}
 	candidates, err := issuesuc.Project(ctx, kept, s.ruleCatalog)
 	if err != nil {
-		return nil, fmt.Errorf("project branch issues: %w", err)
+		return nil, 0, fmt.Errorf("project branch issues: %w", err)
 	}
 	rows, err := s.issues.IssuesByKeys(ctx, p.TenantID, p.ID, keys)
 	if err != nil {
-		return nil, fmt.Errorf("read branch issue triage: %w", err)
+		return nil, 0, fmt.Errorf("read branch issue triage: %w", err)
 	}
 	isNew, err := s.branchNewIssues(ctx, p, analysis, rows)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
-	out := make([]issue.Issue, 0, len(candidates))
+	out, untracked := make([]issue.Issue, 0, len(candidates)), 0
 	for _, candidate := range candidates {
 		row, ok := rows[candidate.Key]
 		if !ok {
 			// An analysis older than the issue projection has no rows. The Project-wide list does not
 			// show those findings either, and without a row they cannot be opened or triaged.
+			untracked++
 			continue
 		}
 		item, err := issue.Project(p.TenantID, p.ID, analysis.ID, analysis.CreatedAt, candidate)
 		if err != nil {
-			return nil, fmt.Errorf("project branch issue: %w", err)
+			return nil, 0, fmt.Errorf("project branch issue: %w", err)
 		}
-		item.Status, item.Version = row.Status, row.Version
+		// The row can carry an ID made under an earlier tenant name, and it is the ID that opens the issue.
+		item.ID, item.Status, item.Version = row.ID, row.Status, row.Version
 		item.LastReviewedBy, item.LastReviewedAt = row.LastReviewedBy, row.LastReviewedAt
 		item.FirstSeenAnalysisID, item.FirstSeenAt = row.FirstSeenAnalysisID, row.FirstSeenAt
 		item.Audit = row.Audit
 		item.IsNew = isNew[candidate.Key]
 		out = append(out, item)
 	}
-	return out, nil
+	return out, untracked, nil
 }
 
 // branchNewIssues compares the analysis with the baseline it was recorded against, which is the

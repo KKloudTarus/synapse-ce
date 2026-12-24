@@ -255,3 +255,44 @@ func TestGetMeasuresForBranch(t *testing.T) {
 		}
 	})
 }
+
+// rowsStore changes the stored issues that the branch list reads.
+type rowsStore struct {
+	ports.ProjectIssueStore
+	change func(map[string]issue.Issue)
+}
+
+func (s rowsStore) IssuesByKeys(ctx context.Context, tenantID, projectID shared.ID, keys []string) (map[string]issue.Issue, error) {
+	rows, err := s.ProjectIssueStore.IssuesByKeys(ctx, tenantID, projectID, keys)
+	if err == nil {
+		s.change(rows)
+	}
+	return rows, err
+}
+
+func TestListIssuesForBranchUsesTheStoredIssue(t *testing.T) {
+	forEachBranchStore(t, func(t *testing.T, svc *Service, tenant shared.ID) {
+		recordBranch(t, svc, tenant, "main",
+			branchFinding(sharedIssue, "src/shared.go", 10, shared.SeverityLow), branchFinding(mainIssue, "src/main.go", 1, shared.SeverityLow))
+		if page := listBranch(t, svc, tenant, "main", issue.ListFilter{}); len(page.Items) != 2 || page.Untracked != 0 {
+			t.Fatalf("all issues stored: %d listed, %d untracked", len(page.Items), page.Untracked)
+		}
+		// A row written before its tenant was renamed keeps its ID, and another issue has no row.
+		svc.SetIssueStore(rowsStore{svc.issues, func(rows map[string]issue.Issue) {
+			row := rows[sharedIssue]
+			row.ID = "id-under-the-old-tenant"
+			rows[sharedIssue] = row
+			delete(rows, mainIssue)
+		}})
+		high := shared.SeverityHigh
+		for _, filter := range []issue.ListFilter{{}, {Severity: &high}} {
+			page := listBranch(t, svc, tenant, "main", filter)
+			if page.Untracked != 1 {
+				t.Fatalf("untracked = %d, want 1 whatever the filter", page.Untracked)
+			}
+			if filter.Severity == nil && (len(page.Items) != 1 || page.Items[0].ID != "id-under-the-old-tenant") {
+				t.Fatalf("issues = %+v, want the stored ID", page.Items)
+			}
+		}
+	})
+}

@@ -650,6 +650,7 @@ export const codeQualityApi = {
         open: res.summary?.open ?? 0,
         resolved: res.summary?.resolved ?? 0,
       },
+      untracked: res.untracked ?? 0,
     }
   },
 

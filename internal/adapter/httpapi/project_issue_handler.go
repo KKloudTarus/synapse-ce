@@ -62,6 +62,8 @@ type projectIssuePageResponse struct {
 	Next    *projectIssueCursorResponse `json:"next"`
 	Facets  projectIssueFacetsResponse  `json:"facets"`
 	Summary projectIssueSummaryResponse `json:"summary"`
+	// Untracked is set only for a branch whose analysis has issues that are not stored and so not listed.
+	Untracked int `json:"untracked,omitempty"`
 }
 
 type projectIssueEventResponse struct {
@@ -102,7 +104,8 @@ func (rt *Router) listProjectIssues(w http.ResponseWriter, r *http.Request) {
 			Types: page.Facets.Types, Statuses: page.Facets.Statuses, Severities: page.Facets.Severities,
 			RuleKeys: page.Facets.RuleKeys, Languages: page.Facets.Languages,
 		},
-		Summary: projectIssueSummaryResponse{Total: page.Summary.Total, Open: page.Summary.Open, Resolved: page.Summary.Resolved},
+		Summary:   projectIssueSummaryResponse{Total: page.Summary.Total, Open: page.Summary.Open, Resolved: page.Summary.Resolved},
+		Untracked: page.Untracked,
 	}
 	names := rt.ruleNames(r, page.Items)
 	for i, item := range page.Items {
