@@ -96,7 +96,12 @@ type Scanner struct {
 	allow       []*regexp.Regexp // global allow-list (placeholders, docs examples)
 	skipDirs    map[string]bool
 	openAndRead func(*os.Root, string, fs.FileInfo, int64) ([]byte, error)
+	ownCheckout bool
 }
+
+// WithOwnCheckout tells the history scan that a person scans their own checkout, which may borrow objects from a
+// reference clone elsewhere on the machine.
+func (s *Scanner) WithOwnCheckout() *Scanner { s.ownCheckout = true; return s }
 
 var _ ports.SecretScanner = (*Scanner)(nil)
 

@@ -300,18 +300,121 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
-- **Assigned keys with symbols are reported as secrets (#2384).** `generic-secret` now also reads a quoted
-  value of 20 or more characters that contains symbols, such as a Django `SECRET_KEY`, a generated database
-  password, and WordPress keys and salts written as `define('AUTH_KEY', '…')`. Placeholders, templates,
-  environment lookups and text with more than two spaces stay unreported.
-- **Docker registry logins are reported as `docker-registry-auth` (#2385).** An `auth` value in a Docker
-  `config.json`, a `.dockercfg` or a Kubernetes pull secret that decodes to a user and a password is a
-  high-severity finding whatever its length. Empty, placeholder and template values are not reported.
-  Values found by the decode pass now also go through each rule's value check.
-- **High-entropy tokens on adjacent lines are each reported, and a PuTTY key once (#2387).** The
-  `generic-high-entropy` pattern used up the line break the next line's match needed, so only every
-  second adjacent line was reported. A `.ppk` file now gives only its `putty-private-key` finding, not
-  extra findings on its public and private lines.
+- **Registry logins in Docker configuration files are reported.** The new `docker-registry-auth` rule reads the
+  `auth` values in `config.json`, `.dockercfg` and Kubernetes pull secrets, at any length and without
+  showing any part of them. Before, a short value was only a `generic-high-entropy` finding, which does not
+  fail a scan, and a long one was not reported. Empty and placeholder logins stay unreported. A login
+  gives one finding of this rule. A token of a known provider or a private key inside it is still reported
+  by its own rule. The new findings have high severity, so they can fail a `--fail-on` gate, and a
+  suppression of `generic-high-entropy` no longer covers these values.
+
+- **Assigned keys that contain symbols are detected.** `generic-secret` accepted only letters, digits and
+  base64 punctuation, so it missed a Django `SECRET_KEY`, the WordPress keys and salts, and generated
+  passwords with symbols. It now reports such a value when it looks generated, in quotes or, in
+  configuration and shell files, without them. The default value of a lookup, such as
+  `os.environ.get('SECRET_KEY', '...')`, and a `salt` with symbols are read too. Templates, environment
+  lookups, URLs, regular expressions, format strings, password hashes and sentences stay unreported,
+  and so do hexadecimal and base64 salts under a plain `salt` name. The finding shows no
+  character of a value with symbols. `commented-credential` follows the same rule. A scan can report
+  credentials that were missed before, which can fail a `--fail-on` gate.
+
+- **High-entropy values on adjacent lines are all reported, and a PuTTY key is reported once.** The
+  `generic-high-entropy` rule skipped every second token when tokens stood on consecutive lines, and
+  a token that followed another candidate after a single separator. A `.ppk` file also produced a
+  finding for most lines of its public and private halves next to the `putty-private-key` finding.
+  Lists of tokens and wrapped base64 data can show more findings that need verification than before.
+
+- **The console serves its own fonts.** It asked Google Fonts for Inter and JetBrains Mono on every page
+  load, its own security policy refused the request, and the browser logged an error and used fallback
+  fonts. Both fonts now ship with the console, so a page load makes no request to another host. (#2479)
+
+- **The project Activity page shows whole gate values and readable chart labels.** Between 1280 and
+  1440 px the gate cards cut off the threshold, so `100.0% (>= 80.0%)` read as `100.0% (>= 8`. The cards
+  now take their columns from the space they have and wrap a long value. The labels of the trend chart
+  were black in the dark theme too, and now use the text colours of the theme. (#2478)
+
+- **A DAST verifier probe with an IP address target is refused when it is proposed.** With the egress broker,
+  such a probe could be approved but never ran. The proposal now answers `400` and stores no approval, and
+  a probe approved before this change is refused before it runs. This also refuses address probes that
+  worked without the broker: add a DNS name for the host to the engagement scope and probe that name.
+- **Findings on a Kustomize patch point at the patch when its target names no resource.** A patch whose target
+  gives only a kind, a pattern or a selector left its findings on the resource declaration, even when it could
+  reach one resource only. They now point at the patch line, also when the patch belongs to a component. A target
+  that can reach several resources, or whose match is uncertain, keeps the declaration as before. Findings that
+  move to the patch line are stored as new findings on the next scan, and the ones on the old line close.
+
+- **Kubernetes objects inside a `List` are checked.** A manifest of `kind: List`, which `kubectl get -o yaml`
+  writes for several objects, gave no findings and still counted as fully assessed. Each item of a `List`, a
+  typed list such as `DeploymentList` or a nested list now gives the findings it gives in its own document, on
+  its own line. An item that cannot be read makes the `iac` coverage partial, and the warning names the file.
+  Exported manifests can show new findings on the next scan.
+
+- **A Kubernetes manifest that repeats itself through YAML aliases no longer holds up a scan.** The work on
+  objects that use aliases is limited in proportion to the size of the file. An object that passes the limit is
+  not checked, makes the `iac` coverage partial, and its file is named in the warning. All other objects keep their
+  findings.
+
+- **License evidence from many lockfiles merges in linear time (#2474).** Each lockfile that lists a package
+  adds one evidence entry, and every merge searched all entries collected so far, so N lockfiles cost about
+  N²/2 comparisons. Merges now keep an index of the evidence a component already carries. With 4,000
+  generated `composer.lock` files of 100 packages each, an offline license scan went from about 11.2 s to
+  3.6 s, with the same output.
+- **Git reads scanned repositories with settings made by Synapse.** `--base`, secret history, git history metrics,
+  project comparison and ownership files no longer use the git configuration of the scanned repository. Missing
+  objects of a partial clone are not downloaded: `--base` asks you to fetch them first, and secret history reports
+  itself as incomplete. Clean filters such as Git LFS do not run, so a file that one rewrites can show as changed, and
+  with `--base` all lines of such a text file count as new. A link in place of a file such as `.git/index` is an error.
+- **Grype starts in an empty folder.** It no longer reads `.grype.yaml` from the current folder and never checks for a
+  new version, and with `--offline` it does not download a vulnerability database. Name your own file in
+  `GRYPE_CONFIG` or keep it in your home folder; a file inside the scanned folder is ignored.
+- **Syft follows the same configuration rules as Grype,** and works with a relative `TMPDIR`.
+
+- **The kill switch works on PostgreSQL.** `POST /api/v1/redteam/halt` answered 500 and left offensive work
+  orders in flight. The signed halt command ends between two microseconds, PostgreSQL stores whole ones, and
+  the check on every later read then refused the order. Orders stored by earlier releases are readable again
+  after the upgrade. The kill switch also no longer cancels the halt orders it has just sent to the agents, nor
+  the observation orders that verify commands dispatched before the halt. A halt stays in force: there is no
+  way yet to allow new response actions after it.
+
+- **A judgment that a separate worker confirms now has its DAST finding.** `synapse-worker` confirmed
+  judgments through runtime probes but recorded no finding, so the findings list and every report left
+  out the confirmed endpoint. The worker now records it. The promotion reconciliation, which runs when
+  the API starts and every `SYNAPSE_PROMOTION_RECONCILE_INTERVAL`, records the finding when the worker
+  stopped before it could, and for judgments confirmed before this release. It accepts a code judgment
+  only when the sealed probe result named by its verdict confirms that judgment, and writes no second
+  finding. A finding that cannot be recorded, also because no recorder is configured, leaves one
+  `dast_finding.emit_failed` audit entry with the reason. A probe that refutes an already confirmed
+  judgment no longer creates a finding, and a proven endpoint without a known fleet asset now gets one.
+  Upgrade note: the first pass can add findings of severity `unknown` to existing engagements, archived
+  ones included, and, with notifications on, sends one finding created event for each, without a limit.
+  An older confirmation whose probe was approved by its own proposer gets no finding when the records
+  show it.
+
+- **Plain init containers are not asked for health probes (#2386).** Kubernetes rejects a liveness or
+  readiness probe on an init container that is not a sidecar, so `kubernetes-no-liveness-probe` and
+  `kubernetes-no-readiness-probe` no longer report one. Sidecar init containers (`restartPolicy: Always`)
+  and app containers are still checked, and every other container rule still applies to init containers.
+
+- **A scanned folder can no longer steer Syft.** This concerns scans that use Syft. With `go` on `PATH`, Syft ran
+  `go` in the scanned folder, which could contact a host named in an untrusted `go.mod`, even with `--offline`, and
+  could rewrite `go.mod` and `go.sum`. Syft also loaded `.syft.yaml` from the current folder, so
+  `cd repo && synapse-cli scan .` used the repository's own file, which could contact a host, write a file elsewhere
+  or hide packages. Synapse now turns the Go tooling off, also when `SYFT_GOLANG_USE_PACKAGES_LIB=true` is set, and
+  starts Syft in an empty folder. If you keep a `.syft.yaml` in the current folder, name it in `SYFT_CONFIG` or move
+  it to your home folder; a file inside the scanned folder is ignored. On machines with `go`, the Syft inventory no
+  longer lists the scanned Go module itself or licenses read from the local module cache, and a few packages change
+  scope from `production` to `unknown`. The production image has no `go`, so its inventory does not change.
+- **An offline Syft scan no longer checks for a new Syft version.** Each scan asked `toolbox-data.anchore.io`, also
+  with `--offline`.
+
+- **A subfinder search that finds nothing no longer fails as not observed.** Subfinder ran with `-silent`,
+  which suppresses the source table of `-stats`, so every search without names ended `failed` at stage
+  `no-source-answered`. Subfinder now runs without `-silent`, and Synapse reads the table from standard
+  error. When at least one source answered, the run ends `succeeded` with an observed count of 0. When none
+  did, the error names the failing sources. Sources that print an empty row without an answer do not count.
+  Standard error of a recon tool is now sealed without URLs and without credentials in the usual forms, such
+  as `api_key=` or a bearer token, and subfinder no longer checks for updates.
+
 - **A short shortage on the host no longer keeps the worker down.** The sandbox self-check treated every
   failure except a timeout as a refusal, so one `Resource temporarily unavailable` stopped
   `synapse-sandbox-check` after a single attempt, and the check unit does not restart. A lack of processes,
@@ -710,6 +813,17 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   code-quality report were counted twice in the issue counts and remediation effort, while the issue list
   and the gate were correct. Stored analyses keep the inflated numbers, so the first analysis after the
   upgrade can show a drop that is a correction, not an improvement.
+
+- **SARIF findings and sealed scan evidence name the image platform they were found on (#1987).**
+  Image-scan SARIF sets `synapse.imagePlatform`, `synapse.imageDigest` and `synapse.imageIndexDigest` on the
+  run and each result, suffixes result messages with `" [<platform>]"`, and scopes the
+  `synapseFindingKey/v1` fingerprint with the platform so platforms of one image stay distinct on ingest.
+  The manifest digest stays out of the fingerprint and the message, so a rebuilt image keeps its
+  fingerprints and approvals. Sealed scan evidence carries an `image` block with reference, platform and
+  digests. Scans without image metadata keep byte-identical output, and an image scan whose platform is
+  unknown keeps the legacy fingerprint. **Action needed:** the first image scan pushed after the upgrade gets
+  new fingerprints, once. Decisions recorded on earlier image findings, such as approvals, do not apply to
+  the new ones, so record them again. An old decision is not marked as orphaned while the old finding is stored.
 
 - **Swift raw strings now parse consistently on musl.** Intermittent parse failures
   could cause diagnostics to change between runs on the same file.

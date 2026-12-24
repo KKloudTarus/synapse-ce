@@ -118,13 +118,15 @@ func canonicalCapabilities(caps []string) bool {
 	if len(caps) == 0 || len(caps) > MaxCapabilities {
 		return false
 	}
-	for i, capability := range caps {
+	prev := "" // the empty string sorts before every capability, which is never empty
+	for _, capability := range caps {
 		if capability == "" || len(capability) > MaxCapabilityLen || strings.TrimSpace(capability) != capability {
 			return false
 		}
-		if i > 0 && caps[i-1] >= capability {
+		if prev >= capability {
 			return false
 		}
+		prev = capability
 		if validateCapability(capability) != nil {
 			return false
 		}

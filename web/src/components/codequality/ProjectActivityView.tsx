@@ -494,7 +494,7 @@ function Trend({ metric, points }: { metric: MetricKey; points: TrendPoint[] }) 
                 x={padLeft - 10}
                 y={tick.y + 3.5}
                 textAnchor="end"
-                className="fill-secondary font-mono font-bold text-[10px]"
+                className="fill-current text-secondary font-mono font-bold text-[10px]"
               >
                 {tick.label}
               </text>
@@ -557,7 +557,7 @@ function Trend({ metric, points }: { metric: MetricKey; points: TrendPoint[] }) 
                 x={coord.x}
                 y={baselineY + 14}
                 textAnchor="middle"
-                className="fill-primary font-bold font-mono text-[11px]"
+                className="fill-current text-primary font-bold font-mono text-[11px]"
               >
                 {shortDate(points[index].label)}
               </text>
@@ -566,7 +566,7 @@ function Trend({ metric, points }: { metric: MetricKey; points: TrendPoint[] }) 
                   x={coord.x}
                   y={baselineY + 26}
                   textAnchor="middle"
-                  className="fill-tertiary font-mono text-[9.5px] font-medium"
+                  className="fill-current text-tertiary font-mono text-[9.5px] font-medium"
                 >
                   {points[index].commit}
                 </text>
@@ -610,21 +610,20 @@ function Trend({ metric, points }: { metric: MetricKey; points: TrendPoint[] }) 
                     width="48"
                     height="18"
                     rx="4"
-                    fill="var(--color-utility-blue-600)"
+                    fill="var(--color-bg-primary)"
                     stroke="var(--color-utility-blue-700)"
                     strokeWidth="1"
                   />
                   <polygon
                     points="0,-1 -3,-4 3,-4"
-                    fill="var(--color-utility-blue-600)"
+                    fill="var(--color-bg-primary)"
                   />
                   <text
                     x="0"
                     y="-2"
                     textAnchor="middle"
                     dominantBaseline="middle"
-                    fill="var(--color-text-white)"
-                    className="font-mono font-bold text-[10px]"
+                    className="fill-current text-primary font-mono font-bold text-[10px]"
                   >
                     {p.display}
                   </text>

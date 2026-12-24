@@ -13,8 +13,9 @@ import (
 
 // newDASTJudgmentService builds the judgment service that durable DAST verification runs confirm
 // through. A probe may target a judgment backed by a sealed proof, so it carries the same
-// proof review the API attaches: the worker must not confirm what the API refuses.
-func newDASTJudgmentService(store analysisuc.Store, evidence *evidenceuc.Service, audit ports.IdempotentAuditLogger, clock ports.Clock, ids ports.IDGenerator) (*analysisuc.Service, error) {
+// proof review the API attaches: the worker must not confirm what the API refuses. findings records the
+// finding of each judgment a probe confirms.
+func newDASTJudgmentService(store analysisuc.Store, evidence *evidenceuc.Service, findings ports.ConfirmedDASTRecorder, audit ports.IdempotentAuditLogger, clock ports.Clock, ids ports.IDGenerator) (*analysisuc.Service, error) {
 	svc, err := analysisuc.NewService(store, evidence, audit, clock, ids)
 	if err != nil {
 		return nil, fmt.Errorf("judgment service: %w", err)
@@ -24,6 +25,7 @@ func newDASTJudgmentService(store analysisuc.Store, evidence *evidenceuc.Service
 		return nil, err
 	}
 	svc.SetProofReviewer(reviewer)
+	svc.SetDASTRecorder(findings)
 	return svc, nil
 }
 

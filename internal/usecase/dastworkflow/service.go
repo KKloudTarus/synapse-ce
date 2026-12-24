@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/agent"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/dastprobe"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/approval"
@@ -80,7 +81,7 @@ func (s *Service) Propose(ctx context.Context, actor string, engagementID shared
 	}
 	method := probe.NormalizedMethod()
 	probe.URL = strings.TrimSpace(probe.URL)
-	if err := validateDASTURL(probe.URL); err != nil {
+	if err := dastprobe.RequireVerifierHostName(probe.URL); err != nil {
 		return Proposal{}, err
 	}
 	p := agent.ProposedAction{
@@ -146,7 +147,7 @@ func (s *Service) Run(ctx context.Context, actor string, engagementID, actionID 
 		}
 	}
 	method := probe.NormalizedMethod()
-	if err := validateDASTURL(probe.URL); err != nil {
+	if err := dastprobe.RequireVerifierHostName(probe.URL); err != nil {
 		return dastrunner.Result{}, err
 	}
 	if len(p.Argv) != 2 || p.Argv[0] != "synapse-dast-probe" || subtle.ConstantTimeCompare([]byte(p.Argv[1]), []byte("--config-sha256="+probeDigest(probe, method))) != 1 {
