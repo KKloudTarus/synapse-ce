@@ -1919,6 +1919,8 @@ export interface ProjectAnalysis {
   gate: ProjectGateResult
   gateInfo: ProjectGateInfo
   issues: ProjectIssueCounts
+  /** Findings on each graded axis, from the project list only. Null when the analysis recorded none. */
+  qualityCounts?: Record<'security' | 'reliability' | 'maintainability', number> | null
   newCode: { previousId: string; counts: ProjectIssueCounts; rating: { security: Grade; reliability: Grade; maintainability: Grade | null } }
   delta: { issues: ProjectIssueCounts; measures: Record<string, number>; ratings: Record<string, number> } | null
   measures: Record<string, number>

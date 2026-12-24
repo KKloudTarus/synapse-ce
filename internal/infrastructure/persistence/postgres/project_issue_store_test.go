@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"maps"
 	"testing"
 	"time"
 
@@ -73,6 +74,21 @@ func TestProjectIssueStoreIntegration(t *testing.T) {
 	}
 	if got.Status != issue.StatusAccepted || got.Version != 2 || got.IsNew {
 		t.Fatalf("post-rescan projection=%+v (triage must survive, IsNew must clear)", got)
+	}
+
+	for _, tc := range []struct {
+		tenant   shared.ID
+		analysis projectanalysis.Analysis
+		want     map[rule.Type]int
+	}{
+		{tenant, projectanalysis.Analysis{ID: "issue-a2", CreatedAt: t2}, map[rule.Type]int{rule.TypeCodeSmell: 1, rule.TypeVulnerability: 1}},
+		{tenant, a1, nil}, // its issues were seen again by the later analysis
+		{"other-tenant", projectanalysis.Analysis{ID: "issue-a2", CreatedAt: t2}, nil},
+	} {
+		counts, err := store.CountIssuesByType(ctx, tc.tenant, map[shared.ID]projectanalysis.Analysis{projectID: tc.analysis, "no-such-project": a1})
+		if err != nil || !maps.Equal(counts[projectID], tc.want) || counts["no-such-project"] != nil {
+			t.Fatalf("counts for %s of %s = %v err=%v, want %v", tc.analysis.ID, tc.tenant, counts, err, tc.want)
+		}
 	}
 
 	// List: facets + summary computed over the whole filtered set.

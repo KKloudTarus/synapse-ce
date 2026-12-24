@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/issue"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/projectanalysis"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/rule"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
@@ -124,6 +126,26 @@ func (s *ProjectAnalysisStore) ResolvedIssueKeys(ctx context.Context, tenantID, 
 		if item.TenantID == tenantID && item.ProjectID == projectID && item.Status.Resolved() {
 			out[item.Key] = true
 		}
+	}
+	return out, nil
+}
+
+func (s *ProjectAnalysisStore) CountIssuesByType(ctx context.Context, tenantID shared.ID, analyses map[shared.ID]projectanalysis.Analysis) (map[shared.ID]map[rule.Type]int, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := map[shared.ID]map[rule.Type]int{}
+	for _, item := range s.issues {
+		analysis, ok := analyses[item.ProjectID]
+		if !ok || item.TenantID != tenantID || item.LastSeenAnalysisID != analysis.ID {
+			continue
+		}
+		if out[item.ProjectID] == nil {
+			out[item.ProjectID] = map[rule.Type]int{}
+		}
+		out[item.ProjectID][item.Type]++
 	}
 	return out, nil
 }

@@ -300,6 +300,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Project cards show the right counts, and an incomplete gate reads as incomplete.** The card filed findings
+  by severity, so a high severity bug counted as a security problem. Security, Reliability and Maintainability
+  now count the vulnerabilities, bugs and code smells of the latest analysis, and a missing count shows a
+  dash. An incomplete gate has its own state on the card, in the summary and in the filter, and a grade that
+  the Overview withholds is withheld on the card too.
+
 - **Project pages show the branch chosen in the header.** Analysis details, Code, Measures and Issues
   ignored the branch selector and showed the latest scan of any branch, and changing tab dropped the
   choice. They now follow it, and the choice stays in the address across tabs and reloads.
