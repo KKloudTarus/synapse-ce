@@ -20,8 +20,9 @@ const maxCommandCallLines = 24
 // pythonCommandCallText returns the text the command call rules judge for lines[at]. When a command call
 // in the code of that line leaves its argument list open, the call is read up to the end of the line that
 // closes it, the way Python reads a bracketed expression: each line's comment and trailing backslash are
-// dropped and each line break becomes a space. The line is returned unchanged when every command call on it closes there, and
-// when the call does not close within maxCommandCallLines lines or a line too long to scan comes first.
+// dropped and each line break becomes a space. The line is returned unchanged when every command call on
+// it closes there, and when the call does not close within maxCommandCallLines lines and maxLineBytes bytes
+// or a line too long to scan comes first.
 func pythonCommandCallText(lines []string, at int) string {
 	line := lines[at]
 	code := line[:pythonCommentStart(line)]
@@ -40,7 +41,7 @@ func pythonCommandCallText(lines []string, at int) string {
 		}
 		text := b.String()
 		end, ok := closingParen(text, open)
-		if !ok {
+		if !ok || end > maxLineBytes {
 			return line
 		}
 		i := 0
@@ -82,7 +83,8 @@ func pythonCommentStart(line string) int {
 // constantPythonCommand reports whether every command call in text runs a constant command and nothing else
 // in text is evidence for generic-command-injection-sink. That rule matches raw text, so it takes the end of
 // "diff" for an f-string and the % of "--format=%(refname)" for formatting. The first argument has to hold
-// string literals only, and the rule is checked again without the content of the literals. An f-string, a
+// string literals only, executable= and env= have to be constant because they choose the program and what is
+// loaded into it, and the rule is checked again without the content of the literals. An f-string, a
 // value from a request and shell=True therefore stay reported, wherever they stand in the call. So does a
 // call inside a literal, which can be code for eval.
 func constantPythonCommand(text string) bool {
@@ -101,7 +103,7 @@ func constantPythonCommand(text string) bool {
 			return false
 		}
 		command := splitTopLevelArgs(masked[loc[1]:end])[0]
-		if !strings.Contains(command, `""`) || strings.Trim(command, "\"[](), \t") != "" {
+		if !strings.Contains(command, `""`) || strings.Trim(command, "\"[](), \t") != "" || !constantProcessKeywords(masked[loc[1]:end]) {
 			return false
 		}
 	}

@@ -110,8 +110,10 @@ not claim parity with a dataflow product. Its precision is pinned to a labelled 
 A Python command call (`os.system`, `subprocess.run`, `Popen`, `call`, `check_output`) is read with
 the lines that hold its arguments, up to 24 lines below the call, so `generic-command-injection-sink`
 and `python-quoted-option-injection` judge a call that Black writes one argument per line as if it were
-on one line. A longer call is judged on the line that opens it. A command of string literals only is not
-reported by `generic-command-injection-sink`, unless it runs with `shell=True`. In other languages
+on one line. A call longer than that, or than 4 KB, is judged on the line that opens it. A command of string
+literals only is not reported by `generic-command-injection-sink`, unless it runs with `shell=True` or its
+`executable=`, `env=` or unpacked arguments are not constant. Such a command can still be reported when it
+uses triple quotes or when a string in it names a command call. In other languages
 `generic-command-injection-sink` reads one line, so it does not see arguments that start below the call.
 
 Swift has its own pack of `swift-` rules for iOS and macOS sinks: interpolated SQL and `NSPredicate`

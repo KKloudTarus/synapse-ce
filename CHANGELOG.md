@@ -309,7 +309,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   command with constant values there is no longer reported. A project formatted with Black can get many more
   findings, the same ones that its calls would give on one line. A constant command without a shell, such as
   `["git", "diff", "--cached"]`, is no longer reported in any form; the rule took the end of `"diff"` for an
-  f-string. In other languages the rule still reads one line.
+  f-string. It stays reported when `executable=`, `env=` or unpacked arguments are not constant. In other
+  languages the rule still reads one line.
 
 - **A signal at the wrong moment no longer fails a sandbox run or a response action.** Very rarely, the
   egress broker refused an approved, in-scope run although its sandbox was fine, and the host agent recorded

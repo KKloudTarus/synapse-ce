@@ -100,6 +100,11 @@ func TestPythonCommandCallSplitOverLines(t *testing.T) {
 		{"argv list with a concatenated value", "subprocess.run", []string{`["git", "diff", "-O" + d]`}, true, false},
 		{"constant interpreter with a request value as input", "subprocess.run", []string{`["bash", "-f"]`, `input=f"ls {d}"`}, true, false},
 		{"constant argv list, request executable", "subprocess.run", []string{`["git", "diff"]`, `executable=request.args["e"]`}, true, false},
+		{"constant argv list, executable from a variable", "subprocess.run", []string{`["git", "diff"]`, `executable=a`}, true, false},
+		{"constant argv list, library from a variable", "subprocess.run", []string{`["git", "diff"]`, `env={"LD_PRELOAD": a}`}, true, false},
+		{"constant argv list, unpacked keywords", "subprocess.run", []string{`["git", "diff"]`, `**opts`}, true, false},
+		{"constant argv list, unpacked arguments", "subprocess.run", []string{`["git", "diff"]`, `*opts`}, true, false},
+		{"constant argv list, constant executable and env", "subprocess.run", []string{`["git", "diff"]`, `executable="/usr/bin/git"`, `env={**os.environ, "LANG": "C"}`}, false, false},
 		{"constant argv list through a shell", "subprocess.run", []string{`["git diff"]`, `shell=True`}, true, false},
 		// shell=True is the rule's own evidence, so a constant command run through a shell is reported on
 		// one line (TestSkipShellQuotedCommand, "constant shell true without quoting"), and so in every form.
@@ -304,6 +309,10 @@ func TestPythonCommandCallSplitUnreadableRest(t *testing.T) {
 	cases := []struct{ name, call string }{
 		{"rest on a line too long to scan", `    subprocess.run("ls -- " + shlex.quote(d), shell=True,
         env={"BLOB": ` + long + `})
+`},
+		{"rest longer than a line that is scanned", `    subprocess.run("ls -- " + shlex.quote(d), shell=True,
+        cwd=(
+` + strings.Repeat(`        "`+strings.Repeat("a", maxLineBytes/4)+"\"\n", 5) + `        ))
 `},
 		{"call that never closes", `    subprocess.run("ls -- " + shlex.quote(d), shell=True,
         env={"LANG": "C"},
