@@ -227,9 +227,10 @@ func stripCppSource(body string) string {
 	return blankCppLiterals(stripCppComments(body))
 }
 
-// stripCppComments removes C/C++ `//` line and `/* */` block comments (identical grammar to .NET/C#).
+// stripCppComments removes C/C++ `//` line and `/* */` block comments in one pass that knows string and
+// character literals (including raw strings), keeping every newline.
 func stripCppComments(body string) string {
-	return stripRustBlockComments(stripLineComments(body, "//"))
+	return stripComments(body, cppCommentDialect)
 }
 
 // blankCppLiterals replaces the contents of "..." and '...' literals with spaces, keeping the quotes and

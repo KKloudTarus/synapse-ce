@@ -310,6 +310,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A URL in a block comment no longer hides the code after it (#2523).** C/C++, Rust and .NET
+  source stripped line comments before block comments, so `//` inside a `/* ... */` header cut the
+  line and lost the closing `*/` and the code that followed. Comment stripping now runs in one pass
+  that knows string, character and raw literals, nesting Rust block comments, blanks comments while
+  keeping every line, and is used by the C/C++, Rust and .NET symbol and import scanners. The .NET
+  build-aware scanner could therefore miss a namespace and conclude a package is not referenced,
+  producing a `not_affected` result.
+
 - **A pushed Project scan runs the structural and bug checks, or its gate says they are missing.**
   `synapse-cli scan --project` never ran them and recorded a pass where a server scan of the same source
   failed. It now runs them through `synapse-ast`. When the helper is missing or fails, and for every push from

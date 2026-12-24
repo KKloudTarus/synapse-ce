@@ -642,9 +642,10 @@ func scanQualifiedRefs(ctx context.Context, dir string, limits scanLimits, exts 
 	return sortedKeys(seen), nil
 }
 
-// stripDotNetComments removes C-style // line and /* */ block comments.
+// stripDotNetComments removes C#/VB `//` line and `/* */` block comments in one pass that knows string,
+// verbatim string and character literals, keeping every newline.
 func stripDotNetComments(body string) string {
-	return stripRustBlockComments(stripLineComments(body, "//"))
+	return stripComments(body, dotNetCommentDialect)
 }
 
 func sortedKeys(m map[string]bool) []string {
