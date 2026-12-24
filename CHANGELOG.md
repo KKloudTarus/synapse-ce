@@ -314,8 +314,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `synapse-cli scan --project` never ran them and recorded a pass where a server scan of the same source
   failed. It now runs them through `synapse-ast`. When the helper is missing or fails, and for every push from
   an older CLI, the analysis is incomplete and the managed gate no longer passes on a condition that depends
-  on them. **Action needed:** upgrade `synapse-cli` in every pipeline that pushes to a Project before you
-  upgrade the server, and take `synapse-ast` from the same release. The Linux and Windows archives, the CLI
+  on them. **Action needed:** upgrade the server first, then `synapse-cli` in every pipeline that pushes to a
+  Project: a v0.5.0 server rejects a push from a newer CLI. Until its CLI is upgraded, a pipeline still pushes,
+  but its gate reads incomplete. Take `synapse-ast` from the release of the CLI. The Linux and Windows archives, the CLI
   image and the GitHub Action bring it; on macOS build it (see the CLI guide). The first push with these checks
   can report existing problems as new issues, and `--fail-on` reads them too. An analysis whose baseline completed
   different checks now says so, also on the Overview, Analysis and Activity pages. On a server too, a count
@@ -331,7 +332,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   does not change the overview, measures, issue or hotspot lists, and its gate fails on what it proves or
   reports incomplete. In a pull-request pipeline without
   `--base`, the CLI now sends the full result with the changed lines and scopes only its local report, so
-  whole-Project gate conditions apply to pull requests as well. While the target branch has no analysis, only
+  whole-Project gate conditions apply to pull requests as well. Changed lines in files whose names contain
+  spaces or non-ASCII characters are found too. While the target branch has no analysis, only
   findings on the changed lines and findings without a line count as new. The server cannot recognize a
   changed-lines result from an older CLI, so upgrade the CLI in pipelines that use `--base`.
 
@@ -340,7 +342,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   managed gate could pass and the overview could show an A for security. The analysis now names static
   analysis as incomplete, the gate reports incomplete instead of passed, and the overview says the counts are
   a lower bound. A condition the findings already fail still fails the gate. Server scans, worker scans and
-  CLI pushes behave the same, and the CLI prints `INCOMPLETE` with the check that stopped.
+  CLI pushes behave the same, and the CLI prints `INCOMPLETE` with the check that stopped. The default finding
+  limits are 500 for a Project and 50 for a file; raise `SYNAPSE_SAST_MAX_FINDINGS` and
+  `SYNAPSE_SAST_MAX_FINDINGS_PER_FILE` when a Project reaches them. A source file that does not parse
+  completely, such as a test fixture with a syntax error, no longer makes the analysis incomplete.
 
 - **A worker no longer claims scans with a sandbox that has no resource limits.** The worker's own sandbox
   runners tried once to enable the delegated cgroup controllers. When the self-check process was still

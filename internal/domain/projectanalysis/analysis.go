@@ -144,6 +144,8 @@ type Analysis struct {
 	Hotspots           hotspot.Summary                   `json:"hotspots"`
 	NewHotspots        hotspot.Summary                   `json:"new_hotspots"`
 	Snapshot           measure.Snapshot                  `json:"snapshot"`
+	// ChecksRecorded is false on analyses stored before Rating.Gaps existed, where no gaps means unknown.
+	ChecksRecorded bool `json:"checks_recorded,omitempty"`
 }
 
 // UnmarshalJSON handles legacy decoding where Snapshot might be empty or missing.
@@ -358,7 +360,7 @@ func Build(in Input) (Analysis, error) {
 	}
 	newCode := NewCode{PreviousID: previousID, Counts: newCounts, Rating: NewCodeRating{Security: newRating.Security, Reliability: newRating.Reliability}}
 	if in.Previous != nil {
-		now, before := incompleteChecks(overallRating), incompleteChecks(in.Previous.Rating)
+		now, before := incompleteChecks(overallRating), baselineIncompleteChecks(in.Previous)
 		newCode.AddedChecks, newCode.DroppedChecks = without(before, now), without(now, before)
 	}
 	analysis := Analysis{
@@ -372,7 +374,7 @@ func Build(in Input) (Analysis, error) {
 		Delta: buildDelta(counts, measures, overallRating, in.Previous, in.Snapshot, in.ComplexityBaseline, in.ComplexityBaselineReason), Coverage: in.Coverage,
 		Duplication: derefDuplication(in.Duplication), Coupling: in.Coupling, BehavioralHotspots: in.BehavioralHotspots, Rating: overallRating,
 		Hotspots: in.Hotspots, NewHotspots: in.NewHotspots,
-		Snapshot: in.Snapshot,
+		Snapshot: in.Snapshot, ChecksRecorded: true,
 	}
 	if analysis.ChangedLinesOnly() {
 		// Subtracting the whole Project from a change would read as issues fixed.
@@ -741,6 +743,15 @@ func incompleteChecks(rep rating.Report) []string {
 	}
 	slices.Sort(out)
 	return slices.Compact(out)
+}
+
+// baselineIncompleteChecks is incompleteChecks for a stored baseline. A CLI that pushed before checks were
+// recorded never ran the structural and bug checks.
+func baselineIncompleteChecks(previous *Analysis) []string {
+	if !previous.ChecksRecorded && previous.Origin == OriginCI && len(previous.Rating.Gaps) == 0 {
+		return []string{"bugs", "structural"}
+	}
+	return incompleteChecks(previous.Rating)
 }
 
 // without returns the entries of a that b lacks.

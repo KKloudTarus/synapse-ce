@@ -44,7 +44,7 @@ func (c ChangedLines) FileChanges() []projectanalysis.FileChange {
 	return out
 }
 
-var hunkRe = regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@`)
+var hunkRe = regexp.MustCompile(`^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
 
 // Changed returns the added/changed lines between base and the working tree of dir. base is a git ref
 // (branch, tag, sha); e.g. "origin/main" or a merge-base. It runs `git -C dir diff --unified=0 base -- .`.
@@ -84,26 +84,24 @@ func Changed(ctx context.Context, dir, base string) (ChangedLines, error) {
 func parseDiff(out []byte) ChangedLines {
 	changed := ChangedLines{}
 	var file string
+	removed, added := 0, 0 // lines left in the current hunk, so that content is never read as a header
 	for _, raw := range strings.Split(string(out), "\n") {
 		switch {
-		case strings.HasPrefix(raw, "+++ b/"):
-			file = strings.TrimPrefix(raw, "+++ b/")
+		case removed > 0 && strings.HasPrefix(raw, "-"):
+			removed--
+		case added > 0 && strings.HasPrefix(raw, "+"):
+			added--
 		case strings.HasPrefix(raw, "+++ "):
-			file = "" // /dev/null or unusual header
+			file = newPath(strings.TrimPrefix(raw, "+++ "))
 		case strings.HasPrefix(raw, "@@"):
-			if file == "" {
-				continue
-			}
 			m := hunkRe.FindStringSubmatch(raw)
 			if m == nil {
 				continue
 			}
-			start, _ := strconv.Atoi(m[1])
-			count := 1
-			if m[2] != "" {
-				count, _ = strconv.Atoi(m[2])
-			}
-			if count == 0 {
+			_, removed = hunkNumbers("0", m[1])
+			start, count := hunkNumbers(m[2], m[3])
+			added = count
+			if file == "" || count == 0 {
 				continue // a pure deletion hunk adds no lines on the new side
 			}
 			set := changed[file]
@@ -117,4 +115,22 @@ func parseDiff(out []byte) ChangedLines {
 		}
 	}
 	return changed
+}
+
+// newPath reads the path of a "+++" header, or "" when the header names no new file. Git ends a path that
+// contains a space with a tab, and quotes one with special characters like a C string.
+func newPath(header string) string {
+	header = strings.TrimSuffix(header, "\t")
+	if strings.HasPrefix(header, `"`) {
+		unquoted, err := strconv.Unquote(header)
+		if err != nil {
+			return ""
+		}
+		header = unquoted
+	}
+	path, ok := strings.CutPrefix(header, "b/")
+	if !ok {
+		return ""
+	}
+	return path
 }

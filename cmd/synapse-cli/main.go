@@ -446,6 +446,15 @@ func runMetrics(args []string) error {
 	if report.Truncated {
 		fmt.Println("  ! result truncated at the file cap; counts are a lower bound")
 	}
+	partial := 0
+	for _, f := range report.Files {
+		if f.ParseError {
+			partial++
+		}
+	}
+	if partial > 0 {
+		fmt.Printf("  ! %d file(s) did not parse completely; functions in them can be missing\n", partial)
+	}
 	fmt.Printf("  functions: %d · highest cyclomatic: %d\n", len(report.Functions), report.MaxCyclomatic())
 	fmt.Printf("  top %d by cyclomatic complexity:\n", top)
 	fmt.Printf("    %-4s %-4s  %-10s %s\n", "cyc", "cog", "language", "function (file:line)")

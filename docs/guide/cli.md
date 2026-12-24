@@ -460,8 +460,14 @@ and the structural and bug checks. These differences remain:
 - **The helper parses the source without a sandbox**, as it does for complexity. A server runs these two checks
   only in its sandbox.
 - **An older CLI does not run these two checks.** The server records them as missing, so its gate reads
-  incomplete instead of passed until the CLI and the helper are upgraded. Upgrade the CLI in the pipelines
-  first, then the server: a new CLI works with an older server.
+  incomplete instead of passed until the CLI and the helper are upgraded. Upgrade the server first, then the
+  CLI in the pipelines: a server up to v0.5.0 rejects every push from a newer CLI with `400`, and the CLI exits
+  with code `3`.
+- **Static analysis must finish.** When it reaches a limit, the analysis is incomplete. The default finding limits
+  are 500 for a Project and 50 for a file; raise `SYNAPSE_SAST_MAX_FINDINGS` and
+  `SYNAPSE_SAST_MAX_FINDINGS_PER_FILE` on the runner, up to 2000. The CLI output names the limit.
+- **A file that does not parse completely does not make the analysis incomplete**, on a server neither. Findings
+  and functions in such a file, for example a test fixture with a syntax error, can be missing.
 - **`.synapseignore` and `--min-confidence` remove findings from the pushed result.** They do not remove
   code-quality findings.
 - **Git history in a shallow checkout is shorter**, so behavioral hotspots can be unavailable.
@@ -503,10 +509,9 @@ v0.5.0 sent only the changed lines there. The managed gate of a pull request now
 reads whole-Project conditions, such as `security_rating`, over the whole Project, as it does for a pull
 request the server scans itself.
 
-This needs a CLI and a server of the same release or newer. A CLI from an earlier release does not say that
+This needs a server and a CLI newer than v0.5.0; upgrade the server first. A CLI from an earlier release does not say that
 `--base` limited its result, and the server cannot tell, because `.synapseignore` and `--min-confidence`
-shorten a result in the same way. Upgrade the CLI in every pipeline that uses `--base` with `--project`. A
-new CLI warns when the server is too old to keep the result out of the baseline.
+shorten a result in the same way. Upgrade the CLI in every pipeline that uses `--base` with `--project`.
 
 A push that fails is an error whatever the local gate says. A pipeline that asked for its result to
 be recorded must not go green because the record silently did not happen.

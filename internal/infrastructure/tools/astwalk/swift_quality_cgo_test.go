@@ -282,8 +282,8 @@ print("diagnostic")
 	if err != nil {
 		t.Fatalf("QualityFor: %v", err)
 	}
-	if !quality.Truncated {
-		t.Fatal("QualityFor must mark parser recovery as truncated")
+	if quality.Truncated {
+		t.Fatal("a file with a parse error does not stop the walk")
 	}
 	for _, finding := range quality.Findings {
 		if finding.Rule == "swift:force-unwrap" && finding.File == "mixed.swift" {

@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 )
 
@@ -60,5 +61,42 @@ func TestChangedIgnoresDiffPresentationAndConverters(t *testing.T) {
 				t.Fatalf("changed lines = %v, want %v", got, want)
 			}
 		})
+	}
+}
+
+func TestChangedKeepsEveryFileNameAndIgnoresHeadersInContent(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	root := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("git", append([]string{"-C", root, "-c", "user.name=Test", "-c", "user.email=test@example.test"}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git("init", "-q")
+	git("commit", "--no-gpg-sign", "--allow-empty", "-qm", "test: seed diff fixture")
+	want := ChangedLines{}
+	names := []string{"plain.c", "my new.c", "näu.c", "tệp mới.c"}
+	if runtime.GOOS != "windows" {
+		names = append(names, "quote\"back\\slash\ttab.c")
+	}
+	for _, name := range names {
+		// The second line reads as a header of another file once git puts its "+" in front.
+		if err := os.WriteFile(filepath.Join(root, name), []byte("int a;\n++ b/other.c\n@@ -1 +90 @@\nint b;\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		want[name] = map[int]bool{1: true, 2: true, 3: true, 4: true}
+	}
+	git("add", ".")
+	got, err := Changed(t.Context(), root, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("changed lines = %v, want %v", got, want)
 	}
 }

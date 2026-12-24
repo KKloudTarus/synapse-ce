@@ -141,3 +141,30 @@ func TestRatingGapsAreCopied(t *testing.T) {
 		t.Fatal("analysis shares the caller's gap slice")
 	}
 }
+
+func TestAPushStoredBeforeChecksWereRecordedLackedTheNewChecks(t *testing.T) {
+	missing := rating.Qualify(rating.Report{}, []rating.CheckOutcome{{Check: "duplication", Status: rating.CheckCompleted}}).Gaps
+	checks := []string{"bugs", "structural"}
+	for _, tc := range []struct {
+		name           string
+		previous       Analysis
+		gaps           []rating.Gap
+		added, dropped []string
+	}{
+		{name: "old push, then every check", previous: Analysis{Origin: OriginCI}, added: checks},
+		{name: "old push, then the checks are still missing", previous: Analysis{Origin: OriginCI}, gaps: missing},
+		{name: "old server scan does not say what ran", previous: Analysis{Origin: OriginServer}},
+		{name: "recorded push with every check", previous: Analysis{Origin: OriginCI, ChecksRecorded: true}},
+		{name: "recorded push with every check, then missing", previous: Analysis{Origin: OriginCI, ChecksRecorded: true}, gaps: missing, dropped: checks},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := Build(Input{ID: "a2", TenantID: "tenant", ProjectID: "project", ProjectKey: "demo", CreatedAt: time.Now(), Origin: OriginCI, Previous: &tc.previous, RatingGaps: tc.gaps})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !got.ChecksRecorded || !reflect.DeepEqual(got.NewCode.AddedChecks, tc.added) || !reflect.DeepEqual(got.NewCode.DroppedChecks, tc.dropped) {
+				t.Fatalf("recorded=%v added=%v dropped=%v, want %v and %v", got.ChecksRecorded, got.NewCode.AddedChecks, got.NewCode.DroppedChecks, tc.added, tc.dropped)
+			}
+		})
+	}
+}
