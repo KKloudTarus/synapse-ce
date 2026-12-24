@@ -300,6 +300,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A checksum that lockfiles disagree on stays out of the inventory for every lockfile type (#2481).**
+  When two folders pinned one package version with different digests, the owned producer dropped the digest,
+  and the step that fills in missing digests then took it from the first `package-lock.json`,
+  `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `Cargo.lock`, `composer.lock`, `poetry.lock` or `Pipfile.lock`
+  it read. That step now keeps only equal digests and a digest that one lockfile alone records, also for a
+  Syft inventory. Two Python lockfiles that list different files of one release keep the smallest digest they
+  share, where a file that only one of them lists could remove it before. The producer version is now
+  `ownsbom/0.39.0`, so SBOMs cached under an earlier version are regenerated.
+
 - **A signal at the wrong moment no longer fails a sandbox run or a response action.** Very rarely, the
   egress broker refused an approved, in-scope run although its sandbox was fine, and the host agent recorded
   a process stop or restart as unknown. Both read an interrupted `poll` call as a failed check of the process.

@@ -79,7 +79,9 @@ const (
 	// 0.38.0: two lockfiles that disagree about a checksum drop it whatever the folder order, a Python package
 	// keeps the smallest of its recorded hashes, and a pnpm member that two lockfiles cover lists its manifest
 	// once. An SBOM cached under 0.37.0 can differ in all three.
-	ownsbomVersion = "ownsbom/0.38.0"
+	// 0.39.0: Python lockfiles that list different files of one release keep the smallest digest they share.
+	// An SBOM cached under 0.38.0 can lack it.
+	ownsbomVersion = "ownsbom/0.39.0"
 	// maxManifestBytes caps a single manifest read so a hostile/corrupt repo cannot OOM the scan with an
 	// absurd file. Real manifests are KB–low-MB; exceeding this is malicious or wrong, so it fails loud.
 	maxManifestBytes = 64 << 20
@@ -354,7 +356,7 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 				evidence.Merge(i, &comps[i], c)
 				// Every lockfile that pins this version owns the finding, so all of them are kept.
 				if pins[i] == nil {
-					pins[i] = &lockPins{checksums: map[string]sbom.Checksum{}}
+					pins[i] = &lockPins{checksums: LockChecksums{}}
 					pins[i].add(comps[i])
 				}
 				pins[i].add(c)
@@ -388,8 +390,12 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 	if walkErr != nil {
 		return nil, walkErr
 	}
-	for i, p := range pins {
-		p.apply(&comps[i])
+	for i := range comps {
+		if pins[i] != nil {
+			pins[i].apply(&comps[i])
+		} else {
+			comps[i].Checksums = OneChecksumPerAlgorithm(comps[i].Checksums)
+		}
 	}
 	// A nested manifest can describe an installed workspace. Resolve owners
 	// after the walk so a parent lock sorted later can identify that workspace.
