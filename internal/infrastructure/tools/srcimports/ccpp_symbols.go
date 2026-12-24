@@ -276,8 +276,19 @@ func blankCppLiterals(body string) string {
 		}
 		for j := i + 1; j < len(b); j++ {
 			if b[j] == '\\' && j+1 < len(b) {
-				b[j], b[j+1] = ' ', ' '
-				j++
+				b[j] = ' '
+				switch b[j+1] {
+				case '\n':
+					j++
+				case '\r':
+					j++
+					if j+1 < len(b) && b[j+1] == '\n' {
+						j++
+					}
+				default:
+					b[j+1] = ' '
+					j++
+				}
 				i = j
 				continue
 			}

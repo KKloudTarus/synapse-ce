@@ -1,0 +1,95 @@
+package srcimports
+
+import (
+	"context"
+	"reflect"
+	"testing"
+
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/symreach"
+)
+
+// A backslash-newline inside a C/C++ string or character literal splices lines without deleting the
+// newline from the file, so unresolved references after it keep their true line numbers.
+func TestCppScannerLineNumbersAfterContinuedLiterals(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+		want []symreach.UnresolvedReference
+	}{
+		{
+			name: "issue example string continuation",
+			body: "const char *s = \"ab\\\ncd\";\nvoid f() { x.y.close(); }\n",
+			want: []symreach.UnresolvedReference{{Member: "close", Reason: symreach.UnresolvedChainedMember, ModulePath: "a.cpp", Line: 3}},
+		},
+		{
+			name: "two adjacent literals on two lines",
+			body: "const char *s = \"ab\"\n\"cd\";\nvoid f() { x.y.close(); }\n",
+			want: []symreach.UnresolvedReference{{Member: "close", Reason: symreach.UnresolvedChainedMember, ModulePath: "a.cpp", Line: 3}},
+		},
+		{
+			name: "several continued strings in one file",
+			body: "const char *a = \"one\\\ntwo\";\n" +
+				"const char *b = \"three\\\nfour\\\nfive\";\n" +
+				"void f() { x.y.close(); }\n" +
+				"void g() { z.y.reset(); }\n",
+			want: []symreach.UnresolvedReference{
+				{Member: "close", Reason: symreach.UnresolvedChainedMember, ModulePath: "a.cpp", Line: 6},
+				{Member: "reset", Reason: symreach.UnresolvedChainedMember, ModulePath: "a.cpp", Line: 7},
+			},
+		},
+		{
+			name: "CRLF line ends",
+			body: "const char *s = \"ab\\\r\ncd\";\r\nvoid f() { x.y.close(); }\r\n",
+			want: []symreach.UnresolvedReference{{Member: "close", Reason: symreach.UnresolvedChainedMember, ModulePath: "a.cpp", Line: 3}},
+		},
+		{
+			name: "continued character literal",
+			body: "const char c = 'a\\\nb';\nvoid f() { x.y.close(); }\n",
+			want: []symreach.UnresolvedReference{{Member: "close", Reason: symreach.UnresolvedChainedMember, ModulePath: "a.cpp", Line: 3}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeCppTree(t, map[string]string{"a.cpp": tc.body})
+			_, got, err := NewCppSymbolScanner().ScanUnresolvedSymbolRefs(context.Background(), dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("unresolved = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A continued literal still hides the qualified names it contains (also after an escaped quote and
+// across a CRLF splice), and a real call after it is still reported with the same references as before.
+func TestCppContinuedLiteralKeepsReferencesUnchanged(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{
+			name: "LF",
+			body: "const char *s = \"say \\\"ns::hidden(\\\nns::alsoFake(\";\nvoid f() { ns::real::go(); x.y.close(); }\n",
+		},
+		{
+			name: "CRLF",
+			body: "const char *s = \"say \\\"ns::hidden(\\\r\nns::alsoFake(\";\r\nvoid f() { ns::real::go(); x.y.close(); }\r\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeCppTree(t, map[string]string{"a.cpp": tc.body})
+			refs, unresolved, err := NewCppSymbolScanner().ScanUnresolvedSymbolRefs(context.Background(), dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := []string{"ns::real::go"}; !reflect.DeepEqual(refs, want) {
+				t.Fatalf("refs = %v, want %v", refs, want)
+			}
+			want := []symreach.UnresolvedReference{{Member: "close", Reason: symreach.UnresolvedChainedMember, ModulePath: "a.cpp", Line: 3}}
+			if !reflect.DeepEqual(unresolved, want) {
+				t.Fatalf("unresolved = %+v, want %+v", unresolved, want)
+			}
+		})
+	}
+}
