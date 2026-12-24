@@ -1,0 +1,92 @@
+route,gap_origin,evidence,observations
+POST /api/v1/agents/{id}/revoke,inventory,stored effect,6
+POST /api/v1/assessment-comparisons/{comparisonId}/items/{itemId}/confirm,both,stored effect,6
+POST /api/v1/assessment-comparisons/{comparisonId}/items/{itemId}/unlink,both,stored effect,6
+POST /api/v1/assessment-cycles/{cycleId}/closure-commits,both,stored effect,6
+POST /api/v1/assessment-cycles/{cycleId}/relationship-commits,both,stored effect,6
+POST /api/v1/assessment-cycles/{cycleId}/reopen-commits,both,stored effect,6
+POST /api/v1/blueteam/engagements/{id}/response/apply,inventory,stored effect,6
+POST /api/v1/blueteam/engagements/{id}/response/plan,inventory,preview,6
+POST /api/v1/blueteam/response/{id}/decide,inventory,stored effect,6
+POST /api/v1/blueteam/response/{id}/revert,inventory,stored effect,6
+DELETE /api/v1/connectors/{id},inventory,stored effect,6
+DELETE /api/v1/document-links/{id},both,stored effect,6
+GET /api/v1/document-links/{id}/snapshots,inventory,read,6
+GET /api/v1/document-publications/{id},inventory,read,6
+POST /api/v1/document-publications/{id}/resume,both,stored effect,6
+DELETE /api/v1/document-schedules/{id},inventory,stored effect,6
+GET /api/v1/document-schedules/{id}/runs,inventory,read,6
+POST /api/v1/engagements/{assessmentId}/retests,writes,stored effect,12
+POST /api/v1/engagements/{id}/agent/approvals/{aid}/decide,writes,stored effect,6
+POST /api/v1/engagements/{id}/agent/sessions,writes,stored effect,6
+POST /api/v1/engagements/{id}/cspm/runs,both,stored effect,6
+POST /api/v1/engagements/{id}/dast/proposals,inventory,-,0
+POST /api/v1/engagements/{id}/dast/proposals/{aid}/run,inventory,-,0
+POST /api/v1/engagements/{id}/findings/{fid}/ticket-preview,both,preview,6
+POST /api/v1/engagements/{id}/findings/{fid}/ticket-submit,both,stored effect,6
+POST /api/v1/engagements/{id}/judgments/auto-verify,inventory,stored effect,6
+POST /api/v1/engagements/{id}/judgments/{jid}/accept,writes,stored effect,6
+POST /api/v1/engagements/{id}/judgments/{jid}/runtime-verification/proposals/{aid}/run,writes,-,0
+POST /api/v1/engagements/{id}/judgments/{jid}/verify,writes,stored effect,6
+POST /api/v1/engagements/{id}/recon/runs,both,stored effect,6
+POST /api/v1/engagements/{id}/slas/{fid}/transition,both,stored effect,6
+POST /api/v1/engagements/{id}/snapshots/finalize,writes,stored effect,12
+POST /api/v1/engagements/{id}/tickets/bulk,both,stored effect,6
+POST /api/v1/engagements/{id}/vex,both,stored effect,6
+POST /api/v1/engagements/{id}/vulnerability/actions/{aid}/acknowledge,both,stored effect,6
+POST /api/v1/engagements/{id}/vulnerability/actions/{aid}/resolve,both,stored effect,6
+POST /api/v1/engagements/{id}/writeup-drafts/{did}/accept,writes,stored effect,6
+POST /api/v1/engagements/{id}/writeup-drafts/{did}/edit,writes,stored effect,6
+POST /api/v1/engagements/{id}/writeup-drafts/{did}/reject,writes,stored effect,6
+POST /api/v1/fleet/assets/{id}/behavior-baseline/rebaseline,inventory,stored effect,6
+POST /api/v1/fleet/assets/{id}/retro-hunt,inventory,stored effect,6
+POST /api/v1/fleet/engagements/{id}/correlate,inventory,stored effect,6
+DELETE /api/v1/fleet/engagements/{id}/detection-data,inventory,stored effect,6
+DELETE /api/v1/fleet/engagements/{id}/legal-hold,inventory,stored effect,6
+PUT /api/v1/fleet/engagements/{id}/legal-hold,inventory,stored effect,6
+GET /api/v1/fleet/incidents/{id},inventory,read,6
+POST /api/v1/fleet/incidents/{id}/comments,inventory,stored effect,6
+POST /api/v1/fleet/incidents/{id}/disposition,inventory,stored effect,6
+POST /api/v1/fleet/incidents/{id}/owner,inventory,stored effect,6
+POST /api/v1/fleet/incidents/{id}/response/apply,inventory,stored effect,6
+POST /api/v1/fleet/incidents/{id}/risk/reassess,inventory,stored effect,6
+POST /api/v1/fleet/incidents/{id}/status,inventory,stored effect,6
+POST /api/v1/integration-operations/{operationID}/cancel,both,stored effect,6
+DELETE /api/v1/integrations/{id}/credentials,both,stored effect,6
+PUT /api/v1/integrations/{id}/credentials,both,stored effect,6
+POST /api/v1/integrations/{id}/inbound-webhook,inventory,stored effect,6
+POST /api/v1/integrations/{integrationID}/jira-breaker/reset,both,stored effect,6
+GET /api/v1/integrations/{integrationID}/jira-metadata,inventory,read,6
+GET /api/v1/integrations/{integrationID}/ticket-metadata,inventory,read,6
+DELETE /api/v1/me/contacts/{id},inventory,stored effect,6
+POST /api/v1/me/contacts/{id}/verification,inventory,stored effect,6
+POST /api/v1/me/contacts/{id}/verify,inventory,stored effect,6
+POST /api/v1/me/inbox/{id}/read,inventory,stored effect,6
+POST /api/v1/projects/{key}/analyses,writes,stored effect,6
+POST /api/v1/projects/{key}/analyses/import,both,stored effect,6
+POST /api/v1/projects/{key}/analyses/{id}/source,both,stored effect,6
+PUT /api/v1/projects/{key}/gate,both,stored effect,6
+PUT /api/v1/projects/{key}/profiles/{language},inventory,stored effect,6
+POST /api/v1/projects/{key}/source-findings/{fid}/ticket-preview,both,preview,6
+POST /api/v1/projects/{key}/source-findings/{fid}/ticket-submit,both,stored effect,6
+DELETE /api/v1/projects/{key}/source-findings/{fid}/tickets/{linkID},both,stored effect,6
+POST /api/v1/projects/{key}/source-scans,writes,stored effect,6
+DELETE /api/v1/quality-gates/{key},inventory,stored effect,6
+GET /api/v1/quality-gates/{key},inventory,read,6
+PUT /api/v1/quality-gates/{key},inventory,stored effect,6
+DELETE /api/v1/quality-profiles/{key},inventory,stored effect,6
+GET /api/v1/quality-profiles/{key},inventory,read,6
+POST /api/v1/quality-profiles/{key}/activate,inventory,stored effect,6
+POST /api/v1/quality-profiles/{key}/copy,inventory,stored effect,6
+POST /api/v1/quality-profiles/{key}/deactivate,inventory,stored effect,6
+POST /api/v1/quality-profiles/{key}/severity,inventory,stored effect,6
+POST /api/v1/ticket-intents/{intentID}/reconcile,both,stored effect,6
+POST /api/v1/ticket-intents/{intentID}/retry,both,stored effect,6
+DELETE /api/v1/ticket-mappings/{mappingID},both,stored effect,6
+PUT /api/v1/ticket-mappings/{mappingID},both,stored effect,6
+POST /api/v1/users/{id}/oidc-links,both,stored effect,6
+GET /api/v1/vulnerability/occurrences/{id}/assessments,inventory,read,6
+GET /api/v1/vulnerability/occurrences/{id}/transitions,inventory,read,6
+GET /api/v1/vulnerability/reconcile-runs/{id},inventory,read,6
+GET /api/v1/vulnerability/reconcile-runs/{id}/diffs,inventory,read,6
+GET /api/v1/vulnerability/sync-runs/{id},inventory,read,6
