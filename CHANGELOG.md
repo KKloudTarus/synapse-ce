@@ -309,7 +309,7 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   command with constant values there is no longer reported. A project formatted with Black can get many more
   findings, the same ones that its calls would give on one line. A constant command without a shell, such as
   `["git", "diff", "--cached"]`, is no longer reported in any form; the rule took the end of `"diff"` for an
-  f-string. It stays reported when `executable=`, `env=` or unpacked arguments are not constant. In other
+  f-string. It can still be reported when `executable=`, `env=` or unpacked arguments are not constant. In other
   languages the rule still reads one line.
 
 - **Correlation continues when a page cites more timeline references than one step may fetch (#2494).** A page
