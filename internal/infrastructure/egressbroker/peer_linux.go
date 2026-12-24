@@ -110,6 +110,9 @@ func (p *sandboxProcess) Alive() error {
 
 	fds := []unix.PollFd{{Fd: int32(p.pidfd), Events: unix.POLLIN}}
 	n, err := unix.Poll(fds, 0)
+	for errors.Is(err, unix.EINTR) { // a signal to this thread, which the Go runtime also sends, says nothing about the process
+		n, err = unix.Poll(fds, 0)
+	}
 	if err != nil {
 		return fmt.Errorf("poll sandbox pidfd: %w", err)
 	}

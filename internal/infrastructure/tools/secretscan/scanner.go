@@ -56,18 +56,20 @@ type rule struct {
 	keywords []string
 	re       *regexp.Regexp
 	group    int
-	minEnt   float64
-	allow    []*regexp.Regexp // per-rule allow-list (matched against the secret text)
+	// find replaces re for a rule whose value one regular expression cannot delimit.
+	find   func(rel, text string, decoded bool) [][2]int
+	minEnt float64
+	allow  []*regexp.Regexp // per-rule allow-list (matched against the secret text)
 	// lineSkip, when set, drops a match based on the whole line it sits on. It is how a rule tells a
 	// delimiter quoted inside other code from the thing it delimits.
 	lineSkip func(line string) bool
 	// maskNotebookOutput makes this rule read a notebook with its cell OUTPUTS blanked.
 	maskNotebookOutput bool
-	// maskPEMBodies makes this rule read the file with the BODY of every PEM block blanked. A key block is
+	// maskKeyBodies makes this rule read the file with the BODY of every key block blanked. A key block is
 	// ONE credential, and the private-key rule already reports it at its header; without this, each of the
 	// 49 base64 body lines of an SSH key in an ArgoCD manifest became its own finding, so one key was
 	// reported 50 times where gitleaks reports it once.
-	maskPEMBodies bool
+	maskKeyBodies bool
 	// skipValue drops a match on the matched VALUE rather than on its line, for a shape a regex cannot
 	// express. It exists for the keyword-free entropy rule, whose character class includes "/" and so
 	// reads a URL or asset path as base64.
@@ -85,6 +87,32 @@ type rule struct {
 	configFilesOnly bool
 }
 
+// spans returns the byte range of every value this rule matches in text. decoded marks text that came out of
+// an encoded value rather than from the file itself.
+func (r *rule) spans(rel, text string, decoded bool) [][2]int {
+	if r.find != nil {
+		return r.find(rel, text, decoded)
+	}
+	var out [][2]int
+	for _, m := range r.re.FindAllStringSubmatchIndex(text, -1) {
+		if r.group > 0 && len(m) > 2*r.group+1 && m[2*r.group] >= 0 {
+			out = append(out, [2]int{m[2*r.group], m[2*r.group+1]})
+			continue
+		}
+		out = append(out, [2]int{m[0], m[1]})
+	}
+	return out
+}
+
+// preview masks a matched value for display. A value with symbols is often a chosen password and a registry
+// auth value ends in the last characters of one, so neither keeps its ends the way redactMatch does.
+func (r *rule) preview(secret string) string {
+	if r.id == dockerRegistryAuthRule || r.find != nil && hasSymbol(secret) {
+		return "******"
+	}
+	return redactMatch(secret)
+}
+
 // Scanner implements ports.SecretScanner with an owned ruleset.
 type Scanner struct {
 	rules       []rule
@@ -100,20 +128,23 @@ func (s *Scanner) WithOwnCheckout() *Scanner { s.ownCheckout = true; return s }
 
 var _ ports.SecretScanner = (*Scanner)(nil)
 
+// placeholderAllow is the global allow-list: placeholders and documentation examples.
+var placeholderAllow = compileAll([]string{
+	`(?i)example`, `(?i)placeholder`, `(?i)changeme`, `(?i)redacted`, `(?i)dummy`,
+	`(?i)your[_-]?(secret|token|key|password)`, `(?i)^x{6,}$`, `(?i)^0+$`,
+	`(?i)sample`, `^\$\{`, `(?i)^<[a-z_]+>$`,
+	// A value that tells the reader to replace it is a template, not a credential. Found on live
+	// code as REPLACE_ME_… and as …-change-in-production-<year>; "changeme" above does not cover
+	// either spelling.
+	`(?i)replace[_-]?(me|this|with)`, `(?i)change[_-]?(this|in[_-]?produc)`,
+	`(?i)^(insert|todo|fixme)`,
+})
+
 // New returns a scanner with the default ruleset.
 func New() *Scanner {
 	return &Scanner{
-		rules: defaultRules(),
-		allow: compileAll([]string{
-			`(?i)example`, `(?i)placeholder`, `(?i)changeme`, `(?i)redacted`, `(?i)dummy`,
-			`(?i)your[_-]?(secret|token|key|password)`, `(?i)^x{6,}$`, `(?i)^0+$`,
-			`(?i)sample`, `^\$\{`, `(?i)^<[a-z_]+>$`,
-			// A value that tells the reader to replace it is a template, not a credential. Found on live
-			// code as REPLACE_ME_… and as …-change-in-production-<year>; "changeme" above does not cover
-			// either spelling.
-			`(?i)replace[_-]?(me|this|with)`, `(?i)change[_-]?(this|in[_-]?produc)`,
-			`(?i)^(insert|todo|fixme)`,
-		}),
+		rules:       defaultRules(),
+		allow:       placeholderAllow,
 		skipDirs:    defaultSkipDirs,
 		openAndRead: openAndReadRegular,
 	}
@@ -463,7 +494,7 @@ func (s *Scanner) scanFiles(ctx context.Context, root string, limits scanLimits,
 		if isBinary(data) {
 			return nil
 		}
-		if s.scanContent(filepath.ToSlash(path), data, seen, &report.Findings, limits.findings, vf) {
+		if s.scanContent(ctx, filepath.ToSlash(path), data, seen, &report.Findings, limits.findings, vf) {
 			report.Truncated = true
 			return fs.SkipAll
 		}
@@ -505,8 +536,8 @@ func stableFileSnapshot(before, after fs.FileInfo, bytesRead int64) bool {
 		before.Size() == after.Size() && before.ModTime().Equal(after.ModTime()) && after.Size() == bytesRead
 }
 
-func (s *Scanner) scanContent(rel string, data []byte, seen map[string]bool, out *[]ports.SecretRawFinding, limit int, vf *verifyState) bool {
-	return s.scanContentScoped(rel, data, seen, out, limit, vf, nil)
+func (s *Scanner) scanContent(ctx context.Context, rel string, data []byte, seen map[string]bool, out *[]ports.SecretRawFinding, limit int, vf *verifyState) bool {
+	return s.scanContentScoped(ctx, rel, data, seen, out, limit, vf, nil)
 }
 
 // valueScope widens the cross-file dedup key with an opaque per-value identity. The history scan uses it:
@@ -541,7 +572,8 @@ func (v *valueScope) claim(seen map[string]bool, base, secret string) bool {
 	return true
 }
 
-func (s *Scanner) scanContentScoped(rel string, data []byte, seen map[string]bool, out *[]ports.SecretRawFinding, limit int, vf *verifyState, scope *valueScope) bool {
+// scanContentScoped returns true when it stopped early: at the finding limit, or because ctx was cancelled.
+func (s *Scanner) scanContentScoped(ctx context.Context, rel string, data []byte, seen map[string]bool, out *[]ports.SecretRawFinding, limit int, vf *verifyState, scope *valueScope) bool {
 	// Blank comment regions (VB, #-family, //-and-/* */-family) before the rules run, so a secret that
 	// lives only in a comment is not reported as a live finding. Offsets/newlines are preserved.
 	// Keep the pre-mask text: an inline "synapse:allow" annotation lives in the trailing comment that
@@ -551,7 +583,11 @@ func (s *Scanner) scanContentScoped(rel string, data []byte, seen map[string]boo
 	text := string(data)
 	var masked []byte // notebook-output-masked view, built once on first demand
 	awsCandidates := make([]awsCandidate, 0, 3)
+	auths := registryAuths(rel, text, false)
 	for i := range s.rules {
+		if ctx.Err() != nil {
+			return true
+		}
 		r := &s.rules[i]
 		// maskComments preserves byte offsets, so a match offset and a line count index either string.
 		subject := text
@@ -564,37 +600,44 @@ func (s *Scanner) scanContentScoped(rel string, data []byte, seen map[string]boo
 			}
 			subject = string(masked)
 		}
-		if r.maskPEMBodies {
-			subject = string(maskPEMBlockBodies([]byte(subject)))
+		if r.maskKeyBodies {
+			subject = string(maskKeyBlockBodies([]byte(subject)))
 		}
 		if !hasAnyKeyword(subject, r.keywords) {
 			continue
 		}
-		for _, m := range r.re.FindAllStringSubmatchIndex(subject, -1) {
+		// Matches come in order, so what depends on the line is worked out once per line. A line can hold as much as
+		// the whole file, and reading it again for every match would be quadratic.
+		line, lineEnd, counted, skipLine := 1, -1, 0, false
+		for _, m := range r.spans(rel, subject, false) {
 			if len(*out) >= limit {
 				return true
 			}
 			start, end := m[0], m[1]
-			if r.group > 0 && len(m) > 2*r.group+1 && m[2*r.group] >= 0 {
-				start, end = m[2*r.group], m[2*r.group+1]
-			}
 			secret := subject[start:end]
+			if r.category == "Generic" && registryAuthDecides(auths, start, end, secret) {
+				continue
+			}
 			if s.allowed(secret, r.allow) {
 				continue
 			}
 			if r.skipValue != nil && r.skipValue(secret) {
 				continue
 			}
-			if r.lineSkip != nil && r.lineSkip(lineOf(subject, start)) {
-				continue
+			if start > lineEnd {
+				line += strings.Count(subject[counted:start], "\n")
+				counted = start
+				lineText := lineOf(subject, start)
+				lineEnd = strings.LastIndexByte(subject[:start], '\n') + 1 + len(lineText)
+				// An inline "synapse:allow" / "gitleaks:allow" annotation suppresses the line.
+				skipLine = r.lineSkip != nil && r.lineSkip(lineText) || inlineAllow(lineOf(original, start))
 			}
-			if inlineAllow(lineOf(original, start)) {
-				continue // an inline "synapse:allow" / "gitleaks:allow" annotation suppresses this line
+			if skipLine {
+				continue
 			}
 			if r.minEnt > 0 && shannon(secret) < r.minEnt {
 				continue
 			}
-			line := 1 + strings.Count(subject[:start], "\n")
 			if !scope.claim(seen, r.id+":"+rel+":"+strconv.Itoa(line), secret) {
 				continue
 			}
@@ -615,7 +658,7 @@ func (s *Scanner) scanContentScoped(rel string, data []byte, seen map[string]boo
 				Category:    r.category,
 				Title:       r.title,
 				Severity:    r.severity,
-				Match:       redactMatch(secret),
+				Match:       r.preview(secret),
 				Verified:    verified,
 				Fingerprint: secretFingerprint(secret),
 			})
@@ -625,7 +668,7 @@ func (s *Scanner) scanContentScoped(rel string, data []byte, seen map[string]boo
 	// A secret hidden inside a base64/hex value (a Kubernetes Secret, a base64-wrapped credential) is
 	// invisible to the rules above; the decode pass finds it. It runs on the same comment-masked text so a
 	// secret encoded inside a comment stays masked.
-	if s.scanDecoded(rel, text, original, seen, out, limit, vf, scope) {
+	if s.scanDecoded(ctx, rel, text, original, auths, seen, out, limit, vf, scope) {
 		return true
 	}
 	return false
@@ -643,10 +686,13 @@ var (
 // the ENCODED token's line, where a reader edits it. The pass is purely ADDITIVE: a hit requires a real
 // detector (with its distinctive keyword) to fire on the decoded bytes, so a random encoded blob (a hash,
 // an id, minified data) produces nothing. Returns true if the finding limit was reached.
-func (s *Scanner) scanDecoded(rel, text, original string, seen map[string]bool, out *[]ports.SecretRawFinding, limit int, vf *verifyState, scope *valueScope) bool {
+func (s *Scanner) scanDecoded(ctx context.Context, rel, text, original string, auths []registryAuth, seen map[string]bool, out *[]ports.SecretRawFinding, limit int, vf *verifyState, scope *valueScope) bool {
 	tokens := 0
 	decodedBudget := maxDecodedBytesPerFile
 	consider := func(start int, token string, decode func(string) ([]byte, bool), enc string) bool {
+		if ctx.Err() != nil {
+			return true
+		}
 		if tokens >= maxDecodeTokensPerFile || decodedBudget <= 0 || len(token) > maxEncodedTokenLen {
 			return false
 		}
@@ -664,10 +710,14 @@ func (s *Scanner) scanDecoded(rel, text, original string, seen map[string]bool, 
 		if inlineAllow(lineOf(original, start)) {
 			return false // an inline allow on the encoded token's line suppresses it
 		}
+		// docker-registry-auth reports this login, so a generic rule would only repeat it. A rule that knows the
+		// format of a token or key still reads it.
+		login := registryAuthLogin(auths, start, start+len(token))
 		// A PEM block's body is masked before the detectors run, so one key carried inside an encoded
 		// value stays one credential rather than one finding per base64 body line. The armour lines stay,
 		// so the private-key rule still sees its header.
 		decodedText := string(maskPEMBlockBodies(decoded))
+		decodedAuths := registryAuths(rel, decodedText, true)
 		line := 1 + strings.Count(text[:start], "\n")
 		for i := range s.rules {
 			r := &s.rules[i]
@@ -683,15 +733,15 @@ func (s *Scanner) scanDecoded(rel, text, original string, seen map[string]bool, 
 			if !hasAnyKeyword(decodedText, r.keywords) {
 				continue
 			}
-			for _, m := range r.re.FindAllStringSubmatchIndex(decodedText, -1) {
+			for _, m := range r.spans(rel, decodedText, true) {
 				if len(*out) >= limit {
 					return true
 				}
 				ds, de := m[0], m[1]
-				if r.group > 0 && len(m) > 2*r.group+1 && m[2*r.group] >= 0 {
-					ds, de = m[2*r.group], m[2*r.group+1]
-				}
 				secret := decodedText[ds:de]
+				if r.category == "Generic" && (login || registryAuthDecides(decodedAuths, ds, de, secret)) {
+					continue
+				}
 				if s.allowed(secret, r.allow) || (r.minEnt > 0 && shannon(secret) < r.minEnt) {
 					continue
 				}
@@ -701,7 +751,7 @@ func (s *Scanner) scanDecoded(rel, text, original string, seen map[string]bool, 
 				*out = append(*out, ports.SecretRawFinding{
 					File: rel, Line: line, RuleID: r.id, Category: r.category,
 					Title: r.title + " (" + enc + "-encoded)", Severity: r.severity,
-					Match:    redactMatch(secret),
+					Match:    r.preview(secret),
 					Verified: verdict(vf, r.id, secret),
 					// The fingerprint is taken over the DECODED credential, so an encoded copy and a plain
 					// copy of one value share an identity, and history sightings of it collapse to one leak.
@@ -710,6 +760,11 @@ func (s *Scanner) scanDecoded(rel, text, original string, seen map[string]bool, 
 			}
 		}
 		return false
+	}
+	for _, v := range wrappedPullSecrets(text) {
+		if consider(v.start, v.token, decodeBase64Token, "base64") {
+			return true
+		}
 	}
 	// Cap the candidate enumeration at the token budget so a file packed with encoded-looking runs cannot
 	// force materializing millions of match locations before the per-token cap in consider applies.
@@ -794,6 +849,60 @@ func maskPEMBlockBodies(data []byte) []byte {
 					out[i] = ' '
 				}
 			}
+		}
+		start = end + 1
+	}
+	return out
+}
+
+// puttyHeaderRe matches the first line of a PuTTY key, which the putty-private-key rule reports.
+var puttyHeaderRe = regexp.MustCompile(`^PuTTY-User-Key-File-\d+:`)
+
+// puttyBodyLineRe matches one line of a PuTTY key body.
+var puttyBodyLineRe = regexp.MustCompile(`^[A-Za-z0-9+/]{1,64}={0,2}$`)
+
+// maskKeyBlockBodies blanks the body of every key block: PEM, PuTTY, and a pull secret wrapped over several
+// lines. A PuTTY key states how many lines each half has, and only the last line of a half is shorter than 64
+// characters, so masking stops there even when the count is wrong and hides nothing that follows the key.
+func maskKeyBlockBodies(data []byte) []byte {
+	out := maskPEMBlockBodies(data)
+	blank := func(start, end int) {
+		for i := start; i < end; i++ {
+			if out[i] != '\r' && out[i] != '\n' {
+				out[i] = ' '
+			}
+		}
+	}
+	if bytes.Contains(out, []byte(".docker")) {
+		for _, v := range wrappedPullSecrets(string(out)) {
+			blank(v.start, v.end)
+		}
+	}
+	if !bytes.Contains(out, []byte("PuTTY-User-Key-File-")) {
+		return out
+	}
+	inKey, body := false, 0
+	for start := 0; start < len(out); {
+		end := start
+		for end < len(out) && out[end] != '\n' {
+			end++
+		}
+		line := strings.TrimSpace(string(out[start:end]))
+		name, count, _ := strings.Cut(line, ":")
+		switch {
+		case puttyHeaderRe.MatchString(line):
+			inKey, body = true, 0
+		case inKey && (name == "Public-Lines" || name == "Private-Lines"):
+			body, _ = strconv.Atoi(strings.TrimSpace(count))
+			inKey = name == "Public-Lines" // the private half is the last one
+		case body > 0 && puttyBodyLineRe.MatchString(line):
+			blank(start, end)
+			body--
+			if len(line) < 64 {
+				body = 0
+			}
+		default:
+			body = 0
 		}
 		start = end + 1
 	}
@@ -907,13 +1016,12 @@ func maskVBComments(data []byte) []byte {
 
 func (s *Scanner) allowed(secret string, ruleAllow []*regexp.Regexp) bool {
 	t := strings.TrimSpace(secret)
-	for _, re := range s.allow {
-		if re.MatchString(t) {
-			return true
-		}
-	}
-	for _, re := range ruleAllow {
-		if re.MatchString(t) {
+	return matchesAny(s.allow, t) || matchesAny(ruleAllow, t)
+}
+
+func matchesAny(patterns []*regexp.Regexp, value string) bool {
+	for _, re := range patterns {
+		if re.MatchString(value) {
 			return true
 		}
 	}
@@ -1003,6 +1111,9 @@ func set(items ...string) map[string]bool {
 	}
 	return m
 }
+
+// highEntropyTokenRe is the shape of a complete token for generic-high-entropy.
+var highEntropyTokenRe = regexp.MustCompile(`^[A-Za-z0-9+/_-]{32,64}={0,2}$`)
 
 // highEntropyDeferKeywords are lowercase substrings that, when present on a line, make the keyword-FREE
 // generic-high-entropy rule stand down (matched case-insensitively by hasAnyKeyword). The first group are
@@ -1106,7 +1217,12 @@ func commentedCredentialLineSkip(line string) bool {
 //     a digit; a name written for a human does not, and in source code an unquoted assignment holds a name
 //     far more often than a literal. A value with any character no identifier can carry, so anything with
 //     /, +, = or -, is exempt from the identifier test and judged on entropy alone.
+//
+// A value with symbols was already judged by randomSymbolValue, which knows more shapes.
 func assignedValueNotCredential(secret string) bool {
+	if hasSymbol(secret) {
+		return false
+	}
 	if wordlikePathToken(secret) {
 		return true
 	}
@@ -1689,28 +1805,33 @@ func baseDefaultRules() []rule {
 			// of 32-64 chars with Shannon entropy >= 4.5 bits/char, with NO adjacent keyword. The 4.5 floor
 			// sits ABOVE the 4.0 maximum of any hex string, so git SHAs, md5/sha hashes, and hex UUIDs are
 			// excluded by construction; only a base64-alphabet blob (a real token/key shape) can clear it.
-			// The delimiter anchors capture a COMPLETE token, so a fragment of a long minified/base64 blob
-			// (which is neither 32-64 chars nor delimited) does not match. Its hits are QUARANTINED into the
+			// The pattern takes the whole run of token characters and highEntropyTokenRe checks its length, so a
+			// fragment of a long minified/base64 blob does not match. A delimiter is not part of the match: the
+			// next token may need the same one, as on adjacent lines. Its hits are QUARANTINED into the
 			// needs-verify queue (quarantineUnkeyedEntropySecrets), never promoted to a gating finding, so
 			// the residual noise of a keyword-free rule cannot fail a build.
 			id: "generic-high-entropy", category: "Generic", title: "High-entropy string", severity: shared.SeverityMedium,
 			keywords: nil,
-			re:       regexp.MustCompile(`(?:^|[^A-Za-z0-9+/=_-])([A-Za-z0-9+/_-]{32,64}={0,2})(?:[^A-Za-z0-9+/=_-]|$)`),
-			group:    1, minEnt: 4.5,
+			re:       regexp.MustCompile(`[A-Za-z0-9+/=_-]{32,}`),
+			minEnt:   4.5,
 			// This is the KEYWORD-FREE detector. If a secret keyword is on the same line, defer to the
 			// keyword-anchored generic-secret rule (which is PROMOTED/gating) rather than quarantining here,
 			// so a keyword-context secret is never demoted to gate-exempt. Also skip benign high-entropy
 			// contexts (SRI/integrity, digests, checksums) that are public hashes, not credentials.
 			lineSkip: func(line string) bool {
-				return hasAnyKeyword(line, highEntropyDeferKeywords) || lineDeclaresResourcePath(line) || terraformProviderChecksumLine(line)
+				return hasAnyKeyword(line, highEntropyDeferKeywords) || lineDeclaresResourcePath(line) || terraformProviderChecksumLine(line) ||
+					assignsWordPressKey(line)
 			},
-			skipValue:          func(v string) bool { return wordlikePathToken(v) || codecAlphabetToken(v) },
+			skipValue: func(v string) bool {
+				return !highEntropyTokenRe.MatchString(v) || wordlikePathToken(v) || codecAlphabetToken(v)
+			},
 			maskNotebookOutput: true,
-			maskPEMBodies:      true,
+			maskKeyBodies:      true,
 		},
 		{
 			id: "generic-secret", category: "Generic", title: "Hardcoded secret", severity: shared.SeverityMedium,
-			keywords: []string{"secret", "token", "passwd", "password", "api_key", "apikey", "apiKey", "access_key", "SECRET", "TOKEN", "API_KEY"},
+			keywords: []string{"secret", "token", "passwd", "password", "api_key", "apikey", "apiKey", "access_key", "SECRET", "TOKEN", "API_KEY",
+				"auth_key", "logged_in_", "nonce_", "salt"}, // the last four are in wp-config.php
 			// The key had to be the bare word or a VB [bracketed] keyword, which missed the two
 			// shapes real config files use: camelCase (`cookieSecret: "\u2026"`) and a bracketed
 			// config key (`app.config['SECRET_KEY_HMAC_2'] = "\u2026"`). The keyword may now carry
@@ -1739,9 +1860,10 @@ func baseDefaultRules() []rule {
 			// variable declaration is how a Go program assigns a literal, and the single-character
 			// separator had never matched it. `==` matches too, and a comparison against a literal
 			// credential is a hardcoded credential just the same.
-			re:        regexp.MustCompile(`(?i)(?:(?:(?:public|private|protected|friend|shared|static|readonly|writable|shadows|overrides|overridable|notinheritable|mustinherit)\s+)*(?:dim|const)\s+)?(?:\[\s*["']?)?(?:api[_-]?key|secret|token|passwd|password|access[_-]?key)[A-Za-z0-9_-]{0,32}["']?[ \t]*\]?\$?[ \t]*(?:as[ \t]+[A-Za-z_][A-Za-z0-9_.]*)?[ \t]*["']?[ \t]*\]?[ \t]*[:=]=?\s*\\?["']?([A-Za-z0-9/+=_\-]{16,})(?:\\?["']|\s|$|[,;)\]}])`),
-			group:     1,
-			minEnt:    3.5,
+			//
+			// A value with symbols, such as a Django SECRET_KEY, must also look random, see randomSymbolValue.
+			find:      assignedValues(assignedKeyRe),
+			minEnt:    minAssignedEntropy,
 			allow:     compileAll([]string{`(?i)^(true|false|null|none|localhost)$`}),
 			skipValue: assignedValueNotCredential,
 			lineSkip:  clientPublicVariableLine,
@@ -1760,9 +1882,8 @@ func baseDefaultRules() []rule {
 			// in live code, and the two never see the same text: generic-secret reads the masked file.
 			id: "commented-credential", category: "Generic", title: "Credential left in a comment", severity: shared.SeverityMedium,
 			keywords:        []string{"secret", "token", "passwd", "password", "api_key", "apikey", "apiKey", "access_key", "SECRET", "TOKEN", "API_KEY"},
-			re:              regexp.MustCompile(`(?im)^[ \t]*(?:#|//|--|;)+[ \t]*["']?[A-Za-z0-9_.\-]{0,32}(?:api[_-]?key|secret|token|passwd|password|access[_-]?key)[A-Za-z0-9_-]{0,32}["']?[ \t]*[:=]=?\s*\\?["']?([A-Za-z0-9/+=_\-]{16,})(?:\\?["']|\s|$|[,;)\]}])`),
-			group:           1,
-			minEnt:          3.5,
+			find:            assignedValues(commentedKeyRe),
+			minEnt:          minAssignedEntropy,
 			allow:           compileAll([]string{`(?i)^(true|false|null|none|localhost)$`}),
 			skipValue:       assignedValueNotCredential,
 			lineSkip:        commentedCredentialLineSkip,
@@ -1776,6 +1897,12 @@ func baseDefaultRules() []rule {
 			// No trailing \b: the token body is base64url and may end in '-' or '_', where \b would not
 			// match. The character class is its own right boundary (it stops at a quote/space).
 			re: regexp.MustCompile(`\bdckr_pat_[A-Za-z0-9_-]{20,}`),
+		},
+		{
+			// The value is base64 of user:password, so only its place in the configuration identifies it.
+			id: dockerRegistryAuthRule, category: "Docker", title: "Docker registry credential", severity: shared.SeverityHigh,
+			keywords: []string{"\"auth"},
+			find:     registryAuthSpans,
 		},
 		{
 			id: "stripe-restricted-key", category: "Stripe", title: "Stripe restricted key", severity: shared.SeverityHigh,

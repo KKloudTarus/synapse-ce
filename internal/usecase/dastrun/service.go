@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/dastprobe"
 	ddast "github.com/KKloudTarus/synapse-ce/internal/domain/dastrun"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/dastrunner"
@@ -82,7 +83,7 @@ func (s *Service) Submit(ctx context.Context, engagementID, actionID shared.ID, 
 	}
 	// Reject a malformed or credential-bearing target at the edge, before the probe is persisted on the
 	// durable job, so an invalid URL fails in-request and never sits at rest in the jobs payload.
-	if err := dastrunner.ValidateURL(probe.URL); err != nil {
+	if err := dastprobe.RequireVerifierHostName(probe.URL); err != nil {
 		return ddast.Run{}, err
 	}
 	run, err := ddast.NewRun(s.ids.NewID(), tenant, engagementID, actionID, actor, s.clock.Now())

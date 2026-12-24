@@ -52,8 +52,8 @@
   --color-lowtext: #175cd3;
   --color-infosevtext: #556377;
 
-  --font-sans: "Inter", -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
-  --font-mono: "JetBrains Mono", "Roboto Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-sans: "Inter Variable", "Inter", -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+  --font-mono: "JetBrains Mono Variable", "JetBrains Mono", "Roboto Mono", ui-monospace, SFMono-Regular, monospace;
 }
 
 :root[data-theme='dark'] {
