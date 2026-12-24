@@ -309,6 +309,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   share, where a file that only one of them lists could remove it before. The producer version is now
   `ownsbom/0.39.0`, so SBOMs cached under an earlier version are regenerated.
 
+- **A signal at the wrong moment no longer fails a sandbox run or a response action.** Very rarely, the
+  egress broker refused an approved, in-scope run although its sandbox was fine, and the host agent recorded
+  a process stop or restart as unknown. Both read an interrupted `poll` call as a failed check of the process.
+  They now repeat the call, and still refuse on every other error.
+
 - **Registry logins in Docker configuration files are reported.** The new `docker-registry-auth` rule reads the
   `auth` values in `config.json`, `.dockercfg` and Kubernetes pull secrets, at any length and without
   showing any part of them. Before, a short value was only a `generic-high-entropy` finding, which does not
