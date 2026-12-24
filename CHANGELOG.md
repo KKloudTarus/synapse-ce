@@ -300,6 +300,16 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **License files in the test and fixture folders of a vendored Go module are listed only (#2483).** A
+  license file in a `test`, `tests`, `fixture` or `fixtures` folder of a module was added to the
+  module's licenses, so a GPL-3.0 text in the tests of an MIT module created a "Denied license"
+  finding. These folders are now treated like `testdata`, also deeper in the module: the notice stays in
+  the SBOM export with its path and folder, does not change the module's licenses or coverage, and is read
+  after the notices of shipped code. When `vendor/modules.txt` lists a package in such a folder or below
+  it, its code is needed to build or test the application and its license counts; this now also holds for `testdata`, example, sample
+  and demo folders. A notice in a folder of shipped code, such as `internal/bundled`, `testing` or `spec`,
+  is still added to the module's licenses as a folder-scoped grant.
+
 - **Correlation continues when a page cites more timeline references than one step may fetch (#2494).** A page
   of up to 100 detections that cited more than 500 causal timeline references, or one detection that cited
   more than 32, failed as saturated, and every later step read the same page again, so new detections got
@@ -700,8 +710,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   CycloneDX). A notice for shipped code is added to the module's licenses as a folder-scoped grant
   marked for review; it never replaces the root license. A module whose only notice is in a subfolder
   stays unknown with reason `license_only_in_subfolder`, so it does not count toward coverage. Notices
-  in `testdata`, example, sample and demo folders, and in folders the Go tool ignores (`_x`, `.x`), are
-  kept as evidence only. A nested module listed in `vendor/modules.txt` keeps its own notices.
+  in `testdata`, test, fixture, example, sample and demo folders, and in folders the Go tool ignores
+  (`_x`, `.x`), are kept as evidence only. A nested module listed in `vendor/modules.txt` keeps its own
+  notices.
 - **EC2 instances are recorded as public when any network interface has a public address.** Cloud posture
   runs read only the main public IPv4 address, so an address on a second interface or a secondary private
   address, and global IPv6 addresses, were missed. The value still does not say whether the instance can be
