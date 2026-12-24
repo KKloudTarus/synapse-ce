@@ -1,6 +1,7 @@
 package secretscan
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -106,7 +107,7 @@ func TestParityExpansionRules(t *testing.T) {
 
 func scanHasRule(s *Scanner, text, want string) bool {
 	var findings []ports.SecretRawFinding
-	s.scanContent("fixture.env", []byte(text), map[string]bool{}, &findings, 1000, nil)
+	s.scanContent(context.Background(), "fixture.env", []byte(text), map[string]bool{}, &findings, 1000, nil)
 	for _, finding := range findings {
 		if finding.RuleID == want {
 			return true

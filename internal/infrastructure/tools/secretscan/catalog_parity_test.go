@@ -71,8 +71,8 @@ func TestCatalogParity(t *testing.T) {
 		"databricks-token":        "CWE-798",
 		"linear-api-key":          "CWE-798",
 		"jfrog-token":             "CWE-798",
-		"docker-registry-auth":    "CWE-798",
 		"dockerhub-pat":           "CWE-798",
+		"docker-registry-auth":    "CWE-798",
 		"stripe-restricted-key":   "CWE-798",
 
 		"gitlab-pipeline-trigger-token": "CWE-798",
