@@ -306,7 +306,7 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   finding. These folders are now treated like `testdata`, also deeper in the module: the notice stays in
   the SBOM export with its path and folder, does not change the module's licenses or coverage, and is read
   after the notices of shipped code. When `vendor/modules.txt` lists a package in such a folder or below
-  it, the build uses that code and its license counts; this now also holds for `testdata`, example, sample
+  it, its code is needed to build or test the application and its license counts; this now also holds for `testdata`, example, sample
   and demo folders. A notice in a folder of shipped code, such as `internal/bundled`, `testing` or `spec`,
   is still added to the module's licenses as a folder-scoped grant.
 
