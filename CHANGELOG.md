@@ -305,6 +305,82 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   a process stop or restart as unknown. Both read an interrupted `poll` call as a failed check of the process.
   They now repeat the call, and still refuse on every other error.
 
+- **Registry logins in Docker configuration files are reported.** The new `docker-registry-auth` rule reads the
+  `auth` values in `config.json`, `.dockercfg` and Kubernetes pull secrets, at any length and without
+  showing any part of them. Before, a short value was only a `generic-high-entropy` finding, which does not
+  fail a scan, and a long one was not reported. Empty and placeholder logins stay unreported. A login
+  gives one finding of this rule. A token of a known provider or a private key inside it is still reported
+  by its own rule. The new findings have high severity, so they can fail a `--fail-on` gate, and a
+  suppression of `generic-high-entropy` no longer covers these values.
+
+- **Assigned keys that contain symbols are detected.** `generic-secret` accepted only letters, digits and
+  base64 punctuation, so it missed a Django `SECRET_KEY`, the WordPress keys and salts, and generated
+  passwords with symbols. It now reports such a value when it looks generated, in quotes or, in
+  configuration and shell files, without them. The default value of a lookup, such as
+  `os.environ.get('SECRET_KEY', '...')`, and a `salt` with symbols are read too. Templates, environment
+  lookups, URLs, regular expressions, format strings, password hashes and sentences stay unreported,
+  and so do hexadecimal and base64 salts under a plain `salt` name. The finding shows no
+  character of a value with symbols. `commented-credential` follows the same rule. A scan can report
+  credentials that were missed before, which can fail a `--fail-on` gate.
+
+- **High-entropy values on adjacent lines are all reported, and a PuTTY key is reported once.** The
+  `generic-high-entropy` rule skipped every second token when tokens stood on consecutive lines, and
+  a token that followed another candidate after a single separator. A `.ppk` file also produced a
+  finding for most lines of its public and private halves next to the `putty-private-key` finding.
+  Lists of tokens and wrapped base64 data can show more findings that need verification than before.
+
+- **The console serves its own fonts.** It asked Google Fonts for Inter and JetBrains Mono on every page
+  load, its own security policy refused the request, and the browser logged an error and used fallback
+  fonts. Both fonts now ship with the console, so a page load makes no request to another host. (#2479)
+
+- **The project Activity page shows whole gate values and readable chart labels.** Between 1280 and
+  1440 px the gate cards cut off the threshold, so `100.0% (>= 80.0%)` read as `100.0% (>= 8`. The cards
+  now take their columns from the space they have and wrap a long value. The labels of the trend chart
+  were black in the dark theme too, and now use the text colours of the theme. (#2478)
+
+- **A DAST verifier probe with an IP address target is refused when it is proposed.** With the egress broker,
+  such a probe could be approved but never ran. The proposal now answers `400` and stores no approval, and
+  a probe approved before this change is refused before it runs. This also refuses address probes that
+  worked without the broker: add a DNS name for the host to the engagement scope and probe that name.
+- **Findings on a Kustomize patch point at the patch when its target names no resource.** A patch whose target
+  gives only a kind, a pattern or a selector left its findings on the resource declaration, even when it could
+  reach one resource only. They now point at the patch line, also when the patch belongs to a component. A target
+  that can reach several resources, or whose match is uncertain, keeps the declaration as before. Findings that
+  move to the patch line are stored as new findings on the next scan, and the ones on the old line close.
+
+- **Kubernetes objects inside a `List` are checked.** A manifest of `kind: List`, which `kubectl get -o yaml`
+  writes for several objects, gave no findings and still counted as fully assessed. Each item of a `List`, a
+  typed list such as `DeploymentList` or a nested list now gives the findings it gives in its own document, on
+  its own line. An item that cannot be read makes the `iac` coverage partial, and the warning names the file.
+  Exported manifests can show new findings on the next scan.
+
+- **A Kubernetes manifest that repeats itself through YAML aliases no longer holds up a scan.** The work on
+  objects that use aliases is limited in proportion to the size of the file. An object that passes the limit is
+  not checked, makes the `iac` coverage partial, and its file is named in the warning. All other objects keep their
+  findings.
+
+- **License evidence from many lockfiles merges in linear time (#2474).** Each lockfile that lists a package
+  adds one evidence entry, and every merge searched all entries collected so far, so N lockfiles cost about
+  N²/2 comparisons. Merges now keep an index of the evidence a component already carries. With 4,000
+  generated `composer.lock` files of 100 packages each, an offline license scan went from about 11.2 s to
+  3.6 s, with the same output.
+- **Git reads scanned repositories with settings made by Synapse.** `--base`, secret history, git history metrics,
+  project comparison and ownership files no longer use the git configuration of the scanned repository. Missing
+  objects of a partial clone are not downloaded: `--base` asks you to fetch them first, and secret history reports
+  itself as incomplete. Clean filters such as Git LFS do not run, so a file that one rewrites can show as changed, and
+  with `--base` all lines of such a text file count as new. A link in place of a file such as `.git/index` is an error.
+- **Grype starts in an empty folder.** It no longer reads `.grype.yaml` from the current folder and never checks for a
+  new version, and with `--offline` it does not download a vulnerability database. Name your own file in
+  `GRYPE_CONFIG` or keep it in your home folder; a file inside the scanned folder is ignored.
+- **Syft follows the same configuration rules as Grype,** and works with a relative `TMPDIR`.
+
+- **The kill switch works on PostgreSQL.** `POST /api/v1/redteam/halt` answered 500 and left offensive work
+  orders in flight. The signed halt command ends between two microseconds, PostgreSQL stores whole ones, and
+  the check on every later read then refused the order. Orders stored by earlier releases are readable again
+  after the upgrade. The kill switch also no longer cancels the halt orders it has just sent to the agents, nor
+  the observation orders that verify commands dispatched before the halt. A halt stays in force: there is no
+  way yet to allow new response actions after it.
+
 - **A judgment that a separate worker confirms now has its DAST finding.** `synapse-worker` confirmed
   judgments through runtime probes but recorded no finding, so the findings list and every report left
   out the confirmed endpoint. The worker now records it. The promotion reconciliation, which runs when

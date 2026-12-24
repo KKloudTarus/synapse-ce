@@ -282,10 +282,42 @@ produces the same findings. A JSON document is classified at its ROOT: an ARM de
 template carries `apiVersion` and `kind` inside its resources, and claiming it as a
 Kubernetes manifest on that basis sent it to a parser that scanned nothing.
 
+The items of a `List`, of a typed list such as `DeploymentList` and of a list nested in either are
+checked as if each had its own document. A finding points at the item's own line, and its description
+names the item. An item of a typed list that carries no `kind` takes it from the list. An item the
+scanner cannot read, for example an item of a plain `List` without a `kind`, or a field of an
+unexpected type, is not evaluated. The scan then reports an unassessed input that names the file.
+The same applies to lists nested more than 16 levels deep and to a list whose YAML aliases expand
+past the parser's limit.
+
+YAML aliases let a small Kubernetes manifest repeat a large part of itself many times. The work on
+objects that use aliases is therefore limited in proportion to the size of the file. The limit is far
+above what ordinary manifests need. An object that passes it gives no findings, and the scan reports an
+unassessed input that names the file. The other objects of the file are still checked. An object
+without aliases has no such limit. The same applies to the output of a Kustomize overlay or a Helm chart.
+
+App, init and ephemeral containers are all read. The liveness and readiness probe rules skip a
+container that Kubernetes does not let declare one: an ephemeral container, and an init container
+without `restartPolicy: Always`. An init container with that setting is a sidecar and is checked.
+
 Helm charts and Kustomize overlays carry their security-relevant values in templates and
 patches, so they have to be rendered before the Kubernetes rules can read them. Rendering
 executes untrusted input, so it is off unless a sandbox runner is configured (the API) or
 an explicit trusted-local exec is enabled (the CLI).
+
+A finding on a rendered overlay points at the line that set the value, in the manifest or in the
+patch. A patch target is read as Kustomize reads it: group, version, kind, name and namespace are
+patterns over the whole value, and the label and annotation selectors must also match. A target
+that names one kind and one name is followed to that resource. Any other target is followed only
+when it can reach exactly one resource. It is not followed when it can reach several, when a remote,
+generated or unreadable resource could match too, or when it selects on a name, namespace, label or
+annotation that an earlier layer may have changed to a value the scanner does not know. A finding stays
+on the resource declaration when such a patch may reach that resource and is the last one to set the
+field. It also stays there when a patch that reaches the resource was not read, and when two resources
+may have exchanged their names. A transformer that is not one of the built-in ones for labels, annotations,
+images, replicas, names, namespaces, patches or replacements may change anything, so findings behind it
+stay on the declaration. The patches of a component are read in the same way and also reach the resources
+of the overlay that includes it.
 
 An input left unrendered is reported, never returned as a clean result:
 
@@ -293,8 +325,10 @@ An input left unrendered is reported, never returned as a clean result:
 | --- | --- |
 | Helm rendering disabled, binary absent, or the render failed | an unrendered chart, with the reason |
 | Kustomize rendering disabled, binary absent, the render failed, or the render budget was reached | an unassessed input, with the reason |
+| A Kubernetes `List` holds an item that could not be read | an unassessed input that names the file |
+| The aliases of a Kubernetes object take more work to read than the file size allows | an unassessed input that names the file |
 
-Both make the `iac` engine's coverage partial, so `--require-complete` rejects the run.
+Each makes the `iac` engine's coverage partial, so `--require-complete` rejects the run.
 The manifests behind an unrendered input are still scanned raw, so this is a coverage gap
 and never a lost scan: a base manifest's findings stand, and only the patches or values
 that were never applied are missing. A Helm library chart declares no resources of its

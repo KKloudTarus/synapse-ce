@@ -37,6 +37,20 @@ describe('ProjectActivityView', () => {
     expect(screen.getAllByText('Gate incomplete')).toHaveLength(1)
   })
 
+  it('colours every chart label with a text colour of the theme', () => {
+    render(<ProjectActivityView analyses={[analysis]} />)
+    const chart = screen.getByRole('img', { name: /trend$/ })
+    const labels = [...chart.querySelectorAll('text')]
+    expect(labels.length).toBeGreaterThan(3)
+    for (const label of labels) {
+      expect(label).toHaveClass('fill-current')
+      expect(label.getAttribute('class')).toMatch(/\btext-(primary|secondary|tertiary)\b/)
+    }
+    for (const badge of chart.querySelectorAll('rect')) {
+      expect(badge).toHaveAttribute('fill', 'var(--color-bg-primary)')
+    }
+  })
+
   it('omits coverage direction when the immediate predecessor has no coverage', () => {
     const older = { ...analysis, id: 'a0', createdAt: '2026-07-14T12:00:00Z', coverage: { coveredLines: 80, totalLines: 100 } }
     const missing = { ...analysis, id: 'a1', createdAt: '2026-07-15T12:00:00Z', coverage: null }
