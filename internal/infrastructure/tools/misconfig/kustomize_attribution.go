@@ -71,6 +71,9 @@ type k8sPatchLayer struct {
 	order      int         // its place among all patches
 	sets       []k8sJSONOp // the ops that give the name, the namespace, a label or an annotation a known value
 	edits      k8sEdits    // what else it may change
+	kind       bool        // an op of it may change the kind
+	directive  bool        // it may replace or delete what it names instead of merging into it
+	deduced    bool        // it reaches the only resource that can be meant, by a name that is not known
 }
 
 // k8sPatchList is a list of patches, the last one first. Resources that the same patches reach share it.
@@ -110,7 +113,9 @@ type k8sAttrResource struct {
 type kustomizeAttribution struct {
 	byKey   map[string]*k8sAttrResource
 	applied int // patches read so far
-	reRuns  int // documents re-evaluated with a base block, over the whole render; read by tests
+	// kindChanged says that some patch may have changed the kind of a resource, which is not followed.
+	kindChanged bool
+	reRuns      int // documents re-evaluated with a base block, over the whole render; read by tests
 }
 
 // attrKustomization is the subset of a kustomization file attribution reads. It is separate from
@@ -298,6 +303,7 @@ func (a *kustomizeAttribution) collect(ctx context.Context, root, dir string, de
 		longer := map[*k8sPatchList]*k8sPatchList{}
 		a.applied++
 		layer.order = a.applied
+		a.kindChanged = a.kindChanged || layer.kind
 		edits := layer.edits
 		if !certain {
 			for _, op := range layer.sets {
@@ -352,6 +358,11 @@ func (a *kustomizeAttribution) collect(ctx context.Context, root, dir string, de
 			} else if id != "" && r.mayHaveKey(id) {
 				changed = append(changed, r)
 			}
+		}
+		if len(named) == 0 && len(changed) == 1 && !a.kindChanged && !hiddenOfKind(hidden, func(k string) bool { return k == kind }) &&
+			!slices.ContainsFunc(sameKind, func(r *k8sAttrResource) bool { return r.unsure }) {
+			// kustomize does not build when no resource has the key the patch names, so the only one that can have it does.
+			named, layer.deduced = changed, true
 		}
 		if len(named) == 1 {
 			attach(layer, named, true, true)
@@ -422,6 +433,7 @@ func (a *kustomizeAttribution) collect(ctx context.Context, root, dir string, de
 
 // addPatch applies one patch entry and reports whether all of it was read.
 func (a *kustomizeAttribution) addPatch(ctx context.Context, root, dir, krel string, entry *yaml.Node, p attrPatchTarget, apply func(*attrSelector, k8sPatchLayer, *k8sDoc)) bool {
+	a.kindChanged = a.kindChanged || p.Options["allowKindChange"]
 	switch {
 	case p.Path != "":
 		abs, inside := resolveRef(root, dir, p.Path)
@@ -534,6 +546,7 @@ func patchLayers(ctx context.Context, body []byte, file string) (out []parsedPat
 			continue // kustomize reads JSON 6902 operations from the first document only
 		}
 		if ok {
+			layer.directive = bytes.Contains(body, []byte("$patch"))
 			out = append(out, parsedPatch{layer: layer, smpTarget: target})
 		} else if root := node.Content; len(root) != 1 || !isNullNode(root[0]) {
 			complete = false // not a document that holds only comments
@@ -583,6 +596,7 @@ func patchFromNode(steps *nodeSteps, node *yaml.Node, file string) (k8sPatchLaye
 			if verb == "test" {
 				continue // reads the field and changes nothing
 			}
+			layer.kind = layer.kind || len(op.path) == 0 || op.path[0] == "kind"
 			layer.edits.add(op.path)
 			if verb != "copy" { // a copy leaves its source as it is; an unread verb may be a move
 				for _, path := range from {
@@ -788,6 +802,8 @@ func (a *kustomizeAttribution) origin() k8sOrigin {
 // declares is reported against.
 func (a *kustomizeAttribution) resolveField(ctx context.Context, aggRel string) k8sFieldOrigin {
 	steps := newLocateSteps(ctx)
+	// kustomize merges containers by name when it knows the schema of the resource, and replaces the list otherwise.
+	schemas := map[string]bool{"v1": true, "apps/v1": true, "batch/v1": true}
 	// Findings of one document arrive together, so the re-run results are kept for the current document only.
 	var runsDoc *yaml.Node
 	var runs map[string]map[string]bool
@@ -837,7 +853,15 @@ func (a *kustomizeAttribution) resolveField(ctx context.Context, aggRel string) 
 			}
 			return "", 0, "", false
 		}
+		baseLine, baseVal, inBase := locatePath(steps, r.decl.node, path, 0)
+		// A finding on metadata or on a container as a whole is about a key that is missing there. A merge patch repeats
+		// both to name what it changes, so it does not cause the finding when the base lacks the key as well, which is
+		// looked at below. After a change of a kind the document may be another resource.
+		lacksKey := inBase && !a.kindChanged && (len(path) == 1 && path[0].key == "metadata" || len(containerEntry(path)) == len(path) && schemas[r.apiVersion])
 		for p := r.unpinned; p != nil; p = p.before {
+			if lacksKey && p.smp != nil && !p.directive {
+				continue
+			}
 			if _, _, touches := p.locate(steps, path); touches {
 				if leaf.Kind == yaml.ScalarNode && patchAuthors(path) {
 					if file, line, location, ok := byPatch(p.order); ok {
@@ -847,7 +871,6 @@ func (a *kustomizeAttribution) resolveField(ctx context.Context, aggRel string) 
 				return resource()
 			}
 		}
-		baseLine, baseVal, inBase := locatePath(steps, r.decl.node, path, 0)
 		if len(path) == 1 && !path[0].item && path[0].key == "metadata" {
 			// Only the rule about a missing namespace reports metadata as a whole. A merge patch repeats metadata to
 			// name what it changes and cannot set the namespace, so the finding is the declaration's or it comes
@@ -896,6 +919,14 @@ func (a *kustomizeAttribution) resolveField(ctx context.Context, aggRel string) 
 				return resource()
 			}
 			if fired[rule+"\x00"+resourceName] {
+				for _, p := range writers {
+					if !p.deduced || lacksKey && !p.directive {
+						continue
+					}
+					if _, _, writes := p.locate(steps, path); writes { // it may replace a list that alone causes the finding too
+						return resource()
+					}
+				}
 				return r.decl.file, baseLine, ports.MisconfigLocationField
 			}
 			if len(writers) != 1 || unpinned {

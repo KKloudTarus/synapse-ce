@@ -112,7 +112,11 @@ func (t *attrTarget) selects(resources []*k8sAttrResource, hidden []string) (cer
 			possible = append(possible, r)
 		}
 	}
-	pinned = t.named || len(certain) == 1 && len(possible) == 0 &&
-		!slices.ContainsFunc(hidden, func(kind string) bool { return kind == "" || t.reachesKind(kind) })
+	pinned = t.named || len(certain) == 1 && len(possible) == 0 && !hiddenOfKind(hidden, t.reachesKind)
 	return certain, possible, pinned
+}
+
+// hiddenOfKind reports whether a resource that no file read here declares may be of a kind that is reached.
+func hiddenOfKind(hidden []string, reached func(kind string) bool) bool {
+	return slices.ContainsFunc(hidden, func(kind string) bool { return kind == "" || reached(kind) })
 }

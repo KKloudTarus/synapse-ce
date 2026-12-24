@@ -460,6 +460,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   that can reach several resources, or whose match is uncertain, keeps the declaration as before. Findings that
   move to the patch line are stored as new findings on the next scan, and the ones on the old line close.
 
+- **Fewer findings on a Kustomize overlay fall back to the resource.** A missing namespace or container setting
+  lost its line when a merge patch could reach several resources, although such a patch does not cause it. A
+  finding also stayed on the resource when a merge patch named one whose name or namespace a replacement had
+  set, even if no other resource could be meant. These findings point at the line again.
+
 - **Kubernetes objects inside a `List` are checked.** A manifest of `kind: List`, which `kubectl get -o yaml`
   writes for several objects, gave no findings and still counted as fully assessed. Each item of a `List`, a
   typed list such as `DeploymentList` or a nested list now gives the findings it gives in its own document, on
