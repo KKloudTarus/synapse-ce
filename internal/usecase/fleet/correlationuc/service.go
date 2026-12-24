@@ -78,6 +78,7 @@ func (s *Service) CorrelateEngagement(ctx context.Context, actor string, engagem
 		return Result{}, fmt.Errorf("%w: correlation requires actor and engagement", shared.ErrValidation)
 	}
 	var result Result
+	var conflict error
 	for attempt := 0; attempt < 3; attempt++ {
 		state, err := s.state.LoadCorrelationState(ctx, engagementID, nil, s.cfg.MaxActiveSessions)
 		if err != nil {
@@ -97,6 +98,7 @@ func (s *Service) CorrelateEngagement(ctx context.Context, actor string, engagem
 			}
 			if _, err := s.state.BeginCorrelationSnapshot(ctx, engagementID, state.Checkpoint.Revision, upper, s.now().UTC(), policyDigest(s.cfg)); err != nil {
 				if errors.Is(err, shared.ErrConflict) {
+					conflict = err
 					continue
 				}
 				return Result{}, fmt.Errorf("begin correlation snapshot: %w", err)
@@ -110,6 +112,7 @@ func (s *Service) CorrelateEngagement(ctx context.Context, actor string, engagem
 			err = fmt.Errorf("%w: invalid correlation phase", shared.ErrValidation)
 		}
 		if errors.Is(err, shared.ErrConflict) {
+			conflict = err
 			continue
 		}
 		if err != nil {
@@ -117,7 +120,17 @@ func (s *Service) CorrelateEngagement(ctx context.Context, actor string, engagem
 		}
 		return result, nil
 	}
-	return Result{}, fmt.Errorf("%w: correlation did not commit after retries", shared.ErrConflict)
+	return Result{}, fmt.Errorf("correlation did not commit after retries: %w", conflict)
+}
+
+// Backlog lists the ctx tenant's engagements with correlation work that no run is advancing. It is empty
+// when the state store does not outlive the process.
+func (s *Service) Backlog(ctx context.Context) ([]shared.ID, error) {
+	lister, ok := s.state.(ports.CorrelationBacklogLister)
+	if !ok {
+		return nil, nil
+	}
+	return lister.ListCorrelationBacklog(ctx)
 }
 
 func (s *Service) materialize(ctx context.Context, actor string, engagementID shared.ID, state correlation.State) (Result, error) {
@@ -273,7 +286,7 @@ func (s *Service) timelineSignals(ctx context.Context, record detection.Record, 
 		signals = append(signals, correlation.Signal{ID: timelineSignalID(transition.DetectionID, entry.EventID), AssetID: entry.AssetID, EntityID: record.Detection.HostID, OccurredAt: entry.OccurredAt, Title: entry.Summary, Timeline: &ref})
 	}
 	if len(seen) != len(wanted) {
-		return nil, fmt.Errorf("%w: missing causal endpoint timeline event", shared.ErrConflict)
+		return nil, fmt.Errorf("%w: missing causal endpoint timeline event: detection %.128s cites %d, %d are stored", shared.ErrConflict, record.ID, len(wanted), len(seen))
 	}
 	return signals, nil
 }
@@ -299,6 +312,12 @@ func (s *Service) consume(ctx context.Context, actor string, engagementID shared
 		return Result{}, fmt.Errorf("%w: correlation policy changed during snapshot", shared.ErrConflict)
 	}
 	final := !more
+	if final {
+		// Detections recorded after this snapshot began wait for the next one, so the work is not done.
+		if _, more, err = s.source.CorrelationHighWater(ctx, engagementID, cp.Snapshot, s.now().UTC()); err != nil {
+			return Result{}, fmt.Errorf("read correlation high-water: %w", err)
+		}
+	}
 	cfg := s.cfg
 	cfg.EngagementID = engagementID
 	plan, err := correlation.CorrelateIncrementalPage(cfg, state, signals, s.now().UTC(), final)
@@ -341,7 +360,7 @@ func (s *Service) consume(ctx context.Context, actor string, engagementID shared
 	if err != nil {
 		return Result{}, err
 	}
-	result := Result{Created: created, Updated: updated, Evicted: plan.Evicted, Phase: next.Phase, HasMore: !final}
+	result := Result{Created: created, Updated: updated, Evicted: plan.Evicted, Phase: next.Phase, HasMore: more}
 	for _, inc := range append(append([]incident.Incident(nil), created...), updated...) {
 		if s.reassessor == nil {
 			break

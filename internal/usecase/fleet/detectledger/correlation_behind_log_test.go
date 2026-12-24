@@ -58,7 +58,7 @@ func TestBackgroundCorrelationLogsWhyItIsBehind(t *testing.T) {
 			correlate: func(context.Context, string, shared.ID) (CorrelationProgress, error) {
 				return CorrelationProgress{}, fmt.Errorf("%w: correlation policy changed during snapshot", shared.ErrConflict)
 			},
-			want: []string{"reason=iteration_budget_exhausted", "correlation policy changed during snapshot"},
+			want: []string{"reason=step_conflict", "correlation policy changed during snapshot"},
 		},
 		{
 			name: "a conflict clears before the budget runs out",

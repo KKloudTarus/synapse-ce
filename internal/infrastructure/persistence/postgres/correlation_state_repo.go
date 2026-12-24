@@ -17,7 +17,10 @@ import (
 
 type CorrelationStateRepository struct{ pool *pgxpool.Pool }
 
-var _ ports.CorrelationStateStore = (*CorrelationStateRepository)(nil)
+var (
+	_ ports.CorrelationStateStore    = (*CorrelationStateRepository)(nil)
+	_ ports.CorrelationBacklogLister = (*CorrelationStateRepository)(nil)
+)
 
 func NewCorrelationStateRepository(pool *pgxpool.Pool) *CorrelationStateRepository {
 	return &CorrelationStateRepository{pool: pool}
@@ -99,6 +102,51 @@ func (r *CorrelationStateRepository) LoadCorrelationState(ctx context.Context, e
 	}
 	if err = out.Validate(); err != nil {
 		return correlation.State{}, err
+	}
+	return out, nil
+}
+
+// correlationBacklogSQL lists the engagements of $1 with work, leaving out a completed or archived one whose
+// correlation never started. Under row-level security the row comparison can
+// be only a filter, so MATERIALIZED fixes the completed position first and ORDER BY recorded_at LIMIT 1 makes
+// each probe walk the index and stop at the first waiting row instead of reading every detection.
+const correlationBacklogSQL = `
+WITH w AS MATERIALIZED (
+  SELECT e.id, c.updated_at, c.phase,
+         COALESCE(c.completed_recorded_at, '-infinity') AS after_at,
+         COALESCE(c.completed_id, '') AS after_id
+  FROM engagements e
+  LEFT JOIN correlation_checkpoints c ON c.tenant_id = e.tenant_id AND c.engagement_id = e.id
+  WHERE e.tenant_id = $1 AND (c.updated_at IS NULL OR c.updated_at < now() - interval '30 seconds')
+    AND (e.status NOT IN ('completed','archived') OR c.engagement_id IS NOT NULL))
+SELECT w.id FROM w
+WHERE w.phase <> '' OR (
+  SELECT true FROM detections d
+  WHERE d.tenant_id = $1 AND d.engagement_id = w.id
+    AND d.recorded_at < now() - interval '30 seconds'
+    AND (d.expires_at IS NULL OR d.expires_at > now())
+    AND (d.recorded_at, d.id) > (w.after_at, w.after_id)
+  ORDER BY d.recorded_at LIMIT 1)
+ORDER BY w.updated_at NULLS FIRST, w.id`
+
+// ListCorrelationBacklog implements ports.CorrelationBacklogLister. The 30 seconds leave out work that a run
+// in another process is advancing and detections whose own batch is about to correlate them.
+func (r *CorrelationStateRepository) ListCorrelationBacklog(ctx context.Context) ([]shared.ID, error) {
+	tenant, ok := shared.TenantFrom(ctx)
+	if !ok || tenant.IsZero() {
+		return nil, fmt.Errorf("%w: correlation backlog requires a tenant", shared.ErrValidation)
+	}
+	var out []shared.ID
+	err := WithContextTenant(ctx, r.pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, correlationBacklogSQL, tenant.String())
+		if err != nil {
+			return err
+		}
+		out, err = pgx.CollectRows(rows, pgx.RowTo[shared.ID])
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list correlation backlog: %w", err)
 	}
 	return out, nil
 }

@@ -34,6 +34,11 @@ const (
 	evidenceKindDetection         = "detection"
 	correlationIterationBudget    = 16
 	correlationExhaustedAuditName = "detection.correlate_on_ingest_exhausted"
+
+	// A resumed run has no new detections behind it, so it takes more steps than a run after a batch: a
+	// backlog of thousands of detections drains in minutes. It still ends, so other engagements get a turn.
+	correlationResumeBudget = 128
+	correlationResumeActor  = "system:correlation-resume"
 )
 
 // EvidenceChain is the narrow slice of the evidence vault this package needs: seal a detection into the
@@ -154,51 +159,84 @@ func (s *Service) WaitCorrelation() {
 // open as many runs together and drain the shared pool, including the connections lease renewal needs.
 const maxConcurrentCorrelations = 4
 
+// maxConcurrentResumes is how many of those slots resumed runs can hold. They are long and come many at once
+// after an upgrade, and a batch must not wait behind that backlog.
+const maxConcurrentResumes = 2
+
 // correlationRuns coalesces correlation per engagement of a tenant: at most one run in flight and at most
 // one pending rerun. Across engagements, at most cap(slots) runs execute at once; the others wait for a slot.
+// A resumed run first takes one of the resumeSlots.
 type correlationRuns struct {
 	mu      sync.Mutex
 	active  map[correlationKey]*correlationRun
 	inflght sync.WaitGroup
 	slots   chan struct{}
+
+	resumeSlots chan struct{}
 }
 
 // correlationKey names one engagement of one tenant. Requests of two tenants never share a run, so a rerun
 // never carries one tenant's context into another tenant's correlation.
 type correlationKey struct{ tenant, engagement shared.ID }
 
-// correlationRun is one key's run. schedule writes pending, actor and ctx, and the run goroutine reads them,
-// both under correlationRuns.mu.
+// correlationRun is one key's run. schedule writes pending, actor, ctx and sealed, and the run goroutine
+// reads them, both under correlationRuns.mu.
 type correlationRun struct {
 	pending bool
 	actor   string
 	ctx     context.Context
+	sealed  int
+	giveWay chan struct{} // of a resumed run that no batch has asked about; closed by the first batch
 }
 
 func newCorrelationRuns() *correlationRuns {
-	return &correlationRuns{active: map[correlationKey]*correlationRun{}, slots: make(chan struct{}, maxConcurrentCorrelations)}
+	return &correlationRuns{
+		active:      map[correlationKey]*correlationRun{},
+		slots:       make(chan struct{}, maxConcurrentCorrelations),
+		resumeSlots: make(chan struct{}, maxConcurrentResumes),
+	}
 }
 
-// schedule starts a run for the tenant's engagement, or marks a rerun if one is in flight. run is invoked
-// on a goroutine; a rerun gets the detached context and actor of the most recent request.
-func (r *correlationRuns) schedule(ctx context.Context, actor string, tenantID, engagementID shared.ID, run func(context.Context, string)) {
+// schedule starts a run for the tenant's engagement. If one is running or waiting for a slot, it marks a
+// rerun, except for a resume, which changes nothing: it brings no new detections, and the next pass finds
+// what the run leaves. A resumed run that still waits for a resume slot gives way to that rerun. run is
+// invoked on a goroutine; a rerun gets the context, actor and sealed count of the request that marked it last.
+func (r *correlationRuns) schedule(ctx context.Context, actor string, sealed int, tenantID, engagementID shared.ID, run func(context.Context, string, int)) {
 	key := correlationKey{tenant: tenantID, engagement: engagementID}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if cur, ok := r.active[key]; ok {
-		cur.pending, cur.actor, cur.ctx = true, actor, ctx
+		if actor == correlationResumeActor {
+			return
+		}
+		if cur.giveWay != nil {
+			close(cur.giveWay)
+			cur.giveWay = nil
+		}
+		cur.pending, cur.actor, cur.ctx, cur.sealed = true, actor, ctx, sealed
 		return
 	}
-	cur := &correlationRun{actor: actor, ctx: ctx}
+	cur := &correlationRun{actor: actor, ctx: ctx, sealed: sealed}
+	var giveWay chan struct{}
+	if actor == correlationResumeActor {
+		giveWay = make(chan struct{})
+		cur.giveWay = giveWay
+	}
 	r.active[key] = cur
 	r.inflght.Add(1)
 	go func() {
 		defer r.inflght.Done()
-		runCtx, runActor := ctx, actor
+		runCtx, runActor, runSealed := ctx, actor, sealed
 		for {
-			r.slots <- struct{}{}
-			run(runCtx, runActor)
-			<-r.slots
+			resumed := runActor == correlationResumeActor
+			if !resumed || r.takeResumeSlot(runCtx, giveWay) {
+				r.slots <- struct{}{}
+				run(runCtx, runActor, runSealed)
+				<-r.slots
+				if resumed {
+					<-r.resumeSlots
+				}
+			}
 			r.mu.Lock()
 			if !cur.pending {
 				delete(r.active, key)
@@ -206,10 +244,22 @@ func (r *correlationRuns) schedule(ctx context.Context, actor string, tenantID, 
 				return
 			}
 			cur.pending = false
-			runCtx, runActor = cur.ctx, cur.actor
+			runCtx, runActor, runSealed = cur.ctx, cur.actor, cur.sealed
 			r.mu.Unlock()
 		}
 	}()
+}
+
+// takeResumeSlot waits for a resume slot. It reports false, holding none, when a batch asked for the
+// engagement or ctx ended first.
+func (r *correlationRuns) takeResumeSlot(ctx context.Context, giveWay <-chan struct{}) bool {
+	select {
+	case r.resumeSlots <- struct{}{}:
+		return true
+	case <-giveWay:
+	case <-ctx.Done():
+	}
+	return false
 }
 
 func (r *correlationRuns) wait() { r.inflght.Wait() }
@@ -418,21 +468,51 @@ func (s *Service) scheduleCorrelation(ctx context.Context, actor string, engagem
 	if s.correlate == nil || s.runs == nil || sealed == 0 {
 		return false
 	}
+	s.startCorrelation(context.WithoutCancel(ctx), actor, engagementID, sealed)
+	return true
+}
+
+// ResumeCorrelation continues the correlation of an engagement of the ctx tenant that has work left and no
+// run. The run ends after its current step once ctx is done; the next pass continues from the checkpoint.
+func (s *Service) ResumeCorrelation(ctx context.Context, engagementID shared.ID) {
+	if s.correlate == nil || s.runs == nil {
+		return
+	}
+	s.startCorrelation(ctx, correlationResumeActor, engagementID, 0)
+}
+
+func (s *Service) startCorrelation(ctx context.Context, actor string, engagementID shared.ID, sealed int) {
 	tenantID, _ := shared.TenantFrom(ctx)
-	s.runs.schedule(context.WithoutCancel(ctx), actor, tenantID, engagementID, func(runCtx context.Context, runActor string) {
+	s.runs.schedule(ctx, actor, sealed, tenantID, engagementID, func(runCtx context.Context, runActor string, sealed int) {
+		// A resumed run repeats every pass while the engagement stays blocked, so it only logs: an audit
+		// entry per pass would grow the append-only audit log for as long as the cause lasts.
+		resumed := runActor == correlationResumeActor
+		budget := correlationIterationBudget
+		if resumed {
+			budget = correlationResumeBudget
+		}
+		stepCtx := context.WithoutCancel(runCtx) // a step that commits also scores and audits
 		var last CorrelationProgress
 		var conflict error // set while the latest attempts conflicted
-		for iteration := 1; iteration <= correlationIterationBudget; iteration++ {
-			progress, err := s.correlate(runCtx, runActor, engagementID)
+		for iteration := 1; iteration <= budget; iteration++ {
+			if runCtx.Err() != nil {
+				return
+			}
+			progress, err := s.correlate(stepCtx, runActor, engagementID)
 			if err != nil {
 				if errors.Is(err, shared.ErrConflict) {
 					conflict = err
+					if resumed {
+						break // another process advances it, or it stays blocked: the next pass tries again
+					}
 					continue
 				}
-				s.log.WarnContext(runCtx, "detection correlation is behind", "tenant", tenantID, "engagement", engagementID, "reason", "step_failed", "err", err)
-				_ = s.recordAudit(runCtx, "detection.correlate_on_ingest_failed", runActor, map[string]string{
-					"engagement": engagementID.String(), "sealed": fmt.Sprint(sealed), "error": err.Error(),
-				})
+				s.log.WarnContext(stepCtx, "detection correlation is behind", "tenant", tenantID, "engagement", engagementID, "reason", "step_failed", "err", err)
+				if !resumed {
+					_ = s.recordAudit(stepCtx, "detection.correlate_on_ingest_failed", runActor, map[string]string{
+						"engagement": engagementID.String(), "sealed": fmt.Sprint(sealed), "error": err.Error(),
+					})
+				}
 				return
 			}
 			last, conflict = progress, nil
@@ -440,20 +520,25 @@ func (s *Service) scheduleCorrelation(ctx context.Context, actor string, engagem
 				return
 			}
 		}
-		// Work is left: the next batch that seals detections, or a repaired detection, starts a new run.
-		behind := []any{"tenant", tenantID, "engagement", engagementID, "reason", "iteration_budget_exhausted", "budget", correlationIterationBudget, "phase", last.Phase}
+		// Work is left: the next batch that seals detections, a repaired detection, or the next
+		// reconciliation pass starts a new run.
+		behind := []any{"tenant", tenantID, "engagement", engagementID}
 		if conflict != nil {
-			behind = append(behind, "last_error", conflict.Error())
+			behind = append(behind, "reason", "step_conflict", "phase", last.Phase, "last_error", conflict.Error())
+		} else {
+			behind = append(behind, "reason", "iteration_budget_exhausted", "budget", budget, "phase", last.Phase)
 		}
-		s.log.WarnContext(runCtx, "detection correlation is behind", behind...)
-		_ = s.recordAudit(runCtx, correlationExhaustedAuditName, runActor, map[string]string{
+		s.log.WarnContext(stepCtx, "detection correlation is behind", behind...)
+		if resumed {
+			return
+		}
+		_ = s.recordAudit(stepCtx, correlationExhaustedAuditName, runActor, map[string]string{
 			"engagement": engagementID.String(),
 			"sealed":     fmt.Sprint(sealed),
 			"reason":     "iteration_budget_exhausted",
-			"budget":     fmt.Sprint(correlationIterationBudget),
+			"budget":     fmt.Sprint(budget),
 		})
 	})
-	return true
 }
 
 // IngestV2 admits a separately signed v2 detection batch. A v2 item cannot be admitted without its

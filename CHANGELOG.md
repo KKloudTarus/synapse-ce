@@ -397,8 +397,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   without its timeline; the API or worker logs it, and the audit entry counts it in `timeline_skipped`. The
   per-detection default rises from 32 to 64, the most a stock agent sends, and a snapshot that an earlier
   release left on such a page continues with the next run after the upgrade. A background run that ends
-  before its snapshot is finished logs `detection correlation is behind` with the reason. A large backlog
-  still needs many runs, which only new or repaired detections or the correlate route start.
+  before its snapshot is finished logs `detection correlation is behind` with the reason. With
+  PostgreSQL, each detection reconciliation pass resumes the engagements that are behind, so a backlog drains
+  without new detections, also after the upgrade; a completed or archived engagement is resumed only once its
+  correlation has started, for example by one call of the correlate route. This can create many incidents
+  and notifications at once.
 
 - **A checksum that lockfiles disagree on stays out of the inventory for every lockfile type (#2481).**
   When two folders pinned one package version with different digests, the owned producer dropped the digest,
