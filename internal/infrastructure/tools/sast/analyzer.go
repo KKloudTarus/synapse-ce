@@ -951,7 +951,8 @@ func (a *Analyzer) scanLines(ctx context.Context, rel, ext string, lines []strin
 				if !commandCallReady {
 					commandCall, commandCallReady = pythonCommandCallText(lines, i), true
 				}
-				matched = r.re.MatchString(commandCall) && !r.skip(commandCall)
+				matched = r.re.MatchString(commandCall) && !r.skip(commandCall) &&
+					(r.id != "generic-command-injection-sink" || !constantPythonCommand(commandCall))
 				if commandCall != text {
 					judgedCall = commandCall
 				}

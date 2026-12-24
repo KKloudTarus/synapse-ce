@@ -306,7 +306,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   up to the line that closes it, at most 24 lines below and without comments, and is reported on the line of
   the call with the data flow and confidence of the same call on one line. `python-quoted-option-injection`
   reads it the same way. An `executable=` or `env=` on a later line is now judged too, so a fully quoted
-  command with constant values there is no longer reported. In other languages the rule still reads one line.
+  command with constant values there is no longer reported. A project formatted with Black can get many more
+  findings, the same ones that its calls would give on one line. A constant command without a shell, such as
+  `["git", "diff", "--cached"]`, is no longer reported in any form; the rule took the end of `"diff"` for an
+  f-string. In other languages the rule still reads one line.
 - **Findings on a Kustomize patch point at the patch when its target names no resource.** A patch whose target
   gives only a kind, a pattern or a selector left its findings on the resource declaration, even when it could
   reach one resource only. They now point at the patch line, also when the patch belongs to a component. A target

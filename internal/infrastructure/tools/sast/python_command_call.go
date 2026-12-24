@@ -1,6 +1,9 @@
 package sast
 
-import "strings"
+import (
+	"strings"
+	"unicode"
+)
 
 // pythonCommandCallRules are the rules that judge a Python command call by its arguments. Black writes a
 // call that does not fit on one line with every argument on a line of its own, so these rules read the
@@ -16,8 +19,8 @@ const maxCommandCallLines = 24
 
 // pythonCommandCallText returns the text the command call rules judge for lines[at]. When a command call
 // in the code of that line leaves its argument list open, the call is read up to the end of the line that
-// closes it, the way Python reads a bracketed expression: each line's comment is dropped and each line
-// break becomes a space. The line is returned unchanged when every command call on it closes there, and
+// closes it, the way Python reads a bracketed expression: each line's comment and trailing backslash are
+// dropped and each line break becomes a space. The line is returned unchanged when every command call on it closes there, and
 // when the call does not close within maxCommandCallLines lines or a line too long to scan comes first.
 func pythonCommandCallText(lines []string, at int) string {
 	line := lines[at]
@@ -28,11 +31,11 @@ func pythonCommandCallText(lines []string, at int) string {
 			continue // read on its line, as before
 		}
 		var b strings.Builder
-		b.WriteString(code)
+		b.WriteString(strings.TrimSuffix(code, `\`))
 		ends := []int{b.Len()}
 		for j := at + 1; j < len(lines) && j <= at+maxCommandCallLines && len(lines[j]) <= maxLineBytes; j++ {
 			b.WriteByte(' ')
-			b.WriteString(lines[j][:pythonCommentStart(lines[j])])
+			b.WriteString(strings.TrimSuffix(lines[j][:pythonCommentStart(lines[j])], `\`))
 			ends = append(ends, b.Len())
 		}
 		text := b.String()
@@ -74,4 +77,66 @@ func pythonCommentStart(line string) int {
 		}
 	}
 	return len(line)
+}
+
+// constantPythonCommand reports whether every command call in text runs a constant command and nothing else
+// in text is evidence for generic-command-injection-sink. That rule matches raw text, so it takes the end of
+// "diff" for an f-string and the % of "--format=%(refname)" for formatting. The first argument has to hold
+// string literals only, and the rule is checked again without the content of the literals. An f-string, a
+// value from a request and shell=True therefore stay reported, wherever they stand in the call. So does a
+// call inside a literal, which can be code for eval.
+func constantPythonCommand(text string) bool {
+	text = text[:pythonCommentStart(text)]
+	masked, ok := maskPythonLiterals(text)
+	if !ok || genericCommandInjectionRe.MatchString(masked) {
+		return false
+	}
+	calls := commandSinkCallRe.FindAllStringIndex(masked, -1)
+	if len(calls) == 0 || len(calls) != len(commandSinkCallRe.FindAllStringIndex(text, -1)) {
+		return false
+	}
+	for _, loc := range calls {
+		end, closed := closingParen(masked, loc[1]-1)
+		if !closed {
+			return false
+		}
+		command := splitTopLevelArgs(masked[loc[1]:end])[0]
+		if !strings.Contains(command, `""`) || strings.Trim(command, "\"[](), \t") != "" {
+			return false
+		}
+	}
+	return true
+}
+
+// maskPythonLiterals empties every string literal of a line of Python code, and drops its r, b or u prefix.
+// An f-string stays as it is. It returns false for a triple-quoted or unclosed literal, which it does not read.
+func maskPythonLiterals(code string) (string, bool) {
+	out := make([]byte, 0, len(code))
+	for i := 0; i < len(code); i++ {
+		quote := code[i]
+		if quote != '"' && quote != '\'' {
+			out = append(out, quote)
+			continue
+		}
+		start := i
+		for i++; i < len(code) && code[i] != quote; i++ {
+			if code[i] == '\\' {
+				i++
+			}
+		}
+		if i >= len(code) || i == start+1 && i+1 < len(code) && code[i+1] == quote {
+			return "", false
+		}
+		prefix := len(out)
+		for prefix > 0 && unicode.IsLetter(rune(out[prefix-1])) {
+			prefix--
+		}
+		switch strings.ToLower(string(out[prefix:])) {
+		case "", "r", "b", "u", "br", "rb":
+			out = append(out[:prefix], `""`...)
+		default:
+			out = append(out, code[start:i+1]...)
+		}
+	}
+	return string(out), true
 }

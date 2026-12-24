@@ -90,6 +90,17 @@ func TestPythonCommandCallSplitOverLines(t *testing.T) {
 		{"quoted operand read as an option, request executable", "subprocess.run", []string{`"git fetch " + shlex.quote(d)`, `shell=True`, `executable=a`}, true, false},
 		{"constant argv list", "subprocess.run", []string{`["ls", "-l", "--", "/srv"]`, `check=True`}, false, false},
 		{"constant command without a shell", "subprocess.run", []string{`"ls"`, `cwd="/srv"`, `check=True`}, false, false},
+		{"constant argv list with a word that ends in f", "subprocess.run", []string{`["git", "diff", "--cached"]`, `check=True`}, false, false},
+		{"constant argv list with a percent sign", "subprocess.run", []string{`["git", "for-each-ref", '--format=%(refname) + ${x}']`, `check=True`}, false, false},
+		{"constant argv list with literal prefixes", "subprocess.run", []string{`[r"diff", b'pdf', u"\"elf"]`, `cwd=a`}, false, false},
+		{"constant argv tuple of joined literals", "subprocess.run", []string{`("git", "di" "ff")`}, false, false},
+		{"argv list with a request value", "subprocess.run", []string{`["git", "diff", request.args["d"]]`}, true, false},
+		{"argv list with an f-string", "subprocess.run", []string{`["git", "diff", f"{d}"]`}, true, false},
+		{"argv list with a raw f-string", "subprocess.run", []string{`["git", "diff", rf'{d}']`}, true, false},
+		{"argv list with a concatenated value", "subprocess.run", []string{`["git", "diff", "-O" + d]`}, true, false},
+		{"constant interpreter with a request value as input", "subprocess.run", []string{`["bash", "-f"]`, `input=f"ls {d}"`}, true, false},
+		{"constant argv list, request executable", "subprocess.run", []string{`["git", "diff"]`, `executable=request.args["e"]`}, true, false},
+		{"constant argv list through a shell", "subprocess.run", []string{`["git diff"]`, `shell=True`}, true, false},
 		// shell=True is the rule's own evidence, so a constant command run through a shell is reported on
 		// one line (TestSkipShellQuotedCommand, "constant shell true without quoting"), and so in every form.
 		{"constant command through a shell", "subprocess.run", []string{`"ls -l /srv"`, `shell=True`}, true, false},
@@ -147,6 +158,16 @@ func TestPythonCommandCallSplitShapes(t *testing.T) {
         "ls -- "
         + d,
         shell=True,
+    )
+`, true},
+		{"backslash after the opening parenthesis, quoted operand", "    subprocess.run(\\\n        \"ls -- \" + shlex.quote(d),\\\n        shell=True)\n", false},
+		{"backslash after the opening parenthesis, raw operand", "    subprocess.run(\\\n        \"ls -- \" + d,\\\n        shell=True)\n", true},
+		{"constant call, then a request value in another call", `    subprocess.run(["git", "diff"]); os.system("ls " + d)
+`, true},
+		{"call built in a string for eval", `    os.system("true"); eval("os.system(" + d + ")")
+`, true},
+		{"value in a list next to constant words", `    subprocess.run(
+        ["git", "diff", d],
     )
 `, true},
 		{"comment after the opening parenthesis", `    subprocess.run(  # list the directory
