@@ -94,7 +94,15 @@ func (s *Service) CorrelateEngagement(ctx context.Context, actor string, engagem
 				return Result{}, fmt.Errorf("read correlation high-water: %w", err)
 			}
 			if !found {
-				return s.auditResult(ctx, actor, engagementID, result, 0, 0, 0, 0)
+				// A detection stored after the last snapshot read past it is read by a snapshot up to that position.
+				late, err := s.storedLate(ctx, engagementID, state.Checkpoint.Completed, nil)
+				if err != nil {
+					return Result{}, err
+				}
+				if !late {
+					return s.auditResult(ctx, actor, engagementID, result, 0, 0, 0, 0)
+				}
+				upper = state.Checkpoint.Completed
 			}
 			if _, err := s.state.BeginCorrelationSnapshot(ctx, engagementID, state.Checkpoint.Revision, upper, s.now().UTC(), policyDigest(s.cfg)); err != nil {
 				if errors.Is(err, shared.ErrConflict) {
@@ -131,6 +139,52 @@ func (s *Service) Backlog(ctx context.Context) ([]shared.ID, error) {
 		return nil, nil
 	}
 	return lister.ListCorrelationBacklog(ctx)
+}
+
+// storedLate reports whether a detection recorded at most correlation.LateStoreWindow before position has no
+// assignment: it was stored after the snapshot up to position had read past it. The detections in pending
+// are being assigned by the current step.
+func (s *Service) storedLate(ctx context.Context, engagementID shared.ID, position correlation.SourcePosition, pending []shared.ID) (bool, error) {
+	if position.RecordedAt.IsZero() {
+		return false, nil // no snapshot completed, so none read past a detection
+	}
+	skip := make(map[shared.ID]struct{}, len(pending))
+	for _, id := range pending {
+		skip[id] = struct{}{}
+	}
+	// An empty id sorts before every detection id, so the page starts at the first detection of that instant.
+	after := correlation.SourcePosition{RecordedAt: position.RecordedAt.Add(-correlation.LateStoreWindow)}
+	for {
+		records, more, err := s.source.ListCorrelationSourcePage(ctx, engagementID, after, position, s.now().UTC(), s.cfg.PageSize)
+		if err != nil {
+			return false, fmt.Errorf("read correlation lookback: %w", err)
+		}
+		if err := validateSourcePage(records, engagementID, after, position, s.cfg.PageSize); err != nil {
+			return false, err
+		}
+		var ids []shared.ID
+		for _, record := range records {
+			if _, ok := skip[record.ID]; !ok {
+				ids = append(ids, record.ID)
+			}
+		}
+		if len(ids) > 0 {
+			state, err := s.state.LoadCorrelationState(ctx, engagementID, ids, s.cfg.MaxActiveSessions)
+			if err != nil {
+				return false, fmt.Errorf("load correlation lookback assignments: %w", err)
+			}
+			for _, id := range ids {
+				if _, known := state.KnownSignalIDs[id]; !known {
+					return true, nil
+				}
+			}
+		}
+		if !more || len(records) == 0 {
+			return false, nil
+		}
+		last := records[len(records)-1]
+		after = correlation.SourcePosition{RecordedAt: last.RecordedAt.UTC(), ID: last.ID}
+	}
 }
 
 func (s *Service) materialize(ctx context.Context, actor string, engagementID shared.ID, state correlation.State) (Result, error) {
@@ -316,6 +370,12 @@ func (s *Service) consume(ctx context.Context, actor string, engagementID shared
 		// Detections recorded after this snapshot began wait for the next one, so the work is not done.
 		if _, more, err = s.source.CorrelationHighWater(ctx, engagementID, cp.Snapshot, s.now().UTC()); err != nil {
 			return Result{}, fmt.Errorf("read correlation high-water: %w", err)
+		}
+		// So does one stored behind it after it was read past; this page's signals are assigned below.
+		if !more {
+			if more, err = s.storedLate(ctx, engagementID, cp.Snapshot, ids); err != nil {
+				return Result{}, err
+			}
 		}
 	}
 	cfg := s.cfg

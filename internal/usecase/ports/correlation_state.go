@@ -36,6 +36,7 @@ type CorrelationStateStore interface {
 // it; an in-memory store has no work that outlives the process and does not.
 type CorrelationBacklogLister interface {
 	// ListCorrelationBacklog returns the ctx tenant's engagements that have an open snapshot, or a stored
-	// detection after their last completed snapshot, and that had no progress for a short while.
+	// detection after their last completed snapshot or, without an assignment, at most
+	// correlation.LateStoreWindow before it, and that had no progress for a short while.
 	ListCorrelationBacklog(ctx context.Context) ([]shared.ID, error)
 }

@@ -310,6 +310,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A detection stored after a newer one is correlated without waiting for another (#2521).** Correlation read
+  only detections received after the last correlated one, and the receipt time is taken before the detection
+  is stored, so a detection stored after a newer one had been correlated was left out until another detection
+  arrived, and an engagement that went quiet kept the gap. Correlation, and with PostgreSQL the reconciliation
+  pass, now also look 10 seconds back for detections without an assignment and correlate them once. This
+  covers API replicas whose clocks differ by up to 10 seconds, less the time from receiving a batch to storing
+  it. A detection received longer before still waits for a newer one.
 - **A pushed Project scan runs the structural and bug checks, or its gate says they are missing.**
   `synapse-cli scan --project` never ran them and recorded a pass where a server scan of the same source
   failed. It now runs them through `synapse-ast`. When the helper is missing or fails, and for every push from

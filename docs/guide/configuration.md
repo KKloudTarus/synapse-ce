@@ -735,10 +735,19 @@ behind` with the tenant, the engagement and the reason:
 - `step_failed`: `err` names the failure. The next pass tries again.
 
 A blocked engagement does not hold back the others. It logs one warning per pass and per process that runs
-the pass. The warning stops when nothing is left to correlate, with one exception: a detection stored with a
-receipt time at or before the last completed position is picked up only when a newer one arrives, so keep
-the clocks of API replicas synchronized. `POST /api/v1/fleet/engagements/{id}/correlate` still runs one step
-on demand.
+the pass. The warning stops when nothing is left to correlate. `POST /api/v1/fleet/engagements/{id}/correlate`
+still runs one step on demand.
+
+Correlation orders detections by receipt time, which the API process that receives a batch takes from its own
+clock before it stores the detections. A detection can therefore be stored after one with a later receipt
+time was correlated. Correlation also looks 10 seconds back from the last correlated receipt time for
+detections without an assignment and correlates them without waiting for a newer detection; with
+PostgreSQL, the reconciliation pass resumes such an engagement too. This covers API replicas whose clocks
+differ by up to 10 seconds, less the time a replica takes from receiving a batch to storing its last
+detection. A detection received longer before that is correlated only when a newer one arrives, so keep the
+clocks of API replicas synchronized. This check reads the detections of those 10 seconds when a snapshot
+finishes, on every step that finds no newer detection, and on every reconciliation pass for each engagement
+that made no progress for 30 seconds.
 
 ### Response settings
 
