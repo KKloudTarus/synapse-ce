@@ -367,10 +367,11 @@ func TestCorrelationResumesASnapshotAnEarlierReleaseLeftOnAnOverLimitPage(t *tes
 		t.Fatalf("snapshot left by the earlier release = %+v", cp)
 	}
 	upgraded := e.service(t, stockCorrelation())
-	if run := e.correlateUntilIdle(t, upgraded); !slices.Equal(run.parts, []shared.ID{"d138", "d176", "d200"}) {
-		t.Fatalf("resumed snapshot staged parts ending at %v, want the 3 parts of the stalled page: d138, d176, d200", run.parts)
+	run := e.correlateUntilIdle(t, upgraded)
+	if len(run.parts) < 4 || !slices.Equal(run.parts[:3], []shared.ID{"d138", "d176", "d200"}) {
+		t.Fatalf("resumed snapshot staged parts ending at %v, want the 3 parts of the stalled page first: d138, d176, d200", run.parts)
 	}
-	if run := e.correlateUntilIdle(t, upgraded); run.maxFetched > 500 || run.parts[len(run.parts)-1] != "d230" {
+	if run.maxFetched > 500 || run.parts[len(run.parts)-1] != "d230" {
 		t.Fatalf("next snapshot staged parts ending at %v fetching up to %d references, want it to reach d230 within 500 per step", run.parts, run.maxFetched)
 	}
 	e.requireCorrelated(t)

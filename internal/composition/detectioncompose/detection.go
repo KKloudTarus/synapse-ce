@@ -148,6 +148,7 @@ func NewCorrelator(cfg config.Config, d CorrelatorDeps) (*correlationuc.Service,
 // Correlator folds an engagement's sealed detections into incidents. *correlationuc.Service satisfies it.
 type Correlator interface {
 	CorrelateEngagement(ctx context.Context, actor string, engagementID shared.ID) (correlationuc.Result, error)
+	Backlog(ctx context.Context) ([]shared.ID, error)
 }
 
 // LedgerDeps feed the detection ledger. Correlator is optional; every other field is required.
@@ -225,6 +226,9 @@ func NewLedger(d LedgerDeps) (Ledger, error) {
 	runner, err := detectledger.NewReconciliationRunner(d.Tenants, svc, d.Log)
 	if err != nil {
 		return Ledger{}, fmt.Errorf("detection reconciliation runner: %w", err)
+	}
+	if d.Correlator != nil {
+		runner.SetCorrelationResume(d.Correlator.Backlog, svc.ResumeCorrelation)
 	}
 	return Ledger{Service: svc, LegalHolds: holds, Runner: runner}, nil
 }

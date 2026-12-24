@@ -31,3 +31,11 @@ type CorrelationStateStore interface {
 	ListStagedCorrelationSignals(ctx context.Context, engagementID shared.ID, snapshot correlation.SourcePosition, after correlation.SignalPosition, limit int) ([]correlation.Signal, bool, error)
 	CommitCorrelationConsume(ctx context.Context, engagementID shared.ID, expected uint64, next correlation.Checkpoint, added []correlation.Assignment, active []correlation.ActiveSession, snapshot correlation.SourcePosition, complete bool) error
 }
+
+// CorrelationBacklogLister finds correlation work that no run is advancing. A durable state store implements
+// it; an in-memory store has no work that outlives the process and does not.
+type CorrelationBacklogLister interface {
+	// ListCorrelationBacklog returns the ctx tenant's engagements that have an open snapshot, or a stored
+	// detection after their last completed snapshot, and that had no progress for a short while.
+	ListCorrelationBacklog(ctx context.Context) ([]shared.ID, error)
+}

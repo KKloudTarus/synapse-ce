@@ -647,7 +647,7 @@ defaults to `720h` from receipt even if ingestion is later switched off.
 | `SYNAPSE_FLEET_TELEMETRY_INGEST_ENABLED` | `false` | Accept signed agent telemetry batches (A3, `POST /api/v1/fleet/telemetry`); verified + idempotently sequenced server-side. |
 | `SYNAPSE_TELEMETRY_BATCH_RETENTION` | `720h` | How long the worker keeps an accepted raw telemetry event in `telemetry_batch_events` after the server received it. The `control` worker, or the `all` worker's leader, deletes older events every 15 minutes in steps of 1,000 per tenant. Each step that deletes commits a `telemetry.batch_retention` audit obligation with its counts in the same transaction, delivered to the audit chain afterwards and retried until delivered. It never deletes an event that a detection provenance transition references, whatever the detection's status. `0` turns retention off and the table grows without bound; any other value below `24h` is rejected, because a detection can reach the server after the events it cites. A value that is not a Go duration (for example `365d`; use `8760h`) stops the worker at startup instead of falling back to the default. Surrounding whitespace is trimmed, and a blank value keeps the default. Events stored before the upgrade count from the upgrade. |
 | `SYNAPSE_FLEET_DETECTION_INGEST_ENABLED` | `false` | Accept signed agent detection batches (A4, `POST /api/v1/fleet/detections`); sealed once into the evidence chain. |
-| `SYNAPSE_FLEET_DETECTION_RECONCILE_INTERVAL` | `1m` | How often the tenant-scoped reconciler repairs pending attributed detections. |
+| `SYNAPSE_FLEET_DETECTION_RECONCILE_INTERVAL` | `1m` | How often the tenant-scoped reconciler repairs pending attributed detections and, with correlation enabled, resumes engagements whose correlation is behind. |
 | `SYNAPSE_FLEET_CORRELATION_ENABLED` | `false` | Correlation orchestration: folds an engagement's sealed detections into incidents, auto-scoring each when tri-score is enabled. Runs on every detection batch that seals new detections, and on demand through `POST /api/v1/fleet/engagements/{id}/correlate`. |
 | `SYNAPSE_FLEET_CORRELATION_WINDOW` | `30m` | Session gap for correlation, detections on one (asset, host) more than this apart start a new incident. |
 | `SYNAPSE_FLEET_CORRELATION_ALLOWED_LATENESS` | `5m` | Delay between maximum observed event time and the monotonic watermark. A newly seen detection behind the previous watermark is isolated with a visible coverage note rather than silently rewriting a finalized session. |
@@ -697,15 +697,48 @@ worker logs the warning `correlation staged a detection without its causal timel
 engagement, the detection, its reference count and the limit, and the `fleet.correlate_engagement`
 audit entry counts it in `timeline_skipped`.
 
-A correlation run after a detection batch or a detection repair takes at most 16 steps. When a run
-ends before its snapshot of detections is finished, the API or worker logs `detection correlation is
-behind` with the tenant, the engagement and the reason: `step_failed` with the error, or
-`iteration_budget_exhausted` with the phase and, when the last steps conflicted, the last conflict. A run
-that finishes its snapshot logs nothing, also when more detections arrived in the meantime. Nothing
-continues the remaining work by itself: the next batch that seals detections, or the next repaired
-detection, starts another run, and `POST /api/v1/fleet/engagements/{id}/correlate` runs one step on
-demand. An engagement with a large backlog and no new detections needs many of these calls, hundreds for
-a few thousand detections.
+A correlation run after a detection batch or a detection repair takes at most 16 steps. With PostgreSQL,
+each detection reconciliation pass (`SYNAPSE_FLEET_DETECTION_RECONCILE_INTERVAL`) also resumes the
+engagements that still have detections to correlate and made no progress for 30 seconds, with up to 128
+steps per engagement and pass. One process executes at most four correlation runs at once, and resumed runs
+use at most two of those. A backlog therefore drains without new detections, also after a restart or an
+upgrade. Under `SYNAPSE_SINGLETON_OWNER=control` the control worker runs these passes, so it needs
+`SYNAPSE_FLEET_CORRELATION_ENABLED` as well.
+
+A completed or archived engagement is resumed only when its correlation has already started. To correlate
+one that never was, call `POST /api/v1/fleet/engagements/{id}/correlate` once; the following passes
+continue it.
+
+An engagement that receives batches less than 30 seconds apart is never idle, so it gets 16 steps per batch
+and not the larger budget. Every snapshot reads the engagement's detections again from the first one, so a
+very large engagement takes long to catch up. Change the correlation settings only while no backlog is
+draining.
+
+When correlation is enabled for the first time, all stored detections of draft and active engagements are
+waiting. After an upgrade, the detections that were left behind are, including those of completed or
+archived engagements whose correlation had started. There can be up to one incident for each. Review the
+`incident.created` rules first. An incident is dated by its earliest signal, and one dated before the tenant first activated
+notifications sends none. For the others, the worker takes in at most 8 new incidents a minute per tenant
+(fewer with several tenants), sends at most 10 attempts a second per tenant and one a second per channel,
+and admits no further event while 10,000 deliveries are pending or retrying. See
+[notification operations](notification-operations.md#retry-and-cutover-behavior).
+
+When a run ends while detections still wait, the API or worker logs the warning `detection correlation is
+behind` with the tenant, the engagement and the reason:
+
+- `iteration_budget_exhausted`: the backlog is larger than one run. The next pass continues it.
+- `step_conflict`: `last_error` names the cause. If another process advanced the engagement at the same time,
+  no action is needed. If the warning returns on every pass, the engagement is blocked, for example by
+  `missing causal endpoint timeline event`, which names the detection and lasts until that event is stored,
+  or by `correlation policy changed during snapshot`, which needs the correlation settings from before the
+  change until the snapshot is finished.
+- `step_failed`: `err` names the failure. The next pass tries again.
+
+A blocked engagement does not hold back the others. It logs one warning per pass and per process that runs
+the pass. The warning stops when nothing is left to correlate, with one exception: a detection stored with a
+receipt time at or before the last completed position is picked up only when a newer one arrives, so keep
+the clocks of API replicas synchronized. `POST /api/v1/fleet/engagements/{id}/correlate` still runs one step
+on demand.
 
 ### Response settings
 

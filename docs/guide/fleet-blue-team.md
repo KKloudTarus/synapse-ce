@@ -390,7 +390,9 @@ Incident alerts are tenant `incident.created` notification rules. Correlation ru
 detection batch that seals new detections, off the agent's request, one run per engagement at a time
 (batches that arrive during a run are folded into a single rerun), and on demand through
 `POST /api/v1/fleet/engagements/{id}/correlate`; detections completed later by provenance
-reconciliation are correlated the same way. With `SYNAPSE_FLEET_DETECTION_INGEST_ENABLED`,
+reconciliation are correlated the same way. The reconciliation pass also resumes an engagement whose
+correlation is behind; see [Correlation signal limit](configuration.md#correlation-signal-limit) for the
+warning and its reasons. With `SYNAPSE_FLEET_DETECTION_INGEST_ENABLED`,
 `SYNAPSE_FLEET_CORRELATION_ENABLED` and an `incident.created` rule under **Settings > Alerting**, a
 detection on an agent becomes an incident and a notification without anyone calling an endpoint. The
 worker delivers the rule through the durable notification pipeline; see [Notifications](notifications.md).
