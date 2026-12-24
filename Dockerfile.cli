@@ -5,8 +5,9 @@
 #   docker run --rm -v "$PWD:/scan:ro" ghcr.io/kkloudtarus/synapse-cli scan /scan --fail-on high
 #
 # It builds the binary here rather than consuming a prebuilt one, so a multi-platform build needs no
-# per-platform artifact plumbing: every command is pure Go with CGO_ENABLED=0, so one native builder
-# cross-compiles both architectures and neither is emulated.
+# per-platform artifact plumbing: one native builder cross-compiles both architectures and neither is
+# emulated. synapse-cli is pure Go. The synapse-ast helper needs a C compiler and is linked statically,
+# because the final image has no C library.
 #
 # SBOM generation is the OWNED engine (pure Go, in-process), so no third-party SBOM scanner is installed.
 # Grype ships as an OPT-IN vulnerability source and nothing selects it by default: without a synced advisory
@@ -54,10 +55,32 @@ RUN git init -q /src \
     && CGO_ENABLED=0 GOOS="$TARGETOS" GOARCH="$TARGETARCH" go build -trimpath \
        -ldflags "-s -w -X main.version=${GRYPE_VERSION#v}" -o /grype ./cmd/grype
 
+# The helper behind the bug, structural and complexity checks. synapse-cli finds it next to itself.
+FROM --platform=$BUILDPLATFORM golang:1.27.3-bookworm AS ast
+ARG TARGETARCH
+WORKDIR /src
+RUN case "$TARGETARCH" in \
+      amd64) triplet=x86_64-linux-gnu; package=gcc-x86-64-linux-gnu ;; \
+      arm64) triplet=aarch64-linux-gnu; package=gcc-aarch64-linux-gnu ;; \
+      *) echo "no C compiler known for $TARGETARCH" >&2; exit 1 ;; \
+    esac \
+    && if [ "$TARGETARCH" != "$(go env GOHOSTARCH)" ]; then \
+      apt-get update \
+      && apt-get install -y --no-install-recommends "$package" "libc6-dev-$TARGETARCH-cross" \
+      && rm -rf /var/lib/apt/lists/*; \
+    fi \
+    && echo "$triplet-gcc" > /cc
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=1 CC="$(cat /cc)" GOOS=linux GOARCH="$TARGETARCH" go build -trimpath -tags netgo,osusergo \
+    -ldflags '-s -w -linkmode external -extldflags "-static"' -o /out/synapse-ast ./cmd/synapse-ast
+
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY internal/infrastructure/report/assets/LiberationSans-LICENSE.txt /usr/share/licenses/synapse-ce/LiberationSans-LICENSE.txt
 COPY --from=grype /grype /usr/local/bin/grype
 COPY --from=build /out/synapse-cli /usr/local/bin/synapse-cli
+COPY --from=ast /out/synapse-ast /usr/local/bin/synapse-ast
 ENV SYNAPSE_GRYPE_BIN=/usr/local/bin/grype
 USER nonroot:nonroot
 WORKDIR /scan

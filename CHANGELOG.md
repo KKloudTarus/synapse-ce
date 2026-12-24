@@ -9,6 +9,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **Releases ship the `synapse-ast` helper with `synapse-cli`.** The Linux and Windows archives, the CLI image
+  and the GitHub Action now contain it, and the CLI uses it without any setting. Until now it had to be built
+  with a C compiler, so the complexity, bug and structural checks were skipped in most pipelines.
+  **Action needed:** `synapse-cli quality`, `gate`, `rating` and `metrics` can now report problems they skipped
+  before, so a threshold in a pipeline can fail on existing code. The macOS archives do not contain the helper;
+  the CLI guide shows how to build it. The API and worker binaries in the full archive find the helper too and
+  run it only in their sandbox.
+
 - **Running the native worker on Ubuntu 24.04 is documented.** Ubuntu 24.04 restricts unprivileged
   user namespaces through AppArmor, and the worker refused to start with
   `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted` and advice to install bubblewrap.

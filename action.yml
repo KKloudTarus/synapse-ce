@@ -137,7 +137,13 @@ runs:
         if [ "${ext}" = "zip" ]; then
           unzip -o "${BIN_DIR}/${asset}" -d "${BIN_DIR}" >/dev/null
         else
-          tar -xzf "${BIN_DIR}/${asset}" -C "${BIN_DIR}" synapse-cli
+          members=(synapse-cli)
+          # synapse-cli runs synapse-ast from its own directory. Older releases and macOS archives lack it.
+          tar -tzf "${BIN_DIR}/${asset}" > "${BIN_DIR}/members.txt"
+          if grep -qx 'synapse-ast' "${BIN_DIR}/members.txt"; then
+            members+=(synapse-ast)
+          fi
+          tar -xzf "${BIN_DIR}/${asset}" -C "${BIN_DIR}" "${members[@]}"
         fi
         chmod +x "${BIN_DIR}/synapse-cli" 2>/dev/null || true
 
