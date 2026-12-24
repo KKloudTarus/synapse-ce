@@ -424,7 +424,7 @@ func targetCases() []targetCase {
 		{
 			name:  "an inline patch whose later document is broken",
 			files: map[string]string{"a.yaml": one["a.yaml"], "kustomization.yaml": inline(targetPatch+"---\na: [\n", toAPI)},
-			want:  map[string]string{"api": "a.yaml:2 resource"},
+			want:  map[string]string{"api": "kustomization.yaml:6 field"},
 		},
 		{
 			name:  "an inline patch with an empty list before a merge patch",

@@ -526,6 +526,9 @@ func patchLayers(ctx context.Context, body []byte, file string) (out []parsedPat
 			return out, complete && errors.Is(err, io.EOF)
 		}
 		layer, target, ok := patchFromNode(steps, &node, file)
+		if first && ok && layer.smp == nil && len(node.Content[0].Content) != 0 {
+			return []parsedPatch{{layer: layer}}, true // kustomize then ignores the rest, also when it is broken
+		}
 		operations = operations || ok && layer.smp == nil && len(node.Content[0].Content) != 0
 		if ok && layer.smp == nil && !first {
 			continue // kustomize reads JSON 6902 operations from the first document only
