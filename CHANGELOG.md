@@ -300,6 +300,16 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Correlation continues when a page cites more timeline references than one step may fetch (#2494).** A page
+  of up to 100 detections that cited more than 500 causal timeline references, or one detection that cited
+  more than 32, failed as saturated, and every later step read the same page again, so new detections got
+  no incident. Such a page is now staged over several steps. A detection over its own limit is correlated
+  without its timeline; the API or worker logs it, and the audit entry counts it in `timeline_skipped`. The
+  per-detection default rises from 32 to 64, the most a stock agent sends, and a snapshot that an earlier
+  release left on such a page continues with the next run after the upgrade. A background run that ends
+  before its snapshot is finished logs `detection correlation is behind` with the reason. A large backlog
+  still needs many runs, which only new or repaired detections or the correlate route start.
+
 - **A checksum that lockfiles disagree on stays out of the inventory for every lockfile type (#2481).**
   When two folders pinned one package version with different digests, the owned producer dropped the digest,
   and the step that fills in missing digests then took it from the first `package-lock.json`,

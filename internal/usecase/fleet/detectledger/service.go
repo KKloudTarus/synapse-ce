@@ -420,21 +420,32 @@ func (s *Service) scheduleCorrelation(ctx context.Context, actor string, engagem
 	}
 	tenantID, _ := shared.TenantFrom(ctx)
 	s.runs.schedule(context.WithoutCancel(ctx), actor, tenantID, engagementID, func(runCtx context.Context, runActor string) {
+		var last CorrelationProgress
+		var conflict error // set while the latest attempts conflicted
 		for iteration := 1; iteration <= correlationIterationBudget; iteration++ {
 			progress, err := s.correlate(runCtx, runActor, engagementID)
 			if err != nil {
 				if errors.Is(err, shared.ErrConflict) {
+					conflict = err
 					continue
 				}
+				s.log.WarnContext(runCtx, "detection correlation is behind", "tenant", tenantID, "engagement", engagementID, "reason", "step_failed", "err", err)
 				_ = s.recordAudit(runCtx, "detection.correlate_on_ingest_failed", runActor, map[string]string{
 					"engagement": engagementID.String(), "sealed": fmt.Sprint(sealed), "error": err.Error(),
 				})
 				return
 			}
+			last, conflict = progress, nil
 			if !progress.HasMore && progress.Phase == "" {
 				return
 			}
 		}
+		// Work is left: the next batch that seals detections, or a repaired detection, starts a new run.
+		behind := []any{"tenant", tenantID, "engagement", engagementID, "reason", "iteration_budget_exhausted", "budget", correlationIterationBudget, "phase", last.Phase}
+		if conflict != nil {
+			behind = append(behind, "last_error", conflict.Error())
+		}
+		s.log.WarnContext(runCtx, "detection correlation is behind", behind...)
 		_ = s.recordAudit(runCtx, correlationExhaustedAuditName, runActor, map[string]string{
 			"engagement": engagementID.String(),
 			"sealed":     fmt.Sprint(sealed),
