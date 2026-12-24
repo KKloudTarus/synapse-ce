@@ -80,7 +80,7 @@ const (
 	// keeps the smallest of its recorded hashes, and a pnpm member that two lockfiles cover lists its manifest
 	// once. An SBOM cached under 0.37.0 can differ in all three.
 	// 0.39.0: Python lockfiles that list different files of one release keep the smallest digest they share.
-	// An SBOM cached under 0.38.0 can lack it, and can hold a digest that the lockfiles disagree on.
+	// An SBOM cached under 0.38.0 can lack it.
 	ownsbomVersion = "ownsbom/0.39.0"
 	// maxManifestBytes caps a single manifest read so a hostile/corrupt repo cannot OOM the scan with an
 	// absurd file. Real manifests are KB–low-MB; exceeding this is malicious or wrong, so it fails loud.
@@ -393,10 +393,8 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 	for i := range comps {
 		if pins[i] != nil {
 			pins[i].apply(&comps[i])
-		} else if len(comps[i].Checksums) > 1 {
-			sums := LockChecksums{}
-			sums.Add(comps[i].Checksums)
-			comps[i].Checksums = sums.Agreed()
+		} else {
+			comps[i].Checksums = OneChecksumPerAlgorithm(comps[i].Checksums)
 		}
 	}
 	// A nested manifest can describe an installed workspace. Resolve owners

@@ -65,16 +65,19 @@ func (p pipfilePkg) report(sources *lockSources, name string) bool {
 }
 
 // pyHashChecksums converts a Python lockfile hash list ("<alg>:<hex>", e.g. "sha256:abc…", as Pipfile.lock
-// and poetry.lock record one per artifact file) into component Checksums. It returns all of them, because the
-// registry needs them to compare lockfiles, and LockChecksums keeps one per algorithm. Malformed entries are
-// skipped; returns nil when none parse.
+// and poetry.lock record one per artifact file) into component Checksums. It returns each of them once,
+// because the registry needs them all to compare lockfiles, and LockChecksums keeps one per algorithm.
+// Malformed entries are skipped; returns nil when none parse.
 func pyHashChecksums(hashes []string) []sbom.Checksum {
+	seen := map[sbom.Checksum]bool{}
 	var out []sbom.Checksum
 	for _, h := range hashes {
 		alg, val, _ := strings.Cut(h, ":")
 		alg, val = strings.ToUpper(strings.TrimSpace(alg)), strings.TrimSpace(val)
-		if alg != "" && val != "" {
-			out = append(out, sbom.Checksum{Algorithm: alg, Value: val})
+		sum := sbom.Checksum{Algorithm: alg, Value: val}
+		if alg != "" && val != "" && !seen[sum] {
+			seen[sum] = true
+			out = append(out, sum)
 		}
 	}
 	return out

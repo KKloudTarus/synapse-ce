@@ -3,6 +3,7 @@ package ownsbom
 import (
 	"context"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
@@ -118,5 +119,14 @@ func TestPipfileParse(t *testing.T) {
 func TestPipfileRejectsBadJSON(t *testing.T) {
 	if _, _, err := (Pipfile{}).Parse(context.Background(), ParseInput{Path: "Pipfile.lock", Content: []byte("{not json")}); err == nil {
 		t.Error("malformed Pipfile.lock must fail closed")
+	}
+}
+
+// A crafted lockfile can repeat one hash millions of times, and each copy would stay in memory for the scan.
+func TestPythonHashesAreKeptOnce(t *testing.T) {
+	got := pyHashChecksums([]string{"sha256:aa", "sha256:bb", "SHA256: aa", "sha256:aa", "sha512:aa", "sha256:", "aa"})
+	want := []sbom.Checksum{{Algorithm: "SHA256", Value: "aa"}, {Algorithm: "SHA256", Value: "bb"}, {Algorithm: "SHA512", Value: "aa"}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("checksums = %+v, want %+v", got, want)
 	}
 }

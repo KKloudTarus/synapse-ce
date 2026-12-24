@@ -59,6 +59,17 @@ func (l LockChecksums) Add(sums []sbom.Checksum) {
 	}
 }
 
+// OneChecksumPerAlgorithm reduces the digests that a single lockfile records for a version by the rule of
+// LockChecksums. A parser returns every digest, so an inventory built from its result needs this.
+func OneChecksumPerAlgorithm(sums []sbom.Checksum) []sbom.Checksum {
+	if len(sums) < 2 {
+		return sums
+	}
+	l := LockChecksums{}
+	l.Add(sums)
+	return l.Agreed()
+}
+
 // Agreed returns the smallest shared digest of each algorithm, sorted by algorithm, or nil. One digest is
 // enough for integrity, and the smallest does not depend on the order of the lockfiles or of their lists.
 func (l LockChecksums) Agreed() []sbom.Checksum {
