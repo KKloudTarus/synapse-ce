@@ -70,6 +70,7 @@ type vexRecord struct {
 // content-addressed id reproducible regardless of finding read order.
 func collectVEXRecords(in vexInputData, now time.Time) []vexRecord {
 	byKey := map[string]vexRecord{}
+	reasonsByKey := map[string]map[string]struct{}{}
 	for _, f := range in.findings {
 		p := parseDedup(f.DedupKey)
 		// VEX asserts exploitability against a PRODUCT, not licenses; skip non-vuln findings and any vuln
@@ -105,17 +106,33 @@ func collectVEXRecords(in vexInputData, now time.Time) []vexRecord {
 			ts = f.EvaluatedAt.UTC()
 		}
 		rec := vexRecord{advisory: canonicalAdvisory(p.advisory), product: product, status: status, justification: justification, timestamp: ts}
-		if status == "affected" || status == "under_investigation" {
-			rec.notes = judgment.UndecidedReachabilityText(in.unresolved[f.ID.String()])
-		}
 		key := rec.advisory + "\x00" + rec.product
+		if status == "affected" || status == "under_investigation" {
+			for _, reason := range in.unresolved[f.ID.String()] {
+				if judgment.UnresolvedReasonText(reason) == "" {
+					continue
+				}
+				if reasonsByKey[key] == nil {
+					reasonsByKey[key] = map[string]struct{}{}
+				}
+				reasonsByKey[key][reason] = struct{}{}
+			}
+		}
 		if prev, ok := byKey[key]; ok && !vexMoreAuthoritative(rec, prev) {
 			continue // a same-or-more-authoritative record already stands for this product
 		}
 		byKey[key] = rec
 	}
 	records := make([]vexRecord, 0, len(byKey))
-	for _, r := range byKey {
+	for key, r := range byKey {
+		if len(reasonsByKey[key]) > 0 && (r.status == "affected" || r.status == "under_investigation") {
+			reasons := make([]string, 0, len(reasonsByKey[key]))
+			for reason := range reasonsByKey[key] {
+				reasons = append(reasons, reason)
+			}
+			sort.Strings(reasons)
+			r.notes = judgment.UndecidedReachabilityText(reasons)
+		}
 		records = append(records, r)
 	}
 	sort.Slice(records, func(i, j int) bool {
@@ -138,9 +155,6 @@ func vexMoreAuthoritative(a, b vexRecord) bool {
 	}
 	if a.justification != b.justification {
 		return a.justification < b.justification
-	}
-	if a.notes != b.notes {
-		return a.notes > b.notes
 	}
 	return a.timestamp.Before(b.timestamp)
 }

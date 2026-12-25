@@ -64,10 +64,14 @@ func (fakePDF) Render(context.Context, *engagement.Engagement, []finding.Finding
 
 // capturePDF records the findings handed to the PDF renderer so a test can assert the
 // evidence gate ran before the PDF was rendered (the PDF path once skipped it – a publishability leak).
-type capturePDF struct{ findings []finding.Finding }
+type capturePDF struct {
+	findings []finding.Finding
+	insight  ports.ReportInsight
+}
 
-func (c *capturePDF) Render(_ context.Context, _ *engagement.Engagement, fs []finding.Finding, _ ports.ReportInsight, _ time.Time, _ string) ([]byte, error) {
+func (c *capturePDF) Render(_ context.Context, _ *engagement.Engagement, fs []finding.Finding, insight ports.ReportInsight, _ time.Time, _ string) ([]byte, error) {
 	c.findings = fs
+	c.insight = insight
 	return []byte("%PDF-1.7 fake"), nil
 }
 

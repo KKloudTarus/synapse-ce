@@ -19,9 +19,11 @@ package reachproof
 import (
 	"context"
 	"fmt"
+	"math/rand/v2"
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/judgment"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
@@ -139,14 +141,15 @@ type recorder interface {
 // Tier-1 (the vulnerable package is/ isn't imported by first-party code) — a weaker but still deterministic
 // signal. The tier is honest per analyzer; it is NOT inflated to Tier-2 for an import-level proof.
 type Coordinator struct {
-	analyzer   analyzer
-	recorder   recorder
-	audit      ports.AuditLogger
-	clock      ports.Clock
-	tier       judgment.ReachabilityTier
-	proposer   string // reserved proposer identity (tier-specific, audit accuracy)
-	verifier   string // reserved verifier identity (distinct from proposer → never self-confirms)
-	proofLabel string // tier-appropriate prefix for the sealed proof rationale
+	observationLock ports.RunLocker
+	analyzer        analyzer
+	recorder        recorder
+	audit           ports.AuditLogger
+	clock           ports.Clock
+	tier            judgment.ReachabilityTier
+	proposer        string // reserved proposer identity (tier-specific, audit accuracy)
+	verifier        string // reserved verifier identity (distinct from proposer → never self-confirms)
+	proofLabel      string // tier-appropriate prefix for the sealed proof rationale
 	// skipUnresolvedSubjects makes a subject whose symbols the analyzer returned NO result for leave the
 	// prior tier standing (mint nothing) instead of defaulting to not-reachable. A build-aware analyzer that
 	// distinguishes "proven unreachable" from "unknown" (it omits unknown subjects from its results) needs
@@ -226,6 +229,42 @@ func (c *Coordinator) WithRaiseOnly() *Coordinator {
 	return c
 }
 
+// WithObservationLock serializes observations that can withdraw earlier explanations.
+// The lock spans observation through verification so a stale partial result cannot restore them.
+func (c *Coordinator) WithObservationLock(lock ports.RunLocker) *Coordinator {
+	c.observationLock = lock
+	return c
+}
+
+func (c *Coordinator) lockObservation(ctx context.Context, engagementID shared.ID) (context.Context, func(), error) {
+	key := "reachability:" + c.proposer + ":" + engagementID.String()
+	for delay := 100 * time.Millisecond; ; delay = min(delay*2, 2*time.Second) {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		var release func()
+		var ok bool
+		var err error
+		leaseCtx := ctx
+		if locker, leased := c.observationLock.(ports.LeaseRunLocker); leased {
+			leaseCtx, release, ok, err = locker.TryLockLeased(ctx, key)
+		} else {
+			release, ok, err = c.observationLock.TryLock(ctx, key)
+		}
+		if err != nil {
+			return nil, nil, fmt.Errorf("lock reachability observation: %w", err)
+		}
+		if ok {
+			return leaseCtx, release, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		case <-time.After(delay + rand.N(delay/2)): // #nosec G404 -- retry jitter only, no security decision.
+		}
+	}
+}
+
 // WithCache attaches a read-through whole-graph Analysis cache. fingerprinter supplies the per-target source
 // hash + environment fingerprint (called once per Record on targetRef); analyzerVersion and coverageModel are
 // the coordinator's static key inputs. The cache is consulted only when the fingerprint succeeds AND the
@@ -299,6 +338,14 @@ func (c *Coordinator) Record(ctx context.Context, engagementID shared.ID, target
 	if engagementID.IsZero() {
 		return 0, fmt.Errorf("%w: engagement id is required", shared.ErrValidation)
 	}
+	if c.observationLock != nil {
+		leased, release, err := c.lockObservation(ctx, engagementID)
+		if err != nil {
+			return 0, err
+		}
+		defer release()
+		ctx = leased
+	}
 	// One build for the whole engagement: the union of every subject's affected symbols.
 	var allSymbols []string
 	for _, s := range subjects {
@@ -360,7 +407,7 @@ func (c *Coordinator) Record(ctx context.Context, engagementID shared.ID, target
 					last = *p.undecided
 				}
 				if !analysis.SourceComplete {
-					undecided.BlindConstructs = mergeSorted(undecided.BlindConstructs, last.claim.BlindConstructs)
+					undecided.BlindConstructs = mergeSorted(undecided.BlindConstructs, last.claim.Undecided().BlindConstructs)
 				}
 				if slices.Equal(last.claim.UnresolvedReasons(), undecided.UnresolvedReasons()) {
 					continue

@@ -38,7 +38,7 @@ describe('Judgment state labels', () => {
 
 describe('Undecided reachability', () => {
   const reach = (id: string, claim: Record<string, unknown>, extra: Partial<Judgment> = {}): Judgment => ({
-    ...judgment, id, capability: 'reachability', state: 'confirmed', proposedBy: 'system:cppsymbol-scan', claim, ...extra,
+    ...judgment, id, capability: 'reachability', state: 'confirmed', evidenceScore: 75, proposedBy: 'system:cppsymbol-scan', claim, ...extra,
   })
   const undecided = (id: string, ...reasons: string[]) =>
     reach(id, { reachable: 'unknown', tier: 'tier-2', confidence: 0, path: [], blind_constructs: reasons.map((r) => `cpp:unresolved_reference:${r}`) })
@@ -78,11 +78,19 @@ describe('Undecided reachability', () => {
     expect(ids([first, { ...reached, state: 'proposed' }])).toEqual(['first', 'reached'])
     expect(ids([judgment, first])).toEqual(['judgment', 'first'])
     expect(ids([first, undecided('gone')])).toEqual([])
-    expect(ids([first, { ...undecided('gone'), state: 'proposed' }])).toEqual(['first'])
+    expect(ids([first, { ...undecided('gone'), state: 'proposed' }])).toEqual(['first', 'gone'])
     expect(ids([first, reach('no', { reachable: 'not_reachable', tier: 'tier-1' })])).toEqual(['no'])
     expect(ids([first, reach('no', { reachable: 'not_reachable', tier: 'tier-2', entrypoints_present: true })])).toEqual(['no'])
     expect(ids([first, reach('no', { reachable: 'not_reachable', tier: 'tier-2' })])).toEqual(['first', 'no'])
     expect(ids([first, reach('no', { reachable: 'not_reachable', tier: 'tier-1', blind_constructs: ['reflection'] })])).toEqual(['first', 'no'])
+  })
+
+  it('keeps proposed judgments available for review after a confirmed verdict or later result', () => {
+    const proposed = { ...undecided('pending', 'chained_member'), state: 'proposed' as const }
+    const verdict = reach('reached', { reachable: 'reachable', tier: 'tier-2' })
+    const later = undecided('later', 'unqualified_call')
+    expect(currentJudgments([proposed, verdict]).map((j) => j.id)).toEqual(['pending', 'reached'])
+    expect(currentJudgments([proposed, later]).map((j) => j.id)).toEqual(['pending', 'later'])
   })
 
   it('leaves the replaced result out of the finding panel', async () => {
@@ -91,6 +99,16 @@ describe('Undecided reachability', () => {
 
     expect(await screen.findByText('The source calls this name without naming its library.')).toBeVisible()
     expect(screen.queryByText('The source calls a member of this name through another member.')).not.toBeInTheDocument()
+  })
+
+  it('keeps a publishable reason when a later judgment is below the evidence threshold', () => {
+    const first = undecided('first', 'chained_member')
+    const reached = reach('reached', { reachable: 'reachable', tier: 'tier-2' }, { evidenceScore: 74 })
+    const later = { ...undecided('later'), evidenceScore: 74 }
+    expect(currentJudgments([first, reached]).map((j) => j.id)).toContain('first')
+    expect(currentJudgments([first, later]).map((j) => j.id)).toContain('first')
+    expect(currentJudgments([first, { ...reached, evidenceScore: 75 }]).map((j) => j.id)).not.toContain('first')
+    expect(currentJudgments([first, { ...later, evidenceScore: 75 }]).map((j) => j.id)).not.toContain('first')
   })
 
   it('tells undecided from unknown on the asset page', () => {

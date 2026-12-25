@@ -112,3 +112,30 @@ func TestSharedStatementKeepsTheReason(t *testing.T) {
 		}
 	}
 }
+
+func TestSharedStatementKeepsEveryUndecidedReason(t *testing.T) {
+	first := finding.Finding{ID: "a", EngagementID: "e1", Status: finding.StatusOpen, Severity: shared.SeverityHigh, DedupKey: "vuln:CVE-2024-1:curl:8.0"}
+	second := first
+	second.ID = "b"
+	reasons := map[string][]string{
+		"a": {judgment.UnresolvedUnqualifiedCall, judgment.UnresolvedChainedMember},
+		"b": {judgment.UnresolvedChainedMember, judgment.UnresolvedUnknownReceiver},
+	}
+	want := judgment.UndecidedReachabilityText([]string{judgment.UnresolvedChainedMember, judgment.UnresolvedUnknownReceiver, judgment.UnresolvedUnqualifiedCall})
+	var openID, csafID string
+	for _, findings := range [][]finding.Finding{{first, second}, {second, first}} {
+		in := vexInputData{findings: findings, unresolved: reasons}
+		open := buildOpenVEX("e1", in, time.Unix(1, 0), "v1", "")
+		csaf := buildCSAFVEX("e1", in, time.Unix(1, 0), "v1")
+		if len(open.Statements) != 1 || open.Statements[0].Status != "affected" || open.Statements[0].StatusNotes != want {
+			t.Fatalf("openvex statement = %+v, want notes %q", open.Statements, want)
+		}
+		if len(csaf.Vulnerabilities) != 1 || len(csaf.Vulnerabilities[0].Notes) != 1 || csaf.Vulnerabilities[0].Notes[0].Text != want {
+			t.Fatalf("csaf vulnerabilities = %+v, want notes %q", csaf.Vulnerabilities, want)
+		}
+		if openID != "" && (open.ID != openID || csaf.Document.Tracking.ID != csafID) {
+			t.Fatal("finding order changed export identifiers")
+		}
+		openID, csafID = open.ID, csaf.Document.Tracking.ID
+	}
+}

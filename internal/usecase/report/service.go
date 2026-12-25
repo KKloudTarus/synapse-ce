@@ -286,6 +286,12 @@ func (s *Service) BuildEngagementPublication(ctx context.Context, tenantID, enga
 	if err != nil {
 		return ports.EngagementReportPublication{}, err
 	}
+	if len(l.unresolved) > 0 {
+		l.insight.UndecidedReachability = make(map[string]string, len(l.unresolved))
+		for id, reasons := range l.unresolved {
+			l.insight.UndecidedReachability[id] = judgment.UndecidedReachabilityText(reasons)
+		}
+	}
 	pdf, err := s.renderer.Render(ctx, l.eng, l.findings, l.insight, l.generatedAt, s.version)
 	if err != nil {
 		return ports.EngagementReportPublication{}, fmt.Errorf("render report: %w", err)

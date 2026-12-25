@@ -155,12 +155,13 @@ func (s *CppSymbolScanner) ScanSymbolRefsWithCoverage(ctx context.Context, dir s
 	unresolved := map[missKey]symreach.UnresolvedReference{}
 	opened, openedIndex := []string{""}, map[string]int{"": 0} // each distinct namespace list, joined once per file
 	walker := newSourceWalker(s.limits, cppExts, cppSkipDir)
+	complete := true
 	coverage, err := walker.walk(ctx, dir, func(path string, content []byte, _ *scanAccumulator) {
 		body := stripCppSource(string(content))
 		lines := newLineIndex(body)
 		var fileNamespaces []string // copies, so a record does not keep the file text in memory
 		fileIndex := 0
-		cppFileRefs(body, func(ref string, pos int) {
+		fileComplete := cppFileRefs(body, func(ref string, pos int) {
 			if ref = strings.TrimSpace(ref); ref == "" {
 				return
 			}
@@ -195,6 +196,7 @@ func (s *CppSymbolScanner) ScanSymbolRefsWithCoverage(ctx context.Context, dir s
 				unresolved[key] = ref
 			}
 		})
+		complete = complete && fileComplete
 	})
 	if err != nil {
 		return nil, nil, false, err
@@ -222,7 +224,7 @@ func (s *CppSymbolScanner) ScanSymbolRefsWithCoverage(ctx context.Context, dir s
 		refs = append(refs, ref)
 	}
 	sort.Slice(refs, func(i, j int) bool { return refs[i].Symbol < refs[j].Symbol })
-	return refs, out, len(coverage.reasons) == 0, nil
+	return refs, out, complete && len(coverage.reasons) == 0, nil
 }
 
 // lineIndex maps a byte offset to its one-based line number.
@@ -386,7 +388,7 @@ func splitCppName(name string) []string {
 // cppFileRefs reports the qualified references one translation unit states, and passes every call it saw but
 // could not qualify to miss. Name bindings are per file, so the result does not depend on the order files are
 // walked in.
-func cppFileRefs(body string, add func(string, int), miss cppMiss) {
+func cppFileRefs(body string, add func(string, int), miss cppMiss) bool {
 	names := collectCppNames(body)
 	emit := func(m []int) {
 		if q, ok := names.resolveAt(body[m[2]:m[3]], m[2]); ok {
@@ -407,7 +409,7 @@ func cppFileRefs(body string, add func(string, int), miss cppMiss) {
 		}
 	}
 	bare := cppBareCallRE.FindAllStringSubmatchIndex(body, -1)
-	free, defined := cppScopeRefs(body, names, bare, add, miss)
+	free, defined, complete := cppScopeRefs(body, names, bare, add, miss)
 	for _, re := range []*regexp.Regexp{cppDefineRE, cppFuncPointerRE} {
 		for _, m := range re.FindAllStringSubmatchIndex(body, -1) {
 			defined[body[m[2]:m[3]]] = true
@@ -436,6 +438,7 @@ func cppFileRefs(body string, add func(string, int), miss cppMiss) {
 		}
 		miss(name, symreach.UnresolvedUsingNamespace, names.opened, m[2])
 	}
+	return complete
 }
 
 // cppDefinitionName reports whether a cppQualifiedCallRE match names a function being declared or defined,
@@ -759,7 +762,7 @@ func cppOpaqueScope(body string, open int) bool {
 // It also returns which bare matches are calls in a function body to a name no scope binds, and the names
 // declared outside every function body. A declaration may follow the call (a class member), so the caller
 // combines the two.
-func cppScopeRefs(body string, names cppNames, bare [][]int, add func(string, int), miss cppMiss) (free []bool, defined map[string]bool) {
+func cppScopeRefs(body string, names cppNames, bare [][]int, add func(string, int), miss cppMiss) (free []bool, defined map[string]bool, complete bool) {
 	free, defined = make([]bool, len(bare)), map[string]bool{}
 	var decls [][]int
 	for _, m := range cppDeclRE.FindAllStringSubmatchIndex(body, -1) {
@@ -1073,13 +1076,13 @@ func cppScopeRefs(body string, names cppNames, bare [][]int, add func(string, in
 					miss(ev.method, symreach.UnresolvedUnknownReceiver, nil, ev.pos)
 				}
 			}
-			return free, defined
+			return free, defined, false
 		}
 	}
 	for ; k < len(events); k++ {
 		handle(events[k])
 	}
-	return free, defined
+	return free, defined, true
 }
 
 // cppParenKind classifies the parenthesis at open. In a function body a parenthesis is a call or a grouping

@@ -15,7 +15,7 @@ function reasonTexts(codes: string[]): string[] {
 /** Why the claim is undecided, or an empty list for any other claim. */
 export function unresolvedReasons(claim: Partial<ReachabilityClaim>): string[] {
   if (claim.reachable !== 'unknown') return []
-  return reasonTexts((claim.blind_constructs ?? []).flatMap((label) => label.split(':unresolved_reference:').slice(1)))
+  return reasonTexts((claim.blind_constructs ?? []).flatMap((label) => label.startsWith('cpp:unresolved_reference:') ? [label.slice('cpp:unresolved_reference:'.length)] : []))
 }
 
 /** The reachability of a finding on the asset page, in one line. */
@@ -34,17 +34,28 @@ function isVerdict(claim: Partial<ReachabilityClaim>): boolean {
 
 /**
  * Drops an undecided result that a verdict or a later run of the same analysis has replaced, by the rule that the
- * server applies: only a confirmed judgment replaces another. Expects the oldest first. A scan that no longer finds
+ * server applies: only a publishable judgment replaces another. Expects the oldest first. A scan that no longer finds
  * the call records an unknown result without a reason, which has nothing to show.
  */
 export function currentJudgments(judgments: Judgment[]): Judgment[] {
   const claim = (j: Judgment) => (j.capability === 'reachability' ? (j.claim as Partial<ReachabilityClaim>) : {})
   const undecided = (j: Judgment) => claim(j).reachable === 'unknown'
-  const confirmed = (j: Judgment) => j.state === 'confirmed'
-  const decided = judgments.some((j) => confirmed(j) && isVerdict(claim(j)))
+  // Reachability judgments use the server's evidence threshold for publication.
+  const publishable = (j: Judgment) => j.state === 'confirmed' && j.evidenceScore >= 75
+  const latest = new Map<string, number>()
+  let decided = false
+  for (const [index, j] of judgments.entries()) {
+    if (!publishable(j)) continue
+    if (isVerdict(claim(j))) {
+      decided = true
+      break
+    }
+    if (undecided(j)) latest.set(j.proposedBy, index)
+  }
   return judgments.filter((j, index) => {
+    if (j.state === 'proposed') return true
     if (!undecided(j)) return true
-    if (decided || judgments.slice(index + 1).some((later) => confirmed(later) && undecided(later) && later.proposedBy === j.proposedBy)) return false
+    if (decided || (latest.get(j.proposedBy) ?? -1) > index) return false
     return !j.proposedBy.startsWith('system:') || unresolvedReasons(claim(j)).length > 0
   })
 }

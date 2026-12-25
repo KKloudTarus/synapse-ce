@@ -145,3 +145,64 @@ func TestUndecidedDoesNotHideAVerdictFromTheNextScan(t *testing.T) {
 		t.Fatalf("minted %d after a later undecided result, want 0", n)
 	}
 }
+
+type observationTestLock struct {
+	held    chan struct{}
+	blocked chan struct{}
+}
+
+func (l observationTestLock) TryLock(ctx context.Context, key string) (func(), bool, error) {
+	select {
+	case l.held <- struct{}{}:
+		return func() { <-l.held }, true, nil
+	default:
+		select {
+		case l.blocked <- struct{}{}:
+		default:
+		}
+		return nil, false, nil
+	}
+}
+
+func TestObservationWaitsBeforeReadingPriorReasons(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	l := observationTestLock{held: make(chan struct{}, 1), blocked: make(chan struct{}, 1)}
+	rec := &storingRecorder{}
+	run := func(reason string, complete bool) error {
+		result := reachability.Result{Symbol: "x"}
+		if reason != "" {
+			result.BlindConstructs = []string{judgment.UnresolvedReferenceLabel("cpp", reason)}
+		}
+		c, err := NewCoordinatorForLanguage(fakeAnalyzer{res: []reachability.Result{result}, complete: complete}, rec, &fakeAudit{}, fakeClock{}, judgment.Tier2, LanguageCPP)
+		if err != nil {
+			return err
+		}
+		_, err = c.WithRaiseOnly().WithObservationLock(l).Record(ctx, "eng", "/src", []ports.ReachabilitySubject{{FindingID: "f", Symbols: []string{"x"}}})
+		return err
+	}
+	l.held <- struct{}{}
+	done := make(chan error, 1)
+	go func() { done <- run("chained_member", false) }()
+	select {
+	case <-l.blocked:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	<-l.held
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if err := run("unqualified_call", false); err != nil {
+		t.Fatal(err)
+	}
+	if got := judgment.UnresolvedReachability(rec.js)["f"]; len(got) != 2 {
+		t.Fatalf("missing observations: %v", got)
+	}
+	if err := run("", true); err != nil {
+		t.Fatal(err)
+	}
+	if got := judgment.UnresolvedReachability(rec.js)["f"]; len(got) != 0 {
+		t.Fatalf("stale reasons: %v", got)
+	}
+}

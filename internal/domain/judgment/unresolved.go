@@ -48,7 +48,7 @@ func UnresolvedReferenceLabel(language, reason string) string {
 func (c ReachabilityClaim) Undecided() ReachabilityClaim {
 	out := ReachabilityClaim{Reachable: ReachUnknown, Tier: c.Tier}
 	for _, label := range c.BlindConstructs {
-		if _, reason, ok := strings.Cut(label, unresolvedReferenceMarker); ok && UnresolvedReasonText(reason) != "" {
+		if reason, ok := strings.CutPrefix(label, "cpp"+unresolvedReferenceMarker); ok && UnresolvedReasonText(reason) != "" {
 			out.BlindConstructs = append(out.BlindConstructs, label)
 		}
 	}
@@ -62,7 +62,7 @@ func (c ReachabilityClaim) UnresolvedReasons() []string {
 	}
 	var out []string
 	for _, label := range c.BlindConstructs {
-		if _, reason, ok := strings.Cut(label, unresolvedReferenceMarker); ok && UnresolvedReasonText(reason) != "" {
+		if reason, ok := strings.CutPrefix(label, "cpp"+unresolvedReferenceMarker); ok && UnresolvedReasonText(reason) != "" {
 			out = append(out, reason)
 		}
 	}

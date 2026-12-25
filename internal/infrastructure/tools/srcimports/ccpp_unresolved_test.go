@@ -371,6 +371,7 @@ func TestCppScanSaysWhetherItReadEveryFile(t *testing.T) {
 		name, file, body string
 		complete         bool
 	}{
+		{"parser limit", "b.cpp", strings.Repeat("{", cppMaxNesting+1) + strings.Repeat("}", cppMaxNesting+1), false},
 		{"every file", "b.cpp", "int b;\n", true},
 		{"a file of another language", "b.py", "\xe9", true},
 		{"not UTF-8", "b.cpp", "// caf\xe9\nint b;\n", false},

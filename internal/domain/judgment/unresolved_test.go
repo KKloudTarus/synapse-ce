@@ -20,10 +20,15 @@ func undecidedJudgment(id string, at int64, state State, reasons ...string) Judg
 
 func TestUndecidedKeepsOnlyUnresolvedReferences(t *testing.T) {
 	c := ReachabilityClaim{Reachable: NotReachable, Tier: Tier2, Confidence: 90, BlindConstructs: []string{
-		"reflection", "cpp:unresolved_reference:unqualified_call", "cpp:unresolved_reference:int main() { secret }",
+		"reflection", "source fragment:unresolved_reference:unknown_receiver_type", "cpp:unresolved_reference:unqualified_call", "cpp:unresolved_reference:int main() { secret }",
 		"cpp:unresolved_reference:chained_member", "cpp:unresolved_reference:chained_member",
 	}}
 	got := c.Undecided()
+	for _, label := range got.BlindConstructs {
+		if label != "cpp:unresolved_reference:unqualified_call" && label != "cpp:unresolved_reference:chained_member" {
+			t.Fatal("stored a label outside the fixed vocabulary")
+		}
+	}
 	if got.Reachable != ReachUnknown || got.Confidence != 0 || got.SuppressesFinding() || got.Decided() {
 		t.Fatalf("undecided claim = %+v", got)
 	}

@@ -618,6 +618,20 @@ reports whether traversal was truncated; lowering a bound never produces a resul
 
 ## Reachability tiers (opt-in per language)
 
+**Upgrade order for undecided reachability.** Older readers can let an unknown tier-2 judgment
+hide a lower-tier reachable verdict. Pause scan submissions and drain running jobs before this
+upgrade. Keep workers stopped while replacing every API replica and other judgment readers.
+Check the running image digests against the release manifest, including background jobs and
+export processes. Resume workers and submissions only after every reader runs the corrected
+ranking. In staging, check a finding with both a tier-2 unknown and a tier-1 reachable judgment.
+The findings API and exports must keep the reachable verdict in either insertion order.
+
+Before any new judgments are recorded, the previous release can be restored while jobs are
+paused. After new writes, use a rollback build that retains the corrected ranking or roll forward.
+If neither is available, keep promotion, exports and scanning paused until a compatible build is
+ready. Disabling scans alone leaves the stored judgments visible to incompatible readers.
+Do not delete or rewrite evidence to roll back.
+
 | Variable | Default | Description |
 | --- | --- | --- |
 | `SYNAPSE_REACHABILITY_ENABLED` | `true` | Go Tier-2 call-graph reachability proof (best-effort). |

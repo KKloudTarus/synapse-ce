@@ -178,3 +178,17 @@ func TestReportStatesWhyReachabilityIsUndecided(t *testing.T) {
 		t.Fatalf("a finding without a reason must not mention one:\n%s", got)
 	}
 }
+
+func TestGeneratePDFPassesUndecidedReason(t *testing.T) {
+	svc, _ := newService(ports.ReportInsight{HasScan: true, EvidenceIntact: true}, sampleFindings())
+	pdf := &capturePDF{}
+	svc.renderer = pdf
+	claim := judgment.ReachabilityClaim{Reachable: judgment.ReachUnknown, Tier: judgment.Tier2, BlindConstructs: []string{judgment.UnresolvedReferenceLabel("cpp", judgment.UnresolvedUnqualifiedCall)}}
+	svc.SetJudgments(fakeJudgments{list: []judgment.Judgment{{Capability: judgment.CapReachability, State: judgment.StateConfirmed, EvidenceScore: 90, SubjectKind: judgment.SubjectFinding, SubjectID: sampleFindings()[0].ID, Claim: claim}}})
+	if _, _, err := svc.Generate(context.Background(), "", "e1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := pdf.insight.UndecidedReachability[sampleFindings()[0].ID.String()]; got != judgment.UndecidedReachabilityText([]string{judgment.UnresolvedUnqualifiedCall}) {
+		t.Fatalf("reason = %q", got)
+	}
+}
