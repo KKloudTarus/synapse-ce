@@ -177,6 +177,11 @@ func TestRustCommentStrippingKeepsCodeAfterCommentMarkers(t *testing.T) {
 			want: []string{"time::at"},
 		},
 		{
+			name: "block opener inside a string literal that spans lines",
+			body: "fn f() {\n    let s = \"first line\nsecond /* not a comment\";\n    time::at(0);\n}\n",
+			want: []string{"time::at"},
+		},
+		{
 			name: "nested block comments",
 			body: "/* outer /* inner */ ignored::call(0); */\nfn f() { kept::call(1); }\n",
 			want: []string{"kept::call"},

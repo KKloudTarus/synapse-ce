@@ -442,6 +442,7 @@ func stripLineComments(body, marker string) string {
 // commentDialect selects the literal and block-comment rules of one C-family language.
 type commentDialect struct {
 	nestedBlock    bool // Rust block comments nest
+	multilineStr   bool // Rust "..." literals may span lines
 	cppRawStrings  bool // C/C++ R"delim(...)delim" literals
 	rustRawStrings bool // Rust r#"..."#, br#"..."#, cr#"..."# literals
 	csharpStrings  bool // C# verbatim @"..." and interpolated @$"..." forms
@@ -449,7 +450,7 @@ type commentDialect struct {
 
 var (
 	cppCommentDialect    = commentDialect{cppRawStrings: true}
-	rustCommentDialect   = commentDialect{nestedBlock: true, rustRawStrings: true}
+	rustCommentDialect   = commentDialect{nestedBlock: true, multilineStr: true, rustRawStrings: true}
 	dotNetCommentDialect = commentDialect{csharpStrings: true}
 )
 
@@ -500,13 +501,13 @@ func stripComments(body string, dialect commentDialect) string {
 				}
 				continue
 			}
-			i = skipQuotedLiteral(b, i, '"')
+			i = skipQuotedLiteral(b, i, '"', dialect.multilineStr)
 		case dialect.csharpStrings && c == '@' && i+1 < n && b[i+1] == '"':
 			i = skipCSharpVerbatim(b, i+1)
 		case dialect.csharpStrings && c == '@' && i+2 < n && b[i+1] == '$' && b[i+2] == '"':
 			i = skipCSharpVerbatim(b, i+2)
 		case c == '"':
-			i = skipQuotedLiteral(b, i, '"')
+			i = skipQuotedLiteral(b, i, '"', dialect.multilineStr)
 		case c == '\'':
 			if end, ok := quotedCharEnd(b, i); ok {
 				i = end + 1
@@ -521,8 +522,9 @@ func stripComments(body string, dialect commentDialect) string {
 }
 
 // skipQuotedLiteral returns the index just after the closing quote of a "..." literal at quote, or at the
-// newline/EOF of an unterminated one. Backslash escapes the next byte, including a line continuation.
-func skipQuotedLiteral(b []byte, quote int, q byte) int {
+// newline/EOF of an unterminated one (EOF only when multiline). Backslash escapes the next byte, including a
+// line continuation.
+func skipQuotedLiteral(b []byte, quote int, q byte, multiline bool) int {
 	for j := quote + 1; j < len(b); j++ {
 		switch b[j] {
 		case '\\':
@@ -532,7 +534,9 @@ func skipQuotedLiteral(b []byte, quote int, q byte) int {
 		case q:
 			return j + 1
 		case '\n':
-			return j + 1
+			if !multiline {
+				return j + 1
+			}
 		}
 	}
 	return len(b)
