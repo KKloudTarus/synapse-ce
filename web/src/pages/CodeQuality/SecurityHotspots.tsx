@@ -68,7 +68,11 @@ export function SecurityHotspotsPage() {
   useEffect(() => {
     if (!twoPanes) {
       if (selectedId) inspectorRef.current?.scrollIntoView?.({ block: 'start' })
-      else if (openedId.current) listRef.current?.querySelector<HTMLElement>(`[data-hotspot-id="${CSS.escape(openedId.current)}"]`)?.focus()
+      else if (openedId.current) {
+        // A filter or another page can leave the hotspot without a row.
+        const row = listRef.current?.querySelector<HTMLElement>(`[data-hotspot-id="${CSS.escape(openedId.current)}"]`)
+        ;(row ?? listRef.current)?.focus()
+      }
     }
     openedId.current = selectedId
   }, [selectedId, twoPanes])
@@ -78,9 +82,13 @@ export function SecurityHotspotsPage() {
     { deps: [projectKey, lens, filter, refreshCount] },
   )
 
+  // Apart from the selection below, which would drop the rows that "Load more" added.
+  useEffect(() => {
+    if (initialPage) setPage(initialPage)
+  }, [initialPage])
+
   useEffect(() => {
     if (initialPage) {
-      setPage(initialPage)
       // Auto-select first hotspot if none selected
       if (twoPanes && initialPage.items.length > 0 && !params.get('id')) {
         const next = new URLSearchParams(params)
@@ -202,7 +210,7 @@ export function SecurityHotspotsPage() {
       {/* 2-Pane Master-Detail Inspector Layout */}
       <div className="flex min-h-0 flex-1 gap-4 lg:overflow-hidden">
         {/* Left Column: Master Hotspots List */}
-        <div ref={listRef} className={cn('w-full lg:w-[400px] xl:w-[440px] shrink-0 flex-col overflow-hidden rounded-xl border border-secondary bg-primary shadow-xs lg:flex', selectedId ? 'hidden' : 'flex')}>
+        <div ref={listRef} tabIndex={-1} className={cn('outline-none w-full lg:w-[400px] xl:w-[440px] shrink-0 flex-col overflow-hidden rounded-xl border border-secondary bg-primary shadow-xs lg:flex', selectedId ? 'hidden' : 'flex')}>
           <HotspotList
             page={page}
             loading={loading}
@@ -236,7 +244,7 @@ export function SecurityHotspotsPage() {
         </div>
 
         {/* Right Column: Full-Width Tabbed Inspector */}
-        <div ref={inspectorRef} className={cn('flex-1 min-w-0 scroll-mt-20 flex-col overflow-hidden rounded-xl border border-secondary bg-primary shadow-xs lg:flex', selectedId ? 'flex' : 'hidden')}>
+        <div ref={inspectorRef} className={cn('flex-1 min-w-0 max-lg:min-h-[calc(100dvh-6rem)] scroll-mt-20 flex-col overflow-hidden rounded-xl border border-secondary bg-primary shadow-xs lg:flex', selectedId ? 'flex' : 'hidden')}>
           {selectedId ? (
             <HotspotSidePanel
               projectKey={projectKey}

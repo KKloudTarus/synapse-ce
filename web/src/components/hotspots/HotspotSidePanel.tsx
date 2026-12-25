@@ -150,8 +150,10 @@ export function HotspotSidePanel({
 
   if (loading && !hotspot) {
     return (
-      <div className="flex h-full items-center justify-center p-6">
+      <div className="flex h-full flex-col items-center gap-4 p-6 lg:justify-center">
         <Spinner className="size-6 text-brand" />
+        {/* On a narrow screen the inspector covers the list, so a slow answer must not trap the reader. */}
+        <Button variant="secondary" onClick={onClose} className="lg:hidden">Back to the list</Button>
       </div>
     )
   }
