@@ -228,6 +228,7 @@ Some constructs exist in only some languages, so equal intent can still score di
 | Ruby | `else` after `rescue` adds nothing, although the same `else` on a Python `try` adds 1. |
 | Python, Java, Ruby, Scala, C# | A lambda (in C#, only the `delegate` form) has no record of its own. Its body counts in the enclosing function, at the nesting depth of the lambda. |
 | Swift | Conditions separated by a comma (`if a, b`) add nothing, although `if a && b` adds 1. |
+| Rust | An `&&` that joins a `let` to the rest of a condition (`if let Some(x) = o && a`) adds nothing. |
 | Swift, Rust | Swift `guard ... else` adds 1 plus nesting; Rust `let ... else` adds nothing. |
 | Ruby | Statement modifiers (`work if ready`, `retry while busy`, `work rescue fallback`) count like the block form. |
 

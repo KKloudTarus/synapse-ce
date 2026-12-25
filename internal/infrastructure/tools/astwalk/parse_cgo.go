@@ -500,9 +500,6 @@ func complexity(fn *sitter.Node, sp spec, src []byte) (cyc, cog int) {
 			continue // nested function: its own record, and a nesting boundary – do not descend
 		}
 		if f.branch {
-			if sp.cycDecision[ct] {
-				cyc++
-			}
 			if sp.elseFold[ct] {
 				if inner := soleIfChild(c); inner != nil { // `else if` wrapper: the inner if scores
 					stack = append(stack, frame{n: inner, depth: f.depth, branch: true})
@@ -510,12 +507,19 @@ func complexity(fn *sitter.Node, sp spec, src []byte) (cyc, cog int) {
 				}
 			}
 			if sp.ifType[ct] || sp.elseIfClause[ct] { // else-if: 1 flat, its alternatives continue the chain
+				if sp.cycDecision[ct] {
+					cyc++
+				}
 				cog++
 				pushIfChildren(c, f.depth)
 				continue
 			}
 			cog++ // final else
-			push(c, f.depth+1)
+			if sp.cogElse[ct] {
+				push(c, f.depth+1)
+			} else { // no wrapper node: c is the body, such as the loop in `else for (...)`, and scores itself
+				stack = append(stack, frame{n: c, depth: f.depth + 1})
+			}
 			continue
 		}
 		if isBoolOp(c, sp, src) {

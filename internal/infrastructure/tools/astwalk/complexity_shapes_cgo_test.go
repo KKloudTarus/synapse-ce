@@ -75,6 +75,23 @@ func TestComplexityEquivalentShapes(t *testing.T) {
 		{"do while ruby", "a.rb",
 			"def f(a)\n  begin\n    if a\n      x\n    end\n  end while a\nend\n", 3, 3},
 
+		// A loop straight after else scores like one in braces: if +1, else +1, loop +2.
+		{"else loop java", "A.java", "class A { void f(boolean a) { if (a) x(); else for (;;) x(); } }", 3, 4},
+		{"else loop java braces", "A.java", "class A { void f(boolean a) { if (a) { x(); } else { for (;;) { x(); } } } }", 3, 4},
+		{"else loop csharp", "A.cs", "class A { void F(bool a, int[] k) { if (a) X(); else foreach (var i in k) X(); } }", 3, 4},
+		{"else loop scala", "a.scala", "object O { def f(a: Boolean): Unit = { if (a) x() else do { x() } while (a) } }", 3, 4},
+		{"else loop c", "a.c", "void f(int a) { if (a) x(); else for (;;) x(); }", 3, 4},
+		{"else loop javascript", "a.js", "function f(a) { if (a) x(); else for (;;) x(); }", 3, 4},
+		{"else loop php", "a.php", "<?php function f($a) { if ($a) x(); else while ($a) x(); }", 3, 4},
+
+		// The same for a match (if +1, else +1, match +2) and a boolean operator (+1 each).
+		{"else match scala", "a.scala",
+			"object O { def f(a: Boolean, k: Int): Int = { if (a) 1 else k match { case 1 => 10 case _ => 0 } } }", 4, 4},
+		{"else match scala braces", "a.scala",
+			"object O { def f(a: Boolean, k: Int): Int = { if (a) 1 else { k match { case 1 => 10 case _ => 0 } } } }", 4, 4},
+		{"else operator scala", "a.scala", "object O { def f(a: Boolean, b: Boolean): Boolean = { if (a) b else a || b } }", 3, 3},
+		{"else operator kotlin", "a.kt", "fun f(a: Boolean, b: Boolean): Boolean { return if (a) b else a || b }", 3, 3},
+
 		// A pattern test without branches is not a decision.
 		{"ruby one-line pattern test", "a.rb", "def f(k)\n  k in Integer\nend\n", 1, 0},
 	} {
