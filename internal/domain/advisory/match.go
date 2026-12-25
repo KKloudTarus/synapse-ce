@@ -109,6 +109,23 @@ func RangesEvaluable(ecosystem, version string, ranges []Range) bool {
 	return true
 }
 
+// RangeReadable reports whether the range says where it starts and its scheme can read every bound it names. The match
+// skips a bound it cannot read, so a version outside a range that is not readable may still be affected.
+func RangeReadable(ecosystem string, r Range) bool {
+	sc, ok := schemeFor(ecosystem, r.Type)
+	if !ok {
+		return false
+	}
+	starts := false
+	for _, e := range r.Events {
+		if !isOpenIntroduced(e.Introduced) && !sc.valid(eventBound(e)) {
+			return false
+		}
+		starts = starts || e.Introduced != ""
+	}
+	return starts
+}
+
 // BoundRelationUnresolved reports whether the version meets a range bound whose relation its scheme cannot
 // decide, such as a PyPI build compared with a bound that names a different local build (pep440_local.go).
 // Unlike RangesEvaluable it ignores ranges with no scheme or an unparseable version: it answers only "did

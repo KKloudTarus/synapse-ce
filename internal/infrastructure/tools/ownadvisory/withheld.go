@@ -192,7 +192,7 @@ func holdsApplicableBlocks(live, withheld advisory.Advisory, lookup packageLooku
 // withheldRelationship evaluates the withheld record's own affected blocks for the scanned version with the
 // matcher Scan uses. A block whose ranges have no sound comparator for the version leaves the relationship
 // undetermined, because the record could still include it. A GIT range lists commits, which no package version
-// can be compared with, so it is ignored when the block also has a version range.
+// can be compared with, so it is ignored when the block also has version ranges and all of them can be read.
 func withheldRelationship(a advisory.Advisory, lookup packageLookup) ports.WithheldRelationship {
 	if affected, _, _ := a.MatchDetails(lookup.ecosystem, lookup.name, lookup.version, lookup.architecture); affected {
 		return ports.WithheldAffects
@@ -204,14 +204,14 @@ func withheldRelationship(a advisory.Advisory, lookup packageLookup) ports.Withh
 		if !advisory.ArchitectureApplies(block.Architectures, lookup.architecture) {
 			continue
 		}
-		ranges := make([]advisory.Range, 0, len(block.Ranges))
+		ranges, readable := make([]advisory.Range, 0, len(block.Ranges)), true
 		for _, current := range block.Ranges {
 			if current.Type != "GIT" {
-				ranges = append(ranges, current)
+				ranges, readable = append(ranges, current), readable && advisory.RangeReadable(block.Ecosystem, current)
 			}
 		}
-		if len(ranges) == 0 {
-			ranges = block.Ranges // only commits: nothing places the version, so the relationship stays open
+		if len(ranges) == 0 || !readable {
+			ranges = block.Ranges // the commits may be all that places the version, so the relationship stays open
 		}
 		if !advisory.RangesEvaluable(block.Ecosystem, lookup.version, ranges) {
 			return ports.WithheldUndetermined

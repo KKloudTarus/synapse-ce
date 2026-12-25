@@ -899,7 +899,7 @@ reason, identities, package version and the relationship of the record's own ran
 (`includes_version`, `undetermined` or `excludes_version`), and a source warning says the same. When the
 ranges include the version or cannot be evaluated for it, the `sca` engine reports partial coverage with
 the reason `advisory_withheld` and `--require-complete` exits 1. A GIT range lists commits, so it is
-ignored when the record also has a version range. A version the ranges exclude keeps complete coverage
+ignored when the record also has version ranges with a start and bounds that can be read. A version the ranges exclude keeps complete coverage
 with the warning, and the warning does not make a server run partial. A scan whose packages no withheld
 record names is unchanged. The next import from the same source that merges the record deletes the
 withheld entry, and the notice clears. The notice also clears for a package version when catalog

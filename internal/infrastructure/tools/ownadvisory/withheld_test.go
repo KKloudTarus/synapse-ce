@@ -174,6 +174,9 @@ func TestWithheldAdvisoryNoticesAgainstRangesAndCatalog(t *testing.T) {
 	below := func(fixed string) advisory.Range {
 		return advisory.Range{Type: "ECOSYSTEM", Events: []advisory.Event{{Introduced: "0"}, {Fixed: fixed}}}
 	}
+	events := func(events ...advisory.Event) advisory.Range {
+		return advisory.Range{Type: "ECOSYSTEM", Events: events}
+	}
 	record := func(id string, aliases []string, ranges ...advisory.Range) advisory.Advisory {
 		return advisory.Advisory{ID: id, Aliases: aliases, Affected: []advisory.AffectedPackage{{Ecosystem: "PyPI", Package: "demo", Ranges: ranges}}}
 	}
@@ -203,6 +206,11 @@ func TestWithheldAdvisoryNoticesAgainstRangesAndCatalog(t *testing.T) {
 		{"commit range, version below the fix", record("GHSA-A", twoCVEs, git, below("36.0.0")), nil, ports.WithheldAffects},
 		{"only a commit range", record("GHSA-A", twoCVEs, git), nil, ports.WithheldUndetermined},
 		{"commit range and an unknown type", record("GHSA-A", twoCVEs, git, advisory.Range{Type: "UNKNOWN-SCHEME"}), nil, ports.WithheldUndetermined},
+		{"commit range and a start that cannot be read", record("GHSA-A", twoCVEs, git, events(advisory.Event{Introduced: "release-1"}, advisory.Event{Fixed: "2.0"})), nil, ports.WithheldUndetermined},
+		{"commit range and a fix that cannot be read", record("GHSA-A", twoCVEs, git, events(advisory.Event{Introduced: "99.0"}, advisory.Event{Fixed: "release-1"})), nil, ports.WithheldUndetermined},
+		{"commit range and a range without a start", record("GHSA-A", twoCVEs, git, events(advisory.Event{Fixed: "2.0"})), nil, ports.WithheldUndetermined},
+		{"commit range and an empty range", record("GHSA-A", twoCVEs, events(), git), nil, ports.WithheldUndetermined},
+		{"commit range, one readable range and one that is not", record("GHSA-A", twoCVEs, git, events(), below("0.30.0")), nil, ports.WithheldUndetermined},
 		{"one CVE is not reported", joined, []advisory.Advisory{first}, ports.WithheldAffects},
 		{"every identity is reported", joined, []advisory.Advisory{first, second}, ""},
 		{"a catalog range excludes the version", joined, []advisory.Advisory{record("CVE-2099-1001", first.Aliases, below("3.0")), second}, ports.WithheldAffects},
