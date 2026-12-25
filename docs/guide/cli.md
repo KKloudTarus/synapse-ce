@@ -259,12 +259,12 @@ synapse-cli scan <path|image-ref> [flags]
 | `--offline` | Make the scan run without network egress. Detection uses the local sources only, the owned advisory store, plus Grype's pre-synced database when `SYNAPSE_DETECTION_SOURCES` names it (Grype is not in the default set), and every network-capable resolver and enricher is switched off: npm, composer, poetry, Bundler, Maven, Gradle, the Maven Central JAR SHA-1 lookup, KEV/EPSS, online NVD CVSS backfill, deps.dev and PyPI license metadata, and AI false-positive triage. `SYNAPSE_OFFLINE=true` does the same. Recall drops in exchange; the run makes no outbound request. The owned advisory store is read from Postgres, so an offline scan needs `SYNAPSE_DB_DSN` pointing at a corpus loaded with `sync-advisories`, or Grype listed in `SYNAPSE_DETECTION_SOURCES` with its database pre-synced. With neither, a `full` or `vulnerabilities` scan stops with exit code 3 and `no detection sources resolved` rather than report a dependency scan that matched nothing; `--mode licenses` needs neither. Target acquisition is the one step outside the flag: a registry `--image` reference or a remote git URL is still fetched, so on an air-gapped runner point the scan at a local path or a local OCI layout. |
 | `--ignore-unfixed` | Ignore vulnerabilities that have no fix available. |
 | `--min-confidence low\|medium\|high\|very_high` | Drop findings below this confidence. Findings that carry no confidence (SAST/misconfig) are kept. Useful to cut lower-signal secret matches. |
-| `--base <ref>` | Scope line-anchored findings (SAST, secret, misconfig) to code changed vs this git ref (Clean-as-You-Code), so a repo with a backlog gates the pipeline only on what a change introduces. Dependency/license findings are not line-attributable and are kept, baseline those with `.synapseignore`. Local git repos only (not `--image`). With `--project`, the server records the result as partial; see [Changed-lines results in a Project](#changed-lines-results-in-a-project). |
+| `--base <ref>` | Scope line-anchored findings (SAST, secret, misconfig) to code changed vs this git ref (Clean-as-You-Code), so a repo with a backlog gates the pipeline only on what a change introduces. Dependency/license findings are not line-attributable and are kept, baseline those with `.synapseignore`. Local git repos only (not `--image`). The report, the `--json` document and the SARIF run name the base and the number of findings left out; see [Filtered results](#filtered-results). With `--project`, the server records the result as partial; see [Changed-lines results in a Project](#changed-lines-results-in-a-project). |
 | `--detection-priority comprehensive\|precise` | `comprehensive` (default) reports every match. `precise` moves single-source, non-KEV findings into a needs-verify queue that does not trip `--fail-on`. |
 | `--include-test` | Also gate on findings in test, fixture, and example paths, and on dependencies a manifest declares test-only (a Maven `<scope>test</scope>` dependency, a Gradle dependency used only by test configurations). They are reported but gate-exempt by default. |
 | `--verify-secrets` | Actively confirm each detected credential is live by making one minimal read-only API call to its provider's public host (GitHub, GitLab, OpenAI), stamping the finding verified/unverified/unknown. Opt-in and off by default, and IGNORED under `--offline` (which forbids network egress). It sends the raw leaked secret over the network to the public provider host, so use it only against credentials you are authorized to test; a self-managed-instance token is still sent to the public host and yields `unknown`. The secret is never logged or written to output; a verified live credential is raised to `very_high` confidence, and an unverified or unknown verdict never removes a finding. |
-| `--json` | Print the full scan result as JSON to stdout, for machine consumption in CI. When the scan finishes, stderr gets a short engine-coverage summary (how many required engines completed, each one that did not with its execution and reason, and the engines excluded on purpose) followed by every source warning in full, so a partial scan is visible without reading the document. The document's `result_accounting` array says, for each engine whose output is capped (static analysis keeps at most 500 findings), how many files were retained, evaluated and not evaluated, how many findings were retained and omitted, and whether the result is complete; see [Capped results](#capped-results). The `gate` object records the `--fail-on` decision: `fail_on`, `fail_on_unknown`, `at_or_above` (findings at or above the threshold that gate), `unrated_judged` and `unrated_not_judged` (findings without a severity, judged only with `--fail-on-unknown`), `background_exempt` (test-scope findings at or above the threshold or without a severity) and `ai_exempt`. |
-| `--sarif` | Print a SARIF 2.1.0 report to stdout, ready to upload to GitHub code scanning. Covers every finding kind; SAST, secret and misconfig findings carry a file and line so the platform annotates the exact source line, and a dependency finding points at the manifest that declares it, by a path relative to the scanned directory (a manifest outside it gets no location rather than an absolute path). Every result carries `partialFingerprints["synapseFindingKey/v1"]`, the SHA-256 of the finding's dedup key: the same finding gets the same value in every run and on every runner, so an importer can de-duplicate across runs. Two results that would share a value get none. Findings exempted from the CI gate by verified AI consensus remain present and carry an external suppression with the policy version and reason. `--fail-on` still sets the exit code. |
+| `--json` | Print the full scan result as JSON to stdout, for machine consumption in CI. When the scan finishes, stderr gets a short engine-coverage summary (how many required engines completed, each one that did not with its execution and reason, and the engines excluded on purpose) followed by every source warning in full, so a partial scan is visible without reading the document. The document's `result_accounting` array says, for each engine whose output is capped (static analysis keeps at most 500 findings), how many files were retained, evaluated and not evaluated, how many findings were retained and omitted, and whether the result is complete; see [Capped results](#capped-results). The `gate` object records the `--fail-on` decision: `fail_on`, `fail_on_unknown`, `at_or_above` (findings at or above the threshold that gate), `unrated_judged` and `unrated_not_judged` (findings without a severity, judged only with `--fail-on-unknown`), `background_exempt` (test-scope findings at or above the threshold or without a severity) and `ai_exempt`. The `filters` object counts the findings that `--base`, `--min-confidence` and `.synapseignore` left out; see [Filtered results](#filtered-results). |
+| `--sarif` | Print a SARIF 2.1.0 report to stdout, ready to upload to GitHub code scanning. Covers every finding kind; SAST, secret and misconfig findings carry a file and line so the platform annotates the exact source line, and a dependency finding points at the manifest that declares it, by a path relative to the scanned directory (a manifest outside it gets no location rather than an absolute path). Every result carries `partialFingerprints["synapseFindingKey/v1"]`, the SHA-256 of the finding's dedup key: the same finding gets the same value in every run and on every runner, so an importer can de-duplicate across runs. Two results that would share a value get none. Findings exempted from the CI gate by verified AI consensus remain present and carry an external suppression with the policy version and reason. If the scan is incomplete or leaves results out, the run says so in `invocations[0].toolExecutionNotifications`, and the run properties `synapse.resultAccounting` and `synapse.filters` hold the same counts as `--json`; stderr gets the same summary as with `--json`. `--fail-on` still sets the exit code. |
 | `--sarif-out <file>` | Write the same SARIF report to `<file>` and keep the human report on stdout. Prefer this in a pipeline: `--sarif` owns stdout, so redirecting it to a file leaves the job log with nothing but the exit code. |
 | `--sbom` | Print the generated CycloneDX SBOM to stdout instead of a findings report. The document has no field for a failed step, so when a required engine did not complete (for example a lockfile that does not parse) stderr gets the same engine-coverage summary as `--json`, naming each step that failed or did not run. A complete export prints no summary. The decision comes from the recorded engine outcomes, never from the component count, so an empty project stays quiet. The exit code is unchanged: only `--require-complete` turns incomplete coverage into exit `1`. |
 | `--server <url> --project <key>` | Record the result on a Synapse server as that project's next analysis. The token comes from `SYNAPSE_API_TOKEN`. `https` is required unless the host is loopback. See [Push results to the console](#push-results-to-the-console). |
@@ -312,7 +312,7 @@ the JSON document says what the cap left out in `result_accounting`:
 | `inputs_unscanned` | Files the walk reached but did not retain, because the source budget was full. |
 | `results_retained` | Findings the analyzer kept, before the severity floor and `.synapseignore` apply. |
 | `result_limit`, `result_limit_reached` | The cap, and whether the scan reached it. |
-| `results_omitted` | Matches found and dropped. It is exact only when `omissions_exact` is true; otherwise rules stopped early and later matches were never counted, so it is a lower bound. |
+| `results_omitted` | Matches found and dropped. It is exact only when `omissions_exact` is true; otherwise rules stopped early and later matches were never counted, so it is a lower bound. A `0` that is not exact means that the number is unknown, and the summary line says `an unknown number omitted`. |
 | `complete` | A fully evaluated tree with exactly 500 findings is complete. If a file's share refused a match, the result is incomplete even if only 12 of the 50 retained findings meet the severity floor. Filtering the main findings list leaves `results_retained` unchanged. |
 
 An incomplete result adds one warning with the same counts to the human report and to the `--json`
@@ -325,6 +325,37 @@ refused a match and that kept being evaluated, for example `1 refused a match at
 stopped early, 1 kept evaluating)` for one file with 57 quality matches: 50 retained, 7 omitted. Ten files
 holding exactly 50 security findings each give the complete 500 case and `0 refused a match at a per-file
 class share`, because no share refused anything.
+
+With `--base`, a limit that cuts the analysis of the whole tree short does not hide the change: static
+analysis looks at the changed lines once more with a limit of their own and adds what it finds there. So
+`results_retained` can be higher than `result_limit`. The accounting still describes the whole tree:
+
+- When `omissions_exact` is true, the findings added this way are taken off `results_omitted`. If that leaves 0,
+  nothing was left out and the result is complete.
+- Otherwise `results_omitted` stays the count of the whole-tree analysis, which can include findings added this
+  way, and the result stays incomplete, also when the changed lines were analyzed in full.
+
+With a scan time limit, the second look gets at most a quarter of the time that is left, so the scans after it can
+still run. `filters.changed_lines_incomplete` is `true` when static analysis may have missed changed lines: the
+time or a limit ended it early, a changed file did not fit the source budget, or a path was unreadable. The SARIF
+run and stderr then carry a warning. The exit code does not change; use `--require-complete` to fail such a scan.
+
+### Filtered results
+
+Three filters remove findings after the scan. The `filters` object of the `--json` document and the SARIF run
+property `synapse.filters` count what each one left out:
+
+| Field | Meaning |
+| --- | --- |
+| `findings_before` | Findings the scan returned, before the filters. Findings below `SYNAPSE_FINDING_MIN_SEVERITY` are already gone and are not counted here. With a floor above `info`, the SARIF run and the human report name it, and `--json` has it in `min_severity`. |
+| `findings_reported` | Findings in this document. |
+| `base`, `outside_changed_lines` | The git ref that limited the result to changed lines, and the findings left out because they are on other lines. `base` is absent when the result covers the whole tree. |
+| `changed_lines_incomplete` | `true` when static analysis may have missed changed lines, otherwise absent; see [Capped results](#capped-results). |
+| `min_confidence`, `below_min_confidence` | The `--min-confidence` value, absent when not set, and the findings below it. |
+| `synapseignore` | Findings that match a `.synapseignore` entry. |
+
+The filters run in the order `--min-confidence`, `--base`, `.synapseignore`, and each finding is counted once.
+The human report prints a `note:` line for each filter that applied.
 
 ### Suppressing findings with `.synapseignore`
 
@@ -393,12 +424,24 @@ Rules that apply to `--platform`:
   index does list. A tag that names a single-platform image is scanned as is when `--platform` is not set;
   with an explicit `--platform` the image's own platform must match, or the scan exits 3. The same check
   applies to a local `docker save` archive.
+- An index entry whose image configuration names another OS, architecture or variant than the index does is
+  scanned, because some publishers ship such images, and the exit code does not change. stderr and
+  `source_warnings` name both platforms. `image.os`, `image.architecture` and `image.variant` hold the platform of
+  the configuration, and `image.index_platform` the one of the index; it is absent when they agree. A platform or
+  variant that only one of them names agrees, and `aarch64` and `x86_64` count as `arm64` and `amd64`. With `--platform`, an index entry that names no
+  platform counts as `linux/amd64`.
 - `all` cannot be combined with `--json`, `--sarif`, `--sarif-out`, `--sbom` or `--push-sbom`, which each
   produce or replace one document; an engagement keeps one active imported SBOM. Run one scan per
   `--platform` for those outputs.
 - CycloneDX SBOMs (`--sbom` and `--push-sbom`) attribute `metadata.component` to the scanned image:
   type `container`, the manifest SHA-256, and `synapse:image:platform`, `synapse:image:digest` and
-  `synapse:image:index_digest` properties for the values the scan recorded.
+  `synapse:image:index_digest` properties for the values the scan recorded. An SBOM imported with `--push-sbom`
+  keeps these properties when they hold a valid digest or platform, so the CycloneDX export of the engagement
+  names the same image. `synapse:image:index_platform` is added when the index names another platform.
+- SARIF names the same values in `synapse.imagePlatform`, `synapse.imageDigest`, `synapse.imageIndexDigest` and
+  `synapse.imageIndexPlatform`, on the run and on each result. A finding stored with `--engagement` names the
+  platform in its message, and its fingerprint differs per platform, unless two image
+  configurations name the same one. The stored finding does not hold the digest.
 - `all` resolves the tag once and pins every platform's pull to that index digest, selecting each entry
   by its manifest digest. A tag pushed again during the run cannot mix two pushes into one result: the
   pulls keep reading the index the run started from, and a pull fails if the registry no longer serves

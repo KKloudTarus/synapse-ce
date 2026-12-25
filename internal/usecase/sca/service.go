@@ -4936,6 +4936,9 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	if w := unscannedPlatformsWarning(ws.Image); w != "" {
 		sourceWarnings = append(sourceWarnings, w)
 	}
+	if w := ImageIndexPlatformWarning(ws.Image); w != "" {
+		sourceWarnings = append(sourceWarnings, w)
+	}
 	// OS packages were cataloged but their distro release could not be resolved, was deliberately unsupported,
 	// or was resolved only by approximation. osCoverageWarnings turns those signals into structured warnings so
 	// none of the states ever reads as a clean OS posture (a hostile image cannot suppress its own OS vulns by

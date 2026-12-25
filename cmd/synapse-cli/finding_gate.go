@@ -118,9 +118,10 @@ func (g findingGate) verdict() error {
 	return nil
 }
 
-// scanJSONDocument is the --json result: the scan result itself plus the gate decision. The embedded
+// scanJSONDocument is the --json result: the scan result itself plus the gate decision and the CLI's filters. The embedded
 // pointer keeps every ScanResult field at the top level, so existing consumers read it unchanged.
 type scanJSONDocument struct {
 	*scauc.ScanResult
-	Gate findingGate `json:"gate"`
+	Gate    findingGate   `json:"gate"`
+	Filters resultFilters `json:"filters"`
 }
