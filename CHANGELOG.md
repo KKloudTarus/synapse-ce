@@ -310,6 +310,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Ruby `return(foo rescue 1)` now counts the rescue modifier (#2449).** The tree-sitter Ruby grammar
+  reads this form as a call to `foo` with a bare `rescue` argument, so the cognitive and cyclomatic scores
+  missed the handler and disagreed with the block form and other languages. The metrics walk now recognizes
+  that parse shape, including nesting inside its fallback, while a real `foo.rescue` method call and every
+  other language stays unchanged. The code quality guide also records that `return(foo() rescue 1)` still
+  fails to parse cleanly and leaves its method unmeasured.
 - **A source file that is too large for static analysis no longer passes as analyzed.** Static analysis does not
   read a source file over 1 MiB or a notebook over 16 MiB, and used to skip it without a notice. `gate` and
   `rating --fail-below` now exit `3` when such a file leaves the result open, also when the file was there
