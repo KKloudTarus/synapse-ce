@@ -81,7 +81,9 @@ const (
 	// once. An SBOM cached under 0.37.0 can differ in all three.
 	// 0.39.0: Python lockfiles that list different files of one release keep the smallest digest they share.
 	// An SBOM cached under 0.38.0 can lack it.
-	ownsbomVersion = "ownsbom/0.39.0"
+	// 0.40.0: nested Go modules that require one version keep its content checksum only when they agree on the
+	// source and the checksum. An SBOM cached under 0.39.0 can carry the checksum of the first folder by name.
+	ownsbomVersion = "ownsbom/0.40.0"
 	// maxManifestBytes caps a single manifest read so a hostile/corrupt repo cannot OOM the scan with an
 	// absurd file. Real manifests are KB–low-MB; exceeding this is malicious or wrong, so it fails loud.
 	maxManifestBytes = 64 << 20
@@ -104,6 +106,7 @@ type ParseInput struct {
 	// from here too (PathScope).
 	Root       string
 	workspaces map[npmWorkspace]bool
+	goContents goContents
 	// inputs records a file that a parser opens and SBOMProducerIdentity does not cover. Nil records nothing.
 	inputs *inputRecorder
 }
@@ -309,6 +312,7 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 	var goGraph string
 	workspaces := make(map[npmWorkspace]bool)
 	nestedRoots := make(map[int]string)
+	goSums := goContents{}
 	index := map[string]int{} // component identity -> position in comps
 	evidence := sbom.LicenseEvidenceIndex{}
 	pins := map[int]*lockPins{} // position in comps -> what each lockfile records, for a version several pin
@@ -339,7 +343,7 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 			content = decodeManifestText(content)
 		}
 		dir := filepath.Dir(path)
-		pcomps, pdeps, perr := parser.Parse(parseCtx, ParseInput{Dir: dir, Path: path, Content: content, Root: targetRef, workspaces: workspaces, inputs: inputs})
+		pcomps, pdeps, perr := parser.Parse(parseCtx, ParseInput{Dir: dir, Path: path, Content: content, Root: targetRef, workspaces: workspaces, goContents: goSums, inputs: inputs})
 		if perr != nil {
 			return fmt.Errorf("parse %s: %w", ports.DisplayPath(relToTarget(targetRef, path)), perr)
 		}
@@ -395,6 +399,9 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 			pins[i].apply(&comps[i])
 		} else {
 			comps[i].Checksums = OneChecksumPerAlgorithm(comps[i].Checksums)
+		}
+		if comps[i].GoModule != nil {
+			goSums.apply(&comps[i])
 		}
 	}
 	// A nested manifest can describe an installed workspace. Resolve owners
