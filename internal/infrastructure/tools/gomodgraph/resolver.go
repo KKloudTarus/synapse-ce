@@ -151,8 +151,12 @@ func (r *Resolver) selection(ctx context.Context, dir string) (map[string]select
 	return selected, edges, nil
 }
 
-func selectedContentSum(sums map[string]string, name string, sel selectedModule) (h1, contentModule string) {
-	// Same rule as gosum.Lookup, applied to go list's authoritative replace instead of the parsed go.mod.
+func selectedContentSum(sums map[string]string, work gosum.Replacements, name string, sel selectedModule) (h1, contentModule string) {
+	// Selection runs with GOWORK=off. Apply workspace overrides only to the
+	// checksum, using the selected version even when the minimum was raised.
+	if _, ok := work.Match(name, sel.version); ok {
+		return gosum.Lookup(sums, work, name, sel.version)
+	}
 	if !sel.replaced {
 		return sums[name+"@"+sel.version], ""
 	}
@@ -172,6 +176,10 @@ func selectedContentSum(sums map[string]string, name string, sel selectedModule)
 func addSelected(doc *sbom.SBOM, dir string, selected map[string]selectedModule) {
 	manifest := filepath.Join(dir, "go.mod")
 	sums := recordedSums(dir)
+	var work gosum.Replacements
+	if data, ok := readRegular(filepath.Join(dir, "go.work")); ok {
+		work = gosum.ParseWorkspace(data)["."]
+	}
 	have := make(map[string]int, len(selected))
 	components := doc.Components[:0]
 	for i := range doc.Components {
@@ -189,7 +197,7 @@ func addSelected(doc *sbom.SBOM, dir string, selected map[string]selectedModule)
 			facts.Selected = true
 			// The checksum and effective module follow the selected version. A declared minimum's checksum
 			// describes an older release, so a raised requirement never keeps it or a stale replacement.
-			facts.ContentH1, facts.ContentModule = selectedContentSum(sums, name, sel)
+			facts.ContentH1, facts.ContentModule = selectedContentSum(sums, work, name, sel)
 			c.GoModule = &facts
 			if version != resolved {
 				c.Version, c.PURL = resolved, goPURL+name+"@"+resolved
@@ -212,7 +220,7 @@ func addSelected(doc *sbom.SBOM, dir string, selected map[string]selectedModule)
 		}
 		sel := selected[name]
 		version := sel.version
-		h1, contentModule := selectedContentSum(sums, name, sel)
+		h1, contentModule := selectedContentSum(sums, work, name, sel)
 		c := sbom.Component{Name: name, Version: version, PURL: goPURL + name + "@" + version, Scope: sbom.ScopeUnknown, GoModule: &sbom.GoModule{Selected: true, ContentH1: h1, ContentModule: contentModule}}
 		c.Supplier, c.SupplierSource = sbom.SupplierWithSource("", c.PURL)
 		doc.Components = append(doc.Components, c)
@@ -223,8 +231,7 @@ func addSelected(doc *sbom.SBOM, dir string, selected map[string]selectedModule)
 const maxSumBytes = 64 << 20
 
 // recordedSums reads the root module's go.sum. The read is best effort: a missing, irregular or oversized
-// file leaves every checksum unknown and never affects the graph. go list -m is authoritative for root and
-// transitive replacements.
+// file leaves every checksum unknown and never affects the graph.
 func recordedSums(dir string) map[string]string {
 	if data, ok := readRegular(filepath.Join(dir, "go.sum")); ok {
 		return gosum.ContentSums(data)
