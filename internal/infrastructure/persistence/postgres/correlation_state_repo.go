@@ -20,10 +20,40 @@ type CorrelationStateRepository struct{ pool *pgxpool.Pool }
 var (
 	_ ports.CorrelationStateStore    = (*CorrelationStateRepository)(nil)
 	_ ports.CorrelationBacklogLister = (*CorrelationStateRepository)(nil)
+	_ ports.CorrelationLateProbe     = (*CorrelationStateRepository)(nil)
 )
 
 func NewCorrelationStateRepository(pool *pgxpool.Pool) *CorrelationStateRepository {
 	return &CorrelationStateRepository{pool: pool}
+}
+
+func (r *CorrelationStateRepository) MatchesDetectionSource(source *DetectionRecordRepository) bool {
+	return r != nil && r.pool != nil && source != nil && r.pool == source.pool
+}
+
+func (r *CorrelationStateRepository) HasLateCorrelationDetection(ctx context.Context, engagementID shared.ID, position correlation.SourcePosition, asOf time.Time) (bool, error) {
+	tenant, err := requireCorrelationStateTenant(ctx, engagementID)
+	if err != nil {
+		return false, err
+	}
+	if position.RecordedAt.IsZero() || position.ID.IsZero() || asOf.IsZero() {
+		return false, fmt.Errorf("%w: invalid correlation lookback", shared.ErrValidation)
+	}
+	var found bool
+	err = WithContextTenant(ctx, r.pool, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT EXISTS (
+			SELECT 1 FROM detections d
+			WHERE d.tenant_id=$1 AND d.engagement_id=$2
+			  AND d.recorded_at >= $3 AND (d.recorded_at,d.id) <= ($4,$5)
+			  AND (d.expires_at IS NULL OR d.expires_at > $6)
+			  AND NOT EXISTS (SELECT 1 FROM correlation_assignments a
+			    WHERE a.tenant_id=d.tenant_id AND a.engagement_id=d.engagement_id AND a.signal_id=d.id)
+		)`, tenant.String(), engagementID.String(), position.RecordedAt.Add(-correlation.LateStoreWindow), position.RecordedAt, position.ID.String(), asOf).Scan(&found)
+	})
+	if err != nil {
+		return false, fmt.Errorf("probe late correlation detections: %w", err)
+	}
+	return found, nil
 }
 
 func (r *CorrelationStateRepository) LoadCorrelationState(ctx context.Context, engagementID shared.ID, ids []shared.ID, activeLimit int) (correlation.State, error) {

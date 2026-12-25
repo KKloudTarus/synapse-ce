@@ -17,6 +17,11 @@ type CorrelationDetectionSource interface {
 	ListCorrelationSourcePage(ctx context.Context, engagementID shared.ID, after, through correlation.SourcePosition, retentionAsOf time.Time, limit int) ([]detection.Record, bool, error)
 }
 
+// CorrelationLateProbe finds unassigned, retained records in a completed source window.
+type CorrelationLateProbe interface {
+	HasLateCorrelationDetection(context.Context, shared.ID, correlation.SourcePosition, time.Time) (bool, error)
+}
+
 // CorrelationProvenanceSource obtains Received provenance only for the requested source records.
 type CorrelationProvenanceSource interface {
 	LoadReceivedTransitions(ctx context.Context, engagementID shared.ID, detectionIDs []shared.ID) ([]detectionprovenance.Transition, error)

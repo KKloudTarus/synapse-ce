@@ -24,16 +24,17 @@ type recKey struct{ eng, id shared.ID }
 // Postgres store gets from RLS. Within a tenant, a row is keyed by (engagement, id) to match the Postgres
 // uniqueness key. It keeps deep copies so a caller mutating a returned record cannot corrupt stored state.
 type DetectionRecordStore struct {
-	mu       sync.Mutex
-	byTenant map[shared.ID]map[recKey]detection.Record // tenant -> (engagement, record id) -> record
-	now      func() time.Time
+	mu        sync.Mutex
+	byTenant  map[shared.ID]map[recKey]detection.Record // tenant -> (engagement, record id) -> record
+	positions map[shared.ID]map[shared.ID][]correlation.SourcePosition
+	now       func() time.Time
 }
 
 var _ ports.DetectionRecordStore = (*DetectionRecordStore)(nil)
 
 // NewDetectionRecordStore constructs the store.
 func NewDetectionRecordStore() *DetectionRecordStore {
-	return &DetectionRecordStore{byTenant: map[shared.ID]map[recKey]detection.Record{}, now: func() time.Time { return time.Now().UTC() }}
+	return &DetectionRecordStore{byTenant: map[shared.ID]map[recKey]detection.Record{}, positions: map[shared.ID]map[shared.ID][]correlation.SourcePosition{}, now: func() time.Time { return time.Now().UTC() }}
 }
 
 // SetClock overrides the store's clock (tests only), so expiry-on-read is deterministic.
@@ -58,6 +59,16 @@ func (s *DetectionRecordStore) AppendDetection(ctx context.Context, r detection.
 		return nil
 	}
 	s.byTenant[tenant][k] = cloneRecord(r)
+	if s.positions[tenant] == nil {
+		s.positions[tenant] = map[shared.ID][]correlation.SourcePosition{}
+	}
+	position := correlation.SourcePosition{RecordedAt: r.RecordedAt.UTC(), ID: r.ID}
+	positions := s.positions[tenant][r.EngagementID]
+	index := sort.Search(len(positions), func(i int) bool { return !sourceAfter(position, positions[i]) })
+	positions = append(positions, correlation.SourcePosition{})
+	copy(positions[index+1:], positions[index:])
+	positions[index] = position
+	s.positions[tenant][r.EngagementID] = positions
 	return nil
 }
 
@@ -207,7 +218,15 @@ func (s *DetectionRecordStore) DeleteDetection(ctx context.Context, engagementID
 	if _, exists := s.byTenant[tenant][key]; !exists {
 		return false, nil
 	}
+	record := s.byTenant[tenant][key]
 	delete(s.byTenant[tenant], key)
+	position := correlation.SourcePosition{RecordedAt: record.RecordedAt.UTC(), ID: record.ID}
+	positions := s.positions[tenant][engagementID]
+	index := sort.Search(len(positions), func(i int) bool { return !sourceAfter(position, positions[i]) })
+	if index < len(positions) && positions[index] == position {
+		copy(positions[index:], positions[index+1:])
+		s.positions[tenant][engagementID] = positions[:len(positions)-1]
+	}
 	return true, nil
 }
 

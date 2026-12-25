@@ -31,7 +31,7 @@ func newLateCorrelation(t *testing.T, f *identityFixture, clock func() time.Time
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc, err := correlationuc.NewService(NewDetectionRecordRepository(f.runtime), provenance, NewEndpointTimelineRepository(f.runtime), NewCorrelationStateRepository(f.runtime), incidents, nil,
+	svc, err := correlationuc.NewService(NewDetectionRecordRepository(f.runtime), provenance, NewEndpointTimelineRepository(f.runtime), NewCorrelationStateRepository(f.runtime), NewCorrelationStateRepository(f.runtime), incidents, nil,
 		correlation.Config{Window: time.Hour, AllowedLateness: time.Minute, MaxPerIncident: 1000}, NewAuditLog(f.runtime), clock)
 	if err != nil {
 		t.Fatal(err)
@@ -304,6 +304,32 @@ func assignStored(t *testing.T, f *identityFixture, engagement shared.ID, ids ..
 	if _, err := f.admin.Exec(t.Context(), `INSERT INTO correlation_assignments(tenant_id,engagement_id,signal_id,incident_id,asset_id,entity_id,occurred_at,outcome)
 		SELECT tenant_id,engagement_id,id,'inc-'||id,asset_id,host_id,observed_at,'attached' FROM detections WHERE engagement_id=$1 AND id=ANY($2::text[])`, engagement.String(), ids); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCorrelationLateProbe(t *testing.T) {
+	f := newIdentityFixture(t)
+	seedBacklogEngagement(t, f, "tenant-a", "eng-1")
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	storeLate(t, f, "a", now.Add(-correlation.LateStoreWindow))
+	storeLate(t, f, "b", now)
+	assignStored(t, f, "eng-1", "b")
+	repo := NewCorrelationStateRepository(f.runtime)
+	ctx := shared.WithTenant(t.Context(), "tenant-a")
+	upper := correlation.SourcePosition{RecordedAt: now, ID: "b"}
+	check := func(want bool) {
+		t.Helper()
+		got, err := repo.HasLateCorrelationDetection(ctx, "eng-1", upper, now)
+		if err != nil || got != want {
+			t.Fatalf("probe = %v, %v, want %v", got, err, want)
+		}
+	}
+	check(true)
+	assignStored(t, f, "eng-1", "a")
+	check(false)
+	other := shared.WithTenant(t.Context(), "tenant-b")
+	if got, err := repo.HasLateCorrelationDetection(other, "eng-1", upper, now); err != nil || got {
+		t.Fatalf("cross-tenant probe = %v, %v", got, err)
 	}
 }
 

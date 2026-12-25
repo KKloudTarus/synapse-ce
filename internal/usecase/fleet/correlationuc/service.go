@@ -48,6 +48,7 @@ type Service struct {
 	provenance   ports.CorrelationProvenanceSource
 	timeline     ports.EndpointTimelineStore
 	state        ports.CorrelationStateStore
+	lateProbe    ports.CorrelationLateProbe
 	incidents    IncidentRecorder
 	reassessor   RiskReassessor
 	transactions ports.TenantTransactionRunner
@@ -65,8 +66,8 @@ func (s *Service) SetLogger(log *slog.Logger) {
 		s.log = log
 	}
 }
-func NewService(source ports.CorrelationDetectionSource, provenance ports.CorrelationProvenanceSource, timeline ports.EndpointTimelineStore, state ports.CorrelationStateStore, incidents IncidentRecorder, reassessor RiskReassessor, cfg correlation.Config, audit ports.AuditLogger, now func() time.Time) (*Service, error) {
-	if source == nil || provenance == nil || timeline == nil || state == nil || incidents == nil || audit == nil || now == nil {
+func NewService(source ports.CorrelationDetectionSource, provenance ports.CorrelationProvenanceSource, timeline ports.EndpointTimelineStore, state ports.CorrelationStateStore, probe ports.CorrelationLateProbe, incidents IncidentRecorder, reassessor RiskReassessor, cfg correlation.Config, audit ports.AuditLogger, now func() time.Time) (*Service, error) {
+	if source == nil || provenance == nil || timeline == nil || state == nil || probe == nil || incidents == nil || audit == nil || now == nil {
 		return nil, fmt.Errorf("%w: correlation dependencies are required", shared.ErrValidation)
 	}
 	cfg = cfg.Normalize()
@@ -76,7 +77,7 @@ func NewService(source ports.CorrelationDetectionSource, provenance ports.Correl
 	if cfg.MaxTimelineRefsPerDetection > cfg.MaxTimelineRefsPerPage || cfg.PageSize > 1000 || cfg.MaxActiveSessions > 10000 || cfg.MaxTimelineRefsPerDetection > 1000 || cfg.MaxTimelineRefsPerPage > 10000 {
 		return nil, fmt.Errorf("%w: correlation bounds exceed maximum", shared.ErrValidation)
 	}
-	return &Service{source: source, provenance: provenance, timeline: timeline, state: state, incidents: incidents, reassessor: reassessor, cfg: cfg, audit: audit, log: slog.Default(), now: now}, nil
+	return &Service{source: source, provenance: provenance, timeline: timeline, state: state, lateProbe: probe, incidents: incidents, reassessor: reassessor, cfg: cfg, audit: audit, log: slog.Default(), now: now}, nil
 }
 
 // CorrelateEngagement performs exactly one bounded step. Source pages are only materialized;
@@ -103,7 +104,7 @@ func (s *Service) CorrelateEngagement(ctx context.Context, actor string, engagem
 			}
 			if !found {
 				// A detection stored after the last snapshot read past it is read by a snapshot up to that position.
-				late, err := s.storedLate(ctx, engagementID, state.Checkpoint.Completed, nil)
+				late, err := s.storedLate(ctx, engagementID, state.Checkpoint.Completed)
 				if err != nil {
 					return Result{}, err
 				}
@@ -150,49 +151,16 @@ func (s *Service) Backlog(ctx context.Context) ([]shared.ID, error) {
 }
 
 // storedLate reports whether a detection recorded at most correlation.LateStoreWindow before position has no
-// assignment: it was stored after the snapshot up to position had read past it. The detections in pending
-// are being assigned by the current step.
-func (s *Service) storedLate(ctx context.Context, engagementID shared.ID, position correlation.SourcePosition, pending []shared.ID) (bool, error) {
+// assignment: it was stored after the snapshot up to position had read past it.
+func (s *Service) storedLate(ctx context.Context, engagementID shared.ID, position correlation.SourcePosition) (bool, error) {
 	if position.RecordedAt.IsZero() {
 		return false, nil // no snapshot completed, so none read past a detection
 	}
-	skip := make(map[shared.ID]struct{}, len(pending))
-	for _, id := range pending {
-		skip[id] = struct{}{}
+	found, err := s.lateProbe.HasLateCorrelationDetection(ctx, engagementID, position, s.now().UTC())
+	if err != nil {
+		return false, fmt.Errorf("read correlation lookback: %w", err)
 	}
-	// An empty id sorts before every detection id, so the page starts at the first detection of that instant.
-	after := correlation.SourcePosition{RecordedAt: position.RecordedAt.Add(-correlation.LateStoreWindow)}
-	for {
-		records, more, err := s.source.ListCorrelationSourcePage(ctx, engagementID, after, position, s.now().UTC(), s.cfg.PageSize)
-		if err != nil {
-			return false, fmt.Errorf("read correlation lookback: %w", err)
-		}
-		if err := validateSourcePage(records, engagementID, after, position, s.cfg.PageSize); err != nil {
-			return false, err
-		}
-		var ids []shared.ID
-		for _, record := range records {
-			if _, ok := skip[record.ID]; !ok {
-				ids = append(ids, record.ID)
-			}
-		}
-		if len(ids) > 0 {
-			state, err := s.state.LoadCorrelationState(ctx, engagementID, ids, s.cfg.MaxActiveSessions)
-			if err != nil {
-				return false, fmt.Errorf("load correlation lookback assignments: %w", err)
-			}
-			for _, id := range ids {
-				if _, known := state.KnownSignalIDs[id]; !known {
-					return true, nil
-				}
-			}
-		}
-		if !more || len(records) == 0 {
-			return false, nil
-		}
-		last := records[len(records)-1]
-		after = correlation.SourcePosition{RecordedAt: last.RecordedAt.UTC(), ID: last.ID}
-	}
+	return found, nil
 }
 
 func (s *Service) materialize(ctx context.Context, actor string, engagementID shared.ID, state correlation.State) (Result, error) {
@@ -437,12 +405,6 @@ func (s *Service) consume(ctx context.Context, actor string, engagementID shared
 		if _, more, err = s.source.CorrelationHighWater(ctx, engagementID, cp.Snapshot, s.now().UTC()); err != nil {
 			return Result{}, fmt.Errorf("read correlation high-water: %w", err)
 		}
-		// So does one stored behind it after it was read past; this page's signals are assigned below.
-		if !more {
-			if more, err = s.storedLate(ctx, engagementID, cp.Snapshot, ids); err != nil {
-				return Result{}, err
-			}
-		}
 	}
 	cfg := s.cfg
 	cfg.EngagementID = engagementID
@@ -485,6 +447,14 @@ func (s *Service) consume(ctx context.Context, actor string, engagementID shared
 	}
 	if err != nil {
 		return Result{}, err
+	}
+	if final && !more {
+		// A detection can be stored behind the snapshot while this page commits.
+		more, err = s.storedLate(ctx, engagementID, cp.Snapshot)
+		if err != nil {
+			s.log.Warn("post-commit correlation lookback failed", "engagement", engagementID, "err", err)
+			more = true
+		}
 	}
 	result := Result{Created: created, Updated: updated, Evicted: plan.Evicted, Phase: next.Phase, HasMore: more}
 	for _, inc := range append(append([]incident.Incident(nil), created...), updated...) {

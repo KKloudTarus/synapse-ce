@@ -1,0 +1,85 @@
+package memory
+
+import (
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/KKloudTarus/synapse-ce/internal/domain/correlation"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/detection"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+)
+
+func TestCorrelationLateProbeHonorsWindowAssignmentsAndTenant(t *testing.T) {
+	records, state := NewDetectionRecordStore(), NewCorrelationStateStore()
+	probe := NewCorrelationLateProbe(records, state)
+	ctx := ctxT("t1")
+	upper := correlation.SourcePosition{RecordedAt: time.Unix(1000, 0), ID: "z"}
+	state.ledger["t1"] = map[shared.ID]map[shared.ID]struct{}{"e1": {}}
+	for i := 0; i < 10000; i++ {
+		id := fmt.Sprintf("a%05d", i)
+		r := drRecord(t, id, "t1", "e1", "agent:1", 1, time.Time{})
+		if err := records.AppendDetection(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+		state.ledger["t1"]["e1"][shared.ID(id)] = struct{}{}
+	}
+	check := func(want bool) {
+		t.Helper()
+		found, err := probe.HasLateCorrelationDetection(ctx, "e1", upper, upper.RecordedAt)
+		if err != nil || found != want {
+			t.Fatalf("found %v, err %v, want %v", found, err, want)
+		}
+	}
+	check(false)
+	late := drRecord(t, "late", "t1", "e1", "agent:1", 1, time.Time{})
+	late.RecordedAt = upper.RecordedAt.Add(-correlation.LateStoreWindow)
+	if err := records.AppendDetection(ctx, late); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	late.RecordedAt = late.RecordedAt.Add(-time.Nanosecond)
+	records.DeleteDetection(ctx, "e1", "late")
+	if err := records.AppendDetection(ctx, late); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+	late.RecordedAt = upper.RecordedAt
+	late.ExpiresAt = upper.RecordedAt
+	records.DeleteDetection(ctx, "e1", "late")
+	if err := records.AppendDetection(ctx, late); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+	late.ExpiresAt = time.Time{}
+	records.DeleteDetection(ctx, "e1", "late")
+	late.TenantID = "t2"
+	if err := records.AppendDetection(ctxT("t2"), late); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+}
+
+func BenchmarkCorrelationLateProbe(b *testing.B) {
+	records, state := NewDetectionRecordStore(), NewCorrelationStateStore()
+	now := time.Unix(1000, 0).UTC()
+	records.byTenant["t1"] = make(map[recKey]detection.Record, 10000)
+	records.positions["t1"] = map[shared.ID][]correlation.SourcePosition{"e1": make([]correlation.SourcePosition, 0, 10000)}
+	state.ledger["t1"] = map[shared.ID]map[shared.ID]struct{}{"e1": make(map[shared.ID]struct{}, 10000)}
+	for i := 0; i < 10000; i++ {
+		id := shared.ID(fmt.Sprintf("a%05d", i))
+		records.byTenant["t1"][recKey{eng: "e1", id: id}] = detection.Record{ID: id, EngagementID: "e1", RecordedAt: now}
+		records.positions["t1"]["e1"] = append(records.positions["t1"]["e1"], correlation.SourcePosition{RecordedAt: now, ID: id})
+		state.ledger["t1"]["e1"][id] = struct{}{}
+	}
+	probe := NewCorrelationLateProbe(records, state)
+	ctx := ctxT("t1")
+	upper := correlation.SourcePosition{RecordedAt: now, ID: "z"}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		found, err := probe.HasLateCorrelationDetection(ctx, "e1", upper, now)
+		if err != nil || found {
+			b.Fatal(found, err)
+		}
+	}
+}

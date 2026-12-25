@@ -33,7 +33,7 @@ func newLateStore() *lateStore {
 // replica is the correlator of one API process whose clock runs offset from the others.
 func (s *lateStore) replica(t *testing.T, offset time.Duration, pageSize int) *Service {
 	t.Helper()
-	svc, err := NewService(s.records, s.provenance, s.timeline, s.state, s.incidents, nil,
+	svc, err := NewService(s.records, s.provenance, s.timeline, s.state, memory.NewCorrelationLateProbe(s.records, s.state), s.incidents, nil,
 		correlation.Config{Window: time.Hour, AllowedLateness: 5 * time.Minute, MaxPerIncident: 50, PageSize: pageSize},
 		&fakeAudit{}, func() time.Time { return lateBase.Add(time.Hour + offset) })
 	if err != nil {
@@ -288,7 +288,7 @@ func TestALookbackPageThatDoesNotAdvanceFailsTheStep(t *testing.T) {
 	s.store(t, "x", lateBase)
 	s.store(t, "b", lateBase.Add(time.Second))
 	s.run(t, s.replica(t, 0, 0))
-	svc, err := NewService(repeatingSource{s.records}, s.provenance, s.timeline, s.state, s.incidents, nil,
+	svc, err := newTestService(repeatingSource{s.records}, s.provenance, s.timeline, s.state, s.incidents, nil,
 		correlation.Config{Window: time.Hour, MaxPerIncident: 50, PageSize: 1}, &fakeAudit{}, func() time.Time { return lateBase.Add(time.Hour) })
 	if err != nil {
 		t.Fatal(err)
@@ -332,4 +332,78 @@ func TestALateDetectionBehindTheWatermarkIsIsolatedOnce(t *testing.T) {
 	if steps := s.run(t, svc); steps != 1 {
 		t.Fatalf("after a: %d steps, want 1 that does nothing", steps)
 	}
+}
+
+type commitHookState struct {
+	*memory.CorrelationStateStore
+	afterCommit func()
+}
+
+func (s *commitHookState) CommitCorrelationConsume(ctx context.Context, engagementID shared.ID, expected uint64, next correlation.Checkpoint, added []correlation.Assignment, active []correlation.ActiveSession, snapshot correlation.SourcePosition, complete bool) error {
+	err := s.CorrelationStateStore.CommitCorrelationConsume(ctx, engagementID, expected, next, added, active, snapshot, complete)
+	if err == nil && complete && s.afterCommit != nil {
+		hook := s.afterCommit
+		s.afterCommit = nil
+		hook()
+	}
+	return err
+}
+
+type failNextPageSource struct {
+	*memory.DetectionRecordStore
+	fail bool
+}
+
+func (s *failNextPageSource) ListCorrelationSourcePage(ctx context.Context, engagementID shared.ID, after, through correlation.SourcePosition, asOf time.Time, limit int) ([]detection.Record, bool, error) {
+	if s.fail {
+		s.fail = false
+		return nil, false, errors.New("temporary source failure")
+	}
+	return s.DetectionRecordStore.ListCorrelationSourcePage(ctx, engagementID, after, through, asOf, limit)
+}
+
+func TestDetectionStoredDuringFinalCommitIsReported(t *testing.T) {
+	s := newLateStore()
+	svc := s.replica(t, 0, 0)
+	s.store(t, "b", lateBase.Add(time.Second))
+	svc.state = &commitHookState{CorrelationStateStore: s.state, afterCommit: func() {
+		s.store(t, "a", lateBase)
+	}}
+	for step := 0; step < 2; step++ {
+		if _, err := svc.CorrelateEngagement(testCtx(), "agent-1", "eng-1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result, err := svc.CorrelateEngagement(testCtx(), "agent-1", "eng-1")
+	if err != nil || result.Phase != "" || !result.HasMore {
+		t.Fatalf("final step = %+v, %v; want more work", result, err)
+	}
+	s.run(t, svc)
+	s.assignedOnce(t, "a", "b")
+}
+
+func TestFailedPostCommitLookbackPreservesResultAndRetries(t *testing.T) {
+	s := newLateStore()
+	svc := s.replica(t, 0, 0)
+	audit := &fakeAudit{}
+	svc.audit = audit
+	source := &failNextPageSource{DetectionRecordStore: s.records}
+	svc.source = source
+	svc.lateProbe = testLateProbe{source: source, state: s.state, pageSize: svc.cfg.PageSize, activeLimit: svc.cfg.MaxActiveSessions}
+	svc.state = &commitHookState{CorrelationStateStore: s.state, afterCommit: func() {
+		s.store(t, "a", lateBase)
+		source.fail = true
+	}}
+	s.store(t, "b", lateBase.Add(time.Second))
+	for step := 0; step < 2; step++ {
+		if _, err := svc.CorrelateEngagement(testCtx(), "agent-1", "eng-1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result, err := svc.CorrelateEngagement(testCtx(), "agent-1", "eng-1")
+	if err != nil || !result.HasMore || len(result.Created) != 1 || audit.n != 3 {
+		t.Fatalf("final step = %+v, %v; audits = %d; want committed result and retry", result, err, audit.n)
+	}
+	s.run(t, svc)
+	s.assignedOnce(t, "a", "b")
 }

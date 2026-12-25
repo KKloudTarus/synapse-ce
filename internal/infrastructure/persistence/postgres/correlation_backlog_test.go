@@ -205,7 +205,7 @@ func newBacklogCorrelation(t *testing.T, f *identityFixture) *correlationuc.Serv
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc, err := correlationuc.NewService(NewDetectionRecordRepository(f.runtime), provenance, NewEndpointTimelineRepository(f.runtime), NewCorrelationStateRepository(f.runtime), incidents, nil,
+	svc, err := correlationuc.NewService(NewDetectionRecordRepository(f.runtime), provenance, NewEndpointTimelineRepository(f.runtime), NewCorrelationStateRepository(f.runtime), NewCorrelationStateRepository(f.runtime), incidents, nil,
 		correlation.Config{Window: time.Hour, AllowedLateness: time.Minute, MaxPerIncident: 100, PageSize: 7}, NewAuditLog(f.runtime), func() time.Time { return time.Now().UTC() })
 	if err != nil {
 		t.Fatal(err)
