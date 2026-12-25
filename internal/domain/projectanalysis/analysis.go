@@ -786,12 +786,41 @@ var severityCountMetrics = map[string]bool{
 // review whose check was unavailable or failed. Such a value is a lower bound, so the gate cannot pass on it. A check that
 // was not requested leaves the grade qualified in the report but does not block the gate.
 func gatesUnsupportedRating(gate qualitygate.Gate, rep rating.Report) bool {
-	findingsMissing := slices.ContainsFunc(rep.MissingChecks(), func(o rating.CheckOutcome) bool { return o.Check == "bugs" || o.Check == "structural" })
+	missing := rep.MissingChecks()
+	lacks := func(checks ...string) bool {
+		return slices.ContainsFunc(missing, func(o rating.CheckOutcome) bool { return slices.Contains(checks, o.Check) })
+	}
+	findingsMissing := lacks("bugs", "structural", rating.CheckSecretScan, rating.CheckMisconfigScan)
 	for _, c := range gate.Conditions {
 		if findingsMissing && severityCountMetrics[c.Metric] {
 			return true
 		}
+		switch c.Metric {
+		case qualitygate.MetricNewSecret:
+			if lacks(rating.CheckSecretScan) {
+				return true
+			}
+			continue
+		case qualitygate.MetricSecurityHotspotsReviewed, qualitygate.MetricNewSecurityHotspotsReviewed:
+			// The secret scanner never reports a hotspot, so only the other security checks count here.
+			if slices.ContainsFunc(missing, func(o rating.CheckOutcome) bool {
+				return o.Check != rating.CheckSecretScan && securityGapHas(rep, o)
+			}) {
+				return true
+			}
+			continue
+		}
 		if dim, ok := gateMetricDimensions[c.Metric]; ok && rep.Unsupported(dim) {
+			return true
+		}
+	}
+	return false
+}
+
+// securityGapHas reports whether the security grade lacks o.
+func securityGapHas(rep rating.Report, o rating.CheckOutcome) bool {
+	for _, g := range rep.Gaps {
+		if g.Dimension == rating.Security && slices.Contains(g.Missing, o) {
 			return true
 		}
 	}
