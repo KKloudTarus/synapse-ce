@@ -94,7 +94,7 @@ func (s *DotNetScanner) ScanImports(ctx context.Context, dir string) (ports.Sour
 	walker := newSourceWalker(s.limits, []string{".cs", ".vb", ".cshtml", ".razor"}, dotnetSkipDir).
 		withExemptCoverage(dotnetSkipDir)
 	scan, err := walker.walk(ctx, dir, func(p string, content []byte, out *scanAccumulator) {
-		raw := stripLineComments(string(content), "//")
+		raw := stripDotNetSourceComments(p, string(content))
 		emitDotNetReferences(out, raw)
 		emitDotNetReflection(out, raw, p)
 	})
@@ -474,7 +474,7 @@ func (s *DotNetScanner) observeProjectImports(ctx context.Context, dir string, o
 			}
 		}
 		if isObjSource {
-			emitDotNetReferences(out, stripLineComments(body, "//"))
+			emitDotNetReferences(out, stripDotNetSourceComments(p, body))
 			if isGeneratedGlobalUsings(name) {
 				generatedPaths = append(generatedPaths, p)
 			}

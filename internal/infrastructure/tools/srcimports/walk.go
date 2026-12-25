@@ -1,6 +1,7 @@
 package srcimports
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -437,6 +438,258 @@ func stripLineComments(body, marker string) string {
 		sb.WriteByte('\n')
 	}
 	return sb.String()
+}
+
+// commentDialect selects the literal and block-comment rules of one C-family language.
+type commentDialect struct {
+	nestedBlock    bool // Rust block comments nest
+	multilineStr   bool // Rust "..." literals may span lines
+	cppRawStrings  bool // C/C++ R"delim(...)delim" literals
+	rustRawStrings bool // Rust r#"..."#, br#"..."#, cr#"..."# literals
+	csharpStrings  bool // C# verbatim @"..." and interpolated @$"..." forms
+}
+
+var (
+	cppCommentDialect    = commentDialect{cppRawStrings: true}
+	rustCommentDialect   = commentDialect{nestedBlock: true, multilineStr: true, rustRawStrings: true}
+	dotNetCommentDialect = commentDialect{csharpStrings: true}
+)
+
+// stripComments removes `//` line comments and `/* ... */` block comments in one forward pass that knows
+// the language's string and character literals, so a comment marker inside a literal is not a comment and a
+// marker inside a comment does not start another comment. Comments are replaced with spaces and every
+// newline is kept, so offsets and line numbers are unchanged.
+func stripComments(body string, dialect commentDialect) string {
+	b := []byte(body)
+	n := len(b)
+	for i := 0; i < n; {
+		switch c := b[i]; {
+		case c == '/' && i+1 < n && b[i+1] == '/':
+			for i < n && b[i] != '\n' {
+				b[i] = ' '
+				i++
+			}
+		case c == '/' && i+1 < n && b[i+1] == '*':
+			b[i], b[i+1] = ' ', ' '
+			i += 2
+			depth := 1
+			for i < n && depth > 0 {
+				if dialect.nestedBlock && b[i] == '/' && i+1 < n && b[i+1] == '*' {
+					depth++
+					b[i], b[i+1] = ' ', ' '
+					i += 2
+					continue
+				}
+				if b[i] == '*' && i+1 < n && b[i+1] == '/' {
+					depth--
+					b[i], b[i+1] = ' ', ' '
+					i += 2
+					continue
+				}
+				if b[i] != '\n' {
+					b[i] = ' '
+				}
+				i++
+			}
+		case dialect.rustRawStrings && rustRawStringStart(b, i):
+			i = rustRawStringEnd(b, i)
+		case dialect.cppRawStrings && c == '"':
+			if end, ok := cppRawStringEnd(b, i); ok {
+				if end >= n {
+					i = n
+				} else {
+					i = end + 1
+				}
+				continue
+			}
+			i = skipQuotedLiteral(b, i, '"', dialect.multilineStr)
+		case dialect.csharpStrings && c == '@' && i+1 < n && b[i+1] == '"':
+			i = skipCSharpVerbatim(b, i+1)
+		case dialect.csharpStrings && c == '@' && i+2 < n && b[i+1] == '$' && b[i+2] == '"':
+			i = skipCSharpVerbatim(b, i+2)
+		case dialect.csharpStrings && c == '"' && i+2 < n && b[i+1] == '"' && b[i+2] == '"':
+			// A C# raw string closes with the same number of quotes that opened it.
+			start := i
+			i += 3
+			for i < n && b[i] == '"' {
+				i++
+			}
+			if offset := bytes.Index(b[i:], b[start:i]); offset >= 0 {
+				i += offset + (i - start)
+			} else {
+				i = n
+			}
+		case c == '"':
+			i = skipQuotedLiteral(b, i, '"', dialect.multilineStr)
+		case c == '\'':
+			if end, ok := quotedCharEnd(b, i); ok {
+				i = end + 1
+				continue
+			}
+			i++
+		default:
+			i++
+		}
+	}
+	return string(b)
+}
+
+// skipQuotedLiteral returns the index just after the closing quote of a "..." literal at quote, or at the
+// newline/EOF of an unterminated one (EOF only when multiline). Backslash escapes the next byte, including a
+// line continuation.
+func skipQuotedLiteral(b []byte, quote int, q byte, multiline bool) int {
+	for j := quote + 1; j < len(b); j++ {
+		switch b[j] {
+		case '\\':
+			if j+1 < len(b) {
+				j++
+			}
+		case q:
+			return j + 1
+		case '\n':
+			if !multiline {
+				return j + 1
+			}
+		}
+	}
+	return len(b)
+}
+
+// skipCSharpVerbatim returns the index just after the closing quote of an @"..." string at quote. A doubled
+// quote is an escaped quote and the literal may span lines.
+func skipCSharpVerbatim(b []byte, quote int) int {
+	for j := quote + 1; j < len(b); j++ {
+		if b[j] != '"' {
+			continue
+		}
+		if j+1 < len(b) && b[j+1] == '"' {
+			j++
+			continue
+		}
+		return j + 1
+	}
+	return len(b)
+}
+
+// rustRawStringStart reports whether i begins a Rust raw string literal: r"...", r#"..."#, br#"..."#, or
+// cr#"..."#. A raw identifier r#name does not open one.
+func rustRawStringStart(b []byte, i int) bool {
+	if i > 0 && isRustIdentByte(b[i-1]) {
+		return false
+	}
+	p := i
+	switch b[p] {
+	case 'r':
+		p++
+	case 'b', 'c':
+		p++
+		if p >= len(b) || b[p] != 'r' {
+			return false
+		}
+		p++
+	default:
+		return false
+	}
+	for p < len(b) && b[p] == '#' {
+		p++
+	}
+	return p < len(b) && b[p] == '"'
+}
+
+// rustRawStringEnd returns the index just after the closing quote and matching hash count of a Rust raw
+// string at i, or len(b) when it is unterminated.
+func rustRawStringEnd(b []byte, i int) int {
+	p := i
+	if b[p] == 'b' || b[p] == 'c' {
+		p++
+	}
+	p++ // the r
+	hashes := 0
+	for p < len(b) && b[p] == '#' {
+		hashes++
+		p++
+	}
+	p++ // the opening quote
+	for p < len(b) {
+		if b[p] != '"' {
+			p++
+			continue
+		}
+		if p+hashes < len(b) {
+			match := true
+			for k := 1; k <= hashes; k++ {
+				if b[p+k] != '#' {
+					match = false
+					break
+				}
+			}
+			if match {
+				return p + hashes + 1
+			}
+		}
+		p++
+	}
+	return len(b)
+}
+
+// quotedCharEnd returns the closing quote index of a single-character literal at i, or ok=false when the
+// apostrophe is a C++ digit separator, a Rust lifetime, or an unterminated literal.
+func quotedCharEnd(b []byte, i int) (int, bool) {
+	j := i + 1
+	if j >= len(b) || b[j] == '\n' {
+		return 0, false
+	}
+	if b[j] == '\\' {
+		j++
+		if j >= len(b) || b[j] == '\n' {
+			return 0, false
+		}
+		switch b[j] {
+		case 'x', 'u', 'U':
+			if b[j] == 'u' && j+1 < len(b) && b[j+1] == '{' {
+				j += 2
+				start := j
+				for j < len(b) && j-start < 8 && commentHexByte(b[j]) {
+					j++
+				}
+				if j >= len(b) || j == start || b[j] != '}' {
+					return 0, false
+				}
+				j++
+			} else {
+				j++
+				for j < len(b) && commentHexByte(b[j]) {
+					j++
+				}
+			}
+		default:
+			if b[j] >= '0' && b[j] <= '7' {
+				for digits := 0; digits < 3 && j < len(b) && b[j] >= '0' && b[j] <= '7'; digits++ {
+					j++
+				}
+			} else {
+				_, size := utf8.DecodeRune(b[j:])
+				if size < 1 {
+					size = 1
+				}
+				j += size
+			}
+		}
+	} else {
+		_, size := utf8.DecodeRune(b[j:])
+		if size < 1 {
+			size = 1
+		}
+		j += size
+	}
+	if j < len(b) && b[j] == '\'' {
+		return j, true
+	}
+	return 0, false
+}
+
+func commentHexByte(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
 }
 
 // normalizeNames lowercases, trims, sorts and deduplicates a name list.
