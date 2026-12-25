@@ -310,6 +310,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A sink in an arrow handler sees a declaration on its opening line (#2363).** Static analysis ignored
+  an assignment such as `const q = req.query` when it sat on the same line as the opening
+  `router.get("/p", async (req, res) => {`, because the call's opening parenthesis was still unclosed.
+  It now treats the start of the handler body as a new statement, so a guard on the same property or on
+  the whole container still marks the finding `guarded`, while a guard on a sibling property or another
+  variable leaves it `propagated`. The findings and split-line handlers are unchanged.
 - **A source file that is too large for static analysis no longer passes as analyzed.** Static analysis does not
   read a source file over 1 MiB or a notebook over 16 MiB, and used to skip it without a notice. `gate` and
   `rating --fail-below` now exit `3` when such a file leaves the result open, also when the file was there
