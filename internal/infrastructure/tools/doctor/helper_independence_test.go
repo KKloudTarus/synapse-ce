@@ -13,21 +13,20 @@ import (
 var helperPanelInputs = filepath.Join("..", "misconfig", "testdata", "helper_panel", "inputs")
 
 // TestHelperDeclaredSupportIsIndependent checks the declared support for each helper against every
-// combination of the other two. helm, kustomize and the synapse-ast sidecar are each found, missing, or (for
-// the renderers) found with a failing version command. Each helper's probe and the dimension it feeds must
+// combination of the other two. helm, kustomize and the synapse-ast sidecar are each found, missing, or
+// found but failing its check. Each helper's probe and the dimension it feeds must
 // follow that helper alone, so removing or breaking one helper cannot change what another one declares.
 func TestHelperDeclaredSupportIsIndependent(t *testing.T) {
 	type state string
 	const (
 		found  state = "found"
-		broken state = "broken" // on PATH, but its version command fails
+		broken state = "broken" // on PATH, but its check fails
 		gone   state = "missing"
 	)
 	renderers := []state{found, broken, gone}
-	sidecar := []state{found, gone}
 	for _, helm := range renderers {
 		for _, kustomize := range renderers {
-			for _, ast := range sidecar {
+			for _, ast := range renderers {
 				name := "helm " + string(helm) + ", kustomize " + string(kustomize) + ", ast " + string(ast)
 				t.Run(name, func(t *testing.T) {
 					onPath := map[string]string{}
@@ -41,9 +40,15 @@ func TestHelperDeclaredSupportIsIndependent(t *testing.T) {
 						}
 					}
 					rep, err := Probe(context.Background(), helperPanelInputs, Options{
-						LookPath:     fakeLookPath(onPath),
-						Version:      versionFailingFor(failing),
-						SidecarPath:  "synapse-ast",
+						LookPath:    fakeLookPath(onPath),
+						Version:     versionFailingFor(failing),
+						SidecarPath: "synapse-ast",
+						CheckSidecar: func(_ context.Context, path string) error {
+							if failing[path] {
+								return errors.New("cannot run")
+							}
+							return nil
+						},
 						JavaHomePath: filepath.Join(t.TempDir(), "missing-java-home"),
 					})
 					if err != nil {
