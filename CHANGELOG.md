@@ -403,6 +403,16 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   correlation has started, for example by one call of the correlate route. This can create many incidents
   and notifications at once.
 
+- **A detection with an unusable timeline event no longer blocks correlation for its engagement (#2520).** When a
+  detection cited an event that the endpoint timeline did not hold, cited one event twice, or cited an event of
+  another agent, every step refused the page, and no later detection of the engagement got an incident. One agent
+  could hold back the incidents of the others this way. Such a detection is now correlated without its timeline; the
+  API or worker logs it with the reason, and the audit entry counts it in `timeline_skipped`. A missing event is
+  awaited for one minute after the detection was received, and an event that is stored after its detection was
+  correlated is not added later. Engagements that are already blocked continue after the upgrade, which can create
+  many incidents and notifications at once. A skipped timeline is no longer reported again by every later
+  snapshot, also for a detection over its reference limit.
+
 - **A checksum that lockfiles disagree on stays out of the inventory for every lockfile type (#2481).**
   When two folders pinned one package version with different digests, the owned producer dropped the digest,
   and the step that fills in missing digests then took it from the first `package-lock.json`,
@@ -459,6 +469,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   reach one resource only. They now point at the patch line, also when the patch belongs to a component. A target
   that can reach several resources, or whose match is uncertain, keeps the declaration as before. Findings that
   move to the patch line are stored as new findings on the next scan, and the ones on the old line close.
+
+- **Fewer findings on a Kustomize overlay fall back to the resource.** A missing namespace or container setting
+  lost its line when a merge patch could reach several resources, although such a patch does not cause it. A
+  finding also stayed on the resource when a merge patch named one whose name or namespace a replacement had
+  set, even if no other resource could be meant. These findings point at the line again.
 
 - **Kubernetes objects inside a `List` are checked.** A manifest of `kind: List`, which `kubectl get -o yaml`
   writes for several objects, gave no findings and still counted as fully assessed. Each item of a `List`, a

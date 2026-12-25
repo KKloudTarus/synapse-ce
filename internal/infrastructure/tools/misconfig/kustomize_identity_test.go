@@ -106,6 +106,44 @@ func TestKustomizeKeysThatAreCertain(t *testing.T) {
 	}
 }
 
+// A merge patch without a target reaches one resource, so the only one that can have the key it names is that resource.
+func TestKustomizeMergePatchOfAnUnknownName(t *testing.T) {
+	const renamed = "resources: [a.yaml]\nreplacements:\n  - source: {kind: Pod, fieldPath: metadata.labels.app}\n    targets:\n      - {select: {kind: Pod}, fieldPaths: [metadata.name]}\n"
+	one := targetPod("api", "prod", "app: core")
+	for name, tc := range map[string]struct {
+		base, resources, patches string
+		pinned                   bool
+	}{
+		"the only resource":                             {base: one, pinned: true},
+		"beside a certain one":                          {base: one, resources: "b.yaml", pinned: true},
+		"beside a generated one":                        {base: one, resources: "b.yaml]\nconfigMapGenerator: [{name: c}", pinned: true},
+		"two that were renamed":                         {base: one + "---\n" + targetPod("web", "prod", "app: web")},
+		"beside one that is not read":                   {base: one, resources: "none.yaml"},
+		"after an unread patch":                         {base: one, resources: "b.yaml", patches: "  - {path: none.yaml, target: {name: web}}\n"},
+		"after an op on a kind before another document": {base: one, resources: "b.yaml", patches: "  - target: {kind: Job}\n    patch: |\n      - {op: replace, path: /kind, value: Pod}\n      ---\n      - {op: test, path: /kind, value: Pod}\n"},
+		"after an op on a kind by a merge key":          {base: one, resources: "b.yaml", patches: "  - target: {kind: Job}\n    patch: |\n      - &r {op: replace, path: /spec, value: {}}\n      - {<<: *r, path: /kind, value: Pod}\n"},
+		"after a change of a kind in a second document": {base: one, resources: "b.yaml, c.yaml", patches: "  - options: {allowKindChange: true}\n    patch: |\n      " + strings.ReplaceAll(relabel("web")+"---\n"+relabel("cache"), "\n", "\n      ") + "\n"},
+		"after a file of replacements that is not read": {base: one, resources: "unread"},
+		"after a test of a kind":                        {base: one, resources: "b.yaml", patches: "  - {path: test.yaml, target: {kind: Pod}}\n", pinned: true},
+		"after an op on a kind":                         {base: one, resources: "b.yaml", patches: "  - {path: kind.yaml, target: {kind: Job}}\n"},
+		"after a change of a kind":                      {base: one, resources: "b.yaml", patches: "  - {path: job.yaml, target: {kind: Pod}, options: {allowKindChange: true}}\n"},
+	} {
+		root := t.TempDir()
+		writeTree(t, root, map[string]string{
+			"base/a.yaml": tc.base, "base/kustomization.yaml": renamed, "b.yaml": targetPod("web", "prod", ""),
+			"c.yaml": targetPod("cache", "prod", ""), "test.yaml": "- {op: test, path: /kind, value: Pod}\n",
+			"kind.yaml": "- {op: replace, path: /kind, value: Pod}\n", "job.yaml": strings.Replace(relabel("x"), "Pod", "Job", 1),
+			"merge.yaml":                renamePatch("core") + "  namespace: prod\nspec: {hostPID: true}\n",
+			"unread/kustomization.yaml": "resources: [../job.yaml]\nreplacements: [{path: none.yaml}]\n",
+			"kustomization.yaml":        "resources: [base, " + tc.resources + "]\npatches:\n" + tc.patches + "  - {path: merge.yaml}\n",
+		})
+		r := buildKustomizeAttribution(t.Context(), root, root).byKey["Pod\x00prod\x00api"]
+		if pinned := r.patches != nil && r.patches.file == "merge.yaml"; pinned != tc.pinned {
+			t.Errorf("%s: followed %v, want %v", name, pinned, tc.pinned)
+		}
+	}
+}
+
 // The labels and annotations of a resource are followed up to a number of them, and are unknown behind it.
 func TestKustomizeKnownPairsAreLimited(t *testing.T) {
 	for _, field := range []string{"labels", "annotations"} {

@@ -250,8 +250,7 @@ func TestCorrelationSnapshotExcludesConcurrentDetectionUntilNextSnapshot(t *test
 }
 
 // A detection over its own reference limit does not freeze the snapshot: the detection signal is
-// staged without its timeline, which is not fetched (the timeline store holds neither event, so a fetch
-// would fail the step), and the source cursor moves past it.
+// staged without its timeline, and the source cursor moves past it.
 func TestCorrelationFanoutOverDetectionLimitStillAdvancesMaterialization(t *testing.T) {
 	base := time.Unix(1_700_000_000, 0).UTC()
 	ctx := testCtx()
@@ -320,7 +319,7 @@ func TestCorrelationActiveSessionEvictionMakesTerminalForwardProgress(t *testing
 	}
 }
 
-func TestSignalsLoadsOnlyCausalTimelineAndRejectsContradictions(t *testing.T) {
+func TestSignalsLoadsOnlyCausalTimelineAndLeavesOutContradictions(t *testing.T) {
 	ctx := testCtx()
 	base := time.Unix(1_700_000_000, 0).UTC()
 	records := []detection.Record{{ID: "d1", AgentID: "agent-1", AssetID: "asset-1", Detection: detection.Detection{HostID: "host-1", Observed: base, Severity: shared.SeverityHigh, RuleID: "r"}}}
@@ -353,8 +352,9 @@ func TestSignalsLoadsOnlyCausalTimelineAndRejectsContradictions(t *testing.T) {
 	if err := timeline.AppendTimeline(ctx, entries[:1]); err != nil {
 		t.Fatal(err)
 	}
-	svc.timeline = timeline
-	if _, err := svc.sourceSignals(ctx, "eng-1", records); err == nil {
-		t.Fatal("wrong timeline agent must fail closed")
+	svc.timeline, svc.state = timeline, memory.NewCorrelationStateStore()
+	part, err := svc.sourceSignals(ctx, "eng-1", base, records)
+	if err != nil || len(part.signals) != 1 || part.signals[0].ID != "d1" || len(part.skipped) != 1 || part.skipped[0].reason != skipContradictory {
+		t.Fatalf("event of another agent: part=%+v err=%v, want only the detection signal and one skip", part, err)
 	}
 }
