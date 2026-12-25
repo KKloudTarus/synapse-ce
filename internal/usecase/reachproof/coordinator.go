@@ -19,6 +19,7 @@ package reachproof
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -348,7 +349,27 @@ func (c *Coordinator) Record(ctx context.Context, engagementID shared.ID, target
 		claim.EntrypointsPresent = entrypointsPresent
 		if !reachable {
 			if c.raiseOnly {
-				continue // raise-only: never mint a not-reachable (suppressing) claim; prior tier stands
+				// raise-only: never mint a not-reachable (suppressing) claim; prior tier stands. A reference that the
+				// source alone cannot resolve is recorded as undecided, again only when the reasons change. A
+				// partial scan can add a reason but not take one back.
+				undecided := claim.Undecided()
+				var last priorJudgment
+				if p := prior[sub.FindingID]; p.decided {
+					continue
+				} else if p.undecided != nil {
+					last = *p.undecided
+				}
+				if !analysis.SourceComplete {
+					undecided.BlindConstructs = mergeSorted(undecided.BlindConstructs, last.claim.BlindConstructs)
+				}
+				if slices.Equal(last.claim.UnresolvedReasons(), undecided.UnresolvedReasons()) {
+					continue
+				}
+				if err := c.mint(ctx, engagementID, sub.FindingID, undecided, last); err != nil {
+					return minted, err
+				}
+				minted++
+				continue
 			}
 			if c.tier == judgment.Tier2 && !entrypointsPresent {
 				// A Tier-2 call-graph "not reachable" with NO entry points is soft no-coverage, not a proof
@@ -475,13 +496,23 @@ func (s *stringSet) sorted() []string {
 // priorJudgment pairs a stored reachability judgment with its decoded claim (append-only supersession
 // never touches the prior row, so only its id + tier + claim are needed).
 type priorJudgment struct {
-	id    shared.ID
-	tier  judgment.ReachabilityTier
-	claim judgment.ReachabilityClaim
+	id        shared.ID
+	tier      judgment.ReachabilityTier
+	claim     judgment.ReachabilityClaim
+	decided   bool           // a publishable verdict exists
+	undecided *priorJudgment // what this coordinator recorded last as undecided
+}
+
+// mergeSorted returns the distinct values of both lists in order.
+func mergeSorted(a, b []string) []string {
+	out := slices.Concat(a, b)
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // priorReachability indexes the latest reachability judgment per finding subject (highest tier wins, so
-// the supersession check compares against the strongest existing proof).
+// the supersession check compares against the strongest existing proof). An undecided judgment is no proof, so any
+// verdict wins over it.
 func (c *Coordinator) priorReachability(ctx context.Context, engagementID shared.ID) (map[shared.ID]priorJudgment, error) {
 	js, err := c.recorder.List(ctx, engagementID)
 	if err != nil {
@@ -496,10 +527,24 @@ func (c *Coordinator) priorReachability(ctx context.Context, engagementID shared
 		if !ok {
 			continue
 		}
-		if cur, seen := out[j.SubjectID]; seen && cur.tier.Rank() >= rc.Tier.Rank() {
+		if cur, seen := out[j.SubjectID]; seen && cur.claim.Reachable != judgment.ReachUnknown &&
+			(rc.Reachable == judgment.ReachUnknown || cur.tier.Rank() >= rc.Tier.Rank()) {
 			continue // keep the strongest prior
 		}
 		out[j.SubjectID] = priorJudgment{id: j.ID, tier: rc.Tier, claim: rc}
+	}
+	winners := judgment.WinningReachabilityClaims(js)
+	for id, p := range out {
+		p.decided = winners[id.String()].Decided()
+		out[id] = p
+	}
+	for _, j := range js { // oldest first, so the last one stays
+		claim, ok := j.Claim.(judgment.ReachabilityClaim)
+		if ok && claim.Reachable == judgment.ReachUnknown && j.ProposedBy == c.proposer && j.SubjectKind == judgment.SubjectFinding && j.Publishable() {
+			p := out[j.SubjectID]
+			p.undecided = &priorJudgment{id: j.ID, tier: claim.Tier, claim: claim}
+			out[j.SubjectID] = p
+		}
 	}
 	return out, nil
 }
@@ -545,6 +590,12 @@ func (c *Coordinator) proofRationale(claim judgment.ReachabilityClaim) string {
 			return text
 		}
 		return c.proofLabel + ": the analyzed target references the dependency"
+	}
+	if claim.Reachable == judgment.ReachUnknown {
+		if reasons := claim.UnresolvedReasons(); len(reasons) > 0 {
+			return c.proofLabel + ": undecided, unresolved reference (" + strings.Join(reasons, ", ") + ")"
+		}
+		return c.proofLabel + ": undecided, a complete scan found no unresolved reference"
 	}
 	return c.proofLabel + ": no entrypoint reaches the affected symbol(s)"
 }

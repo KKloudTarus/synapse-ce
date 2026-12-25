@@ -140,6 +140,13 @@ func (s *CppSymbolScanner) ScanSymbolRefs(ctx context.Context, dir string) ([]st
 // could not qualify. References are de-duplicated by symbol, unresolved ones by reason, called name and opened
 // namespaces; each keeps its first location in path and line order, so the output does not depend on walk order.
 func (s *CppSymbolScanner) ScanUnresolvedSymbolRefs(ctx context.Context, dir string) ([]symreach.SymbolReference, []symreach.UnresolvedReference, error) {
+	refs, unresolved, _, err := s.ScanSymbolRefsWithCoverage(ctx, dir)
+	return refs, unresolved, err
+}
+
+// ScanSymbolRefsWithCoverage is ScanUnresolvedSymbolRefs that also says whether it read every source file. A file
+// that it skipped, or a limit that it reached, makes the scan partial.
+func (s *CppSymbolScanner) ScanSymbolRefsWithCoverage(ctx context.Context, dir string) ([]symreach.SymbolReference, []symreach.UnresolvedReference, bool, error) {
 	type missKey struct {
 		reason, member string
 		namespaces     int // index into opened
@@ -148,7 +155,7 @@ func (s *CppSymbolScanner) ScanUnresolvedSymbolRefs(ctx context.Context, dir str
 	unresolved := map[missKey]symreach.UnresolvedReference{}
 	opened, openedIndex := []string{""}, map[string]int{"": 0} // each distinct namespace list, joined once per file
 	walker := newSourceWalker(s.limits, cppExts, cppSkipDir)
-	_, err := walker.walk(ctx, dir, func(path string, content []byte, _ *scanAccumulator) {
+	coverage, err := walker.walk(ctx, dir, func(path string, content []byte, _ *scanAccumulator) {
 		body := stripCppSource(string(content))
 		lines := newLineIndex(body)
 		var fileNamespaces []string // copies, so a record does not keep the file text in memory
@@ -190,7 +197,7 @@ func (s *CppSymbolScanner) ScanUnresolvedSymbolRefs(ctx context.Context, dir str
 		})
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	keys := make([]missKey, 0, len(unresolved))
 	for key := range unresolved {
@@ -215,7 +222,7 @@ func (s *CppSymbolScanner) ScanUnresolvedSymbolRefs(ctx context.Context, dir str
 		refs = append(refs, ref)
 	}
 	sort.Slice(refs, func(i, j int) bool { return refs[i].Symbol < refs[j].Symbol })
-	return refs, out, nil
+	return refs, out, len(coverage.reasons) == 0, nil
 }
 
 // lineIndex maps a byte offset to its one-based line number.

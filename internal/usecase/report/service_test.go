@@ -700,7 +700,7 @@ func TestDetailsSectionCompliance(t *testing.T) {
 		{ID: "sast:2", Title: "SSRF", Severity: shared.SeverityMedium, Status: finding.StatusConfirmed, CWE: "CWE-918", Priority: 3},
 		{ID: "manual:9", Title: "No CWE", Severity: shared.SeverityLow, Status: finding.StatusOpen, Priority: 1},
 	}
-	sec, ok := detailsSection(findings)
+	sec, ok := detailsSection(findings, nil)
 	if !ok {
 		t.Fatal("detailsSection should produce a section")
 	}

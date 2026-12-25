@@ -773,7 +773,7 @@ export interface AssetCoverage { rows:AssetCoverageRow[]; counts:Partial<Record<
 export interface AssetPosture { rating:string; explanation:string; findingCounts:Record<string,number>; coverageCounts:Partial<Record<AssetCoverageVerdict,number>> }
 export interface AssetFindingProvenance { toolName:string; toolVersion:string; ruleId:string; sourceDigest:string; ingestedBy:string; ingestedAt:string|null }
 export interface AssetReachabilityEvidence { judgmentId:string; state:ReachabilityState; tier:ReachabilityTier; confidence:number; path:string[]; status:string; observedAt:string|null }
-export interface AssetReachability { state:ReachabilityState; tier:ReachabilityTier; confidence:number; path:string[]; status:string; source:string; history:AssetReachabilityEvidence[] }
+export interface AssetReachability { state:ReachabilityState; tier:ReachabilityTier; confidence:number; path:string[]; status:string; source:string; reasons?:string[]; history:AssetReachabilityEvidence[] }
 export interface AssetFinding { finding:Finding; external:boolean; canSelfPromote?:boolean; suppressedByTool:boolean; provenance?:AssetFindingProvenance; reachability:AssetReachability; engagementId:string; engagementName:string }
 export interface AssetHistoryItem { engagementId:string; name:string; status:string; authorizedFrom:string|null; authorizedTo:string|null; scopeCount:number; findingCount:number; retestCount:number; updatedAt:string }
 
@@ -975,6 +975,9 @@ export interface ReachabilityClaim {
   tier: ReachabilityTier
   path: string[] // "importPath.Symbol" chain – the call path from an entrypoint to the vulnerable symbol
   confidence: number // 0..100
+  entrypoints_present?: boolean
+  unknown_symbols?: string[]
+  blind_constructs?: string[] // "<language>:unresolved_reference:<reason>" says why the verdict is unknown
 }
 
 // Judgment is one AI-proposed, human-ratified analysis over a subject (a finding, a data flow…).

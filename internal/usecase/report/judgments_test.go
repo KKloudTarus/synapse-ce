@@ -152,3 +152,29 @@ func TestReportJudgmentReadErrorIsBestEffort(t *testing.T) {
 		t.Fatalf("read error should leave sections empty, got %+v / %+v", insight.RiskRationales, insight.CorrelationNotes)
 	}
 }
+
+func TestReportStatesWhyReachabilityIsUndecided(t *testing.T) {
+	render := func(reasons ...string) string {
+		t.Helper()
+		claim := judgment.ReachabilityClaim{Reachable: judgment.ReachUnknown, Tier: judgment.Tier2}
+		for _, r := range reasons {
+			claim.BlindConstructs = append(claim.BlindConstructs, judgment.UnresolvedReferenceLabel("cpp", r))
+		}
+		svc, cap := newService(ports.ReportInsight{HasScan: true, EvidenceIntact: true}, sampleFindings())
+		svc.SetJudgments(fakeJudgments{list: []judgment.Judgment{{
+			Capability: judgment.CapReachability, State: judgment.StateConfirmed, EvidenceScore: 90,
+			SubjectKind: judgment.SubjectFinding, SubjectID: sampleFindings()[0].ID, Claim: claim,
+		}}})
+		if _, _, _, err := svc.Render(context.Background(), "", "e1", Options{Format: FormatHTML}); err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(findSection(cap.last, "Finding Details").Paragraphs, "\n")
+	}
+	const want = "Reachability: undecided (the source calls this name without naming its library)"
+	if got := render(judgment.UnresolvedUnqualifiedCall); strings.Count(got, want) != 1 {
+		t.Fatalf("details:\n%s", got)
+	}
+	if got := render(); strings.Contains(got, "undecided") {
+		t.Fatalf("a finding without a reason must not mention one:\n%s", got)
+	}
+}
