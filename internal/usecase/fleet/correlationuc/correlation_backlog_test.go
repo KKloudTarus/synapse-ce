@@ -50,12 +50,13 @@ func TestCompletedSnapshotReportsDetectionsThatStillWait(t *testing.T) {
 	}
 }
 
-// A detection whose causal timeline event is not stored blocks its snapshot. The error keeps that cause
-// through the retries and names the detection.
+// A detection whose causal timeline event is not stored yet holds its snapshot for a short while. The error
+// keeps that cause through the retries and names the detection.
 func TestMissingTimelineEventIsNamedAfterTheRetries(t *testing.T) {
 	e := newFanoutEngagement(t, []int{3})
 	svc := e.service(t, stockCorrelation())
 	svc.timeline = memory.NewEndpointTimelineStore()
+	svc.now = func() time.Time { return fanoutBase }
 	if _, err := svc.CorrelateEngagement(testCtx(), "operator", "eng-1"); err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +80,7 @@ func TestMissingTimelineEventBoundsTheDetectionID(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc, err := NewService(fakeDetections{recs: []detection.Record{record}}, provenance, memory.NewEndpointTimelineStore(), memory.NewCorrelationStateStore(), &fakeIncidents{}, nil,
-		stockCorrelation(), &fakeAudit{}, func() time.Time { return fanoutBase.Add(time.Hour) })
+		stockCorrelation(), &fakeAudit{}, func() time.Time { return fanoutBase })
 	if err != nil {
 		t.Fatal(err)
 	}
