@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1228,6 +1229,18 @@ func (s *Service) recordProjectAnalysis(ctx context.Context, engagementID shared
 		analysisCoverage.NormalizeLines(allowed)
 	}
 
+	// The result of a pipeline did not pass through the comparison of this server.
+	measured := measuredFiles(snapshot)
+	result.FileChanges = slices.Clone(result.FileChanges)
+	for i, change := range result.FileChanges {
+		if origin != projectanalysis.OriginServer || !result.LiteralDiffPaths {
+			change.BaseMeasured = false
+			result.FileChanges[i].BaseMeasured = false
+		}
+		if !projectanalysis.ChangeShown(change, measured) {
+			result.FileChanges[i] = change.WithoutText()
+		}
+	}
 	capabilities := projectanalysis.SourceCapabilities{
 		Source: projectanalysis.Capability{Reason: projectanalysis.UnavailableNotRetained}, Comparison: projectanalysis.Capability{Reason: projectanalysis.UnavailableNotRetained},
 		UnifiedDiff: projectanalysis.Capability{Reason: projectanalysis.UnavailableNotRetained}, SplitDiff: projectanalysis.Capability{Reason: projectanalysis.UnavailableNotRetained}, Highlighting: projectanalysis.Capability{Reason: projectanalysis.UnavailableNotRetained},
@@ -1273,6 +1286,7 @@ func (s *Service) recordProjectAnalysis(ctx context.Context, engagementID shared
 	if err != nil {
 		return fmt.Errorf("build project analysis: %w", err)
 	}
+	analysis.LiteralDiffPaths = origin == projectanalysis.OriginServer && result.LiteralDiffPaths
 	data, err := json.Marshal(result)
 	if err != nil {
 		return fmt.Errorf("marshal project analysis result: %w", err)

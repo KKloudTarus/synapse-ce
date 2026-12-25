@@ -11,16 +11,16 @@ vi.mock('../../lib/api', () => ({ api: {
   listProjectCodeFiles: vi.fn(),
   projectCodeFile: vi.fn(),
   projectCodeDiff: vi.fn(),
-}, ApiError: class ApiError extends Error {} }))
+}, ApiError: class ApiError extends Error { constructor(public status: number, message: string) { super(message) } } }))
 vi.mock('./CodeQualityProject', () => ({
   ProjectRouteEmpty: () => <div>Empty</div>,
   useProjectRouteContext: () => context,
 }))
 vi.mock('../../components/codequality/ProjectCodeWorkspace', () => ({
-  ProjectCodeWorkspace: ({ index, source, sourceError, view, onSelectFile, onSelectFinding, onNavigateLine }: { index: { analysisId: string }; source: { file: { path: string } } | null; sourceError: string | null; view: string; onSelectFile: (path: string) => void; onSelectFinding: (finding: null) => void; onNavigateLine: (line: number) => void }) => <div>Analysis {index.analysisId}<div>View {view}</div>{source?.file && <div>Source {source.file.path}</div>}{sourceError && <div>{sourceError}</div>}<button onClick={() => onSelectFile('unchanged.go')}>Select unchanged</button><button onClick={() => onSelectFinding(null)}>Clear finding</button><button onClick={() => onNavigateLine(1001)}>Next source window</button></div>,
+  ProjectCodeWorkspace: ({ index, source, sourceError, diffError, diffGone, view, onSelectFile, onSelectFinding, onNavigateLine }: { index: { analysisId: string }; source: { file: { path: string } } | null; sourceError: string | null; diffError: string | null; diffGone?: boolean; view: string; onSelectFile: (path: string) => void; onSelectFinding: (finding: null) => void; onNavigateLine: (line: number) => void }) => <div>Analysis {index.analysisId}<div>View {view}</div>{source?.file && <div>Source {source.file.path}</div>}{sourceError && <div>{sourceError}</div>}{diffError && <div>{diffGone ? "Permanent: " : "Temporary: "}{diffError}</div>}<button onClick={() => onSelectFile('.env')}>Select withheld</button><button onClick={() => onSelectFile('unchanged.go')}>Select unchanged</button><button onClick={() => onSelectFinding(null)}>Clear finding</button><button onClick={() => onNavigateLine(1001)}>Next source window</button></div>,
 }))
 
-import { api } from '../../lib/api'
+import { api, ApiError } from '../../lib/api'
 import type { ProjectCodeFileIndex } from '../../lib/types'
 
 const index = (analysisId: string): ProjectCodeFileIndex => ({
@@ -45,6 +45,23 @@ describe('ProjectCodePage', () => {
     vi.mocked(api.listProjectCodeFiles).mockImplementation(async (_key, analysisId) => index(analysisId))
     vi.mocked(api.projectCodeFile).mockResolvedValue({} as never)
     vi.mocked(api.projectCodeDiff).mockResolvedValue({} as never)
+  })
+
+  it('clears stale content and avoids requests for a withheld file', async () => {
+    vi.mocked(api.listProjectCodeFiles).mockResolvedValueOnce({ ...index('pinned'), files: [...index('pinned').files, { ...index('pinned').files[0], path: '.env', sourceAvailable: false, sourceReason: 'withheld' }] })
+    vi.mocked(api.projectCodeFile).mockResolvedValueOnce({ file: { path: 'main.go' } } as never)
+    renderPage('/code?analysis=pinned&path=main.go&view=unified')
+    expect(await screen.findByText('Source main.go')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Select withheld' }))
+    await waitFor(() => expect(screen.queryByText('Source main.go')).not.toBeInTheDocument())
+    expect(api.projectCodeFile).not.toHaveBeenCalledWith('project', 'pinned', '.env', expect.anything(), expect.anything())
+    expect(api.projectCodeDiff).not.toHaveBeenCalledWith('project', 'pinned', '.env', expect.anything(), expect.anything())
+  })
+
+  it.each([410, 503])('classifies diff HTTP %s', async (status) => {
+    vi.mocked(api.projectCodeDiff).mockRejectedValueOnce(new ApiError(status, 'Diff is unavailable'))
+    renderPage('/code?analysis=pinned&path=main.go&view=unified')
+    expect(await screen.findByText(`${status === 410 ? 'Permanent' : 'Temporary'}: Diff is unavailable`)).toBeInTheDocument()
   })
 
   it('follows latest without adding an analysis query', async () => {

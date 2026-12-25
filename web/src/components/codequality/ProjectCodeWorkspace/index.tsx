@@ -54,6 +54,7 @@ export function ProjectCodeWorkspace({
   onRetrySource,
   sourceError,
   diffError,
+  diffGone = false,
 }: {
   index: ProjectCodeFileIndex
   source: ProjectCodeFileView | null
@@ -69,6 +70,7 @@ export function ProjectCodeWorkspace({
   onRetrySource: () => void
   sourceError: string | null
   diffError: string | null
+  diffGone?: boolean
 }) {
   const [search, setSearch] = useState('')
   const [changedOnly, setChangedOnly] = useState(false)
@@ -96,6 +98,8 @@ export function ProjectCodeWorkspace({
 
   const workspaceStatus = !selectedFile
     ? 'No source file selected'
+    : selectedFile.sourceReason === 'withheld'
+      ? `${selectedFile.path}: ${unavailableHint(selectedFile, index.analysisId)}`
     : contentError
       ? `${selectedFile.path}: ${contentError}`
       : view === 'source' && !source || view !== 'source' && !diff
@@ -211,6 +215,8 @@ export function ProjectCodeWorkspace({
               title="Select a source file"
               hint="Choose a captured file to inspect the immutable analysis snapshot."
             />
+          ) : selectedFile.sourceReason === 'withheld' ? (
+            <Unavailable file={selectedFile} analysisId={index.analysisId} />
           ) : view === 'source' ? (
             !selectedFile.sourceAvailable ? (
               <Unavailable file={selectedFile} analysisId={index.analysisId} />
@@ -229,7 +235,7 @@ export function ProjectCodeWorkspace({
               />
             )
           ) : diffError ? (
-            <PaneError message={diffError} onRetry={onRetrySource} />
+            <PaneError message={diffError} onRetry={diffGone ? undefined : onRetrySource} />
           ) : diff ? (
             <DiffPane diff={diff} split={view === 'split'} filename={selectedFile.path} />
           ) : (
@@ -1155,6 +1161,8 @@ export function unavailableHint(file: ProjectCodeFile, analysisId: string): stri
     case 'binary':
     case 'non_utf8':
       return 'This file is not UTF-8 text, so the snapshot keeps no rendered copy.'
+    case 'withheld':
+      return 'The project shows source code only. The source policy hides the content of this file.'
     case null:
     case '':
       return 'Source was not retained for this immutable analysis.'
@@ -1173,13 +1181,13 @@ function Unavailable({ file, analysisId }: { file: ProjectCodeFile; analysisId: 
   )
 }
 
-function PaneError({ message, onRetry }: { message: string; onRetry: () => void }) {
+function PaneError({ message, onRetry }: { message: string; onRetry?: () => void }) {
   return (
     <div className="m-4 rounded-xl border border-error-primary/30 bg-error-primary/10 p-4">
       <p className="text-sm text-error-primary font-medium">{message}</p>
-      <Button className="mt-3" variant="secondary" onClick={onRetry}>
+      {onRetry && <Button className="mt-3" variant="secondary" onClick={onRetry}>
         Retry
-      </Button>
+      </Button>}
     </div>
   )
 }

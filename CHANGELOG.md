@@ -2380,6 +2380,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Security
 
+- **The diff of a project no longer returns text that the Code page does not show.** The Code page shows source
+  code only and never a file such as `.env`, but the diff route returned the changed lines of every file to anyone
+  who could view the project. The old version of a deleted configuration file could be opened too, and the route
+  for the latest analysis returned the stored diff. The server no longer returns this text, also for older
+  analyses, and new analyses do not store it. The Code page lists such a file as changed and says why its text is
+  missing. A file name such as `[.]env` can no longer record the lines of another file. **Action needed:** older analyses still hold the text in the
+  database and the artifact store, so replace a credential that was committed.
+
 - **DAST evidence and the audit log keep fewer private values from a target.** Evidence of verifier probes
   and DAST scans could hold page text, cookies or tokens, and the audit log could hold path parameters such as
   `;jsessionid=...`. New records leave these values out. A secret in a plain path segment or a parameter name

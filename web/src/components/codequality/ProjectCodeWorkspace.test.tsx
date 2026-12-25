@@ -158,4 +158,21 @@ describe('ProjectCodeWorkspace', () => {
     expect(screen.queryByRole('dialog', { name: 'Captured files' })).not.toBeInTheDocument()
     expect(trigger).toHaveFocus()
   })
+
+  it.each([true, false])('offers retry for a failed diff only when it is temporary (%s)', (gone) => {
+    render(<ProjectCodeWorkspace index={index} source={source} diff={null} selectedPath="src/main.ts" selectedFindingId={null} view="unified" onSelectFile={vi.fn()} onSelectFinding={vi.fn()} onView={vi.fn()} onRetrySource={vi.fn()} sourceError={null} diffError="Diff is unavailable" diffGone={gone} />)
+    expect(screen.getByRole('status')).toHaveTextContent('Diff is unavailable')
+    expect(Boolean(screen.queryByRole('button', { name: /retry/i }))).toBe(!gone)
+  })
+
+  it('says why a changed file is withheld, also when its diff was requested', () => {
+    const withheld = { ...index.files[0], path: '.env', status: 'modified' as const, sourceAvailable: false, sourceReason: 'withheld' }
+    for (const view of ['source', 'unified'] as const) {
+      const { unmount } = render(<ProjectCodeWorkspace index={{ ...index, files: [withheld] }} source={null} diff={null} selectedPath=".env" selectedFindingId={null} view={view} onSelectFile={vi.fn()} onSelectFinding={vi.fn()} onView={vi.fn()} onRetrySource={vi.fn()} sourceError="gone" diffError="gone" />)
+      expect(screen.getAllByText(/shows source code only/).length).toBeGreaterThan(0)
+      expect(screen.getByRole('status')).toHaveTextContent('hides the content')
+      expect(screen.queryByRole('button', { name: /retry/i })).not.toBeInTheDocument()
+      unmount()
+    }
+  })
 })

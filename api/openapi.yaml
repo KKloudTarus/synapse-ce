@@ -2787,6 +2787,10 @@ paths:
       - name: include_generated
         in: query
         schema: {type: boolean, default: false}
+      - name: include_withheld
+        in: query
+        description: Also list the changed files that the project does not show, with the reason `withheld`
+        schema: {type: boolean, default: false}
       - name: changed
         in: query
         schema: {type: boolean}
@@ -2851,7 +2855,7 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {description: Source artifact integrity mismatch}
-        "410": {description: Comparison data was not retained or is unavailable}
+        "410": {description: Comparison data was not retained or the file is not source code}
         "413": {description: Diff content exceeds retained limits}
         "415": {description: Binary or unsupported diff content}
         "503": {description: Source artifact storage is temporarily unavailable}
@@ -12553,7 +12557,7 @@ components:
         available: {type: boolean}
         reason:
           type: string
-          enum: [not_retained, capture_failed, first_analysis, no_comparable_base, unsupported_target, limit_exceeded, binary, non_utf8]
+          enum: [not_retained, capture_failed, first_analysis, no_comparable_base, unsupported_target, limit_exceeded, binary, non_utf8, withheld]
 
     ProjectCodeCapabilities:
       type: object
