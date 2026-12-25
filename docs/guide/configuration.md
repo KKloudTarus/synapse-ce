@@ -694,8 +694,9 @@ cap). A source page whose detections cite more references than the per-page cap 
 several steps, each within the cap. A detection that cites more than the per-detection cap is still
 correlated, without its causal timeline, and the detections after it are not held back. The API or
 worker logs the warning `correlation staged a detection without its causal timeline` with the
-engagement, the detection, its reference count and the limit, and the `fleet.correlate_engagement`
-audit entry counts it in `timeline_skipped`.
+engagement, the detection, the `reason` `over_limit`, its reference count and the limit, and the
+`fleet.correlate_engagement` audit entry counts it in `timeline_skipped`. Timeline events that are
+[missing or contradictory](#missing-or-contradictory-timeline-events) are handled in the same way.
 
 A correlation run after a detection batch or a detection repair takes at most 16 steps. With PostgreSQL,
 each detection reconciliation pass (`SYNAPSE_FLEET_DETECTION_RECONCILE_INTERVAL`) also resumes the
@@ -728,10 +729,10 @@ behind` with the tenant, the engagement and the reason:
 
 - `iteration_budget_exhausted`: the backlog is larger than one run. The next pass continues it.
 - `step_conflict`: `last_error` names the cause. If another process advanced the engagement at the same time,
-  no action is needed. If the warning returns on every pass, the engagement is blocked, for example by
-  `missing causal endpoint timeline event`, which names the detection and lasts until that event is stored,
-  or by `correlation policy changed during snapshot`, which needs the correlation settings from before the
-  change until the snapshot is finished.
+  no action is needed. `missing causal endpoint timeline event` names the detection and the
+  [end of its wait](#missing-or-contradictory-timeline-events); no action is needed for it either. If another
+  cause returns on every pass, the engagement is blocked, for example by `correlation policy changed during
+  snapshot`, which needs the correlation settings from before the change until the snapshot is finished.
 - `step_failed`: `err` names the failure. The next pass tries again.
 
 A blocked engagement does not hold back the others. It logs one warning per pass and per process that runs
@@ -739,6 +740,35 @@ the pass. The warning stops when nothing is left to correlate, with one exceptio
 receipt time at or before the last completed position is picked up only when a newer one arrives, so keep
 the clocks of API replicas synchronized. `POST /api/v1/fleet/engagements/{id}/correlate` still runs one step
 on demand.
+
+### Missing or contradictory timeline events
+
+A detection whose cited timeline events cannot be used is correlated without its timeline, and
+logged and counted like one over its [reference limit](#correlation-signal-limit). The `reason` in the warning is one of:
+
+- `contradictory`: the detection cites one event twice, or the event or the stored provenance belongs to
+  another agent, or the event was stored by a release that did not record its agent. Waiting cannot change
+  that, so the detection is not held back. Timeline data of another agent, asset or tenant is never used.
+- `missing_event`: a cited event is still not stored **one minute** after the detection was received.
+
+A detection is recorded only when all telemetry it cites is stored, and the request that stored the
+telemetry then adds the timeline events. A missing event is therefore normally moments away. One minute
+covers an agent request that runs into its 30-second timeout and is sent again. If adding the event failed
+(`fleet.timeline.projection_failed` in the audit log), nothing adds it later. The wait has no setting.
+
+The minute counts from the stored receipt time, or from the start of the snapshot if that is earlier.
+Restarts, other API or worker processes and further detections do not extend it. While it lasts, the
+snapshot waits, and so do the other detections of the engagement. A snapshot waits for one minute at most,
+and a detection waits for the open snapshot and then for its own, so an agent that keeps sending detections
+with missing events delays the others by at most two minutes, plus the time until the next run after each
+wait. Runs start with a new batch and, with PostgreSQL, with a reconciliation pass once the engagement made
+no progress for 30 seconds. With the default interval of one minute this is about five minutes in total
+when no batch arrives. A backlog larger than one run, or passes that wait for a free run, take longer.
+
+The outcome is final. An event that is stored after its detection was correlated is not added to the
+incident later, and the skip is reported once, not by every snapshot that reads the detection again. The
+same holds for a detection that was over its limit when the limit is raised later. A failed read of the
+timeline store is not a skip: the step fails and is tried again.
 
 ### Response settings
 

@@ -301,7 +301,7 @@ func TestCorrelationSkipsTheTimelineOfADetectionOverItsOwnLimit(t *testing.T) {
 	if n := e.audit.timelineSkipped(); n != 1 {
 		t.Fatalf("audit records %d skipped timelines, want 1", n)
 	}
-	for _, want := range []string{"level=WARN", "correlation staged a detection without its causal timeline", "engagement=eng-1", "detection=d003", "references=70", "limit=64"} {
+	for _, want := range []string{"level=WARN", "correlation staged a detection without its causal timeline", "engagement=eng-1", "detection=d003", "reason=over_limit", "references=70", "limit=64"} {
 		if !strings.Contains(logs.String(), want) {
 			t.Fatalf("log misses %q:\n%s", want, logs.String())
 		}
