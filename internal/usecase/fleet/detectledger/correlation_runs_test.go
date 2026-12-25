@@ -245,6 +245,25 @@ func TestQueuedResumeGivesWayOnceToTwoBatches(t *testing.T) {
 	}
 }
 
+func awaitRunSignal(t *testing.T, signal <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-signal:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for correlation run")
+	}
+}
+
+func waitForRunCount(t *testing.T, wait func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		wait()
+		close(done)
+	}()
+	awaitRunSignal(t, done)
+}
+
 // A run that stands for several batches reports the detections of all of them, each batch in one run.
 func TestCorrelationRunCountsTheDetectionsOfEveryBatchItJoins(t *testing.T) {
 	cases := []struct {
@@ -266,16 +285,19 @@ func TestCorrelationRunCountsTheDetectionsOfEveryBatchItJoins(t *testing.T) {
 				got = append(got, fmt.Sprint(sealed))
 				if len(got) == 1 {
 					close(entered)
-					<-release
+					select {
+					case <-release:
+					case <-t.Context().Done():
+					}
 				}
 			}
 			runs.schedule(t.Context(), "agent-1", tc.first, "t1", "eng-1", run)
-			<-entered
+			awaitRunSignal(t, entered)
 			for _, sealed := range tc.during {
 				runs.schedule(t.Context(), "agent-1", sealed, "t1", "eng-1", run)
 			}
 			close(release)
-			runs.wait()
+			waitForRunCount(t, runs.wait)
 			if !slices.Equal(got, tc.want) {
 				t.Fatalf("runs counted %v, want %v", got, tc.want)
 			}
@@ -286,24 +308,31 @@ func TestCorrelationRunCountsTheDetectionsOfEveryBatchItJoins(t *testing.T) {
 // Batches that join a rerun after an earlier rerun started count for the next one only.
 func TestCorrelationRunDoesNotCarryTheCountOfAFinishedRun(t *testing.T) {
 	runs := newCorrelationRuns()
-	entered, release := make(chan struct{}), make(chan struct{})
+	entered, release := make(chan struct{}), make(chan struct{}, 3)
 	var got []int
 	run := func(_ context.Context, _ string, sealed int) {
 		got = append(got, sealed)
-		entered <- struct{}{}
-		<-release
+		select {
+		case entered <- struct{}{}:
+		case <-t.Context().Done():
+			return
+		}
+		select {
+		case <-release:
+		case <-t.Context().Done():
+		}
 	}
 	runs.schedule(t.Context(), "agent-1", 1, "t1", "eng-1", run)
-	<-entered
+	awaitRunSignal(t, entered)
 	runs.schedule(t.Context(), "agent-1", 2, "t1", "eng-1", run)
 	runs.schedule(t.Context(), "agent-1", 4, "t1", "eng-1", run)
 	release <- struct{}{}
-	<-entered
+	awaitRunSignal(t, entered)
 	runs.schedule(t.Context(), "agent-1", 8, "t1", "eng-1", run)
 	release <- struct{}{}
-	<-entered
+	awaitRunSignal(t, entered)
 	release <- struct{}{}
-	runs.wait()
+	waitForRunCount(t, runs.wait)
 	if want := []int{1, 6, 8}; !slices.Equal(got, want) {
 		t.Fatalf("runs counted %v, want %v", got, want)
 	}
@@ -320,7 +349,7 @@ func TestReconcilePendingDetectionsCountsWhatItCompletedPerEngagement(t *testing
 	if _, err := f.svc.ReconcilePendingDetections(tctx()); err != nil {
 		t.Fatal(err)
 	}
-	f.svc.WaitCorrelation()
+	waitForRunCount(t, f.svc.WaitCorrelation)
 	if got := f.audit.last["detection.correlate_on_ingest_failed"].Metadata["sealed"]; got != "3" {
 		t.Fatalf("audited sealed = %q, want 3", got)
 	}
