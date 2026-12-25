@@ -1,10 +1,11 @@
 import { CheckCircle, ShieldTick, Target04 } from '@untitledui/icons'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { HotspotList } from '../../components/hotspots/HotspotList'
 import { HotspotSidePanel } from '../../components/hotspots/HotspotSidePanel'
 import { EmptyState, cn } from '../../components/ui'
 import { useFetch } from '../../hooks'
+import { useBreakpoint } from '../../hooks/use-breakpoint'
 import { api, ApiError } from '../../lib/api'
 import { formatOverviewPercentage } from '../../lib/projectOverviewPresentation'
 import type { HotspotListFilter, HotspotPage } from '../../lib/types'
@@ -59,6 +60,19 @@ export function SecurityHotspotsPage() {
 
   const selectedId = params.get('id')
 
+  // Below lg there is room for one pane: the inspector replaces the list, so only the reader opens it.
+  const twoPanes = useBreakpoint('lg')
+  const listRef = useRef<HTMLDivElement>(null)
+  const inspectorRef = useRef<HTMLDivElement>(null)
+  const openedId = useRef<string | null>(null)
+  useEffect(() => {
+    if (!twoPanes) {
+      if (selectedId) inspectorRef.current?.scrollIntoView?.({ block: 'start' })
+      else if (openedId.current) listRef.current?.querySelector<HTMLElement>(`[data-hotspot-id="${CSS.escape(openedId.current)}"]`)?.focus()
+    }
+    openedId.current = selectedId
+  }, [selectedId, twoPanes])
+
   const { data: initialPage, error: fetchError } = useFetch(
     () => api.listProjectHotspots(projectKey, lens, filter),
     { deps: [projectKey, lens, filter, refreshCount] },
@@ -68,13 +82,13 @@ export function SecurityHotspotsPage() {
     if (initialPage) {
       setPage(initialPage)
       // Auto-select first hotspot if none selected
-      if (initialPage.items.length > 0 && !params.get('id')) {
+      if (twoPanes && initialPage.items.length > 0 && !params.get('id')) {
         const next = new URLSearchParams(params)
         next.set('id', initialPage.items[0].id)
         setParams(next, { replace: true })
       }
     }
-  }, [initialPage, params, setParams])
+  }, [initialPage, params, setParams, twoPanes])
 
   useEffect(() => {
     if (fetchError) setError(fetchError)
@@ -97,7 +111,7 @@ export function SecurityHotspotsPage() {
   }
 
   return (
-    <div className="flex h-[calc(100vh-16rem)] flex-col gap-4 overflow-hidden">
+    <div className="flex flex-col gap-4 lg:h-[calc(100vh-16rem)] lg:overflow-hidden">
       {!demoBranch && <ProjectScopeNote branch={branch}>This page lists the security hotspots of the whole project, from every analyzed branch.</ProjectScopeNote>}
       {page?.summary && (
         <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-secondary bg-primary p-4 shadow-xs">
@@ -186,9 +200,9 @@ export function SecurityHotspotsPage() {
       )}
 
       {/* 2-Pane Master-Detail Inspector Layout */}
-      <div className="flex flex-1 gap-4 overflow-hidden min-h-0">
+      <div className="flex min-h-0 flex-1 gap-4 lg:overflow-hidden">
         {/* Left Column: Master Hotspots List */}
-        <div className="w-full lg:w-[400px] xl:w-[440px] shrink-0 flex flex-col overflow-hidden rounded-xl border border-secondary bg-primary shadow-xs">
+        <div ref={listRef} className={cn('w-full lg:w-[400px] xl:w-[440px] shrink-0 flex-col overflow-hidden rounded-xl border border-secondary bg-primary shadow-xs lg:flex', selectedId ? 'hidden' : 'flex')}>
           <HotspotList
             page={page}
             loading={loading}
@@ -222,7 +236,7 @@ export function SecurityHotspotsPage() {
         </div>
 
         {/* Right Column: Full-Width Tabbed Inspector */}
-        <div className="hidden lg:flex flex-1 min-w-0 flex-col overflow-hidden rounded-xl border border-secondary bg-primary shadow-xs">
+        <div ref={inspectorRef} className={cn('flex-1 min-w-0 scroll-mt-20 flex-col overflow-hidden rounded-xl border border-secondary bg-primary shadow-xs lg:flex', selectedId ? 'flex' : 'hidden')}>
           {selectedId ? (
             <HotspotSidePanel
               projectKey={projectKey}
