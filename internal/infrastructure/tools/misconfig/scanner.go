@@ -218,6 +218,8 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 	var tfConfigs, tfVarFiles []tfInputFile
 	// kustomizationDirs lists the kustomizations the walk saw, by directory, for the disabled case.
 	var kustomizationDirs []string
+	// charts lists the Helm charts that rendered or that the report names as not rendered, by directory.
+	var charts []string
 	count := 0         // config files actually scanned
 	walked := 0        // total tree entries visited
 	truncated := false // set when a cap stopped the walk, so the caller never reads a bounded scan as complete
@@ -286,6 +288,9 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 			result := scanHelmChart(ctx, s.helmRun, s.helmDir, s.helmBin, filepath.Dir(path), relDir)
 			out = append(out, result.findings...)
 			result.findings = nil
+			if !IsHelmLibraryChart(path) {
+				charts = append(charts, relDir)
+			}
 			mergeK8sScanResult(&kubernetes, result)
 			return nil
 		}
@@ -331,7 +336,13 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 			// A manifest that a SUCCESSFUL kustomize render already covered (an explicit resource in a root's
 			// closure) is patched in the render, so scanning it raw as well would double-count the resource.
 			if !kustomizeCovered[path] {
-				mergeK8sScanResult(&kubernetes, scanKubernetes(ctx, rel, data))
+				result := scanKubernetes(ctx, rel, data)
+				if isHelmTemplate(rel, charts) {
+					// The chart stands for its templates: its render was read, or the report names it. The
+					// walk reads Chart.yaml before the directories beside it.
+					result.partialLists, result.unevaluated = nil, nil
+				}
+				mergeK8sScanResult(&kubernetes, result)
 			}
 		case cfgTerraform:
 			// Defer: Terraform is evaluated per module directory after the walk, so a child module sees the
@@ -389,11 +400,14 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 		noteUnassessed(n, "the Terraform module call-site budget was reached, so those callers' configurations were not evaluated: "+tfNameSites(tfWorkspace.skippedCallSites))
 	}
 	if n := len(kubernetes.partialLists); n > 0 {
-		noteUnassessed(n, "a Kubernetes List holds items that could not be read, so those items were not evaluated: "+tfNameSites(kubernetes.partialLists))
+		noteUnassessed(n, "a Kubernetes object or List item could not be read, so it was not evaluated: "+tfNameSites(kubernetes.partialLists))
 	}
 	if n := len(kubernetes.unfinished); n > 0 {
 		noteUnassessed(n, "a Kubernetes object takes too much work to read, usually because its aliases repeat, so that object was not evaluated: "+tfNameSites(kubernetes.unfinished))
 	}
+	unresolved := append(tfUnresolved, kubernetes.unevaluated...)
+	slices.Sort(unresolved)
+	unresolved = slices.Compact(unresolved)
 	out = append(out, kubernetes.findings...)
 	out = append(out, networkPolicyFindings(kubernetes)...)
 	out = append(out, secretReaderFindings(kubernetes)...)
@@ -402,7 +416,7 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 		UnrenderedCharts:   kubernetes.chartRenderFailures,
 		ChartRenderReasons: kubernetes.chartRenderReasons,
 		Truncated:          truncated,
-		UnresolvedInputs:   tfUnresolved,
+		UnresolvedInputs:   unresolved,
 		UnassessedInputs:   unassessed,
 		UnassessedReasons:  unassessedReasons,
 		Unreadable:         unreadable,

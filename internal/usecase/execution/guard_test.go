@@ -225,3 +225,46 @@ func TestAuthorizePropagatesLoadError(t *testing.T) {
 		t.Errorf("want ErrNotFound propagated, got %v", err)
 	}
 }
+
+// Every decision keeps the target without the value of a path parameter, and shows that there was one: a
+// request can be refused because of it.
+func TestAuditTargetRedactsPathParameters(t *testing.T) {
+	now := time.Date(2026, 6, 21, 12, 0, 0, 0, time.UTC)
+	eng := engAt(now, false)
+	eng.Scope.InScope = append(eng.Scope.InScope, engagement.Target{Kind: engagement.TargetURL, Value: "https://app.acme.io/app"})
+	audit := &fakeAudit{}
+	g, err := NewGuard(&fakeEngRepo{eng: eng}, fakeClock{now}, audit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := func(kind engagement.TargetKind, value string) Request {
+		return Request{Actor: "tester", EngagementID: "eng-1", Action: "dast.crawl", Target: engagement.Target{Kind: kind, Value: value}}
+	}
+	inScope := req(engagement.TargetURL, "https://app.acme.io/app/a;jsessionid=INERT?q=1")
+	if _, err := g.Authorize(t.Context(), inScope); err != nil {
+		t.Fatal(err)
+	}
+	if inScope.Target.Value != "https://app.acme.io/app/a;jsessionid=INERT?q=1" {
+		t.Errorf("the request itself changed to %q", inScope.Target.Value)
+	}
+	if _, err := g.Authorize(t.Context(), req(engagement.TargetURL, "https://other.test/app;jsessionid=INERT")); !errors.Is(err, shared.ErrForbidden) {
+		t.Fatalf("out of scope: %v", err)
+	}
+	if _, err := g.AuthorizeEngagementArtifact(t.Context(), req(engagement.TargetURL, "https://app.acme.io/b;s=INERT")); err != nil {
+		t.Fatal(err)
+	}
+	g.AuditDenial(t.Context(), req(engagement.TargetURL, "https://app.acme.io/c;s=INERT"), "invalid_target")
+	g.AuditDenial(t.Context(), req(engagement.TargetRepo, "/src/a;b"), "invalid_target")
+	want := []string{
+		"https://app.acme.io/app/a;[REDACTED]?q=1", "https://other.test/app;[REDACTED]",
+		"https://app.acme.io/b;[REDACTED]", "https://app.acme.io/c;[REDACTED]", "/src/a;b",
+	}
+	if len(audit.entries) != len(want) {
+		t.Fatalf("%d audit entries, want %d", len(audit.entries), len(want))
+	}
+	for i, entry := range audit.entries {
+		if entry.Target != want[i] {
+			t.Errorf("entry %d: target %q, want %q", i, entry.Target, want[i])
+		}
+	}
+}

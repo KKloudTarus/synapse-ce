@@ -55,6 +55,9 @@ func TestCatalogReportsSwitchPerSubsystem(t *testing.T) {
 		{"notifications.channel_types", "SYNAPSE_NOTIFICATIONS_ENABLED"},
 		{"ticketing", "SYNAPSE_TICKETING_ENABLED"},
 		{"docpublish", ""},
+		{"synapse_ast", ""},
+		{"helm", "SYNAPSE_MISCONFIG_ENABLED"},
+		{"kustomize", "SYNAPSE_MISCONFIG_ENABLED"},
 	}
 	if len(list) != len(cases) {
 		t.Fatalf("catalog has %d entries, want %d", len(list), len(cases))
@@ -80,6 +83,7 @@ func TestEnabledFlagsResolve(t *testing.T) {
 		FPTriage: true, SLA: true, Judgments: true, Sandbox: true, WriteupDrafts: true,
 		Taint: true, JSReachability: true, SingleTenant: true, OIDC: true,
 		Ownership: true, InboundWebhooks: true, Notifications: true, Ticketing: true, DocumentPublishing: true,
+		Misconfig: true, ASTHelper: true,
 	})
 	if err != nil {
 		t.Fatalf("new service: %v", err)
@@ -113,6 +117,8 @@ func TestDependentSubsystemsStayDisabled(t *testing.T) {
 		{"cspm without fleet assets", Flags{CSPM: true}, "cspm"},
 		{"dast without judgments", Flags{Sandbox: true}, "dast"},
 		{"dast without sandbox", Flags{Judgments: true}, "dast"},
+		{"helm without sandbox", Flags{Misconfig: true}, "helm"},
+		{"kustomize without sandbox", Flags{Misconfig: true}, "kustomize"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

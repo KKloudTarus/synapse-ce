@@ -73,7 +73,7 @@ func Merge(observations []Observation) (Canonical, error) {
 	canonical.Advisory.Summary = selectSummary(observations)
 	canonical.Advisory.CVSSVector, canonical.Advisory.CVSSScore = selectCVSS(observations)
 	canonical.Advisory.Severity = selectSeverityBand(observations)
-	canonical.Advisory.Affected = mergeAffected(observations)
+	canonical.Advisory.Affected, canonical.affectedRecords = mergeAffectedRecords(observations)
 	canonical.Advisory.CPEs = mergeCPEs(observations)
 	canonical.PublishedAt, canonical.ModifiedAt = mergeDates(observations)
 	canonical.Status = selectStatus(observations)
@@ -435,7 +435,16 @@ func severityRank(s shared.Severity) int {
 }
 
 func mergeAffected(observations []Observation) []AffectedPackage {
+	affected, _ := mergeAffectedRecords(observations)
+	return affected
+}
+
+// mergeAffectedRecords unions the affected blocks and returns, beside each block, the ids of the records that
+// published it. Only Go blocks carry ids, because only Go ranges are compared across records
+// (Advisory.RangeDisagreement); records is nil when no block has one.
+func mergeAffectedRecords(observations []Observation) (blocks []AffectedPackage, records [][]string) {
 	byKey := map[string]AffectedPackage{}
+	recordsByKey := map[string][]string{}
 	for _, observation := range observations {
 		for _, affected := range observation.Advisory.Affected {
 			normalized := normalizeAffected(affected)
@@ -444,14 +453,23 @@ func mergeAffected(observations []Observation) []AffectedPackage {
 			}
 			encoded, _ := json.Marshal(normalized)
 			byKey[string(encoded)] = normalized
+			if normalized.Ecosystem == "Go" && strings.TrimSpace(observation.RecordID) != "" {
+				recordsByKey[string(encoded)] = append(recordsByKey[string(encoded)], observation.RecordID)
+			}
 		}
 	}
 	keys := mapKeysAny(byKey)
-	result := make([]AffectedPackage, 0, len(keys))
+	blocks = make([]AffectedPackage, 0, len(keys))
 	for _, key := range keys {
-		result = append(result, byKey[key])
+		blocks = append(blocks, byKey[key])
 	}
-	return result
+	if len(recordsByKey) > 0 {
+		records = make([][]string, 0, len(keys))
+		for _, key := range keys {
+			records = append(records, uniqueSorted(recordsByKey[key]))
+		}
+	}
+	return blocks, records
 }
 
 func mergeCPEs(observations []Observation) []CPEMatch {
@@ -483,6 +501,7 @@ func normalizeAffected(affected AffectedPackage) AffectedPackage {
 	affected.Package = strings.TrimSpace(affected.Package)
 	affected.FixedVersion = strings.TrimSpace(affected.FixedVersion)
 	affected.Versions = uniqueSorted(affected.Versions)
+	affected.Records = nil // scan-facing provenance, never part of a block's identity or hash
 	// Architectures are lowercased before sorting so ("X86_64","x86_64") collapses to one token and two
 	// observations that differ only in vendor letter case produce the same content hash and dedup key.
 	// A constraint that is present but entirely blank is malformed evidence, NOT an absent constraint, so it
@@ -526,6 +545,14 @@ func normalizeAffected(affected AffectedPackage) AffectedPackage {
 		affected.Ranges = append(affected.Ranges, ranges[key])
 	}
 	return affected
+}
+
+// SameAffected reports whether two affected blocks are equal after normalization, ignoring the record ids that
+// Canonical.Project adds.
+func SameAffected(left, right AffectedPackage) bool {
+	a, errA := json.Marshal(normalizeAffected(left))
+	b, errB := json.Marshal(normalizeAffected(right))
+	return errA == nil && errB == nil && string(a) == string(b)
 }
 
 func uniqueSorted(values []string) []string {

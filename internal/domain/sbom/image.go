@@ -56,6 +56,9 @@ type ImageInfo struct {
 	// IndexDigest is the digest of the multi-platform image index the reference resolved to. Empty when
 	// the reference named a single-platform manifest. Digest stays the scanned platform's own manifest.
 	IndexDigest string `json:"index_digest,omitempty"`
+	// IndexPlatform is the platform (os/arch[/variant]) that the index gives this image, set only when the
+	// image config names another one. OS, Architecture and Variant stay the config's.
+	IndexPlatform string `json:"index_platform,omitempty"`
 	// UnscannedPlatforms lists the other runnable platforms of that index (os/arch[/variant]) that this
 	// scan did not pull, so a single-platform result never reads as coverage of the whole image.
 	UnscannedPlatforms []string `json:"unscanned_platforms,omitempty"`

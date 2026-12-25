@@ -211,6 +211,29 @@ func buildCycloneDXWithImage(doc *sbom.SBOM, target string, created time.Time, i
 	return out
 }
 
+// The metadata.component properties that identify a scanned image. The import reads the same names.
+const (
+	cdxImageDigestProperty        = "synapse:image:digest"
+	cdxImageIndexDigestProperty   = "synapse:image:index_digest"
+	cdxImageIndexPlatformProperty = "synapse:image:index_platform"
+	cdxImagePlatformProperty      = "synapse:image:platform"
+)
+
+func cdxImageProperties(img sbom.DeclaredImage) []cdxOutProperty {
+	var props []cdxOutProperty
+	for _, p := range []cdxOutProperty{
+		{Name: cdxImageDigestProperty, Value: img.Digest},
+		{Name: cdxImageIndexDigestProperty, Value: img.IndexDigest},
+		{Name: cdxImageIndexPlatformProperty, Value: img.IndexPlatform},
+		{Name: cdxImagePlatformProperty, Value: img.Platform},
+	} {
+		if p.Value != "" {
+			props = append(props, p)
+		}
+	}
+	return props
+}
+
 // annotateCycloneDXImage attributes the BOM root to the scanned image manifest.
 // An explicit imported subject keeps its declared component type.
 func annotateCycloneDXImage(out *cdxOutDoc, defaultRoot bool, img *sbom.ImageInfo) {
@@ -227,21 +250,9 @@ func annotateCycloneDXImage(out *cdxOutDoc, defaultRoot bool, img *sbom.ImageInf
 			c.Hashes = append(c.Hashes, h)
 		}
 	}
-	values := map[string]string{
-		"synapse:image:digest":       img.Digest,
-		"synapse:image:index_digest": img.IndexDigest,
-		"synapse:image:platform":     img.PlatformString(),
-	}
-	names := make([]string, 0, len(values))
-	for name, value := range values {
-		if value != "" {
-			names = append(names, name)
-		}
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		c.Properties = append(c.Properties, cdxOutProperty{Name: name, Value: values[name]})
-	}
+	c.Properties = append(c.Properties, cdxImageProperties(sbom.DeclaredImage{
+		Platform: img.PlatformString(), Digest: img.Digest, IndexDigest: img.IndexDigest, IndexPlatform: img.IndexPlatform,
+	})...)
 }
 
 // A tool can point forward to another package. Bind after every bom-ref is
@@ -370,6 +381,9 @@ func cdxEvidence(c sbom.Component) *cdxOutEvidence {
 // reachability verdict when one was computed. Deterministic, stored-fact only.
 func cdxProperties(c sbom.Component) []cdxOutProperty {
 	var props []cdxOutProperty
+	if c.DeclaredImage != nil {
+		props = cdxImageProperties(*c.DeclaredImage)
+	}
 	if r := strings.TrimSpace(c.Reachability); r != "" {
 		props = append(props, cdxOutProperty{Name: "synapse:reachability", Value: r})
 	}

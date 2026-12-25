@@ -19,6 +19,14 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
+// timelineEventWait is how long a detection waits for a cited timeline event that is not stored, counted
+// from its receipt. A detection is recorded only once the telemetry it cites is stored, and the request that
+// stored the telemetry then adds the timeline events, so a missing event is normally moments away. A minute
+// is twice the 30-second timeout of an agent request. An event missing for longer was not added when its
+// telemetry was stored, and nothing adds it later: a batch sent again can count as a duplicate. The snapshot
+// policy digest leaves the wait out, so a snapshot an earlier release began goes on.
+const timelineEventWait = time.Minute
+
 type IncidentRecorder interface {
 	RecordCorrelation(context.Context, []incident.IncidentEvent) ([]incident.Incident, []incident.Incident, error)
 }
@@ -196,7 +204,7 @@ func (s *Service) materialize(ctx context.Context, actor string, engagementID sh
 	if err := validateSourcePage(records, engagementID, cp.SourceCursor, cp.Snapshot, s.cfg.PageSize); err != nil {
 		return Result{}, err
 	}
-	part, err := s.sourceSignals(ctx, engagementID, records)
+	part, err := s.sourceSignals(ctx, engagementID, cp.RetentionAsOf, records)
 	if err != nil {
 		return Result{}, err
 	}
@@ -218,8 +226,11 @@ func (s *Service) materialize(ctx context.Context, actor string, engagementID sh
 		return Result{}, fmt.Errorf("stage correlation source page: %w", err)
 	}
 	for _, skip := range part.skipped {
-		s.log.WarnContext(ctx, "correlation staged a detection without its causal timeline", "engagement", engagementID,
-			"detection", skip.detection, "references", skip.references, "limit", s.cfg.MaxTimelineRefsPerDetection)
+		attrs := []any{"engagement", engagementID, "detection", fmt.Sprintf("%.128s", skip.detection), "reason", string(skip.reason), "references", skip.references}
+		if skip.reason == skipOverLimit {
+			attrs = append(attrs, "limit", s.cfg.MaxTimelineRefsPerDetection)
+		}
+		s.log.WarnContext(ctx, "correlation staged a detection without its causal timeline", attrs...)
 	}
 	return s.auditResult(ctx, actor, engagementID, Result{Phase: next.Phase, HasMore: next.Phase != ""}, 0, 0, 0, len(part.skipped))
 }
@@ -249,22 +260,48 @@ type sourcePart struct {
 	skipped []skippedTimeline // detections staged without their causal timeline
 }
 
-// skippedTimeline is a detection that cites more causal references than MaxTimelineRefsPerDetection.
+// skippedTimeline is a detection staged without its causal timeline.
 type skippedTimeline struct {
 	detection  shared.ID
+	reason     skipReason
 	references int
 }
 
+// skipReason says why a detection is staged without its causal timeline. Empty means that it is not.
+type skipReason string
+
+const (
+	skipOverLimit     skipReason = "over_limit"    // cites more than MaxTimelineRefsPerDetection events
+	skipMissing       skipReason = "missing_event" // an event is still not stored after timelineEventWait
+	skipContradictory skipReason = "contradictory" // cites one event twice, or an event of another agent or asset
+)
+
 // sourceSignals stages the longest leading part of a page whose causal references fit
 // MaxTimelineRefsPerPage, and at least its first record, so a page over that limit is staged over
-// several steps. A detection over MaxTimelineRefsPerDetection is staged without its timeline, which is
-// not fetched, so it does not hold back the detections after it.
-func (s *Service) sourceSignals(ctx context.Context, engagementID shared.ID, records []detection.Record) (sourcePart, error) {
+// several steps. A detection whose timeline cannot be used is staged without it, so it does not hold back
+// the detections after it. While a cited event may still arrive, the page is refused and a later step reads
+// it again.
+//
+// Every snapshot reads the engagement from its first detection, so a page also holds detections that an
+// earlier snapshot correlated, with or without their timeline. That outcome is final and their timeline is
+// not read again: an event stored since then would mostly be behind the watermark, where each one opens an
+// incident of its own, and the same skip would be reported by every snapshot.
+func (s *Service) sourceSignals(ctx context.Context, engagementID shared.ID, snapshotAt time.Time, records []detection.Record) (sourcePart, error) {
 	ids := make([]shared.ID, len(records))
-	byID := make(map[shared.ID]detection.Record, len(records))
 	for i, r := range records {
 		ids[i] = r.ID
-		byID[r.ID] = r
+	}
+	state, err := s.state.LoadCorrelationState(ctx, engagementID, ids, s.cfg.MaxActiveSessions)
+	if err != nil {
+		return sourcePart{}, fmt.Errorf("load correlated detections: %w", err)
+	}
+	ids = ids[:0]
+	byID := make(map[shared.ID]detection.Record, len(records))
+	for _, r := range records {
+		if _, correlated := state.KnownSignalIDs[r.ID]; !correlated {
+			ids = append(ids, r.ID)
+			byID[r.ID] = r
+		}
 	}
 	transitions, err := s.provenance.LoadReceivedTransitions(ctx, engagementID, ids)
 	if err != nil {
@@ -275,9 +312,6 @@ func (s *Service) sourceSignals(ctx context.Context, engagementID shared.ID, rec
 		record, ok := byID[transition.DetectionID]
 		if !ok {
 			return sourcePart{}, fmt.Errorf("%w: received provenance outside source page", shared.ErrConflict)
-		}
-		if transition.AssetID != record.AssetID || transition.AgentID != record.AgentID {
-			return sourcePart{}, fmt.Errorf("%w: provenance identity contradicts detection %s", shared.ErrConflict, record.ID)
 		}
 		received[record.ID] = append(received[record.ID], transition)
 	}
@@ -295,14 +329,17 @@ func (s *Service) sourceSignals(ctx context.Context, engagementID shared.ID, rec
 		}
 		part.records++
 		if overOwnLimit {
-			part.skipped = append(part.skipped, skippedTimeline{detection: record.ID, references: references})
+			part.skipped = append(part.skipped, skippedTimeline{detection: record.ID, reason: skipOverLimit, references: references})
 			continue
 		}
 		fetched += references
 		for _, transition := range received[record.ID] {
-			signals, err := s.timelineSignals(ctx, record, transition)
+			signals, skip, err := s.timelineSignals(ctx, record, transition, snapshotAt)
 			if err != nil {
 				return sourcePart{}, err
+			}
+			if skip != "" {
+				part.skipped = append(part.skipped, skippedTimeline{detection: record.ID, reason: skip, references: references})
 			}
 			timeline = append(timeline, signals...)
 		}
@@ -312,37 +349,66 @@ func (s *Service) sourceSignals(ctx context.Context, engagementID shared.ID, rec
 }
 
 // timelineSignals fetches the causal endpoint timeline one Received transition cites and checks it
-// against the detection's provenance.
-func (s *Service) timelineSignals(ctx context.Context, record detection.Record, transition detectionprovenance.Transition) ([]correlation.Signal, error) {
-	refs := telemetryIDs(transition)
-	entries, err := s.timeline.LoadTimelineEntries(ctx, record.AssetID, refs)
-	if err != nil {
-		return nil, fmt.Errorf("load causal endpoint timeline: %w", err)
+// against the detection's provenance. The timeline is used whole or not at all: a skip reason comes without
+// signals. It is a conflict while a missing event may still arrive. A failed read, or an answer the store
+// was not asked for, is an error and never a skip.
+func (s *Service) timelineSignals(ctx context.Context, record detection.Record, transition detectionprovenance.Transition, snapshotAt time.Time) ([]correlation.Signal, skipReason, error) {
+	// Two agents can use one detection id in an engagement; the other agent's references are not this detection's.
+	if transition.AssetID != record.AssetID || transition.AgentID != record.AgentID {
+		return nil, skipContradictory, nil
 	}
+	refs := telemetryIDs(transition)
 	wanted := make(map[shared.ID]struct{}, len(refs))
 	for _, id := range refs {
 		wanted[id] = struct{}{}
 	}
-	seen := make(map[shared.ID]struct{}, len(entries))
 	if len(wanted) != len(refs) {
-		return nil, fmt.Errorf("%w: duplicate causal telemetry reference", shared.ErrConflict)
+		return nil, skipContradictory, nil
 	}
+	entries, err := s.timeline.LoadTimelineEntries(ctx, record.AssetID, refs)
+	if err != nil {
+		return nil, "", fmt.Errorf("load causal endpoint timeline: %w", err)
+	}
+	seen := make(map[shared.ID]struct{}, len(entries))
 	signals := make([]correlation.Signal, 0, len(entries))
+	contradictory := false
 	for _, entry := range entries {
-		if _, ok := wanted[entry.EventID]; !ok || entry.AssetID != record.AssetID || entry.SourceAgentID != transition.AgentID {
-			return nil, fmt.Errorf("%w: endpoint timeline contradicts detection provenance", shared.ErrConflict)
+		if _, ok := wanted[entry.EventID]; !ok {
+			return nil, "", fmt.Errorf("%w: endpoint timeline returned an event that was not requested", shared.ErrConflict)
 		}
 		if _, duplicate := seen[entry.EventID]; duplicate {
-			return nil, fmt.Errorf("%w: duplicate causal endpoint timeline event", shared.ErrConflict)
+			return nil, "", fmt.Errorf("%w: duplicate causal endpoint timeline event", shared.ErrConflict)
 		}
 		seen[entry.EventID] = struct{}{}
+		if entry.TenantID != transition.TenantID || entry.AssetID != record.AssetID || entry.SourceAgentID != transition.AgentID {
+			contradictory = true
+			continue
+		}
 		ref := incident.TimelineRef{EventID: entry.EventID, OccurredAt: entry.OccurredAt, Kind: string(entry.Kind), Summary: entry.Summary}
 		signals = append(signals, correlation.Signal{ID: timelineSignalID(transition.DetectionID, entry.EventID), AssetID: entry.AssetID, EntityID: record.Detection.HostID, OccurredAt: entry.OccurredAt, Title: entry.Summary, Timeline: &ref})
 	}
-	if len(seen) != len(wanted) {
-		return nil, fmt.Errorf("%w: missing causal endpoint timeline event: detection %.128s cites %d, %d are stored", shared.ErrConflict, record.ID, len(wanted), len(seen))
+	if contradictory { // stored timeline events never change, so waiting for a missing one would not help
+		return nil, skipContradictory, nil
 	}
-	return signals, nil
+	if len(seen) != len(wanted) {
+		if until := timelineWaitEnd(record, snapshotAt); s.now().Before(until) {
+			return nil, "", fmt.Errorf("%w: missing causal endpoint timeline event: detection %.128s cites %d, %d are stored; waiting until %s", shared.ErrConflict, record.ID, len(wanted), len(seen), until.UTC().Format(time.RFC3339))
+		}
+		return nil, skipMissing, nil
+	}
+	return signals, "", nil
+}
+
+// timelineWaitEnd is when a detection stops waiting for a missing timeline event. It depends only on stored
+// times, so restarts and other processes do not extend it, and each detection has its own end, so further
+// detections do not either. A receipt time ahead of the snapshot, from an API process whose clock is fast,
+// counts from the start of the snapshot. One snapshot therefore waits at most timelineEventWait in total.
+func timelineWaitEnd(record detection.Record, snapshotAt time.Time) time.Time {
+	from := record.RecordedAt
+	if snapshotAt.Before(from) {
+		from = snapshotAt
+	}
+	return from.Add(timelineEventWait)
 }
 
 func (s *Service) consume(ctx context.Context, actor string, engagementID shared.ID, state correlation.State) (Result, error) {

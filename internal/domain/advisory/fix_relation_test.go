@@ -46,6 +46,9 @@ func TestMatchUnresolved(t *testing.T) {
 		Ecosystem: "PyPI", Package: "demo",
 		Ranges: []Range{{Type: "ECOSYSTEM", Events: []Event{{Introduced: "0"}, {Fixed: "1.1"}}}},
 	}
+	oneBlock := func(ranges ...Range) AffectedPackage {
+		return AffectedPackage{Ecosystem: "PyPI", Package: "demo", Ranges: ranges}
+	}
 	listed := AffectedPackage{Ecosystem: "PyPI", Package: "demo", Versions: []string{"1.0"}}
 	for _, test := range []struct {
 		name     string
@@ -57,6 +60,8 @@ func TestMatchUnresolved(t *testing.T) {
 		{"public release against a local bound", []AffectedPackage{localFix}, "1.0", true},
 		{"different build tag", []AffectedPackage{localFix}, "1.0+abd", true},
 		{"a resolved block supports the match", []AffectedPackage{localFix, publicRange}, "1.0", false},
+		{"a resolved range of the same block supports the match", []AffectedPackage{oneBlock(localFix.Ranges[0], publicRange.Ranges[0])}, "1.0", false},
+		{"the order of the ranges does not matter", []AffectedPackage{oneBlock(publicRange.Ranges[0], localFix.Ranges[0])}, "1.0", false},
 		{"an explicit version supports the match", []AffectedPackage{localFix, listed}, "1.0", false},
 		{"no match is never unresolved", []AffectedPackage{publicRange}, "1.2", false},
 	} {
@@ -66,5 +71,23 @@ func TestMatchUnresolved(t *testing.T) {
 				t.Fatalf("MatchUnresolved(%q) = %v, want %v", test.version, got, test.want)
 			}
 		})
+	}
+}
+
+func TestOrderVersions(t *testing.T) {
+	for _, test := range []struct {
+		ecosystem, left, right string
+		want                   int
+		ok                     bool
+	}{
+		{"PyPI", "1.0+abc.9", "1.0+abc.10", -1, true},
+		{"PyPI", "1.0+abc.10", "1.0+abc.9", 1, true},
+		{"PyPI", "1.0+abc.10", "1.1", -1, true},
+		{"npm", "1.0.0", "1.0.0+b", 0, true}, // build metadata has no order outside PyPI
+		{"Unknown", "1.0", "1.1", 0, false},
+	} {
+		if got, ok := OrderVersions(test.ecosystem, test.left, test.right); ok != test.ok || sign(got) != test.want {
+			t.Errorf("OrderVersions(%s, %q, %q) = %d, %v, want %d, %v", test.ecosystem, test.left, test.right, got, ok, test.want, test.ok)
+		}
 	}
 }

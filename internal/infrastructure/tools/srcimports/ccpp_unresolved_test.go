@@ -28,6 +28,14 @@ func writeCppTree(t *testing.T, files map[string]string) string {
 	return dir
 }
 
+func refSymbols(refs []symreach.SymbolReference) []string {
+	symbols := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		symbols = append(symbols, ref.Symbol)
+	}
+	return symbols
+}
+
 func TestCppScannerReportsEachUnresolvedForm(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -51,6 +59,14 @@ func TestCppScannerReportsEachUnresolvedForm(t *testing.T) {
 			name: "member reached through another member",
 			body: "void f(curl::easy::Session s) {\n  s.opts.apply();\n}\n",
 			want: []symreach.UnresolvedReference{{Member: "apply", Reason: symreach.UnresolvedChainedMember, ModulePath: "a.cpp", Line: 2}},
+		},
+		{
+			name: "element of a container",
+			body: "void f(std::vector<Local> v) {\n  v[0].stop();\n  a.b[1].start();\n}\n",
+			want: []symreach.UnresolvedReference{
+				{Member: "start", Reason: symreach.UnresolvedChainedMember, ModulePath: "a.cpp", Line: 3},
+				{Member: "stop", Reason: symreach.UnresolvedUnknownReceiver, ModulePath: "a.cpp", Line: 2},
+			},
 		},
 		{
 			name: "call only a using-directive resolves",
@@ -99,7 +115,7 @@ func TestCppScannerDoesNotReportResolvableCalls(t *testing.T) {
 			if len(got) != 0 {
 				t.Fatalf("unresolved = %+v, want none", got)
 			}
-			if tc.ref != "" && !contains(refs, tc.ref) {
+			if tc.ref != "" && !contains(refSymbols(refs), tc.ref) {
 				t.Fatalf("refs = %v, want %s", refs, tc.ref)
 			}
 		})
@@ -110,13 +126,16 @@ func TestCppScannerDoesNotReportResolvableCalls(t *testing.T) {
 // so the result does not depend on the walk.
 func TestCppScannerUnresolvedIsDeduplicatedAndOrderFree(t *testing.T) {
 	files := map[string]string{
-		"src/b.cpp": "void g() {\n  auto s = make();\n  s.close();\n}\n",
-		"src/a.cpp": "\n\nvoid f() {\n  auto s = make();\n  s.close();\n}\n",
+		"src/b.cpp": "void g() {\n  auto s = make();\n  s.close();\n  tls::init();\n}\n",
+		"src/a.cpp": "\n\nvoid f() {\n  auto s = make();\n  s.close();\n  tls::init();\n  tls::init();\n}\n",
 	}
 	dir := writeCppTree(t, files)
-	_, got, err := NewCppSymbolScanner().ScanUnresolvedSymbolRefs(context.Background(), dir)
+	refs, got, err := NewCppSymbolScanner().ScanUnresolvedSymbolRefs(context.Background(), dir)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if want := []symreach.SymbolReference{{Symbol: "tls::init", ModulePath: "src/a.cpp", Line: 6}}; !reflect.DeepEqual(refs, want) {
+		t.Fatalf("refs = %+v, want %+v", refs, want)
 	}
 	want := []symreach.UnresolvedReference{
 		{Member: "close", Reason: symreach.UnresolvedUnknownReceiver, ModulePath: "src/a.cpp", Line: 5},
@@ -140,7 +159,7 @@ func TestCppScanSymbolRefsMatchesTheUnresolvedScan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(plain, withUnresolved) {
+	if !reflect.DeepEqual(plain, refSymbols(withUnresolved)) {
 		t.Fatalf("refs differ: %v vs %v", plain, withUnresolved)
 	}
 	if !reflect.DeepEqual(plain, []string{"curl::easy::Session::setopt"}) {
@@ -274,7 +293,7 @@ func TestCppUnresolvedCallIsReportedOnce(t *testing.T) {
 	const calls = "void f() {\n  g(1);\n  (void)g(2);\n  if (m & g(3)) g(4);\n}\n"
 	for _, prefix := range []string{"", "using namespace std;\n"} {
 		seen := map[int]int{}
-		cppFileRefs(prefix+calls, func(string) {}, func(member, _ string, _ []string, pos int) {
+		cppFileRefs(prefix+calls, func(string, int) {}, func(member, _ string, _ []string, pos int) {
 			if member == "g" {
 				seen[pos]++
 			}

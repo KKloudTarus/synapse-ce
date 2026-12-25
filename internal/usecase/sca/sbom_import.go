@@ -9,6 +9,7 @@ import (
 	"encoding/json/jsontext"
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -179,7 +180,11 @@ type cdxBOM struct {
 		// kept raw so a modern document does not fail the whole decode on this optional field. Parsed by
 		// cdxGeneratorVersion.
 		Tools     json.RawMessage `json:"tools"`
-		Component cdxComponent    `json:"component"`
+		Component struct {
+			cdxComponent
+			// Kept raw, so an unusual value here does not fail the whole decode.
+			Properties json.RawMessage `json:"properties"`
+		} `json:"component"`
 	} `json:"metadata"`
 	// Growing a slice of pointers avoids repeatedly copying the full component and evidence fields.
 	Components   []*cdxComponent     `json:"components"`
@@ -281,6 +286,9 @@ func parseCycloneDX(data []byte) (parsedCycloneDX, error) {
 			comp.DeclaredType = c.Type
 		}
 		comp.FirstParty = subject
+		if subject {
+			comp.DeclaredImage = cdxDeclaredImage(bom.Metadata.Component.Properties)
+		}
 		ref := c.BOMRef
 		packageIdentity := !subject || metadataComponentHasIdentity(*c)
 		comp.MetadataSubject = subject && (c.Type == "application" || c.Type == "container" || !packageIdentity && validCDXComponentType(c.Type))
@@ -317,7 +325,7 @@ func parseCycloneDX(data []byte) (parsedCycloneDX, error) {
 			doc.DeclaredSubject = new(comp)
 		}
 	}
-	subject := &bom.Metadata.Component
+	subject := &bom.Metadata.Component.cdxComponent
 	add(subject, true)
 	for _, c := range bom.Components {
 		add(c, false)
@@ -512,6 +520,48 @@ func cdxAttributeTools(doc *sbom.SBOM, tools map[string]*sbom.EvidenceTool, refs
 
 func metadataComponentHasIdentity(c cdxComponent) bool {
 	return strings.TrimSpace(c.PURL) != "" || strings.TrimSpace(c.Version) != "" || len(c.Licenses) > 0
+}
+
+var (
+	cdxImageDigestRE   = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	cdxImagePlatformRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}(/[A-Za-z0-9._-]{1,64}){1,2}$`)
+)
+
+// cdxDeclaredImage reads the image identity that Synapse writes on the root of an image SBOM. The document
+// comes from a client and the values are exported again, so only a digest or a platform name is accepted. Each
+// property is decoded alone, so an unusual one does not hide the others. The first valid value of a repeated
+// property counts. It is nil without one.
+func cdxDeclaredImage(raw json.RawMessage) *sbom.DeclaredImage {
+	var props []json.RawMessage
+	if len(raw) == 0 || json.Unmarshal(raw, &props) != nil {
+		return nil
+	}
+	var img sbom.DeclaredImage
+	for _, rawProp := range props {
+		var p cdxOutProperty
+		if json.Unmarshal(rawProp, &p) != nil {
+			continue
+		}
+		field, valid := &img.Digest, cdxImageDigestRE
+		switch p.Name {
+		case cdxImageDigestProperty:
+		case cdxImageIndexDigestProperty:
+			field = &img.IndexDigest
+		case cdxImageIndexPlatformProperty:
+			field, valid = &img.IndexPlatform, cdxImagePlatformRE
+		case cdxImagePlatformProperty:
+			field, valid = &img.Platform, cdxImagePlatformRE
+		default:
+			continue
+		}
+		if *field == "" && valid.MatchString(p.Value) {
+			*field = p.Value
+		}
+	}
+	if img == (sbom.DeclaredImage{}) {
+		return nil
+	}
+	return &img
 }
 
 // Invalid combinations fall back to the existing best-effort license interpretation.

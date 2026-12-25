@@ -63,6 +63,9 @@ func scanHelmChart(ctx context.Context, runner ports.ToolRunner, direct bool, he
 			// (--unshare-all, no interface at all) rather than a filtered veth – stronger, and it does not
 			// depend on the egress applier being present. This neutralizes Helm's Sprig getHostByName.
 		})
+		if rendererNotStarted(ctx, res, err) {
+			return failed(notStartedReason(helmBin, helmNotFound, helmNotStarted))
+		}
 		if err != nil || res.ExitCode != 0 {
 			return failed(helmFailureReason(res.Stderr))
 		}
@@ -70,9 +73,6 @@ func scanHelmChart(ctx context.Context, runner ports.ToolRunner, direct bool, he
 	case direct:
 		// Trusted-local (CLI) direct exec, matching the CLI's maven/gradle posture. Output is capped
 		// DURING capture so a chart rendering gigabytes cannot OOM the process before a post-hoc cap.
-		if _, err := exec.LookPath(helmBin); err != nil {
-			return failed("the helm binary was not found, so the chart's values were not applied")
-		}
 		cctx, cancel := context.WithTimeout(ctx, helmRenderTimeout)
 		defer cancel()
 		cmd := exec.CommandContext(cctx, helmBin, args...)
@@ -81,6 +81,9 @@ func scanHelmChart(ctx context.Context, runner ports.ToolRunner, direct bool, he
 		stderr.max = maxHelmStderrBytes
 		cmd.Stdout, cmd.Stderr = cw, &stderr
 		if err := cmd.Run(); err != nil {
+			if rendererNotStarted(cctx, ports.ToolResult{}, err) {
+				return failed(notStartedReason(helmBin, helmNotFound, helmNotStarted))
+			}
 			return failed(helmFailureReason(stderr.buf.Bytes()))
 		}
 		rendered = cw.buf.Bytes()
@@ -94,6 +97,24 @@ func scanHelmChart(ctx context.Context, runner ports.ToolRunner, direct bool, he
 	}
 	return scanKubernetesFrom(ctx, filepath.ToSlash(filepath.Join(relDir, "Chart.yaml")), rendered,
 		helmOriginIndex(ctx, chartDir, relDir, rendered))
+}
+
+// isHelmTemplate reports whether rel is a template of one of the charts, or of a subchart in one of them. Any other
+// file below a chart directory is not part of the render.
+func isHelmTemplate(rel string, charts []string) bool {
+	for _, dir := range charts {
+		within := rel
+		if dir != "" {
+			var below bool
+			if within, below = strings.CutPrefix(rel, dir+"/"); !below {
+				continue
+			}
+		}
+		if strings.HasPrefix(within, "templates/") || strings.HasPrefix(within, "charts/") && strings.Contains(within, "/templates/") {
+			return true
+		}
+	}
+	return false
 }
 
 // helmOriginIndex maps each rendered document back to the template that produced it.

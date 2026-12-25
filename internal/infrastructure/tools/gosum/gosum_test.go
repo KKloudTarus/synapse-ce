@@ -22,7 +22,7 @@ func TestContentSums(t *testing.T) {
 		{"content line kept, go.mod line skipped", "a v1.0.0 " + sumA + "\na v1.0.0/go.mod " + sumB + "\n", map[string]string{"a@v1.0.0": sumA}},
 		{"manifest-only entry yields nothing", "a v1.0.0/go.mod " + sumA + "\n", map[string]string{}},
 		{"malformed values dropped", "a v1.0.0 h1:short\nb v1.0.0 h2:" + strings.TrimPrefix(sumA, "h1:") + "\nc v1.0.0\nd 1.0.0 " + sumA + "\n", map[string]string{}},
-		{"conflicting declarations yield nothing", "a v1.0.0 " + sumA + "\na v1.0.0 " + sumB + "\na v1.0.0 " + sumA + "\n", map[string]string{}},
+		{"conflicting declarations yield no checksum", "a v1.0.0 " + sumA + "\na v1.0.0 " + sumB + "\na v1.0.0 " + sumA + "\n", map[string]string{"a@v1.0.0": ""}},
 		{"duplicate identical line kept", "a v1.0.0 " + sumA + "\na v1.0.0 " + sumA + "\n", map[string]string{"a@v1.0.0": sumA}},
 		{"versions stay separate", "a v1.0.0 " + sumA + "\na v1.1.0 " + sumB + "\n", map[string]string{"a@v1.0.0": sumA, "a@v1.1.0": sumB}},
 	} {

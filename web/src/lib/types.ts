@@ -113,6 +113,8 @@ export interface Engagement {
   lastScanStatus?: string
   /** Recorded stage of that job. A running job at stage "queued" has not been claimed by a worker. */
   lastScanStage?: string
+  /** Delivery state of that job while it runs; absent on finished scans and older servers. */
+  lastScanQueueState?: HostScan['queueState']
 }
 
 export interface EngagementFindingsCount {
@@ -1231,6 +1233,7 @@ export interface ScanJob {
   kind: string
   status: 'running' | 'succeeded' | 'failed'
   stage: string
+  queueState?: HostScan['queueState']
   progress: number
   error: string
   startedAt: string | null

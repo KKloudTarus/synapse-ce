@@ -541,6 +541,34 @@ describe('DASTTab', () => {
       expect(screen.getByText('No local scan outcome is stored for this engagement')).toBeInTheDocument()
     })
 
+    it.each([
+      { name: 'preparation only', requests: 1, check: 0, checked: 0, noCheck: true },
+      { name: 'a checked point', requests: 3, check: 2, checked: 1, noCheck: false },
+    ])('shows the stored request split for $name', async ({ requests, check, checked, noCheck }) => {
+      vi.mocked(api.me).mockResolvedValue({ id: 'u2', name: 'Ro', role: 'readonly' } as never)
+      const accounting = { preparation_requests: 1, check_requests: check, points_checked: checked, points_not_applicable: 1 - checked, points_already_confirmed: 0, points_not_reached: 0 }
+      vi.mocked(api.evidenceLedger).mockResolvedValue(ledgerWith(sealed('ev-split', 'dast_active_proofs', { requests, insertion_points: 1, skipped: 0, incomplete: false, proofs: [], accounting })) as never)
+      renderTab()
+      const card = await screen.findByTestId('stored-scan-outcome')
+      expect(card).toHaveTextContent('Preparation requests')
+      expect(card).toHaveTextContent('Check requests')
+      expect(card).toHaveTextContent(`${checked} checked`)
+      for (const text of ['No check request was sent', 'No selected check applied to any insertion point found.']) {
+        if (noCheck) expect(card).toHaveTextContent(text)
+        else expect(card).not.toHaveTextContent(text)
+      }
+    })
+
+    it('says check activity is unknown for a record without a split', async () => {
+      vi.mocked(api.me).mockResolvedValue({ id: 'u2', name: 'Ro', role: 'readonly' } as never)
+      vi.mocked(api.evidenceLedger).mockResolvedValue(ledgerWith(sealed('ev-active', 'dast_active_proofs', INCOMPLETE_ACTIVE)) as never)
+      renderTab()
+      const card = await screen.findByTestId('stored-scan-outcome')
+      expect(card).toHaveTextContent('its check activity is unknown')
+      expect(card).toHaveTextContent('40')
+      expect(card).not.toHaveTextContent('Check requests')
+    })
+
     it('rereads the stored record after a scan runs', async () => {
       vi.mocked(api.me).mockResolvedValue({ id: 'u1', name: 'Ana', role: 'admin' } as never)
       vi.mocked(api.proposeDastScan).mockResolvedValue({ ...PROPOSAL_PENDING, decisionState: 'approved' } as never)
