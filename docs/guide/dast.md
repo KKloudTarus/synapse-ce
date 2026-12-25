@@ -161,7 +161,10 @@ count. A passive crawl that stops early makes no claim, but the approver seals a
 `certificate_mismatched`, `certificate_untrusted`), the number of requests the crawl issued, and
 the number of discovered requests it did not issue. `authentication_failed` means the login response arrived and missed its
 success signal; it is the only reason that points at the credentials. A login that failed in transport
-for any other reason is `login_request_failed`. When the client rejects the target's certificate
+for any other reason is `login_request_failed`. `session_lost` means a response missed the success
+signal, or redirected out of scope, and logging in again did not restore the session. When neither the
+session check nor a new login gets a response, the reason is `request_failed`; a check that is refused
+before it is sent records `request_not_authorized`. When the client rejects the target's certificate
 during verification, the login, session check or request records the certificate category instead:
 `certificate_expired`, `certificate_not_yet_valid` (its validity period has not started),
 `certificate_mismatched` (the certificate names another host) or
@@ -279,14 +282,27 @@ Each guard below is enforced in code and covered by a test.
 - **Execution.** The helper runs as an argv-only tool through the sandbox runner with the
   engagement's egress policy. Credentials reach it only as `SYNAPSE_DAST_SECRET_*` placeholders that
   the sandbox vault resolves.
-- **Redaction.** Before any excerpt is cut, the helper redacts the whole response: `key=value`
-  secrets (`authorization`, `cookie`, `token`, `secret`, `password`, `session`), its own credential
-  values in raw, base64, and hex forms (`internal/platform/redact`), and URL userinfo. Any crawled
-  field value of eight bytes or more that the page echoes is replaced with `[ORIGINAL]`. In the
-  recorded request every sibling value is `[REDACTED]`, and the probed parameter's crawled value is
+- **Redaction.** A proof keeps only the text that matched the check, such as the marker element or the
+  database error phrase, and nothing else of the page. A recorded `Location` keeps its host, path and
+  query names. The helper still redacts both for `key=value` secrets (`authorization`, `cookie`, `token`,
+  `secret`, `password`, `session`), its own credential values in raw, base64, and hex forms
+  (`internal/platform/redact`), and URL userinfo. When the path or a query name of a `Location` holds one
+  of these, or a crawled field value of eight bytes or more, only its scheme and host are kept, with the
+  path `/[REDACTED]`. In the recorded request every sibling value is `[REDACTED]`, and the probed parameter's crawled value is
   `[ORIGINAL]`, so a payload built from it reads `[ORIGINAL]'`. The workflow refuses to seal a proof
   that still carries URL credentials or a malformed endpoint or parameter name. The session evidence
-  record keeps only the active phase's counts; proofs are sealed one by one after those checks.
+  record keeps only the active phase's counts; proofs are sealed one by one after those checks. Sealed
+  endpoints carry no path parameter such as `;jsessionid=`, so active findings that differ only in one, such
+  as `/orders;view=open` and `/orders;view=closed`, are one finding. A source map named `app;v=2.js.map` is
+  recorded as `app;[REDACTED].map`. The session record also redacts every query
+  value and replaces each page excerpt with `[REDACTED]`; the body hash stays. Parameter names, header
+  names and plain path segments are kept, so a secret placed there, such as `/reset/<token>` or
+  `?<token>`, stays visible in evidence.
+- **Verifier probe evidence.** The sealed result of a runtime verification probe keeps the status, the
+  body hash and whether the approved marker matched. A `GET` body is recorded only as `[REDACTED]`. A
+  `HEAD` response keeps the header names; `Strict-Transport-Security` is reduced to `valid`, `disabled`
+  or `malformed`, `Set-Cookie` to its `Secure`, `HttpOnly` and `SameSite` state, and every other value is
+  `[REDACTED]`. Records sealed earlier are not rewritten.
 - **Evidence.** Each proof is sealed as `dast_active_proof` by `system:dast-engine`, and the active
   summary as `dast_active_proofs` by the approver. Both enter the engagement's hash-chained evidence.
 - **Judgments.** Each sealed proof becomes a proposed `CapDAST` judgment from `system:dast-engine`.
