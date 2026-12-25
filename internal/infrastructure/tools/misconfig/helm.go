@@ -102,6 +102,24 @@ func scanHelmChart(ctx context.Context, runner ports.ToolRunner, direct bool, he
 		helmOriginIndex(ctx, chartDir, relDir, rendered))
 }
 
+// isHelmTemplate reports whether rel is a template of one of the charts, or of a subchart in one of them. Any other
+// file below a chart directory is not part of the render.
+func isHelmTemplate(rel string, charts []string) bool {
+	for _, dir := range charts {
+		within := rel
+		if dir != "" {
+			var below bool
+			if within, below = strings.CutPrefix(rel, dir+"/"); !below {
+				continue
+			}
+		}
+		if strings.HasPrefix(within, "templates/") || strings.HasPrefix(within, "charts/") && strings.Contains(within, "/templates/") {
+			return true
+		}
+	}
+	return false
+}
+
 // helmOriginIndex maps each rendered document back to the template that produced it.
 //
 // Without it every finding from a chart carries the chart's Chart.yaml and a line number into the rendered

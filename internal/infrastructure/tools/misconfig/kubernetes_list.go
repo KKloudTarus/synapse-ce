@@ -37,8 +37,9 @@ func eachK8sObject(steps *nodeSteps, node *yaml.Node, use func(k8sObject)) (comp
 		}
 		object := k8sObject{node: n.node}
 		steps.start(n.node, n.repeated)
-		if err := steps.decode(n.node, &object.doc); err != nil || object.doc.Kind == "" {
-			complete = complete && !isList
+		if err := decodeK8sDoc(steps, n.node, &object.doc); err != nil || object.doc.Kind == "" {
+			// The kind is set although another field did not decode.
+			complete = complete && !isList && !object.doc.isBuiltinWorkload() && !object.doc.isBuiltinRBAC()
 			continue // not a manifest we recognise; try the next object
 		}
 		if doc := object.doc; isList {
