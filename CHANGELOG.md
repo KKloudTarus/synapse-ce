@@ -593,6 +593,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   memory, file descriptors or disk space, and a killed probe, are now retried within the same readiness
   window. A refusal is still reported at once.
 
+- **The project Activity page is readable in both themes and on a phone.** Gate values had a contrast of 3.1:1
+  in the light theme, and a card under the pointer went down to 1.1:1 in the dark theme. Success and error text
+  is now one step darker in the light theme on every page, as warning text already was. The trend chart is
+  drawn at the width of its card, so its text keeps its size on a narrow screen, and labels that would overlap
+  are left out. The history table has one row per analysis with its commit, and no longer makes the page
+  scroll sideways.
+
 - **A refused agent recon run names the settings that fix it.** The worker's refusal of a
   capability-sensitive tool such as `naabu` named them only for recon runs that a person started.
 
