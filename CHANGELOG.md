@@ -318,6 +318,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   generator write `Code generated ... DO NOT EDIT` in the first three lines; for a notebook, clear its output or
   split it. In a pull-request pipeline, `gate --new-code-only` counts only changed files.
 
+- **Swift rules no longer miss code after a regex literal (#2540).** A `/*` or a quote inside some regex
+  literals hid the findings in the rest of the file. This happened when `#/ … /#` stood directly behind an
+  operator, ran over several lines with another slash before it on its first line, or held an escaped `\/#`. Code
+  between two plain regexes such as `/a #/` was missed too, and so was code behind a plain regex with a quote.
+  A `#/` that is never closed no longer hides the lines below it, and text inside a plain `/…/` regex is not
+  reported as an API call.
+
 - **A pushed Project scan runs the structural and bug checks, or its gate says they are missing.**
   `synapse-cli scan --project` never ran them and recorded a pass where a server scan of the same source
   failed. It now runs them through `synapse-ast`. When the helper is missing or fails, and for every push from

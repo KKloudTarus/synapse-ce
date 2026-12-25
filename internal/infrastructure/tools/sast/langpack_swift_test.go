@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 )
 
 // swiftPackHits scans one file holding src and returns the swift- rule IDs that fired, sorted.
@@ -262,6 +263,104 @@ func TestSwiftLiteralsHideNoLaterCode(t *testing.T) {
 	} {
 		if got := swiftPackHits(t, "Main.swift", tc.src); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s: hits = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// A regex literal is read as the compiler reads it, and where the source is not valid or can be read in
+// two ways, the code stays visible.
+func TestSwiftRegexLiteralsHideNoCode(t *testing.T) {
+	const hash = "swift-cryptokit-insecure-hash"
+	const weak = "\nlet d = Insecure.MD5.hash(data: x)"
+	for _, tc := range []struct {
+		name, src string
+		want      []string
+	}{
+		{"directly behind ?", `let r = flag ?#/a/*b/# : other` + weak, []string{hash}},
+		{"directly behind |", `let r = x|#/a/*b/#` + weak, []string{hash}},
+		{"text directly behind an operator", `let r = x|#/Insecure.MD5.hash()/#`, []string{}},
+		{"several lines behind a comment", "/* c */ let r = #/\n  src/*.swift\n  /#" + weak, []string{hash}},
+		{"several lines behind a division", "f(a / b, #/\n  src/*.swift\n  /#)" + weak, []string{hash}},
+		{"several lines behind a URL", "f(\"https://example.com\", #/\n  src/*.swift\n  /#)" + weak, []string{hash}},
+		{"text over several lines behind a division", "f(a / b, #/\n  Insecure.MD5.hash()\n  /#)", []string{}},
+		{"code behind the end of several lines", "f(a / b, #/\n  a\n  /#, Insecure.MD5.hash())", []string{hash}},
+		{"division behind the end of several lines", "f(#/\n  a\n  /#, Insecure.MD5.hash(), b/ 2)", []string{hash}},
+		{"shorter regex behind the end of several lines", "f(##/\n  a/*\n  /##, #/b/#)" + weak, []string{hash}},
+		{"escaped end", `let r = #/a\/#b/*c/#` + weak, []string{hash}},
+		{"text behind an escaped end", `let r = #/a\/#Insecure.MD5.hash()/#`, []string{}},
+		{"escaped backslash before the end", `f(#/a\\/#, Insecure.MD5.hash(), #/b/#)`, []string{hash}},
+		{"escaped end on a line of its own", "let r = #/\n  \\/# a/*\n  /#" + weak, []string{hash}},
+		{"end with more # than the start", `f(#/a/##/2, Insecure.MD5.hash(), #/b/#)`, []string{hash}},
+
+		{"code between plain regexes", `f(/a #/, Insecure.MD5.hash(), /#/)`, []string{hash}},
+		{"code between plain regexes with groups", `f(/(a) #/, Insecure.MD5.hash(), /#/)`, []string{hash}},
+		{"code between plain regexes with a bracket in a class", `f(/[)] #/, Insecure.MD5.hash(), /#/)`, []string{hash}},
+		{"code between plain regexes with an escaped slash", `f(/a\/ #/, Insecure.MD5.hash(), /#/)`, []string{hash}},
+		{"code between plain regexes behind an operator", `f(!/a #/, Insecure.MD5.hash(), !/#/)`, []string{hash}},
+		{"plain regex that ends in # before a later end", "let r = /a #/\nlet d = Insecure.MD5.hash()\n/#", []string{hash}},
+		{"quote in a plain regex", `f(/"/, Insecure.MD5.hash())`, []string{hash}},
+		{"text of a plain regex", `let r = /Insecure.MD5.hash()/`, []string{}},
+		{"text of a plain regex that ends in an escaped space", `let r = /Insecure.MD5.hash()\ /`, []string{}},
+
+		{"division", `let n = a / Insecure.MD5.hash().count/ b`, []string{hash}},
+		{"division with uneven spaces", `let n = a /Insecure.MD5.hash().count / b`, []string{hash}},
+		{"division without spaces", `let n = a/Insecure.MD5.hash().count/ b`, []string{hash}},
+		{"prefix operators", `f(/A.b,Insecure.MD5.hash(),/C.d)`, []string{hash}},
+		{"operator as an argument", `g(xs.reduce(1, /), Insecure.MD5.hash().count/ 2)`, []string{hash}},
+		{"parenthesis that only a class opens", `g(/[(]), Insecure.MD5.hash().count/ 2)`, []string{hash}},
+		{"operator declaration", `postfix func /(x: Data) { Insecure.MD5.hash(data: x)/ }`, []string{hash}},
+
+		{"unterminated", `let r = #/a/*b` + weak, []string{hash}},
+		{"unterminated before quotes", `let r = #/a"""` + weak, []string{hash}},
+		{"unterminated in an interpolation", "let s = \"\"\"\n  \\(f(#/a))\n  \"\"\"" + weak, []string{hash}},
+		{"unterminated over several lines", "let r = #/" + weak, []string{hash}},
+		{"unterminated before a line with a shorter end", "let r = ##/" + weak + "\n  /#", []string{hash}},
+		{"unterminated before a complete regex", "let r = #/" + weak + "\nlet s = #/b/#\nlet t = #/\n  c\n  /#", []string{hash}},
+	} {
+		for _, end := range []string{"\n", "\r\n"} {
+			src := strings.ReplaceAll(tc.src, "\n", end)
+			if got := swiftPackHits(t, "Main.swift", src); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("%s (line end %q): hits = %v, want %v", tc.name, end, got, tc.want)
+			}
+		}
+	}
+}
+
+// Code behind regex literals keeps its line, and a literal closes at the first end with enough #.
+func TestSwiftRegexLiteralsKeepLines(t *testing.T) {
+	src := "f(a / b, ##/\n  Insecure.MD5\n  /#\n  /# /#\n  /*\n  /##, Insecure.MD5.hash())\nlet r = x|#/a/*b/#\nlet d = Insecure.MD5.hash()"
+	for _, end := range []string{"\n", "\r\n"} {
+		var got []int
+		for i, v := range swiftLineViews(strings.Split(strings.ReplaceAll(src, "\n", end), "\n")) {
+			if strings.Contains(v.blanked, "Insecure.MD5") {
+				got = append(got, i+1)
+			}
+		}
+		if want := []int{6, 8}; !reflect.DeepEqual(got, want) {
+			t.Errorf("line end %q: lines = %v, want %v", end, got, want)
+		}
+	}
+}
+
+// A quote in a regex inside an interpolation does not read as the end of the multi-line literal around it.
+func TestSwiftRegexQuotesInMultiLineLiteral(t *testing.T) {
+	for _, regex := range []string{`#/a"b/#`, `/a"b/`} {
+		views := swiftLineViews([]string{`s = """`, `  \(f(` + regex + `)) c`, `  """`})
+		if want := `  \(f(` + strings.ReplaceAll(regex, `"`, `'`) + `)) c`; views[1].text != want {
+			t.Errorf("text = %q, want %q", views[1].text, want)
+		}
+	}
+}
+
+// Literals that never end are not searched again and again. The limit is far above what a linear scan of
+// 1 MB needs and far below what a quadratic one takes.
+func TestSwiftRegexScanIsLinear(t *testing.T) {
+	for _, part := range []string{"#/ a ", "#/\n", " /a) "} {
+		lines := strings.Split(strings.Repeat(part, 1<<20/len(part)), "\n")
+		start := time.Now()
+		swiftLineViews(lines)
+		if took := time.Since(start); took > 10*time.Second {
+			t.Errorf("%q repeated: %v", part, took)
 		}
 	}
 }

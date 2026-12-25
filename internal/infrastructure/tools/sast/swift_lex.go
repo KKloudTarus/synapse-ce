@@ -147,29 +147,34 @@ type swiftFrame struct {
 // swiftLexState is what one line leaves open for the next: nested block comments, a regex literal over
 // several lines, and multi-line literals with their interpolations.
 type swiftLexState struct {
-	comment int
-	regex   int // the number of # that end the open regex literal
-	frames  []swiftFrame
+	comment   int
+	line      int // the index of the line to read
+	regexLine int // the index of the line that ends the last regex literal over several lines
+	regexEnds []swiftRegexEnd
+	frames    []swiftFrame
 }
 
 func swiftLineViews(lines []string) []swiftLineView {
 	views := make([]swiftLineView, len(lines))
-	var state swiftLexState
+	state := swiftLexState{regexEnds: swiftRegexEnds(lines)}
 	for i, line := range lines {
+		state.line = i
 		views[i] = state.view(line)
 	}
 	return views
 }
 
-// view reads one line and advances the state. Only a regex literal between #/ and /# is recognised: in
-// a plain /.../ a quote opens a string that ends with the line.
+// view reads one line and advances the state. In code, #/ always starts a regex literal; a plain /.../ is
+// one only where it cannot be an operator.
 func (s *swiftLexState) view(line string) swiftLineView {
 	code, blanked, text := []byte(line), []byte(line), []byte(line)
 	end, commentStart := len(line), 0
 	// singleAt is the index of the first single-line literal opened here; it and everything above it
 	// cannot outlive the line.
 	singleAt := -1
-	unclosed := len(line) + 1 // no regex literal with this many # or more ends on the rest of the line
+	// unclosed reports a #/ without an end on the line. The rest can be its text, so nothing in it stays
+	// open for later lines.
+	unclosed := false
 	blank := func(from, to int, views ...[]byte) {
 		for _, view := range views {
 			for k := from; k < to && k < len(view); k++ {
@@ -190,14 +195,12 @@ func (s *swiftLexState) view(line string) swiftLineView {
 		}
 	}
 	start := 0
-	if s.regex > 0 {
-		// The end of a regex literal over several lines stands first on its line.
-		closing := "/" + strings.Repeat("#", s.regex)
-		indent := len(line) - len(strings.TrimLeft(line, " \t"))
-		if !strings.HasPrefix(line[indent:], closing) {
-			return swiftLineView{openLiteral: len(s.frames) > 0}
-		}
-		s.regex, start = 0, indent+len(closing)
+	if s.line < s.regexLine {
+		return swiftLineView{openLiteral: len(s.frames) > 0}
+	}
+	if s.line > 0 && s.line == s.regexLine {
+		at, hashes := swiftRegexClose(line, 0, 1)
+		start = at + 1 + hashes
 	}
 scan:
 	for i := start; i < len(line); {
@@ -260,26 +263,32 @@ scan:
 				break scan
 			}
 			if strings.HasPrefix(rest, "/*") {
-				s.comment, commentStart = 1, i
-				blank(i, i+2, code, blanked, text)
+				if !unclosed {
+					s.comment, commentStart = 1, i
+					blank(i, i+2, code, blanked, text)
+				}
 				i++
+			} else if width := swiftPlainRegex(line, i); width > 0 {
+				blank(i+1, i+width-1, blanked)
+				requote(i+1, i+width-1)
+				i += width
+				continue
 			}
 		case '#', '"':
 			hashes := swiftHashes(rest, len(rest))
 			i += hashes
-			// Behind other characters, the # can belong to a plain regex such as /^#/.
-			opens := i == hashes || strings.IndexByte(" \t([{,:=!", line[i-hashes-1]) >= 0
-			if opens && hashes > 0 && hashes < unclosed && strings.HasPrefix(line[i:], "/") {
-				closing := "/" + strings.Repeat("#", hashes)
-				if at := strings.Index(line[i+1:], closing); at >= 0 {
-					blank(i+1, i+1+at, blanked)
-					requote(i+1, i+1+at)
-					i += 1 + at + len(closing)
-				} else if strings.TrimLeft(line[i+1:], " \t\r") == "" && !strings.Contains(line[start:i-hashes], "/") {
-					// With a slash before it, this can be the end of a plain regex such as /a #/.
-					s.regex, i = hashes, len(line)
+			if hashes > 0 && strings.HasPrefix(line[i:], "/") {
+				i++
+				if strings.TrimLeft(line[i:], " \t\r") == "" {
+					s.regexLine = s.regexEndLine(hashes)
+				} else if unclosed {
+					continue // a second search would read the same text again
+				} else if at, closing := swiftRegexClose(line, i, hashes); at >= 0 {
+					blank(i, at, blanked)
+					requote(i, at)
+					i = at + 1 + closing
 				} else {
-					unclosed = hashes
+					unclosed = true
 				}
 				continue
 			}
@@ -287,7 +296,7 @@ scan:
 				continue
 			}
 			// The text of a multi-line literal begins on the next line; #"""# is a raw string holding a quote.
-			multi := strings.HasPrefix(line[i:], `"""`) && strings.TrimLeft(line[i+3:], " \t\r") == ""
+			multi := !unclosed && strings.HasPrefix(line[i:], `"""`) && strings.TrimLeft(line[i+3:], " \t\r") == ""
 			quote := i
 			if multi {
 				i += 2
@@ -330,4 +339,103 @@ func swiftHashes(text string, limit int) int {
 		n++
 	}
 	return n
+}
+
+// swiftRegexClose finds the first / at or after from that at least hashes # follow, and counts them. A
+// backslash escapes the next character, also in a literal with #. It returns -1 if there is none.
+func swiftRegexClose(line string, from, hashes int) (int, int) {
+	for i := from; i < len(line); i++ {
+		switch line[i] {
+		case '\\':
+			i++
+		case '/':
+			if n := swiftHashes(line[i+1:], len(line)); n >= hashes {
+				return i, n
+			}
+		}
+	}
+	return -1, 0
+}
+
+// swiftRegexEnd is how a line can end a regex literal that a line above it starts.
+type swiftRegexEnd struct {
+	first int // the number of # behind the / that the line starts with, or 0
+	most  int // the largest number of # behind any / on the line
+	next  int // the index of the next line with a larger most
+}
+
+func swiftRegexEnds(lines []string) []swiftRegexEnd {
+	ends := make([]swiftRegexEnd, len(lines))
+	for i := len(lines) - 1; i >= 0; i-- {
+		line, end := lines[i], &ends[i]
+		for at, n := swiftRegexClose(line, 0, 1); at >= 0; at, n = swiftRegexClose(line, at+1+n, 1) {
+			if strings.TrimLeft(line[:at], " \t") == "" {
+				end.first = n
+			}
+			end.most = max(end.most, n)
+		}
+		end.next = i + 1
+		for end.next < len(lines) && ends[end.next].most <= end.most {
+			end.next = ends[end.next].next
+		}
+	}
+	return ends
+}
+
+// regexEndLine returns the index of the line that ends a regex literal starting at the end of the current
+// line, or 0. The end has to stand first on its line. If the first / with enough # does not, the literal is
+// not terminated, and the lines are read as code. Each step finds more #, so there are at most hashes steps.
+func (s *swiftLexState) regexEndLine(hashes int) int {
+	i := s.line + 1
+	for i < len(s.regexEnds) && s.regexEnds[i].most < hashes {
+		i = s.regexEnds[i].next
+	}
+	if i < len(s.regexEnds) && s.regexEnds[i].first >= hashes {
+		return i
+	}
+	return 0
+}
+
+// swiftPlainRegex returns the length of the plain regex literal that starts with the / at index at, or 0
+// if the / is an operator. As in the compiler, the literal starts where an operand can, has no space at
+// either end and no unbalanced closing parenthesis. The compiler reads /A.b,/C.d as a regex or as two
+// prefix operators, depending on the language mode. It counts as code here.
+func swiftPlainRegex(line string, at int) int {
+	before := strings.TrimRight(line[:at], "!~?&|=<>+-%^")
+	if before != "" && !strings.ContainsRune(" \t([{,;:", rune(before[len(before)-1])) ||
+		strings.HasSuffix(strings.TrimRight(before, " \t"), "func") {
+		return 0
+	}
+	if rest := line[at+1:]; rest == "" || rest[0] == ' ' || rest[0] == '\t' {
+		return 0
+	}
+	groups, classes := 0, 0
+	for i := at + 1; i < len(line); i++ {
+		switch line[i] {
+		case '\\':
+			i++
+		case '[':
+			classes++
+		case ']':
+			classes = max(classes-1, 0)
+		case '(':
+			if classes == 0 {
+				groups++
+			}
+		case ')':
+			if classes > 0 {
+				continue
+			}
+			if groups--; groups < 0 {
+				return 0
+			}
+		case '/':
+			if (line[i-1] == ' ' || line[i-1] == '\t') && line[i-2] != '\\' ||
+				i+1 < len(line) && !strings.ContainsRune(" \t\r)]},;:.!?", rune(line[i+1])) {
+				return 0
+			}
+			return i + 1 - at
+		}
+	}
+	return 0
 }
