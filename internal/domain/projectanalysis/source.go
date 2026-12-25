@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path"
 	"strings"
 	"time"
 
@@ -358,28 +357,28 @@ func (r LineRange) Valid() bool { return r.Start > 0 && r.End >= r.Start }
 // FileChange contains persisted file-level comparison metadata. Hunk content and line
 // mappings are added separately; the API never re-runs Git for historical analyses.
 type FileChange struct {
-	Status   FileStatus  `json:"status"`
-	OldPath  string      `json:"old_path,omitempty"`
-	NewPath  string      `json:"new_path,omitempty"`
-	Binary   bool        `json:"binary"`
-	ModeOld  string      `json:"mode_old,omitempty"`
-	ModeNew  string      `json:"mode_new,omitempty"`
-	Added    []LineRange `json:"added,omitempty"`
-	Removed  []LineRange `json:"removed,omitempty"`
-	Modified []LineRange `json:"modified,omitempty"`
-	Hunks    []DiffHunk  `json:"hunks,omitempty"`
+	BaseMeasured bool        `json:"base_measured,omitempty"`
+	Status       FileStatus  `json:"status"`
+	OldPath      string      `json:"old_path,omitempty"`
+	NewPath      string      `json:"new_path,omitempty"`
+	Binary       bool        `json:"binary"`
+	ModeOld      string      `json:"mode_old,omitempty"`
+	ModeNew      string      `json:"mode_new,omitempty"`
+	Added        []LineRange `json:"added,omitempty"`
+	Removed      []LineRange `json:"removed,omitempty"`
+	Modified     []LineRange `json:"modified,omitempty"`
+	Hunks        []DiffHunk  `json:"hunks,omitempty"`
 }
 
 // ChangeShown reports whether the project may keep and show the text of a change. It follows the Code page, which
 // holds source code only and never a file that the retention policy refuses. Both names of a renamed file count.
-// measured says whether the inventory of the analysis has the path. It cannot have the old one of a rename, so a file that
-// only moved to another folder counts as measured under both.
+// measured reports whether the inventory of the analysis contains the path. Each name must qualify independently.
 func ChangeShown(change FileChange, measured func(path string) bool) bool {
-	moved := change.Status == FileStatusRenamed && path.Base(change.OldPath) == path.Base(change.NewPath) && measured(change.NewPath)
-	for _, name := range []string{change.OldPath, change.NewPath} {
-		if name != "" && (!sourcepolicy.RetainPath(name) || !moved && !measured(name) && !sourcepolicy.CodePath(name)) {
-			return false
-		}
+	if name := change.OldPath; name != "" && (!sourcepolicy.RetainPath(name) || !change.BaseMeasured && !sourcepolicy.CodePath(name)) {
+		return false
+	}
+	if name := change.NewPath; name != "" && (!sourcepolicy.RetainPath(name) || !measured(name) && !sourcepolicy.CodePath(name)) {
+		return false
 	}
 	return change.OldPath != "" || change.NewPath != ""
 }

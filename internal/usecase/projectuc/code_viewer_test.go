@@ -195,6 +195,7 @@ func TestReadCodeDiffServesPersistedUnifiedAndSplitData(t *testing.T) {
 	artifacts := &codeArtifactStub{err: projectanalysis.ErrSourceIntegrity, baseErr: projectanalysis.ErrSourceIntegrity}
 	svc, analyses, p := newCodeService(t, artifacts)
 	saveCodeAnalysis(t, analyses, p, projectanalysis.Analysis{
+		LiteralDiffPaths: true,
 		Capabilities: projectanalysis.SourceCapabilities{
 			Source: projectanalysis.Capability{Available: true}, UnifiedDiff: projectanalysis.Capability{Available: true}, SplitDiff: projectanalysis.Capability{Available: true},
 		},
@@ -260,14 +261,15 @@ func TestCodeShowsNoTextOfAChangeOutsideSourceCode(t *testing.T) {
 	}{
 		{"code", "main.go", "main.go", true},
 		{"renamed code", "old.go", "main.go", true},
-		{"measured file without a code extension", "Dockerfile", "Dockerfile", true},
+		{"head inventory alone cannot authorize old text", "Dockerfile", "Dockerfile", false},
 		{"refused path", ".env", ".env", false},
 		{"renamed from a refused path", ".env", "main.go", false},
 		{"renamed to a refused path", "main.go", ".env", false},
 		{"code in a refused folder", "vendor/a.go", "vendor/a.go", false},
 		{"configuration", "k8s/env.yaml", "k8s/env.yaml", false},
 		{"renamed from configuration", "k8s/env.yaml", "main.go", false},
-		{"measured file moved to another folder", "Containerfile", "docker/Containerfile", true},
+		{"unmeasured old name moved into inventory", "Containerfile", "docker/Containerfile", false},
+		{"source file moved to another folder", "old/main.go", "new/main.go", true},
 		{"unmeasured file moved to another folder", "env.yaml", "k8s/env.yaml", false},
 		{"another file with the extension of a measured one", "k8s/env.tpl", "k8s/env.tpl", false},
 		{"deleted code", "old.go", "", true},
@@ -353,7 +355,8 @@ func TestCodeKeepsTheDiffOfAFileWithAWithheldCopy(t *testing.T) {
 	for _, order := range [][]projectanalysis.FileChange{{copied, edit}, {edit, copied}} {
 		svc, analyses, p := newCodeService(t, &codeArtifactStub{})
 		saveCodeAnalysis(t, analyses, p, projectanalysis.Analysis{
-			Capabilities: projectanalysis.SourceCapabilities{Source: available, UnifiedDiff: available}, Comparison: projectanalysis.Comparison{Available: true},
+			LiteralDiffPaths: true,
+			Capabilities:     projectanalysis.SourceCapabilities{Source: available, UnifiedDiff: available}, Comparison: projectanalysis.Comparison{Available: true},
 			Snapshot: measure.Snapshot{Nodes: []measure.Node{{Path: "src/app.js", Kind: measure.NodeFile}}}, FileChanges: order,
 		})
 		view, _, err := svc.ReadCodeDiff(context.Background(), p.TenantID, p.Key, "analysis", "src/app.js", "unified", 3)
@@ -364,5 +367,37 @@ func TestCodeKeepsTheDiffOfAFileWithAWithheldCopy(t *testing.T) {
 		if err != nil || len(files) != 2 || files[1].Path != "src/app.js" || files[1].Status != "modified" {
 			t.Errorf("files=%+v err=%v", files, err)
 		}
+	}
+}
+
+func TestStoredDiffRequiresMatchingSource(t *testing.T) {
+	for _, tc := range []struct {
+		name, old, head string
+		allow           bool
+	}{
+		{"matching", "old", "new", true}, {"wrong base", "other", "new", false}, {"wrong head", "old", "other", false}, {"missing base", "", "new", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			artifacts := &codeArtifactStub{data: []byte("new\n"), baseData: []byte("old\n")}
+			if tc.old == "" {
+				artifacts.baseData = nil
+			}
+			svc, analyses, p := newCodeService(t, artifacts)
+			const path = "[id].go"
+			change := projectanalysis.FileChange{Status: projectanalysis.FileStatusModified, OldPath: path, NewPath: path, Hunks: []projectanalysis.DiffHunk{{OldStart: 1, NewStart: 1, Rows: []projectanalysis.DiffRow{
+				{Kind: projectanalysis.DiffRowRemoved, OldLine: 1, Text: tc.old},
+				{Kind: projectanalysis.DiffRowAdded, NewLine: 1, Text: tc.head},
+			}}}}
+			saveCodeAnalysis(t, analyses, p, projectanalysis.Analysis{
+				Capabilities:   projectanalysis.SourceCapabilities{UnifiedDiff: projectanalysis.Capability{Available: true}},
+				Comparison:     projectanalysis.Comparison{Available: true, BaseManifest: projectanalysis.SourceManifest{Files: []projectanalysis.SourceFile{{Path: path, Digest: "base-digest", Lines: 1, Bytes: 4, Available: true}}}},
+				SourceManifest: projectanalysis.SourceManifest{Files: []projectanalysis.SourceFile{{Path: path, Digest: "digest", Lines: 1, Bytes: 4, Available: true}}},
+				FileChanges:    []projectanalysis.FileChange{change},
+			})
+			view, _, err := svc.ReadCodeDiff(context.Background(), p.TenantID, p.Key, "analysis", path, "unified", 3)
+			if tc.allow && (err != nil || len(view.Change.Hunks) != 1) || !tc.allow && (!errors.Is(err, projectanalysis.ErrSourceWithheld) || len(view.Change.Hunks) != 0) {
+				t.Fatalf("hunks=%d err=%v", len(view.Change.Hunks), err)
+			}
+		})
 	}
 }

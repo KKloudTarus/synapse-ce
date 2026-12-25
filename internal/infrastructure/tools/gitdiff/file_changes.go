@@ -11,6 +11,7 @@ import (
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/measure"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/projectanalysis"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/codeinventory"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/gitrepo"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
@@ -19,6 +20,10 @@ import (
 type ComparisonSource struct{}
 
 var _ ports.ProjectComparisonSource = (*ComparisonSource)(nil)
+
+func (*ComparisonSource) IsCodeFile(path string, data []byte) bool {
+	return codeinventory.IsCodeFile(path, data)
+}
 
 func (*ComparisonSource) FileChanges(ctx context.Context, dir, base, head string) ([]projectanalysis.FileChange, error) {
 	return FileChanges(ctx, dir, base, head)

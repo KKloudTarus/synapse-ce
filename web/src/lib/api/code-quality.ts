@@ -548,8 +548,17 @@ export const codeQualityApi = {
     )
   },
 
-  listProjectCodeFiles: async (projectKey: string, analysisId: string, signal?: AbortSignal): Promise<ProjectCodeFileIndex> =>
-    mapProjectCodeFileIndex(await req(`/projects/${encodeURIComponent(projectKey)}/analyses/${encodeURIComponent(analysisId)}/code/files?include_withheld=true`, { signal })),
+  listProjectCodeFiles: async (projectKey: string, analysisId: string, signal?: AbortSignal): Promise<ProjectCodeFileIndex> => {
+    try {
+      return mapProjectCodeFileIndex(await req(`/projects/${encodeURIComponent(projectKey)}/analyses/${encodeURIComponent(analysisId)}/code/files?include_withheld=true`, { signal }))
+    } catch (error) {
+      // Older APIs do not enforce the diff policy. Keep the viewer closed during an upgrade.
+      if (error instanceof ApiError && error.status === 400 && error.message.includes('unsupported query parameter: include_withheld')) {
+        throw new ApiError(400, 'The Code page requires an API upgrade to enforce the source policy.')
+      }
+      throw error
+    }
+  },
 
   projectCodeFile: async (projectKey: string, analysisId: string, path: string, fromLine: number, signal?: AbortSignal, toLine?: number): Promise<ProjectCodeFileView> => {
     const query = new URLSearchParams({ path, from_line: String(fromLine) })

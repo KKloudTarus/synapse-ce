@@ -40,12 +40,22 @@ GET  /api/v1/projects/{key}/analyses/{id}/code/diff       new-code diff
 POST /api/v1/projects/{key}/analyses/{id}/source          publish source
 ```
 
-These views show source code only. The diff follows the same rule: the server returns no text for a changed file that
-the inventory did not measure as code, such as a Kubernetes manifest, or that it never keeps, such as `.env`. A
-deleted file, or the old name of a renamed one, counts as code by its extension; a measured file that only moved to
-another folder keeps its diff. The Code page still lists such a file as changed and says why, and `code/files` returns
-it with `include_withheld=true`. The analysis records which lines changed, so the measures on new code do not depend on
-this rule.
+Upgrade all API replicas before deploying the web client. The Code page requires support for
+`include_withheld`. An older API rejects the request and the page stays closed because that API can return
+restricted diff text. If you need to roll back the API, restrict access to project source and analysis routes
+until the fixed API is available again.
+
+Both versions of a file must qualify for the diff. The server checks the old contents at the base revision
+independently of the current inventory, including for moves and deletions. A Terraform file recognized as
+code in the base revision keeps its diff after deletion. Without base inventory evidence, only recognized
+source code extensions qualify for the old side. Both paths must also pass the retention policy.
+
+The Code page lists withheld files as changed and explains why the content is hidden. The `code/files`
+endpoint includes them with `include_withheld=true`. The analysis preserves line numbers for new-code measures.
+
+For older analyses and pipeline imports, the server checks diff lines against the retained versions of the
+file. The diff stays hidden if those versions are missing or the lines do not match. This check does not erase
+data stored by older releases.
 
 Only files the analysis listed as retainable are accepted. `synapse-cli publish-source` uploads the
 source files an existing analysis listed, so the console can annotate code; it does not upload

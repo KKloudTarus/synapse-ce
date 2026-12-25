@@ -351,6 +351,7 @@ type ProjectHotspotStore interface {
 // ProjectComparisonSource reads immutable Git comparison data while the acquired
 // workspace still exists.
 type ProjectComparisonSource interface {
+	IsCodeFile(path string, data []byte) bool
 	FileChanges(ctx context.Context, dir, base, head string) ([]projectanalysis.FileChange, error)
 	FileAtRevision(ctx context.Context, dir, revision, path string) ([]byte, error)
 }

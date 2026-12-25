@@ -1233,6 +1233,10 @@ func (s *Service) recordProjectAnalysis(ctx context.Context, engagementID shared
 	measured := measuredFiles(snapshot)
 	result.FileChanges = slices.Clone(result.FileChanges)
 	for i, change := range result.FileChanges {
+		if origin != projectanalysis.OriginServer || !result.LiteralDiffPaths {
+			change.BaseMeasured = false
+			result.FileChanges[i].BaseMeasured = false
+		}
 		if !projectanalysis.ChangeShown(change, measured) {
 			result.FileChanges[i] = change.WithoutText()
 		}
@@ -1282,6 +1286,7 @@ func (s *Service) recordProjectAnalysis(ctx context.Context, engagementID shared
 	if err != nil {
 		return fmt.Errorf("build project analysis: %w", err)
 	}
+	analysis.LiteralDiffPaths = origin == projectanalysis.OriginServer && result.LiteralDiffPaths
 	data, err := json.Marshal(result)
 	if err != nil {
 		return fmt.Errorf("marshal project analysis result: %w", err)

@@ -362,10 +362,15 @@ func TestImportAnalysisStoresNoTextOfAChangeOutsideSourceCode(t *testing.T) {
 		}
 	}
 	result := pipelineResult()
+	result.LiteralDiffPaths = true
 	result.FileChanges = []projectanalysis.FileChange{change("src/main.go"), change("k8s/env.yaml"), change(".env")}
+	result.FileChanges[1].BaseMeasured = true
 	analysis, err := svc.ImportAnalysis(ctx, "tenant", "project", ImportAnalysisInput{Actor: "ci-bot", CI: projectanalysis.CIContext{Provider: "github-actions", Branch: "main"}, Result: result})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if analysis.LiteralDiffPaths || analysis.FileChanges[1].BaseMeasured {
+		t.Fatal("an import cannot certify how Git paths were resolved")
 	}
 	p, err := svc.Get(ctx, "tenant", "project")
 	if err != nil {

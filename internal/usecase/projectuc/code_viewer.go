@@ -291,9 +291,70 @@ func (s *Service) ReadCodeDiff(ctx context.Context, tenantID shared.ID, key, ana
 		if change.NewPath != "" && manifestOmittedByLimit(analysis.SourceManifest, change.NewPath) {
 			return CodeDiffView{}, analysis.Capabilities, projectanalysis.ErrSourceLimit
 		}
+		if !analysis.LiteralDiffPaths {
+			if err := s.verifyStoredDiff(ctx, tenantID, analysis, trimmed); err != nil {
+				return CodeDiffView{}, analysis.Capabilities, err
+			}
+		}
 		return out, analysis.Capabilities, nil
 	}
 	return CodeDiffView{}, analysis.Capabilities, shared.ErrNotFound
+}
+
+// Older Git captures interpreted paths as patterns. For those and imported diffs,
+// check the returned rows against the retained files before disclosing any text.
+func (s *Service) verifyStoredDiff(ctx context.Context, tenantID shared.ID, a projectanalysis.Analysis, change projectanalysis.FileChange) error {
+	store := s.sourceReader(a)
+	var old, head []string
+	check := func(base bool, line int, text string) error {
+		path, lines := change.NewPath, &head
+		if base {
+			path, lines = change.OldPath, &old
+		}
+		if *lines == nil {
+			expected, ok := persistedSourceFileForRead(a, path, base)
+			if !ok || !expected.Available || store == nil {
+				return projectanalysis.ErrSourceWithheld
+			}
+			load := store.Load
+			if base {
+				load = store.LoadBase
+			}
+			data, file, err := load(ctx, tenantID, shared.ID(a.ProjectID), a.ID, path)
+			if errors.Is(err, projectanalysis.ErrSourceNotRetained) {
+				return projectanalysis.ErrSourceWithheld
+			}
+			if err != nil {
+				return err
+			}
+			if file != expected {
+				return projectanalysis.ErrSourceIntegrity
+			}
+			*lines = splitCodeLines(string(data))
+		}
+		if line < 1 || line > len(*lines) || (*lines)[line-1] != text {
+			return projectanalysis.ErrSourceWithheld
+		}
+		return nil
+	}
+	for _, h := range change.Hunks {
+		for _, row := range h.Rows {
+			if row.Validate() != nil {
+				return projectanalysis.ErrSourceWithheld
+			}
+			if row.OldLine > 0 {
+				if err := check(true, row.OldLine, row.Text); err != nil {
+					return err
+				}
+			}
+			if row.NewLine > 0 {
+				if err := check(false, row.NewLine, row.Text); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // changes reports whether path is a file that the change is about. The source of a copy is not: it keeps its own

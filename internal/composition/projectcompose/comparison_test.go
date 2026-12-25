@@ -71,13 +71,17 @@ func TestScannedCommitKeepsNoTextOutsideSourceCode(t *testing.T) {
 	}
 	revisions := []map[string]string{
 		{
-			".env": "DB_PASSWORD=" + hidden + "1\n", "main.go": "package main\n\nfunc main() {}\n", "gone.go": "package main\n\nvar gone = 1\n",
+			"infra/main.tf": "locals { replicas = 1 }\n", "infra/gone.tf": "locals { workers = 5 }\n",
+			"config.yaml": "key: " + hidden + "\n",
+			".env":        "DB_PASSWORD=" + hidden + "1\n", "main.go": "package main\n\nfunc main() {}\n", "gone.go": "package main\n\nvar gone = 1\n",
 			"k8s/fixed.yaml": pod(hidden, "web:1"), "k8s/gone.yaml": "kind: Secret\nstringData:\n  token: " + hidden + "\n",
 			// The modeline makes the inventory measure this one file as code.
 			"k8s/template.yaml": "# vim: set ft=ruby :\nputs 1\n",
 		},
 		{
-			".env": "DB_PASSWORD=" + hidden + "2\n", "main.go": "package main\n\nfunc main() { println(1) }\n",
+			"infra/main.tf": "locals { replicas = 2 }\n",
+			"config.yaml":   "# vim: set ft=ruby :\nputs 123\n",
+			".env":          "DB_PASSWORD=" + hidden + "2\n", "main.go": "package main\n\nfunc main() { println(1) }\n",
 			"k8s/fixed.yaml": clean("web:1"), "k8s/template.yaml": "# vim: set ft=ruby :\nputs 2\n",
 			// Git reports this one as a copy of k8s/fixed.yaml, whose old version has the password.
 			"x/fixed.yaml": "# vim: set ft=ruby :\n" + clean("web:1"),
@@ -141,6 +145,9 @@ func TestScannedCommitKeepsNoTextOutsideSourceCode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !analysis.LiteralDiffPaths {
+		t.Fatal("missing literal path capture evidence")
+	}
 	if stored, err := json.Marshal(analysis); err != nil || strings.Contains(string(stored), hidden) {
 		t.Fatalf("the analysis stores the hidden text (err=%v)", err)
 	}
@@ -149,6 +156,7 @@ func TestScannedCommitKeepsNoTextOutsideSourceCode(t *testing.T) {
 	}
 
 	for file, shown := range map[string]bool{
+		"infra/main.tf": true, "infra/gone.tf": true, "config.yaml": false,
 		".env": false, "main.go": true, "gone.go": true, "k8s/template.yaml": true, "k8s/fixed.yaml": false, "k8s/gone.yaml": false, "x/fixed.yaml": false,
 	} {
 		view, _, err := projects.ReadCodeDiff(ctx, p.TenantID, p.Key, "scan", file, "unified", 3)
@@ -166,14 +174,14 @@ func TestScannedCommitKeepsNoTextOutsideSourceCode(t *testing.T) {
 			reasons[file.Path] = string(file.SourceReason)
 		}
 	}
-	if len(reasons) != 2 || reasons["gone.go"] != "" || reasons["k8s/gone.yaml"] != string(projectanalysis.UnavailableWithheld) {
+	if len(reasons) != 3 || reasons["infra/gone.tf"] != "" || reasons["gone.go"] != "" || reasons["k8s/gone.yaml"] != string(projectanalysis.UnavailableWithheld) {
 		t.Errorf("deleted files=%v", reasons)
 	}
 	var kept []string
 	for _, file := range analysis.Comparison.BaseManifest.Files {
 		kept = append(kept, file.Path)
 	}
-	if want := []string{"gone.go", "k8s/template.yaml", "main.go"}; !slices.Equal(kept, want) {
+	if want := []string{"gone.go", "infra/gone.tf", "infra/main.tf", "k8s/template.yaml", "main.go"}; !slices.Equal(kept, want) {
 		t.Errorf("stored old versions=%v, want %v", kept, want)
 	}
 }
