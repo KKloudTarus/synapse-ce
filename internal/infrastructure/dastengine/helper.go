@@ -189,13 +189,10 @@ func (r *helperRunner) runCandidate(ctx context.Context, candidate dastsurface.R
 	if method != http.MethodGet && method != http.MethodHead {
 		return ports.DASTObservation{}, false, ""
 	}
-	if err := r.live(ctx); err != nil && !r.reauthenticate(ctx) {
-		// A session check whose certificate was rejected did not lose the session to the target; it
-		// never reached it, so the certificate category is kept.
-		if reason := certificateFailureReason(err); reason != "" {
-			return ports.DASTObservation{}, true, reason
+	if err := r.live(ctx); err != nil {
+		if reauthErr := r.reauthenticate(ctx); reauthErr != nil {
+			return ports.DASTObservation{}, true, sessionFailureReason(err, reauthErr)
 		}
-		return ports.DASTObservation{}, true, reasonSessionLost
 	}
 	observation, err := r.request(ctx, method, executionURL)
 	if err != nil {
@@ -217,18 +214,26 @@ func (r *helperRunner) authenticate(ctx context.Context) error {
 	return success(response, r.session.Success)
 }
 
-func (r *helperRunner) reauthenticate(ctx context.Context) bool {
+// reauthenticate logs in again until the session check passes or the budget is spent. The error joins
+// every failed attempt, so the caller can tell a refused session from a target it never reached.
+func (r *helperRunner) reauthenticate(ctx context.Context) error {
 	max := r.session.MaxReauth
 	if max == 0 {
 		max = dastsession.DefaultMaxReauth
 	}
+	failed := errReauthExhausted
 	for r.reauth < max {
 		r.reauth++
-		if r.authenticate(ctx) == nil && r.live(ctx) == nil {
-			return true
+		err := r.authenticate(ctx)
+		if err == nil {
+			err = r.live(ctx)
 		}
+		if err == nil {
+			return nil
+		}
+		failed = errors.Join(failed, err)
 	}
-	return false
+	return failed
 }
 
 func (r *helperRunner) live(ctx context.Context) error {
@@ -326,7 +331,7 @@ func (r *helperRunner) send(ctx context.Context, req *http.Request, authorizeRed
 		}
 		if err := r.authorize(ctx, ports.DASTRequest{Method: http.MethodGet, URL: proofURL(redirect.String())}); err != nil {
 			_ = response.Body.Close()
-			return nil, errAuthorizationDenied
+			return nil, errRedirectNotAuthorized
 		}
 	}
 	return response, nil

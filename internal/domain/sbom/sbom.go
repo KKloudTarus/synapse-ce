@@ -169,8 +169,8 @@ type GoModule struct {
 	// supplied a different module. It is a recorded declaration: nothing fetched or hashed the module. It
 	// covers the module's file tree, so it is not a digest of the module zip, an executable or a single file,
 	// and a "/go.mod" checksum never fills it. Empty when go.sum records no content line for this version,
-	// when the line is malformed or contradicted, or when a local or unresolved replacement supplies the
-	// module.
+	// when the line is malformed or contradicted, when a local or unresolved replacement supplies the module, or
+	// when nested modules without a root requirement disagree about its source or checksum.
 	ContentH1 string `json:",omitempty"`
 	// ContentModule is the effective "<path>@<version>" that ContentH1 hashes when a versioned
 	// replace directive supplied the module from a different path or version. Empty when ContentH1
