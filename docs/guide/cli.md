@@ -686,16 +686,17 @@ does not change. `gate` and `rating` treat it as a safety cap and name the files
 
 These files do not make the analysis incomplete:
 
-- A file that is not in a source language of the coverage table above, such as JSON, a lock file, CSS or an SQL
-  dump, and a file in a directory that SAST skips.
-- A vendored, minified or generated file. SAST looks at the path and the start of the file, for example for
+- A file that is not program source, such as JSON, a lock file, CSS or an SQL dump, and a file in a directory that
+  SAST skips. A JSP file is program source, although it has no row in the language coverage.
+- A vendored file, or a minified or generated file that is not a notebook. SAST looks at the path and the start of the file, for example for
   `Code generated ... DO NOT EDIT`, `@generated` or "This file is auto-generated". A path with a directory such as
-  `deps` counts as vendored; `external` or `cache` does not. The warning about skipped files counts the file.
+  `deps` or `Pods` counts as vendored; `external` or `cache` does not. The warning about skipped files counts the file.
 - With `scan --base` or `gate --new-code-only`, a file that the change does not touch. `scan` still shows it as a
   missing file in the language coverage, except for a notebook.
 
 If a file is reported and somebody wrote it by hand, split it. If a tool generates it, let the tool write
-`Code generated ... DO NOT EDIT` in the first three lines.
+`Code generated ... DO NOT EDIT` in the first three lines. This does not work for a notebook: clear its output or
+split it.
 
 ### Paths the scan cannot read
 

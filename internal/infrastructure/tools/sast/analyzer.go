@@ -17,6 +17,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -306,14 +307,14 @@ func isGeneratedSource(lines []string) bool {
 var (
 	// oversizedGeneratedRe needs a statement about the file, so a comment on auto-generated IDs does not match.
 	oversizedGeneratedRe = regexp.MustCompile(`(?i)@generated\b` +
-		`|\b(?:is|was|been) (?:auto(?:matically)?[- ]?generated\b|generated (?:by|from|with|using)\b)` +
+		`|\bthis (?:file|code|source|module|parser) (?:is|was|has been) auto(?:matically)?[- ]?generated\b` +
 		`|^\W*auto(?:matically)?[- ]?generated(?: (?:by|from|with|using|file|code|source)\b|\W*$)` +
 		`|\bgenerated\b.*\bdo not (?:edit|modify)\b|\bdo not (?:edit|modify)\b.*\bgenerated\b` +
 		`|\bthis file is an amalgamation\b`)
 	notGeneratedRe = regexp.MustCompile(`(?i)\b(?:not|never) (?:been )?(?:auto(?:matically)?[- ]?)?generated\b`)
 	// oversizedVendorDirs are the names of package manager directories that skipDirs does not have. A name such
-	// as "external" or "cache" is also used for first-party code.
-	oversizedVendorDirs = map[string]bool{"deps": true, "godeps": true, "vendors": true, "pods": true, "carthage": true}
+	// as "external", "cache" or a lower-case "pods" is also used for first-party code.
+	oversizedVendorDirs = map[string]bool{"deps": true, "Godeps": true, "vendors": true, "Pods": true, "Carthage": true}
 )
 
 // excludedOversized reports whether a file over maxFileBytes is third-party or generated, judged by its path
@@ -328,12 +329,11 @@ func excludedOversized(rel string, lines []string) bool {
 			return true
 		}
 	}
-	for _, dir := range strings.Split(path.Dir(rel), "/") {
-		if oversizedVendorDirs[strings.ToLower(dir)] {
-			return true
-		}
-	}
-	return enry.IsGenerated(rel, []byte(strings.Join(lines, "\n")))
+	return oversizedVendorPath(rel) || enry.IsGenerated(rel, []byte(strings.Join(lines, "\n")))
+}
+
+func oversizedVendorPath(rel string) bool {
+	return slices.ContainsFunc(strings.Split(path.Dir(rel), "/"), func(dir string) bool { return oversizedVendorDirs[dir] })
 }
 
 // Analyzer is the pure-Go pattern-SAST adapter.
@@ -581,7 +581,11 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 				return nil
 			}
 			if info.Size() > maxNotebookBytes {
-				noteOversized(rel)
+				if oversizedVendorPath(rel) {
+					skippedFiles++
+				} else {
+					noteOversized(rel)
+				}
 			}
 			if !ReadsSize(path, info.Size()) {
 				return nil
@@ -609,6 +613,10 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 		}
 		lines, readErr := readSourceLines(ctx, path)
 		if errors.Is(readErr, errSourceUnreadable) {
+			if info, statErr := os.Lstat(path); statErr == nil && info.Size() > maxFileBytes && oversizedVendorPath(rel) {
+				skippedFiles++ // left out at any permission
+				return nil
+			}
 			unreadable.Add(rel)
 			lines, readErr = nil, nil
 		}
