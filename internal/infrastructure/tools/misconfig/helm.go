@@ -64,7 +64,7 @@ func scanHelmChart(ctx context.Context, runner ports.ToolRunner, direct bool, he
 			// depend on the egress applier being present. This neutralizes Helm's Sprig getHostByName.
 		})
 		if rendererNotStarted(ctx, res, err) {
-			return failed(helmNotStarted)
+			return failed(notStartedReason(helmBin, helmNotFound, helmNotStarted))
 		}
 		if err != nil || res.ExitCode != 0 {
 			return failed(helmFailureReason(res.Stderr))
@@ -73,9 +73,6 @@ func scanHelmChart(ctx context.Context, runner ports.ToolRunner, direct bool, he
 	case direct:
 		// Trusted-local (CLI) direct exec, matching the CLI's maven/gradle posture. Output is capped
 		// DURING capture so a chart rendering gigabytes cannot OOM the process before a post-hoc cap.
-		if _, err := exec.LookPath(helmBin); err != nil {
-			return failed("the helm binary was not found, so the chart's values were not applied")
-		}
 		cctx, cancel := context.WithTimeout(ctx, helmRenderTimeout)
 		defer cancel()
 		cmd := exec.CommandContext(cctx, helmBin, args...)
@@ -85,7 +82,7 @@ func scanHelmChart(ctx context.Context, runner ports.ToolRunner, direct bool, he
 		cmd.Stdout, cmd.Stderr = cw, &stderr
 		if err := cmd.Run(); err != nil {
 			if rendererNotStarted(cctx, ports.ToolResult{}, err) {
-				return failed(helmNotStarted)
+				return failed(notStartedReason(helmBin, helmNotFound, helmNotStarted))
 			}
 			return failed(helmFailureReason(stderr.buf.Bytes()))
 		}

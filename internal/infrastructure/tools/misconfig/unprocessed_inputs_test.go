@@ -312,7 +312,9 @@ func TestRendererStartFailureHasItsOwnReason(t *testing.T) {
 				"chart/Chart.yaml":           "apiVersion: v2\nname: web\nversion: 0.1.0\n",
 				"overlay/kustomization.yaml": "resources: []\n",
 			})
-			rep, err := New().WithHelmRunner(tc.runner).WithKustomizeRunner(tc.runner).ScanConfigsReport(context.Background(), root)
+			s := New().WithHelmRunner(tc.runner).WithKustomizeRunner(tc.runner)
+			s.helmBin, s.kustomizeBin = os.Args[0], os.Args[0] // present on the host; the runner decides the result
+			rep, err := s.ScanConfigsReport(context.Background(), root)
 			if err != nil {
 				t.Fatalf("ScanConfigsReport: %v", err)
 			}
@@ -363,6 +365,53 @@ func TestDirectRendererStartFailure(t *testing.T) {
 		}
 		if !slices.Equal(got, want) {
 			t.Errorf("script %q: reasons = %q, want %q", script, got, want)
+		}
+	}
+}
+
+// A missing binary has the same reason in a sandboxed scan and in a direct one, so the API and the CLI agree.
+func TestMissingRendererReasonIsTheSameInBothModes(t *testing.T) {
+	root := t.TempDir()
+	writeTree(t, root, map[string]string{
+		"chart/Chart.yaml":           "apiVersion: v2\nname: web\nversion: 0.1.0\n",
+		"overlay/kustomization.yaml": "resources: []\n",
+	})
+	refused := resultRunner{err: errors.New(`validation error: binary integrity check failed: cannot resolve "helm"`)}
+	want := []ports.MisconfigUnprocessedInput{
+		{Path: "chart", Kind: ports.MisconfigInputHelmChart, Reason: helmNotFound},
+		{Path: "overlay", Kind: ports.MisconfigInputKustomization, Reason: kustomizeNotFound},
+	}
+	for name, s := range map[string]*Scanner{
+		"sandboxed": New().WithHelmRunner(refused).WithKustomizeRunner(refused),
+		"direct":    New().WithHelmDirect().WithKustomizeDirect(),
+	} {
+		s.helmBin, s.kustomizeBin = "synapse-missing-helm", "synapse-missing-kustomize"
+		rep, err := s.ScanConfigsReport(context.Background(), root)
+		if err != nil {
+			t.Fatalf("%s: ScanConfigsReport: %v", name, err)
+		}
+		if !reflect.DeepEqual(rep.UnprocessedInputs, want) {
+			t.Errorf("%s: unprocessed = %+v, want %+v", name, rep.UnprocessedInputs, want)
+		}
+	}
+}
+
+// A file that is on the PATH and cannot be executed is not reported as missing.
+func TestNotStartedReasonFindsUnusableBinary(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "plain"), []byte("text"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "folder"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	for bin, want := range map[string]string{
+		"plain": helmNotStarted, filepath.Join(dir, "plain"): helmNotStarted,
+		"folder": helmNotFound, "absent": helmNotFound, filepath.Join(dir, "absent"): helmNotFound,
+	} {
+		if got := notStartedReason(bin, helmNotFound, helmNotStarted); got != want {
+			t.Errorf("%s: %q, want %q", bin, got, want)
 		}
 	}
 }
