@@ -14,10 +14,13 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/go-enry/go-enry/v2"
 
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/notebook"
 	"github.com/KKloudTarus/synapse-ce/internal/platform/fssecurity"
@@ -298,6 +301,41 @@ func isGeneratedSource(lines []string) bool {
 	return false
 }
 
+// The oversized patterns are looser than generatedBannerRe. They are only used for a file over maxFileBytes,
+// which no rule reads either way, to decide whether leaving it out is worth a gap.
+var (
+	// oversizedGeneratedRe needs a statement about the file, so a comment on auto-generated IDs does not match.
+	oversizedGeneratedRe = regexp.MustCompile(`(?i)@generated\b` +
+		`|\b(?:is|was|been) (?:auto(?:matically)?[- ]?generated\b|generated (?:by|from|with|using)\b)` +
+		`|^\W*auto(?:matically)?[- ]?generated(?: (?:by|from|with|using|file|code|source)\b|\W*$)` +
+		`|\bgenerated\b.*\bdo not (?:edit|modify)\b|\bdo not (?:edit|modify)\b.*\bgenerated\b` +
+		`|\bthis file is an amalgamation\b`)
+	notGeneratedRe = regexp.MustCompile(`(?i)\b(?:not|never) (?:been )?(?:auto(?:matically)?[- ]?)?generated\b`)
+	// oversizedVendorDirs are the names of package manager directories that skipDirs does not have. A name such
+	// as "external" or "cache" is also used for first-party code.
+	oversizedVendorDirs = map[string]bool{"deps": true, "godeps": true, "vendors": true, "pods": true, "carthage": true}
+)
+
+// excludedOversized reports whether a file over maxFileBytes is third-party or generated, judged by its path
+// and its first lines.
+func excludedOversized(rel string, lines []string) bool {
+	for _, line := range lines[:min(len(lines), bannerProbeLines)] {
+		if oversizedGeneratedRe.MatchString(line) && !notGeneratedRe.MatchString(line) {
+			return true
+		}
+		// The tree-sitter generator wrote no banner for a long time.
+		if path.Base(rel) == "parser.c" && strings.HasPrefix(line, "#define LANGUAGE_VERSION ") {
+			return true
+		}
+	}
+	for _, dir := range strings.Split(path.Dir(rel), "/") {
+		if oversizedVendorDirs[strings.ToLower(dir)] {
+			return true
+		}
+	}
+	return enry.IsGenerated(rel, []byte(strings.Join(lines, "\n")))
+}
+
 // Analyzer is the pure-Go pattern-SAST adapter.
 type Analyzer struct {
 	rules []rule
@@ -309,6 +347,8 @@ type Analyzer struct {
 	// scope, when set, limits the findings the report keeps and the budget counts to the lines a caller can
 	// act on. Nil means the whole tree.
 	scope FindingScope
+	// oversizedScope, when set, limits which files over the size limit make the report incomplete.
+	oversizedScope FindingScope
 	// noJSLineMemo turns off the per-file reuse of JavaScript rule results, so tests can compare the two.
 	noJSLineMemo bool
 }
@@ -373,6 +413,15 @@ func (a *Analyzer) WithScope(scope FindingScope) *Analyzer {
 	return &scoped
 }
 
+// WithOversizedScope returns a copy of the analyzer that analyzes the whole tree, but reports a file over the
+// size limit as unscanned only when it is inside scope. A large file that a change does not touch then does not
+// make the analysis of that change incomplete.
+func (a *Analyzer) WithOversizedScope(scope FindingScope) *Analyzer {
+	scoped := *a
+	scoped.oversizedScope = scope
+	return &scoped
+}
+
 // findings is the finding budget, falling back to the defaults for a zero-valued Analyzer.
 func (a *Analyzer) findings() ports.SASTFindingBudget {
 	if a.findingBudget.Total > 0 && a.findingBudget.PerFile > 0 {
@@ -405,7 +454,8 @@ func (a *Analyzer) AnalyzeSource(ctx context.Context, root string) ([]ports.SAST
 
 // AnalyzeSourceReport is AnalyzeSource plus the honest completeness flag: Truncated is true when a
 // safety cap (per-file finding budget, whole-tree finding budget, retained-source budget, walked-entry
-// cap, or an oversized line) stopped the scan, so Findings is a lower bound and must not back a clean result.
+// cap, a source file over the size limit, or an oversized line) stopped the scan, so Findings is a lower bound
+// and must not back a clean result.
 func (a *Analyzer) AnalyzeSourceReport(ctx context.Context, root string) (ports.SASTSourceReport, error) {
 	return a.analyzeSource(ctx, root, maxSourceFiles, maxWalkEntries, a.budget())
 }
@@ -441,6 +491,15 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 	// unreadable names what the walk would have scanned and could not read: a directory it could not list, or
 	// a file it could not stat or open. Every rule reports nothing there, so the report has to say where.
 	var unreadable ports.UnreadablePaths
+	// oversized names the source files over the size limit. They count as unscanned in the report, but not in
+	// unscannedFiles, which also decides whether the cross-file JavaScript context is usable.
+	var oversized ports.UnreadablePaths
+	noteOversized := func(rel string) {
+		if a.fileInScope(rel) && (a.oversizedScope == nil || a.oversizedScope.IncludesFile(rel)) {
+			truncated = true
+			oversized.Add(rel)
+		}
+	}
 	// languages records admission and evaluation separately per source language, so an admitted file
 	// that no language rule inspected is reported as such instead of reading as covered.
 	languages := newLanguageTally()
@@ -518,7 +577,13 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 				unreadable.Add(rel)
 				return nil
 			}
-			if !info.Mode().IsRegular() || !ReadsSize(path, info.Size()) {
+			if !info.Mode().IsRegular() {
+				return nil
+			}
+			if info.Size() > maxNotebookBytes {
+				noteOversized(rel)
+			}
+			if !ReadsSize(path, info.Size()) {
 				return nil
 			}
 			data, readErr := os.ReadFile(path) // #nosec G304 -- regular, size-capped file from WalkDir under root
@@ -547,7 +612,8 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 			unreadable.Add(rel)
 			lines, readErr = nil, nil
 		}
-		if readErr != nil {
+		tooLarge := errors.Is(readErr, errSourceOversized)
+		if readErr != nil && !tooLarge {
 			return readErr
 		}
 		if len(lines) == 0 {
@@ -557,7 +623,7 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 			return nil
 		}
 		ext := sastSourceExt(path)
-		if vendoredAssetFile(rel, ext, lines) || looksMinified(lines) || isGeneratedSource(lines) {
+		if vendoredAssetFile(rel, ext, lines) || looksMinified(lines) || isGeneratedSource(lines) || tooLarge && excludedOversized(rel, lines) {
 			if jsRuntimeContextSource(path) {
 				runtimeSourcesComplete = false
 			}
@@ -565,6 +631,14 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 			// report is the failure mode a scanner must never have: the caller cannot tell a
 			// clean tree from an unscanned one, and --fail-on passes either way.
 			skippedFiles++
+			return nil
+		}
+		if tooLarge {
+			if jsRuntimeContextSource(path) {
+				runtimeSourcesComplete = false
+			}
+			languages.admit(ext, path, false)
+			noteOversized(rel)
 			return nil
 		}
 		contextLines := lines
@@ -684,7 +758,8 @@ func (a *Analyzer) analyzeSource(ctx context.Context, root string, maxFiles, max
 		Findings:          dedupeFindings(out),
 		Truncated:         truncated || droppedQuality,
 		SkippedFiles:      skippedFiles,
-		UnscannedFiles:    unscannedFiles,
+		UnscannedFiles:    unscannedFiles + oversized.Total,
+		OversizedFiles:    oversized,
 		SourceBudget:      maxBytes,
 		EntryCapReached:   entryCapReached,
 		EntryCap:          maxEntries,
@@ -714,6 +789,10 @@ func relPath(root, path string) string {
 // directory the walk can list but not search. It is a coverage gap, never a scan failure.
 var errSourceUnreadable = errors.New("source file could not be read")
 
+// errSourceOversized reports a source-language file over maxFileBytes. The lines returned with it are the head
+// of the file, enough to tell a bundle or a generated file from one that somebody wrote.
+var errSourceOversized = errors.New("source file is over the size limit")
+
 func sourceLinesBytes(lines []string) int64 {
 	var total int64
 	for _, line := range lines {
@@ -722,13 +801,17 @@ func sourceLinesBytes(lines []string) int64 {
 	return total
 }
 
-// readSourceLines reads one file (bounded, binary-skipping) and returns source lines.
+// readSourceLines reads one file (bounded, binary-skipping) and returns source lines. For a source-language file
+// over the size limit it returns the head of the file with errSourceOversized.
 func readSourceLines(ctx context.Context, path string) ([]string, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return nil, errSourceUnreadable // the caller only records the path; a wrapped cause would cost 5 allocations per file
 	}
-	if !ReadsSize(path, info.Size()) {
+	ext := sastSourceExt(path)
+	// JSP holds Java code, but has no row in the language coverage.
+	oversized := info.Size() > maxFileBytes && (sourceLanguageExts[ext] != "" || ext == ".jsp")
+	if !ReadsSize(path, info.Size()) && !oversized {
 		return nil, nil
 	}
 	f, err := os.Open(path) // #nosec G304 -- path is from WalkDir under the acquired workspace root, verified a regular (non-symlink) file via d.Type().IsRegular() + os.Lstat
@@ -747,7 +830,11 @@ func readSourceLines(ctx context.Context, path string) ([]string, error) {
 		return nil, nil
 	}
 
-	sc := bufio.NewScanner(f)
+	var src io.Reader = f
+	if oversized {
+		src = io.LimitReader(f, maxFileBytes-1) // one byte less than the scanner's buffer, so one long line still fits
+	}
+	sc := bufio.NewScanner(src)
 	sc.Buffer(make([]byte, 0, 64*1024), maxFileBytes)
 	var lines []string
 	for sc.Scan() {
@@ -758,6 +845,9 @@ func readSourceLines(ctx context.Context, path string) ([]string, error) {
 	}
 	if err := sc.Err(); err != nil {
 		return nil, nil
+	}
+	if oversized {
+		return lines, errSourceOversized
 	}
 	return lines, nil
 }

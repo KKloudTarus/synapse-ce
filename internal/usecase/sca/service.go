@@ -5135,11 +5135,14 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 				// skipped, and it is the one that makes a clean-looking report wrong: every rule reports nothing
 				// for source that was never retained. On a 2.1 GB monorepo holding 163 MiB of source against the
 				// 64 MiB budget, most of the tree is in this state, so the count and the budget are both named.
-				if report.UnscannedFiles > 0 {
+				if n := report.UnscannedFiles - report.OversizedFiles.Total; n > 0 {
 					result.SourceWarnings = append(result.SourceWarnings, fmt.Sprintf(
 						"static analysis did not scan %d file(s): the retained-source budget of %d MiB was already full, so no rule ran over them. "+
 							"Raise SYNAPSE_SAST_SOURCE_BUDGET_BYTES to cover the tree (it trades memory for coverage)",
-						report.UnscannedFiles, report.SourceBudget>>20))
+						n, report.SourceBudget>>20))
+				}
+				if report.OversizedFiles.Total > 0 {
+					result.SourceWarnings = append(result.SourceWarnings, report.OversizedWarning())
 				}
 				// The walk stops at a fixed entry cap so a ten-million-entry build tree cannot pin the stage.
 				// Files past the cap were neither scanned nor counted, so the unscanned count above is a

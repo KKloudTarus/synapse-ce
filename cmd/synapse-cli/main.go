@@ -775,6 +775,9 @@ func runRating(args []string) error {
 	if err := requireReadable("static analysis", sastReport.Unreadable); err != nil {
 		return fmt.Errorf("sast: %w", err)
 	}
+	if sastReport.OversizedFiles.Total > 0 {
+		fmt.Fprintf(os.Stderr, "synapse-cli: WARNING %s\n", sastReport.OversizedWarning())
+	}
 	sastRaws := sastReport.Findings
 	for _, sr := range sastRaws {
 		findings = append(findings, finding.Finding{Kind: finding.KindSAST, Severity: sr.Severity})
@@ -828,7 +831,7 @@ func runRating(args []string) error {
 		// The printed grade stays a best case, but the bar is decided whenever no reachable grade falls
 		// below it: missed findings can only move security toward E, and no grade lies below E.
 		if securityBestCase && threshold < worstGradeValue {
-			return fmt.Errorf("no verdict for --fail-below %s: %s, so security %s may still fall below it; narrow the target or raise SYNAPSE_SAST_SOURCE_BUDGET_BYTES so the analysis completes",
+			return fmt.Errorf("no verdict for --fail-below %s: %s, so security %s may still fall below it; narrow the target, or raise SYNAPSE_SAST_SOURCE_BUDGET_BYTES if the source budget was the cap, so the analysis completes",
 				failBelow, cappedSASTNote, rep.Security)
 		}
 	}
@@ -931,6 +934,9 @@ func runGate(args []string) error {
 	// on its own: a security grade over a file it could not read would read as clean.
 	if err := requireReadable("static analysis", sastReport.Unreadable); err != nil {
 		return fmt.Errorf("sast: %w", err)
+	}
+	if sastReport.OversizedFiles.Total > 0 {
+		fmt.Fprintf(os.Stderr, "synapse-cli: WARNING %s\n", sastReport.OversizedWarning())
 	}
 	sastRaws := sastReport.Findings
 	for _, sr := range sastRaws {
