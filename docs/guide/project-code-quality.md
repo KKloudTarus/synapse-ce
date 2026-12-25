@@ -195,18 +195,27 @@ at 0 and adds:
 
 | Construct | Adds |
 | --- | --- |
-| `if`, loop, `switch` / `match` / `when` / `case`, `catch` / `except` / `rescue`, conditional operator, Swift `guard` | 1 plus the current nesting depth, and nests its body one level deeper |
+| `if`, loop, `switch` / `match` / `when` / `case` (including Ruby `case ... in`), `catch` / `except` / `rescue` (including Ruby `a rescue b`), conditional operator, Swift `guard` | 1 plus the current nesting depth, and nests its body one level deeper |
 | `else if` / `elif` / `elsif` / `elseif`, and the final `else` of an if chain | 1, with no nesting surcharge; the branch body sits at the same depth as the leading `if` body |
 | each `&&` / `||` / `and` / `or` | 1 |
 
-The same function gives the same cognitive complexity in every supported language. A test writes five
-functions in Python, JavaScript, TypeScript, TSX, Java, Go, C, C++, C#, Rust, Ruby, PHP, Scala, Swift,
-and Kotlin and requires one value per function. An `else` block that contains an `if` (`else { if … }`,
-Python `else:` followed by an indented `if`) is real nesting, so the inner `if` pays the depth surcharge.
+Equivalent code gives the same cognitive complexity in every supported language, except for the
+differences listed below. Tests write the same functions in Python, JavaScript, TypeScript, TSX, Java,
+Go, C, C++, C#, Rust, Ruby, PHP, Scala, Swift, and Kotlin and require one value per function. An `else`
+block that contains an `if` (`else { if … }`, Python `else:` followed by an indented `if`) is real
+nesting, so the inner `if` pays the depth surcharge.
 
-Two choices differ from the published cognitive complexity definition and apply to every language
-alike. Each boolean operator adds 1, rather than 1 per run of the same operator. A nested function or
-lambda is a separate function record and does not add nesting to the enclosing function.
+The count differs from the published cognitive complexity definition in these ways, for every
+language alike:
+
+- Each boolean operator adds 1, rather than 1 per run of the same operator.
+- A nested function is a separate function record and does not add nesting to the enclosing function. The
+  same holds for lambdas, except in the languages listed in the table below.
+- Jumps add nothing: `goto`, `break` or `continue` with a label, and `break 2` or `continue 2` in PHP.
+  The published definition adds 1 for each.
+- Recursion adds nothing. The published definition adds 1 for each function in a recursion cycle.
+- Preprocessor conditionals such as `#if` and `#ifdef` add nothing themselves, but in C, C++, and C# each
+  `&&` / `||` in their condition still adds 1. The published definition counts them like `if`.
 
 Some constructs exist in only some languages, so equal intent can still score differently:
 
@@ -215,12 +224,35 @@ Some constructs exist in only some languages, so equal intent can still score di
 | Go, Rust, Kotlin, Scala | No conditional operator. The usual replacement, `if a { 1 } else { 2 }`, scores 2 (if and else) where `a ? 1 : 2` scores 1. |
 | Go, C, Rust | No `try`/`catch`, so error handling through return values adds only the `if` that checks the error. |
 | Scala | One `catch` block with several `case` handlers adds 1; languages with one `catch` clause per exception type add 1 per clause. |
-| Python | `else` on a `for`, `while`, or `try` statement adds 1; no other supported language has that construct. |
-| Ruby | Statement modifiers (`work if ready`, `retry while busy`) count like the block form. |
+| Python | `else` on a `for`, `while`, or `try` statement adds 1. |
+| Ruby | `else` after `rescue` adds nothing, although the same `else` on a Python `try` adds 1. |
+| Python, Java, Ruby, Scala, C# | A lambda (in C#, only the `delegate` form) has no record of its own. Its body counts in the enclosing function, at the nesting depth of the lambda. |
+| Swift | Conditions separated by a comma (`if a, b`) add nothing, although `if a && b` adds 1. |
+| Swift, Rust | Swift `guard ... else` adds 1 plus nesting; Rust `let ... else` adds nothing. |
+| Ruby | Statement modifiers (`work if ready`, `retry while busy`, `work rescue fallback`) count like the block form. |
 
-A release that changes these rules changes the stored score of unchanged code. The cognitive delta
-between the last analysis before such an upgrade and the first one after it is a scoring correction,
-not a change in the code.
+Cyclomatic complexity is not equalized in the same way. The default branch of a `switch` or `match`
+adds 1 in Python (`case _`), Java, C, C++, C#, Rust, Scala, Swift, and Kotlin, and adds nothing in
+JavaScript, TypeScript, Go `switch`, Ruby, and PHP.
+
+A release that changes these rules changes the stored score of unchanged code. The delta between the
+last analysis before such an upgrade and the first one after it is a scoring correction, not a change in
+the code. The correction that made languages comparable changes cognitive scores in most languages. It
+also changes cyclomatic scores in these:
+
+| Language | Cyclomatic change |
+| --- | --- |
+| Ruby | Lower for `if`, `elsif`, `unless`, `while`, `when`, `rescue`, and similar keywords, which were counted twice; higher for `and` / `or` and for `case ... in` branches |
+| C# | Higher for `foreach` loops and `switch` expression arms |
+| Scala | Higher for `&&` / `\|\|` and `do ... while` loops |
+| PHP | Higher for `and` / `or` and `match` arms |
+| C++ | Higher for `and` / `or` |
+| Python | Higher for `except*` |
+
+Cyclomatic complexity feeds the behavioral hotspot score, the high-complexity findings, and
+`synapse-cli metrics --fail-on-complexity`. For these languages the hotspot order can change, and a
+complexity limit or a quality gate can pass or fail differently on unchanged code. Review such limits
+after the upgrade.
 
 The **Behavioral Hotspots** tab combines static complexity with recent change frequency. For each
 measured source file, `score = cyclomatic complexity × number of first-parent commits that touched the

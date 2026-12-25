@@ -13,8 +13,10 @@
 //     whatever node shape the grammar uses for `else if` / elif / elsif; each boolean operator adds 1.
 //     The same function therefore scores the same in every language that has the construct. Documented
 //     deviations from the published definition: boolean operators are counted per-operator (not per
-//     like-operator sequence), and a nested function is a separate record rather than adding nesting to
-//     its parent. Remaining per-language differences are listed in docs/guide/project-code-quality.md.
+//     like-operator sequence), a nested function is a separate record rather than adding nesting to its
+//     parent, and jumps to labels, goto, recursion and preprocessor conditionals add nothing. Remaining
+//     per-language differences, such as lambdas without a record, are listed in
+//     docs/guide/project-code-quality.md.
 package astwalk
 
 import (
@@ -77,8 +79,8 @@ var specs = map[string]spec{
 	"Python": {
 		lang:         python.GetLanguage(),
 		funcType:     set("function_definition"),
-		cycDecision:  set("if_statement", "elif_clause", "for_statement", "while_statement", "except_clause", "conditional_expression", "case_clause"),
-		cogIncrement: set("if_statement", "for_statement", "while_statement", "except_clause", "conditional_expression", "match_statement"),
+		cycDecision:  set("if_statement", "elif_clause", "for_statement", "while_statement", "except_clause", "except_group_clause", "conditional_expression", "case_clause"),
+		cogIncrement: set("if_statement", "for_statement", "while_statement", "except_clause", "except_group_clause", "conditional_expression", "match_statement"),
 		cogElse:      set("elif_clause", "else_clause"),
 		ifType:       set("if_statement"),
 		elseIfClause: set("elif_clause"),
@@ -181,8 +183,8 @@ var specs = map[string]spec{
 	"Ruby": {
 		lang:         ruby.GetLanguage(),
 		funcType:     set("method", "singleton_method"),
-		cycDecision:  set("if", "elsif", "unless", "while", "until", "for", "when", "rescue", "conditional", "if_modifier", "unless_modifier", "while_modifier", "until_modifier"),
-		cogIncrement: set("if", "unless", "while", "until", "for", "case", "rescue", "conditional", "if_modifier", "unless_modifier", "while_modifier", "until_modifier"),
+		cycDecision:  set("if", "elsif", "unless", "while", "until", "for", "when", "in_clause", "rescue", "rescue_modifier", "conditional", "if_modifier", "unless_modifier", "while_modifier", "until_modifier"),
+		cogIncrement: set("if", "unless", "while", "until", "for", "case", "case_match", "rescue", "rescue_modifier", "conditional", "if_modifier", "unless_modifier", "while_modifier", "until_modifier"),
 		cogElse:      set("elsif", "else"),
 		ifType:       set("if", "unless"),
 		elseIfClause: set("elsif"),
@@ -191,8 +193,8 @@ var specs = map[string]spec{
 	"PHP": {
 		lang:         php.GetLanguage(),
 		funcType:     set("function_definition", "method_declaration", "arrow_function", "anonymous_function_creation_expression"),
-		cycDecision:  set("if_statement", "else_if_clause", "for_statement", "foreach_statement", "while_statement", "do_statement", "case_statement", "catch_clause", "conditional_expression"),
-		cogIncrement: set("if_statement", "for_statement", "foreach_statement", "while_statement", "do_statement", "switch_statement", "catch_clause", "conditional_expression"),
+		cycDecision:  set("if_statement", "else_if_clause", "for_statement", "foreach_statement", "while_statement", "do_statement", "case_statement", "match_conditional_expression", "catch_clause", "conditional_expression"),
+		cogIncrement: set("if_statement", "for_statement", "foreach_statement", "while_statement", "do_statement", "switch_statement", "match_expression", "catch_clause", "conditional_expression"),
 		cogElse:      set("else_if_clause", "else_clause"),
 		ifType:       set("if_statement"),
 		elseIfClause: set("else_if_clause"),
@@ -202,8 +204,8 @@ var specs = map[string]spec{
 	"Scala": {
 		lang:         scala.GetLanguage(),
 		funcType:     set("function_definition"),
-		cycDecision:  set("if_expression", "for_expression", "while_expression", "case_clause", "catch_clause"),
-		cogIncrement: set("if_expression", "for_expression", "while_expression", "match_expression", "catch_clause"),
+		cycDecision:  set("if_expression", "for_expression", "while_expression", "do_while_expression", "case_clause", "catch_clause"),
+		cogIncrement: set("if_expression", "for_expression", "while_expression", "do_while_expression", "match_expression", "catch_clause"),
 		cogElse:      set(),
 		ifType:       set("if_expression"),
 		boolOpBinry:  set("infix_expression"),
@@ -529,6 +531,17 @@ func complexity(fn *sitter.Node, sp spec, src []byte) (cyc, cog int) {
 		case sp.ifType[ct]:
 			cog += 1 + f.depth
 			pushIfChildren(c, f.depth)
+		case ct == "rescue_modifier":
+			// Only the handler nests: the guarded expression sits at the same depth as a begin body.
+			cog += 1 + f.depth
+			cur.Reset(c)
+			for ok := cur.GoToFirstChild(); ok; ok = cur.GoToNextSibling() {
+				depth := f.depth
+				if cur.CurrentFieldName() == "handler" {
+					depth++
+				}
+				stack = append(stack, frame{n: cur.CurrentNode(), depth: depth})
+			}
 		case sp.cogIncrement[ct]:
 			cog += 1 + f.depth
 			push(c, f.depth+1)
