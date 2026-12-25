@@ -489,20 +489,32 @@ func (p *prober) exchange(o *observed, excerpt, normalized string) ports.DASTAct
 	return ex
 }
 
-// evidenceLocation reduces a redirect target to what may be sealed. EvidenceURL goes first, so that a
-// replaced value cannot take the '?' with it and turn the query into path text. It escapes what it keeps,
-// so known values are also looked for in the unescaped form.
+// evidenceLocation reduces a redirect target to what may be sealed. A credential or crawled value can stand
+// in it raw or escaped, and replacing it in one form can leave a part of it in another. So when any form
+// holds one, only the scheme and host stay.
 func (p *prober) evidenceLocation(o *observed, raw string) string {
 	scrub := func(s string) string { return scrubCrawled(p.opts.Redact(s), o.point.Values) }
 	loc := dastcheck.EvidenceURL(strings.TrimSpace(raw))
-	for _, unescape := range []func(string) (string, error){url.PathUnescape, url.QueryUnescape} {
-		if plain, err := unescape(loc); err == nil {
-			if clean := scrub(plain); clean != plain {
-				loc = dastcheck.EvidenceURL(clean)
-			}
-		}
+	beforeQuery := strings.TrimSpace(raw)
+	if i := strings.IndexAny(beforeQuery, "?#"); i >= 0 {
+		beforeQuery = beforeQuery[:i]
 	}
-	return scrub(loc)
+	// The placeholder is unescaped here, so that Redact does not take it for a secret.
+	kept := strings.ReplaceAll(loc, url.QueryEscape("[REDACTED]"), "[REDACTED]")
+	path, _ := url.PathUnescape(kept)
+	query, _ := url.QueryUnescape(kept)
+	for _, form := range []string{beforeQuery, kept, path, query} {
+		if scrub(form) == form {
+			continue
+		}
+		u, err := url.Parse(loc)
+		if err != nil {
+			return ""
+		}
+		u.Path, u.RawPath, u.RawQuery = "/[REDACTED]", "/[REDACTED]", ""
+		return scrub(u.String())
+	}
+	return loc
 }
 
 func (p *prober) proof(check string, point Point, marker, signature string, exchanges ...ports.DASTActiveExchange) *ports.DASTActiveProof {

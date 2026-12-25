@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -65,19 +66,26 @@ func TestActiveProofDropsPathParameters(t *testing.T) {
 	}
 }
 
-// A redirect can echo a credential or a crawled value, also one with characters that a URL escapes or with
-// the '?' that separates the query.
+// A redirect can echo a credential or a crawled value, raw or escaped. Then only its host is kept.
 func TestActiveProofRedactsEchoedValuesInLocation(t *testing.T) {
-	const credential, crawled, target, escaped = "Inert+Pass|1", "crawled one^two", "/account?tab=1", "back%2Fhome"
+	const credential, crawled, target, escaped, divided = "Inert+Pass 1", "crawled one^two", "/account?tab=1", "back%2Fhome", "first;second=2"
 	base := &url.URL{Scheme: "https", Host: "app.test"}
+	keyValue := regexp.MustCompile(`(token|session)=[^\s&]+`)
 	for location, want := range map[string]string{
-		"/welcome/" + credential:   "/welcome/[REDACTED]",
-		"/welcome/" + crawled:      "/welcome/" + OriginalValue,
-		"/welcome/" + escaped:      "/welcome/" + OriginalValue,
-		"/w?crawled+one%5etwo=1":   "/w?%5BORIGINAL%5D=%5BREDACTED%5D",
-		target + "&ticket=PRIVATE": "/account?tab=%5BREDACTED%5D&ticket=%5BREDACTED%5D",
+		"/welcome/" + credential:                   "/[REDACTED]",
+		"/welcome/" + crawled:                      "/[REDACTED]",
+		"/welcome/" + escaped:                      "/[REDACTED]",
+		"/w?crawled+one%5etwo=1":                   "/[REDACTED]",
+		"https://sso.test/w/Inert+Pass%201/x?a=b":  "https://sso.test/[REDACTED]",
+		"/w?Inert%2BPass+1=x":                      "/[REDACTED]",
+		"/w?" + escaped + "=1":                     "/[REDACTED]",
+		"/welcome/" + divided:                      "/[REDACTED]",
+		"/cb/token=AB%26PRIVATE":                   "/[REDACTED]",
+		"/^token=AB%26PRIVATE":                     "/[REDACTED]",
+		target + "&ticket=PRIVATE":                 "/account?tab=%5BREDACTED%5D&ticket=%5BREDACTED%5D",
+		"/account/orders?session=PRIVATE&page=two": "/account/orders?page=%5BREDACTED%5D&session=%5BREDACTED%5D",
 	} {
-		point := Point{Method: "GET", Endpoint: "https://app.test/s", Location: LocationQuery, Param: "q", Values: url.Values{"q": {"a"}, "name": {crawled}, "next": {target}, "raw": {escaped}}}
+		point := Point{Method: "GET", Endpoint: "https://app.test/s", Location: LocationQuery, Param: "q", Values: url.Values{"q": {"a"}, "name": {crawled}, "next": {target}, "raw": {escaped, divided}}}
 		send := func(_ context.Context, request Request) (Response, error) {
 			u, err := url.Parse(request.URL)
 			if err != nil {
@@ -90,7 +98,9 @@ func TestActiveProofRedactsEchoedValuesInLocation(t *testing.T) {
 			return Response{Status: http.StatusFound, Header: http.Header{"Location": {location}}, Body: []byte(body)}, nil
 		}
 		opts := fixedOptions(base)
-		opts.Redact = func(s string) string { return strings.ReplaceAll(s, credential, "[REDACTED]") }
+		opts.Redact = func(s string) string {
+			return keyValue.ReplaceAllString(strings.ReplaceAll(s, credential, "[REDACTED]"), "$1=[REDACTED]")
+		}
 		outcome, err := Run(context.Background(), ports.DASTActivePlan{CheckIDs: []string{dastcheck.ActiveSQLiError}}, Discovery{Points: []Point{point}}, send, opts)
 		if err != nil || len(outcome.Proofs) != 1 {
 			t.Fatalf("proofs=%d err=%v", len(outcome.Proofs), err)

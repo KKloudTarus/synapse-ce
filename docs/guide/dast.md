@@ -283,9 +283,9 @@ Each guard below is enforced in code and covered by a test.
   database error phrase, and nothing else of the page. A recorded `Location` keeps its host, path and
   query names. The helper still redacts both for `key=value` secrets (`authorization`, `cookie`, `token`,
   `secret`, `password`, `session`), its own credential values in raw, base64, and hex forms
-  (`internal/platform/redact`), and URL userinfo. A crawled field value of eight bytes or more in a
-  `Location` is replaced with `[ORIGINAL]`. In the
-  recorded request every sibling value is `[REDACTED]`, and the probed parameter's crawled value is
+  (`internal/platform/redact`), and URL userinfo. When the path or a query name of a `Location` holds one
+  of these, or a crawled field value of eight bytes or more, only its scheme and host are kept, with the
+  path `/[REDACTED]`. In the recorded request every sibling value is `[REDACTED]`, and the probed parameter's crawled value is
   `[ORIGINAL]`, so a payload built from it reads `[ORIGINAL]'`. The workflow refuses to seal a proof
   that still carries URL credentials or a malformed endpoint or parameter name. The session evidence
   record keeps only the active phase's counts; proofs are sealed one by one after those checks. Sealed
