@@ -845,6 +845,10 @@ func (a *Analyzer) scanLines(ctx context.Context, rel, ext string, lines []strin
 		phpViews = phpLineViews(ext, rel, lines)
 		phpTextLines, phpCodeLines = phpContextLines(ext, lines, phpViews)
 	}
+	var swift swiftSource
+	if swiftExts[ext] {
+		swift = a.swiftSource(lines)
+	}
 	var jsMemo jsLineMemo
 	for i, text := range lines {
 		if err := ctx.Err(); err != nil {
@@ -929,7 +933,7 @@ func (a *Analyzer) scanLines(ctx context.Context, rel, ext string, lines []strin
 			} else if isRuby && strings.HasPrefix(r.id, "rb:") {
 				matched = rubyRuleMatches(r, text, matchText)
 			} else if isSwift && strings.HasPrefix(r.id, "swift-") {
-				matched = swiftRuleMatches(r, text)
+				matched = swift.matches(r, i)
 			} else if isVB && strings.HasPrefix(r.id, "vb:") {
 				matched = vbRuleMatches(r, text, matchText)
 			} else if isVB {

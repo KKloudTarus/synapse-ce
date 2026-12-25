@@ -2994,6 +2994,7 @@ swift-sql-interpolation
 swift-userdefaults-credential
 swift-webview-file-access
 swift-webview-js-interpolation
+swift-webview-script-bridge
 swift:actor-blocking-call
 swift:any-without-protocol
 swift:anyobject-cast
