@@ -1,6 +1,7 @@
 package srcimports
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -506,6 +507,18 @@ func stripComments(body string, dialect commentDialect) string {
 			i = skipCSharpVerbatim(b, i+1)
 		case dialect.csharpStrings && c == '@' && i+2 < n && b[i+1] == '$' && b[i+2] == '"':
 			i = skipCSharpVerbatim(b, i+2)
+		case dialect.csharpStrings && c == '"' && i+2 < n && b[i+1] == '"' && b[i+2] == '"':
+			// A C# raw string closes with the same number of quotes that opened it.
+			start := i
+			i += 3
+			for i < n && b[i] == '"' {
+				i++
+			}
+			if offset := bytes.Index(b[i:], b[start:i]); offset >= 0 {
+				i += offset + (i - start)
+			} else {
+				i = n
+			}
 		case c == '"':
 			i = skipQuotedLiteral(b, i, '"', dialect.multilineStr)
 		case c == '\'':

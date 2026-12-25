@@ -500,3 +500,11 @@ func TestDotNetVBCommentPreservesStringsAndLines(t *testing.T) {
 		t.Fatalf("incorrect VB comment stripping: %q", got)
 	}
 }
+func TestCSharpRawStringPreservesFollowingCode(t *testing.T) {
+	for _, delim := range []string{`"""`, `""""`} {
+		body := "class C { const string s = " + delim + "\n/*\n" + delim + "; void F() { Newtonsoft.Json.JsonConvert.SerializeObject(1); } }"
+		if got := stripDotNetComments(body + "// end"); got != body+"      " {
+			t.Fatalf("raw string changed code or hid trailing comment: %q", got)
+		}
+	}
+}
