@@ -94,7 +94,7 @@ func TestCppContinuedLiteralKeepsReferencesUnchanged(t *testing.T) {
 	}
 }
 
-// Since #2544 resolved references carry a location too, a continued literal must not move them either.
+// A continued literal must preserve the location of resolved references too.
 func TestCppResolvedReferenceLineAfterContinuedLiteral(t *testing.T) {
 	for name, body := range map[string]string{
 		"LF":   "const char *s = \"ab\\\ncd\";\n#include <algorithm>\nvoid f(int *a) { std::random_shuffle(a, a); }\n",
