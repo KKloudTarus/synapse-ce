@@ -310,6 +310,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Container images that carry `synapse-ast` now ship `LICENSE` and `NOTICE` (#2555).** The `full` and
+  `production` targets of `deploy/Dockerfile` copied `synapse-ast` and the Liberation Sans font license but
+  left out `LICENSE` and `NOTICE`, and `Dockerfile.cli` copied `NOTICE` without `LICENSE`. Both `deploy/Dockerfile`
+  stages and `Dockerfile.cli` now install `LICENSE` and `NOTICE` in `/usr/share/licenses/synapse-ce/` next to
+  `LiberationSans-LICENSE.txt`, and `NOTICE` names all seventeen tree-sitter grammars linked into `synapse-ast`,
+  including `TSX` alongside `TypeScript`. The `api` and `control` targets do not carry `synapse-ast` and are
+  unchanged.
 - **A source file that is too large for static analysis no longer passes as analyzed.** Static analysis does not
   read a source file over 1 MiB or a notebook over 16 MiB, and used to skip it without a notice. `gate` and
   `rating --fail-below` now exit `3` when such a file leaves the result open, also when the file was there
