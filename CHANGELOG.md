@@ -310,6 +310,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **C/C++ references keep their line numbers after a continued string or character literal (#2524).**
+  A backslash at the end of a string or character literal joins it to the next line, and the scanner
+  blanked the newline with the backslash, moving every later reference, resolved or unresolved, one line up
+  per continuation. It now keeps the newline and a CRLF pair in place while still hiding the literal's
+  contents, so reported locations match the source.
 - **Kustomize findings no longer name a patch that did not set the value (#2522).** A JSON 6902 operation
   names a list item by its index when it runs, and the finding compared that index with the rendered one. When
   another patch added, removed or moved items, for example a merge patch that adds a container, which kustomize
