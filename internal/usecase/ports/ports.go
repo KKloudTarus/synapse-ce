@@ -2687,6 +2687,8 @@ type MisconfigRawFinding struct {
 	// ListItem names the object, as "namespace/name", when the file declares it as an item of a Kubernetes
 	// List. Several items can share one File:Line in a compact file or a chart template, so storage keys on
 	// this and on Resource as well. Empty for an object declared in its own document.
+	// For a Terraform rule list with several findings of one rule on a line, it names the object and field of
+	// each finding after the first, as "ingress #2 cidr_blocks".
 	ListItem string
 }
 
@@ -2761,11 +2763,12 @@ type MisconfigScanReport struct {
 	// UnresolvedInputs names the configuration attributes whose effective value the scanner could not
 	// establish within its bounded evaluation contract, as "file:line: attribute". These are the places a
 	// rule saw source text rather than a value, so a clean result there means "not evaluated", not "secure".
+	// It also names each Kubernetes container field whose value has the wrong type, such as a placeholder.
 	UnresolvedInputs []string
 	// UnassessedInputs counts the inputs a rendering or parsing capability could not evaluate at all: a
 	// Kustomize overlay left unrendered because the capability is off, absent, or failed. The raw manifests
 	// behind such an input are still scanned, so this is a coverage gap rather than a lost scan.
-	// It also counts each file whose Kubernetes List held an item that could not be read, and each Kubernetes
+	// It also counts each file with a Kubernetes object or List item that could not be read, and each Kubernetes
 	// manifest with an object that took too much work to read.
 	UnassessedInputs int
 	// UnassessedReasons holds up to a few distinct reasons for UnassessedInputs, so a reader learns what to
