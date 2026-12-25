@@ -1307,7 +1307,7 @@ Dynamic testing. A verifier probe or an active scan is proposed, and someone oth
 Runtime detections correlated to this engagement.
 
 1. Detections shipped by the fleet agents for this engagement, sealed once into the evidence chain.
-2. Press correlate to fold the newest detections into incidents.
+2. With incident correlation enabled, each new batch of detections is folded into incidents by itself. While it is enabled, **Correlate** also runs one step right away; a backlog can take several.
 3. A truncated evidence window says so rather than silently showing part of the picture.
 4. Follow a detection to its provenance to see the chain behind it.
 

@@ -310,6 +310,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **The Detections tab says that correlation runs by itself.** It said that correlation never runs without a
+  click, although every batch that seals new detections starts it when `SYNAPSE_FLEET_CORRELATION_ENABLED` is
+  set. The note now says when correlation runs and what the button adds. The audit entry of a run that failed
+  or stopped at its step limit now counts the detections of every batch that joined the run (`sealed`), and
+  every detection that a repair pass completed. Until now it was the count of the last batch, or 1 after a
+  repair pass.
+
 - **C/C++ references keep their line numbers after a continued string or character literal (#2524).**
   A backslash at the end of a string or character literal joins it to the next line, and the scanner
   blanked the newline with the backslash, moving every later reference, resolved or unresolved, one line up
