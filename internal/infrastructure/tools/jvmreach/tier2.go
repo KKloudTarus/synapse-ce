@@ -46,7 +46,7 @@ type methodGraph struct {
 	entrypoints   []string
 	coordByMethod map[string]string
 	blind         map[string]bool
-	own           map[string]bool // file keys and coordinates from markOwnArchive
+	own           map[string]bool // file keys, coordinates and classes from markOwnArchive
 	classesSeen   int
 	methodsBudget int
 	subtypes      map[string][]string // direct subtypes by supertype name, built on the first virtual call
@@ -316,9 +316,12 @@ func scanTier2Workspace(ctx context.Context, root string, g *methodGraph, points
 	return ctx.Err()
 }
 
-// markOwnArchive records the Maven coordinate where it is certain, else the file key, of an archive
-// that packages the classes directory of its own module: Maven target/x.jar or Gradle
-// build/libs/x.jar. Copies of the archive are recognized by either.
+// ownClassKey marks in methodGraph.own that the module with this coordinate builds the class.
+func ownClassKey(coord, class string) string { return coord + "\x00" + class }
+
+// markOwnArchive records the Maven coordinate where it is certain, also with each class, else the file
+// key, of an archive that packages the classes directory of its own module: Maven target/x.jar or
+// Gradle build/libs/x.jar. Copies of the archive are recognized by the coordinate or the file key.
 func markOwnArchive(ctx context.Context, path string, own map[string]bool) error {
 	dir := filepath.Dir(path)
 	parent := filepath.Dir(dir)
@@ -343,7 +346,8 @@ func markOwnArchive(ctx context.Context, path string, own map[string]bool) error
 		return nil
 	}
 	defer func() { _ = zr.Close() }()
-	shared, foreign, descriptors := false, false, 0
+	var shared []string
+	foreign, descriptors := false, 0
 	for i, f := range zr.File {
 		if i >= maxTier2ArchiveEntries {
 			return nil
@@ -360,13 +364,13 @@ func markOwnArchive(ctx context.Context, path string, own map[string]bool) error
 				_, err := os.Lstat(filepath.Join(output, filepath.FromSlash(f.Name)))
 				return err == nil
 			}) {
-				shared = true
+				shared = append(shared, strings.TrimSuffix(f.Name, ".class"))
 			} else {
 				foreign = true
 			}
 		}
 	}
-	if !shared {
+	if len(shared) == 0 {
 		return nil
 	}
 	coord := coordOfArchive(&zr.Reader)
@@ -374,6 +378,9 @@ func markOwnArchive(ctx context.Context, path string, own map[string]bool) error
 	// libraries: its coordinate can name one of them.
 	if coord != "" && !gradle && !foreign && descriptors == 1 {
 		own[coord] = true
+		for _, class := range shared {
+			own[ownClassKey(coord, class)] = true
+		}
 	} else {
 		own[archiveFileKey(path, coord)] = true
 	}
@@ -451,7 +458,7 @@ const (
 // addTier2Class keeps the first copy of a class, except that a repackaged copy gives way to the
 // original: the application's own classes directory, or the library archive that was bundled. A copy in
 // a bundle also gives way to the one in its module's archive. The classes directory has no coordinate,
-// so its class keeps the one of its module's archive.
+// so its class keeps the one of the archive if a module with that coordinate builds the class.
 func addTier2Class(ctx context.Context, g *methodGraph, data []byte, coord string, app bool, from packaging, pointsTo bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -475,7 +482,7 @@ func addTier2Class(ctx context.Context, g *methodGraph, data []byte, coord strin
 		for _, method := range prev.methods {
 			delete(g.coordByMethod, fullMethodKey(method.owner, method.name, method.desc))
 		}
-		if app && prev.packaging == ownModule {
+		if app && g.own[ownClassKey(prev.coord, m.name)] {
 			coord = prev.coord
 		}
 	}

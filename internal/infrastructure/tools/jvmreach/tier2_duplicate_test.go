@@ -216,10 +216,13 @@ func TestTier2BundledDescriptorDoesNotNameProjectClasses(t *testing.T) {
 		"app/target/classes/com/demo/App.class": buildFixtureClass(app.name, app.methods),
 		"app/target/classes/com/demo/Api.class": buildFixtureClass(own.name, own.methods),
 	}
-	for _, libraryIsModule := range []bool{false, true} {
-		if libraryIsModule {
+	for _, layout := range []string{"library", "library is a module", "copy with another name comes first"} {
+		switch layout {
+		case "library is a module":
 			files["api/target/api-1.0.jar"] = fixtureJar(t, []string{"com.lib:api"}, lib)
 			files["api/target/classes/com/lib/Api.class"] = buildFixtureClass(lib.name, lib.methods)
+		case "copy with another name comes first":
+			files["a/service.jar"] = files["app/target/app-1.0.jar"]
 		}
 		root := t.TempDir()
 		for path, data := range files {
@@ -230,7 +233,7 @@ func TestTier2BundledDescriptorDoesNotNameProjectClasses(t *testing.T) {
 			t.Fatal(err)
 		}
 		if len(analysis.Entrypoints) < 2 || len(analysis.Results) != 0 {
-			t.Errorf("library is a module %v: entrypoints = %q, results = %+v, want the project's methods and no result", libraryIsModule, analysis.Entrypoints, analysis.Results)
+			t.Errorf("%s: entrypoints = %q, results = %+v, want the project's methods and no result", layout, analysis.Entrypoints, analysis.Results)
 		}
 	}
 }
