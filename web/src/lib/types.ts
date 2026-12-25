@@ -2077,6 +2077,12 @@ export interface RuleFacets {
 
 export type HotspotStatus = 'to_review' | 'acknowledged' | 'fixed' | 'safe'
 
+/** The file and first line a scan recorded for a finding. */
+export interface FindingPosition {
+  file: string
+  startLine: number
+}
+
 export interface Hotspot {
   id: string
   ruleKey: string
@@ -2087,6 +2093,7 @@ export interface Hotspot {
   kind: string
   cwe: string
   location: string
+  sourceLocation?: FindingPosition
   status: HotspotStatus
   version: number
   firstSeenAnalysisId: string
@@ -2165,6 +2172,7 @@ export interface ProjectIssue {
   language: string
   file: string
   location: string
+  sourceLocation?: FindingPosition
   status: IssueStatus
   version: number
   isNew: boolean

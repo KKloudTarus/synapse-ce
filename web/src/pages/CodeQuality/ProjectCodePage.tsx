@@ -120,7 +120,7 @@ export function ProjectCodePage() {
 
   return <div className="space-y-3">
     {isRunning && <div className="rounded-lg border border-brand/30 bg-brand/10 px-4 py-3 text-sm text-tertiary">A new analysis is running. This workspace remains {selection.analysisId ? 'pinned to immutable analysis ' : 'on the latest completed analysis '}<span className="font-mono">{analysisId}</span>.</div>}
-    <ProjectCodeWorkspace index={index} source={source} diff={diff} selectedPath={selection.path} selectedFindingId={selection.findingId} view={view} onSelectFile={selectFile} onSelectFinding={selectFinding} onView={(nextView) => { if (nextView === 'source' || (selectedFile?.status !== 'unchanged' && diffCapability(index, nextView))) patch({ view: nextView }) }} onNavigateLine={(line) => patch({ line, finding: null })} onRetrySource={() => setRefresh((value) => value + 1)} sourceError={sourceError} diffError={diffError} />
+    <ProjectCodeWorkspace index={index} source={source} diff={diff} selectedPath={selection.path} selectedFindingId={selection.findingId} selectedLine={selection.line} view={view} onSelectFile={selectFile} onSelectFinding={selectFinding} onView={(nextView) => { if (nextView === 'source' || (selectedFile?.status !== 'unchanged' && diffCapability(index, nextView))) patch({ view: nextView }) }} onNavigateLine={(line) => patch({ line, finding: null })} onRetrySource={() => setRefresh((value) => value + 1)} sourceError={sourceError} diffError={diffError} />
   </div>
 }
 

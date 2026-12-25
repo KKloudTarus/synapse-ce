@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/measure"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/rule"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/sourcepolicy"
 )
 
 // ScanKind identifies the acquisition mode that produced an analysis snapshot.
@@ -364,6 +366,35 @@ type FileChange struct {
 	Removed  []LineRange `json:"removed,omitempty"`
 	Modified []LineRange `json:"modified,omitempty"`
 	Hunks    []DiffHunk  `json:"hunks,omitempty"`
+}
+
+// ConfigurationFiles returns the files that an analysis may keep so a reader can open the line a finding
+// names, for example a Kubernetes manifest. It leaves out each of credentialFiles, each file with a secret
+// finding or that the secret scan does not read, and each path the retention policy refuses, so that keeping
+// configuration does not add a copy of a credential.
+func ConfigurationFiles(annotations []Annotation, credentialFiles []string) []string {
+	withheld := make(map[string]struct{}, len(credentialFiles))
+	for _, file := range credentialFiles {
+		withheld[file] = struct{}{}
+	}
+	for _, annotation := range annotations {
+		if annotation.Kind == finding.KindSecret {
+			withheld[annotation.Location.File] = struct{}{}
+		}
+	}
+	var out []string
+	for _, annotation := range annotations {
+		file := annotation.Location.File
+		if _, done := withheld[file]; done {
+			continue
+		}
+		withheld[file] = struct{}{} // each file is decided once
+		if sourcepolicy.RetainPath(file) && sourcepolicy.SecretScanReads(file) {
+			out = append(out, file)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // Annotation is an immutable, detection-time source marker. Current issue and

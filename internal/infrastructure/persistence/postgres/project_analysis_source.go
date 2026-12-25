@@ -121,7 +121,12 @@ func validateSourcePublishAudit(audit ports.AuditEntry, analysisID shared.ID, ca
 }
 
 func validateCaptureAgainstAnalysis(analysis projectanalysis.Analysis, manifest projectanalysis.SourceManifest) error {
-	allowed := make(map[string]struct{})
+	allowed := make(map[string]struct{}, len(analysis.ConfigurationFiles))
+	for _, path := range analysis.ConfigurationFiles {
+		if sourcepolicy.RetainPath(path) {
+			allowed[path] = struct{}{}
+		}
+	}
 	for _, node := range analysis.Snapshot.Nodes {
 		if node.Kind == measure.NodeFile && sourcepolicy.RetainPath(node.Path) {
 			allowed[node.Path] = struct{}{}

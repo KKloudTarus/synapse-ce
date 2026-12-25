@@ -500,7 +500,9 @@ export function ProjectIssuesPage() {
                             </div>
 
                             <Link
-                              to={import.meta.env.VITE_PLAYGROUND === '1' ? projectCodePath(projectKey, { analysisId: fileIssues[0].lastSeenAnalysisId, path: filePath, view: 'source', line: null, findingId: null }, branch) : projectCodeRoot(projectKey, params.get('branch'))}
+                              to={fileIssues[0].file
+                                ? projectCodePath(projectKey, { analysisId: fileIssues[0].lastSeenAnalysisId, path: fileIssues[0].file, view: 'source', line: null, findingId: null }, params.get('branch') ?? '')
+                                : projectCodeRoot(projectKey, params.get('branch'))}
                               className="inline-flex items-center gap-1 font-semibold text-brand-secondary hover:underline pl-1"
                             >
                               <span>Open</span>
@@ -609,7 +611,6 @@ export function ProjectIssuesPage() {
             <IssueDetail
               key={selected.id}
               projectKey={projectKey}
-              branch={branch}
               issue={selected}
               onClose={() => patch('id', null)}
               onTransitioned={() => setRefresh((c) => c + 1)}

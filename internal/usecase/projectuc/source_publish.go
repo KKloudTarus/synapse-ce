@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -68,12 +69,19 @@ func (s *Service) PublishSource(ctx context.Context, in PublishSourceInput) (pro
 		return projectanalysis.SourceManifest{}, fmt.Errorf("%w: source snapshot already retained", shared.ErrConflict)
 	}
 
-	allowed := make([]string, 0, len(analysis.Snapshot.Nodes))
+	allowed := make([]string, 0, len(analysis.Snapshot.Nodes)+len(analysis.ConfigurationFiles))
 	for _, node := range analysis.Snapshot.Nodes {
 		if node.Kind == measure.NodeFile && sourcepolicy.RetainPath(node.Path) {
 			allowed = append(allowed, node.Path)
 		}
 	}
+	for _, path := range analysis.ConfigurationFiles {
+		if sourcepolicy.RetainPath(path) {
+			allowed = append(allowed, path)
+		}
+	}
+	slices.Sort(allowed)
+	allowed = slices.Compact(allowed)
 	// Image scans, a single JAR/archive, and other package-only targets have no scanner-owned
 	// source-file inventory. Refuse them here, before the artifact adapter can claim a namespace.
 	if len(allowed) == 0 {

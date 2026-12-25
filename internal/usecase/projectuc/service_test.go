@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -164,12 +165,103 @@ func TestReconcileSourceCaptureKeepsOnlySnapshotFiles(t *testing.T) {
 		Highlighting: projectanalysis.Capability{Available: true},
 	}
 	snapshot := measure.Snapshot{Nodes: []measure.Node{{Path: "", Kind: measure.NodeProject}, {Path: "main.go", Kind: measure.NodeFile}}}
-	caps, manifest := reconcileSourceCapture(snapshot, available, projectanalysis.SourceManifest{Files: []projectanalysis.SourceFile{
+	caps, manifest := reconcileSourceCapture(snapshot, nil, available, projectanalysis.SourceManifest{Files: []projectanalysis.SourceFile{
 		{Path: "main.go", Digest: "digest", Available: true},
 		{Path: "ignored.txt", Digest: "digest", Available: true},
 	}})
 	if !caps.Source.Available || len(manifest.Files) != 1 || manifest.Files[0].Path != "main.go" || manifest.Digest != manifest.ArtifactDigest() {
 		t.Fatalf("caps=%+v manifest=%+v", caps, manifest)
+	}
+}
+
+func TestReconcileSourceCaptureKeepsConfigurationThatAFindingNames(t *testing.T) {
+	available := projectanalysis.SourceCapabilities{Source: projectanalysis.Capability{Available: true}, Highlighting: projectanalysis.Capability{Available: true}}
+	captured := projectanalysis.SourceManifest{Files: []projectanalysis.SourceFile{
+		{Path: "main.go", Digest: "digest", Available: true},
+		{Path: "overlay/change.yaml", Digest: "digest", Available: true},
+		{Path: "overlay/quiet.yaml", Digest: "digest", Available: true},
+	}}
+	for name, tc := range map[string]struct {
+		nodes []measure.Node
+		want  []string
+	}{
+		"beside code":        {[]measure.Node{{Kind: measure.NodeProject}, {Path: "main.go", Kind: measure.NodeFile}}, []string{"main.go", "overlay/change.yaml"}},
+		"only configuration": {[]measure.Node{{Kind: measure.NodeProject}}, []string{"overlay/change.yaml"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			caps, manifest := reconcileSourceCapture(measure.Snapshot{Nodes: tc.nodes}, []string{"overlay/change.yaml"}, available, captured)
+			var got []string
+			for _, file := range manifest.Files {
+				got = append(got, file.Path)
+			}
+			if !caps.Source.Available || !slices.Equal(got, tc.want) || manifest.Digest != manifest.ArtifactDigest() {
+				t.Fatalf("available=%t files=%v, want %v", caps.Source.Available, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestConfigurationFilesNeedACompleteCredentialScan(t *testing.T) {
+	annotations := []projectanalysis.Annotation{
+		{Kind: finding.KindMisconfig, Location: finding.SourceLocation{File: "pod.yaml", StartLine: 1, EndLine: 1}},
+		{Kind: finding.KindMisconfig, Location: finding.SourceLocation{File: "docker-compose.yml", StartLine: 1, EndLine: 1}},
+	}
+	if got := configurationFiles(measure.Snapshot{}, annotations, &scauc.CredentialScan{Files: []string{"docker-compose.yml"}}); !slices.Equal(got, []string{"pod.yaml"}) {
+		t.Fatalf("files=%v", got)
+	}
+	if got := configurationFiles(measure.Snapshot{}, annotations, nil); got != nil {
+		t.Fatalf("files without a credential scan=%v, want none", got)
+	}
+}
+
+func TestRecordedAnalysisKeepsTheManifestOfAFinding(t *testing.T) {
+	record := func(scan *scauc.CredentialScan) projectanalysis.Analysis {
+		svc, analyses, _, engagements := newImportService(t)
+		p, err := svc.Get(context.Background(), "tenant", "project")
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := pipelineResult()
+		at := func(file string) finding.Finding {
+			return finding.Finding{ID: shared.ID(file), DedupKey: "misconfig:kubernetes-privileged:" + file + ":2", RuleKey: "kubernetes-privileged", Kind: finding.KindMisconfig, Severity: shared.SeverityHigh, Status: finding.StatusOpen, SourceLocation: &finding.SourceLocation{File: file, StartLine: 2, EndLine: 2}}
+		}
+		result.Findings = append(result.Findings, at("k8s/pod.yaml"), at("k8s/env.yaml"))
+		result.CredentialScan = scan
+		var files []projectanalysis.SourceFile
+		for _, path := range []string{"k8s/env.yaml", "k8s/pod.yaml", "src/main.go"} {
+			files = append(files, projectanalysis.SourceFile{Path: path, Digest: "digest", Bytes: 1, Lines: 2, Available: true})
+		}
+		result.SourceCapture = &projectanalysis.SourceCapture{
+			Backend:      projectanalysis.SourceBackendLocal,
+			Capabilities: projectanalysis.SourceCapabilities{Source: projectanalysis.Capability{Available: true}},
+			Manifest:     projectanalysis.SourceManifest{Files: files},
+		}
+		e, err := engagements.GetByProjectID(context.Background(), "tenant", p.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.RecordProjectAnalysis(context.Background(), e.ID, "job", time.Date(2026, 9, 5, 12, 0, 0, 0, time.UTC), result); err != nil {
+			t.Fatal(err)
+		}
+		analysis, err := analyses.Get(context.Background(), "tenant", p.ID, "job")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return analysis
+	}
+	paths := func(analysis projectanalysis.Analysis) (out []string) {
+		for _, file := range analysis.SourceManifest.Files {
+			out = append(out, file.Path)
+		}
+		return out
+	}
+	analysis := record(&scauc.CredentialScan{Files: []string{"k8s/env.yaml"}})
+	if got := paths(analysis); !slices.Equal(analysis.ConfigurationFiles, []string{"k8s/pod.yaml"}) || !slices.Equal(got, []string{"k8s/pod.yaml", "src/main.go"}) {
+		t.Fatalf("configuration=%v manifest=%v", analysis.ConfigurationFiles, got)
+	}
+	analysis = record(nil)
+	if got := paths(analysis); len(analysis.ConfigurationFiles) != 0 || !slices.Equal(got, []string{"src/main.go"}) {
+		t.Fatalf("without a credential scan: configuration=%v manifest=%v", analysis.ConfigurationFiles, got)
 	}
 }
 
@@ -181,7 +273,7 @@ func TestReconcileSourceCaptureFailsClosedWhenSnapshotIsMissingCapturedFiles(t *
 		SplitDiff:    projectanalysis.Capability{Reason: projectanalysis.UnavailableFirstAnalysis},
 		Highlighting: projectanalysis.Capability{Available: true},
 	}
-	caps, manifest := reconcileSourceCapture(measure.Snapshot{Nodes: []measure.Node{{Path: "", Kind: measure.NodeProject}, {Path: "main.go", Kind: measure.NodeFile}}}, available, projectanalysis.SourceManifest{})
+	caps, manifest := reconcileSourceCapture(measure.Snapshot{Nodes: []measure.Node{{Path: "", Kind: measure.NodeProject}, {Path: "main.go", Kind: measure.NodeFile}}}, nil, available, projectanalysis.SourceManifest{})
 	if caps.Source.Available || caps.Source.Reason != projectanalysis.UnavailableCaptureFailed || len(manifest.Files) != 0 {
 		t.Fatalf("caps=%+v manifest=%+v", caps, manifest)
 	}
@@ -495,6 +587,7 @@ func TestReconcileSourceCapturePreservesTruncation(t *testing.T) {
 	capabilities := projectanalysis.SourceCapabilities{Source: projectanalysis.Capability{Available: true}}
 	_, manifest := reconcileSourceCapture(
 		measure.Snapshot{Nodes: []measure.Node{{Path: "", Kind: measure.NodeProject}, {Path: "main.go", Kind: measure.NodeFile}}},
+		nil,
 		capabilities,
 		projectanalysis.SourceManifest{Truncated: true, Files: []projectanalysis.SourceFile{{Path: "main.go", Digest: "digest", Available: true}}},
 	)

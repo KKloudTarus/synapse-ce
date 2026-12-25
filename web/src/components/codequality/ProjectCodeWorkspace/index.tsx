@@ -45,6 +45,7 @@ export function ProjectCodeWorkspace({
   diff,
   selectedPath,
   selectedFindingId,
+  selectedLine = null,
   view,
   onSelectFile,
   onSelectFinding,
@@ -59,6 +60,7 @@ export function ProjectCodeWorkspace({
   diff: ProjectCodeDiffResponse | null
   selectedPath: string | null
   selectedFindingId: string | null
+  selectedLine?: number | null
   view: ProjectCodeView
   onSelectFile: (path: string) => void
   onSelectFinding: (finding: ProjectCodeFinding | null) => void
@@ -88,7 +90,8 @@ export function ProjectCodeWorkspace({
     [source],
   )
   const selectedFinding = findings.find((finding) => finding.id === selectedFindingId) ?? null
-  const selectedFile = index.files.find((file) => file.path === selectedPath) ?? null
+  // The index leaves generated files out, but a finding can be in one.
+  const selectedFile = index.files.find((file) => file.path === selectedPath) ?? (source?.file.path === selectedPath ? source.file : null)
   const contentError = view === 'source' ? sourceError : diffError
 
   const workspaceStatus = !selectedFile
@@ -198,7 +201,9 @@ export function ProjectCodeWorkspace({
             findings={findings}
             onView={onView}
           />
-          {!selectedFile ? (
+          {!selectedFile && selectedPath && contentError ? (
+            <PaneError message={contentError} onRetry={onRetrySource} />
+          ) : !selectedFile ? (
             <EmptyState
               icon={FileCode2}
               title="Select a source file"
@@ -216,6 +221,7 @@ export function ProjectCodeWorkspace({
                 source={source}
                 findings={findings}
                 selectedFinding={selectedFinding}
+                selectedLine={selectedLine}
                 onSelectFinding={onSelectFinding}
                 onNavigateLine={onNavigateLine}
               />
@@ -430,15 +436,19 @@ function SourcePane({
   source,
   findings,
   selectedFinding,
+  selectedLine,
   onSelectFinding,
   onNavigateLine,
 }: {
   source: ProjectCodeFileView
   findings: ProjectCodeFinding[]
   selectedFinding: ProjectCodeFinding | null
+  selectedLine: number | null
   onSelectFinding: (finding: ProjectCodeFinding | null) => void
   onNavigateLine?: (line: number) => void
 }) {
+  // A link can name a line without a finding. The first line of a window is where paging lands, not a choice.
+  const targetLine = !selectedFinding && selectedLine !== source.fromLine ? selectedLine : null
   const parent = useRef<HTMLDivElement>(null)
 
   const byLine = useMemo(() => {
@@ -463,12 +473,13 @@ function SourcePane({
   })
 
   useEffect(() => {
-    if (!selectedFinding) return
-    const index = source.lines.findIndex((line) => line.number === selectedFinding.location.startLine)
+    const start = selectedFinding?.location.startLine ?? targetLine
+    if (start === null) return
+    const index = source.lines.findIndex((line) => line.number === start)
     if (index >= 0) {
       virtual.scrollToIndex(index, { align: 'center' })
     }
-  }, [selectedFinding, source.lines, virtual])
+  }, [selectedFinding, source.lines, targetLine, virtual])
 
   const items = virtual.getVirtualItems()
   const visible = items.length ? items : source.lines.map((_, index) => ({ index, size: rowHeight, start: index * rowHeight }))
@@ -566,9 +577,10 @@ function SourcePane({
             const lineFindings = byLine[line.number] ?? []
             const hasFinding = lineFindings.length > 0
             const isHighlightLine =
-              !!selectedFinding &&
-              line.number >= selectedFinding.location.startLine &&
-              line.number <= selectedFinding.location.endLine
+              line.number === targetLine ||
+              (!!selectedFinding &&
+                line.number >= selectedFinding.location.startLine &&
+                line.number <= selectedFinding.location.endLine)
             // A line that carries a finding but isn't the currently-selected one still needs to stand out —
             // otherwise a vulnerable line reads identically to a clean one (only a tiny gutter marker set it
             // apart). Tint the whole row + a red rail, the way SonarQube/GitHub flag an issue line.

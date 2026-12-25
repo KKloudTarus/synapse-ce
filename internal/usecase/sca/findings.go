@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/judgment"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/sourcepolicy"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/vex"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/vulnerability"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/gobinsubject"
@@ -269,6 +271,60 @@ func nonProductionSecretPath(p string) bool {
 		return true
 	}
 	return false
+}
+
+// CredentialScan names each source file in which a detector saw a credential: a hit of the secret scan, or of a
+// rule for a hardcoded credential. It includes the hits that a filter keeps out of the findings, and holds no
+// part of a credential.
+type CredentialScan struct {
+	Files []string `json:"files"`
+}
+
+func (c *CredentialScan) add(files ...string) {
+	if c == nil {
+		return // the secret scan was incomplete, which further hits do not change
+	}
+	c.Files = append(c.Files, files...)
+	slices.Sort(c.Files)
+	c.Files = slices.Compact(c.Files)
+}
+
+func secretFiles(raws []ports.SecretRawFinding) []string {
+	files := make([]string, 0, len(raws))
+	for _, raw := range raws {
+		files = append(files, raw.File)
+	}
+	return files
+}
+
+func credentialSASTFiles(raws []ports.SASTRawFinding) []string {
+	var files []string
+	for _, raw := range raws {
+		if slices.ContainsFunc(cweTokens(raw.CWE), sourcepolicy.CredentialCWE) {
+			files = append(files, raw.File)
+		}
+	}
+	return files
+}
+
+func credentialQualityFiles(findings []finding.Finding) []string {
+	var files []string
+	for _, item := range findings {
+		if item.SourceLocation != nil && slices.ContainsFunc(cweTokens(item.CWE), sourcepolicy.CredentialCWE) {
+			files = append(files, item.SourceLocation.File)
+		}
+	}
+	return files
+}
+
+func credentialConfigurationFiles(raws []ports.MisconfigRawFinding) []string {
+	var files []string
+	for _, raw := range raws {
+		if sourcepolicy.CredentialConfigurationRule(raw.RuleID) {
+			files = append(files, raw.File)
+		}
+	}
+	return files
 }
 
 // buildSecretFindings turns redacted secret hits into ungated Kind=secret findings (deterministic,

@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1238,7 +1239,9 @@ func (s *Service) recordProjectAnalysis(ctx context.Context, engagementID shared
 		capabilities, manifest = result.SourceCapture.Capabilities, result.SourceCapture.Manifest
 		sourceBackend = result.SourceCapture.Backend
 	}
-	capabilities, manifest = reconcileSourceCapture(snapshot, capabilities, manifest)
+	annotations := buildAnnotationsWithCatalog(ctx, detection, baseline, introduced, s.ruleCatalog)
+	configuration := configurationFiles(snapshot, annotations, result.CredentialScan)
+	capabilities, manifest = reconcileSourceCapture(snapshot, configuration, capabilities, manifest)
 	if !capabilities.Source.Available {
 		sourceBackend = ""
 	}
@@ -1257,13 +1260,12 @@ func (s *Service) recordProjectAnalysis(ctx context.Context, engagementID shared
 		capabilities.UnifiedDiff = projectanalysis.Capability{Reason: reason}
 		capabilities.SplitDiff = projectanalysis.Capability{Reason: reason}
 	}
-	annotations := buildAnnotationsWithCatalog(ctx, detection, baseline, introduced, s.ruleCatalog)
 	analysis, err := projectanalysis.Build(projectanalysis.Input{
 		ID: jobID, TenantID: p.TenantID, ProjectID: p.ID, ProjectKey: p.Key, CreatedAt: completedAt,
 		Origin: origin, CI: ci,
 		SourceRef: result.SourceRef, SourceCommit: result.SourceCommit,
 		SourceRevision: projectanalysis.SourceRevision{Kind: projectScanKind(p.SourceBinding.Kind), Head: result.SourceCommit, Base: comparison.BaseCommit, MergeBase: comparison.MergeBase, AnalysisID: jobID},
-		Capabilities:   capabilities, SourceManifest: manifest, SourceBackend: sourceBackend, Comparison: comparison, FileChanges: result.FileChanges, Annotations: annotations,
+		Capabilities:   capabilities, SourceManifest: manifest, SourceBackend: sourceBackend, Comparison: comparison, FileChanges: result.FileChanges, Annotations: annotations, ConfigurationFiles: configuration,
 		Findings: issues, Gate: gate, GateSource: gateSource, GateExempt: exempt, LinesOfCode: loc,
 		Coverage: analysisCoverage, Duplication: dupPtr, Coupling: couplingPtr, BehavioralHotspots: behavioralPtr, AnalysisTruncated: analysisTruncated, Previous: baseline,
 		ComplexityBaseline: complexityBaseline, ComplexityBaselineReason: complexityBaselineReason,
@@ -1590,11 +1592,32 @@ func buildAnnotationsWithCatalog(ctx context.Context, findings []finding.Finding
 	return out
 }
 
-func reconcileSourceCapture(snapshot measure.Snapshot, capabilities projectanalysis.SourceCapabilities, manifest projectanalysis.SourceManifest) (projectanalysis.SourceCapabilities, projectanalysis.SourceManifest) {
+// configurationFiles lists the configuration files that the analysis may keep. Without a complete credential
+// scan it cannot tell which files hold a credential, so it returns none.
+func configurationFiles(snapshot measure.Snapshot, annotations []projectanalysis.Annotation, scan *scauc.CredentialScan) []string {
+	if scan == nil {
+		return nil
+	}
+	measured := make(map[string]struct{}, len(snapshot.Nodes))
+	for _, node := range snapshot.Nodes {
+		if node.Kind == measure.NodeFile {
+			measured[node.Path] = struct{}{}
+		}
+	}
+	return slices.DeleteFunc(projectanalysis.ConfigurationFiles(annotations, scan.Files), func(file string) bool {
+		_, found := measured[file]
+		return found
+	})
+}
+
+func reconcileSourceCapture(snapshot measure.Snapshot, configuration []string, capabilities projectanalysis.SourceCapabilities, manifest projectanalysis.SourceManifest) (projectanalysis.SourceCapabilities, projectanalysis.SourceManifest) {
 	if !capabilities.Source.Available {
 		return capabilities, projectanalysis.SourceManifest{}
 	}
-	files := make(map[string]struct{})
+	files := make(map[string]struct{}, len(configuration))
+	for _, path := range configuration {
+		files[path] = struct{}{}
+	}
 	for _, node := range snapshot.Nodes {
 		if node.Kind == measure.NodeFile {
 			files[node.Path] = struct{}{}

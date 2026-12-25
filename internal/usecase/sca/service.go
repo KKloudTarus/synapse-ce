@@ -1390,6 +1390,10 @@ type ScanResult struct {
 	// SourceCapture is analysis-owned source availability metadata. Content is held by
 	// ProjectSourceArtifactStore, never embedded in this scan result.
 	SourceCapture *projectanalysis.SourceCapture `json:"source_capture,omitempty"`
+	// CredentialScan is set only when the secret scan read the whole source tree, so nil means unknown. An
+	// image has no source tree. A
+	// Project analysis reads it to decide which configuration files a reader may open.
+	CredentialScan *CredentialScan `json:"credential_scan,omitempty"`
 	// Comparison is persisted scan-time Git metadata and base artifact inventory.
 	// It is empty or unavailable for non-Git/first analyses.
 	Comparison  projectanalysis.Comparison   `json:"comparison,omitempty"`
@@ -5206,6 +5210,11 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 			if secretReport.Unreadable.Total > 0 {
 				result.noteUnreadable("secrets", secretReport.Unreadable)
 			}
+			if ws.Image == nil && serr == nil && !secretReport.Truncated && secretReport.Unreadable.Total == 0 {
+				result.CredentialScan = &CredentialScan{Files: []string{}}
+				result.CredentialScan.add(secretFiles(secretReport.Findings)...)
+				result.CredentialScan.add(credentialSASTFiles(sastRaws)...)
+			}
 			result.Findings = append(result.Findings, buildSecretFindings(engagementID, secretReport.Findings, now, s.minSeverity, s.includeTestSecrets)...)
 			// Git-history secret scan (opt-in): catch a secret committed then removed, which the working-tree scan
 			// above cannot see. Best-effort: a non-git workspace or a git failure is a warning, never a scan
@@ -5368,6 +5377,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 					result.completeEngineWithCounts("iac", map[scanrun.EngineMeasure]int64{scanrun.MeasureFindings: int64(len(misRaws))})
 				}
 			}
+			result.CredentialScan.add(credentialConfigurationFiles(misRaws)...)
 			result.Findings = append(result.Findings, buildMisconfigFindings(engagementID, misRaws, now, s.minSeverity)...)
 			// Image filesystem: scan the rootfs for misconfigured configs shipped inside the image (a baked-in
 			// Dockerfile, a Kubernetes manifest, a Terraform file). Best-effort; the misconfig rules are precise
@@ -5484,6 +5494,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 				report.Unreadable = result.noteUnreadable("code_quality", report.Unreadable)
 			}
 			result.CodeQuality = &report
+			result.CredentialScan.add(credentialQualityFiles(report.Findings)...)
 			result.Findings = append(result.Findings, buildCodeQualityFindings(engagementID, report.Findings, now)...)
 		}
 	}

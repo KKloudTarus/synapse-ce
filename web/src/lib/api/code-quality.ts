@@ -3,6 +3,7 @@ import type {
   CodeRating,
   CreateProjectInput,
   Grade,
+  FindingPosition,
   Hotspot,
   HotspotListFilter,
   HotspotPage,
@@ -185,6 +186,12 @@ function mapProjectDependencyGraph(r: any): ProjectDependencyGraph {
   }
 }
 
+function mapFindingPosition(r: any): FindingPosition | undefined {
+  return typeof r?.file === 'string' && r.file !== '' && Number.isSafeInteger(r.start_line) && r.start_line > 0
+    ? { file: r.file, startLine: r.start_line }
+    : undefined
+}
+
 function mapHotspot(r: any): Hotspot {
   return {
     id: r.id ?? '',
@@ -196,6 +203,7 @@ function mapHotspot(r: any): Hotspot {
     kind: r.finding_kind ?? '',
     cwe: r.cwe ?? '',
     location: r.location ?? '',
+    sourceLocation: mapFindingPosition(r.source_location),
     status: (r.status ?? 'to_review') as HotspotStatus,
     version: r.version ?? 1,
     firstSeenAnalysisId: r.first_seen_analysis_id ?? '',
@@ -229,6 +237,7 @@ function mapProjectIssue(r: any): ProjectIssue {
     language: r.language ?? '',
     file: r.file ?? '',
     location: r.location ?? '',
+    sourceLocation: mapFindingPosition(r.source_location),
     status: (r.status ?? 'open') as IssueStatus,
     version: r.version ?? 1,
     isNew: r.is_new ?? false,
@@ -540,8 +549,9 @@ export const codeQualityApi = {
   listProjectCodeFiles: async (projectKey: string, analysisId: string, signal?: AbortSignal): Promise<ProjectCodeFileIndex> =>
     mapProjectCodeFileIndex(await req(`/projects/${encodeURIComponent(projectKey)}/analyses/${encodeURIComponent(analysisId)}/code/files`, { signal })),
 
-  projectCodeFile: async (projectKey: string, analysisId: string, path: string, fromLine: number, signal?: AbortSignal): Promise<ProjectCodeFileView> => {
+  projectCodeFile: async (projectKey: string, analysisId: string, path: string, fromLine: number, signal?: AbortSignal, toLine?: number): Promise<ProjectCodeFileView> => {
     const query = new URLSearchParams({ path, from_line: String(fromLine) })
+    if (toLine) query.set('to_line', String(toLine))
     return mapProjectCodeFileView(await req(`/projects/${encodeURIComponent(projectKey)}/analyses/${encodeURIComponent(analysisId)}/code/file?${query}`, { signal }))
   },
 

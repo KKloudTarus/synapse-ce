@@ -1,4 +1,4 @@
-import type { ProjectCodeView } from './types'
+import type { FindingPosition, ProjectCodeView } from './types'
 
 export interface ProjectCodeSelection {
   analysisId: string | null
@@ -70,6 +70,17 @@ export function normalizeProjectCodeSearch(searchParams: URLSearchParams): Norma
   }
   normalizeText('finding', findingId)
   return { analysisId, path, view, line, findingId, params, changed }
+}
+
+/**
+ * The file and line of a finding, or null when the scan did not record both. The path is only ever sent
+ * as a query value, and the server resolves it against the files captured for one analysis.
+ */
+export function findingPosition(finding: { location: string; sourceLocation?: FindingPosition }): FindingPosition | null {
+  const legacy = /^(.+):([1-9]\d*)$/.exec(finding.location)
+  const position = finding.sourceLocation ?? (legacy ? { file: legacy[1], startLine: Number(legacy[2]) } : null)
+  if (!position || !Number.isSafeInteger(position.startLine) || position.file !== position.file.trim()) return null
+  return position
 }
 
 /** The Code page itself, keeping an explicitly chosen branch. */

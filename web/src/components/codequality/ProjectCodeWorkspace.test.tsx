@@ -54,6 +54,32 @@ describe('ProjectCodeWorkspace', () => {
     expect(select).toHaveBeenCalledWith(null)
   })
 
+  it('marks a linked line that has no finding, but not the line that paging lands on', () => {
+    const quiet = { ...source, findings: [] }
+    const props = { index, source: quiet, diff: null, selectedPath: 'src/main.ts', selectedFindingId: null, view: 'source' as const, onSelectFile: vi.fn(), onSelectFinding: vi.fn(), onView: vi.fn(), onRetrySource: vi.fn(), sourceError: null, diffError: null }
+    const { container, rerender } = render(<ProjectCodeWorkspace {...props} selectedLine={2} />)
+    const marked = () => [...container.querySelectorAll('[data-index].border-l-brand-solid')].map((row) => row.getAttribute('data-index'))
+    expect(marked()).toEqual(['1'])
+    rerender(<ProjectCodeWorkspace {...props} selectedLine={1} />)
+    expect(marked()).toEqual([])
+  })
+
+  it('shows a linked generated file, which the file list leaves out', () => {
+    const generated = { ...index.files[0], path: 'dist/app.min.js', generated: true }
+    render(<ProjectCodeWorkspace index={index} source={{ ...source, file: generated, findings: [] }} diff={null} selectedPath="dist/app.min.js" selectedFindingId={null} view="source" onSelectFile={vi.fn()} onSelectFinding={vi.fn()} onView={vi.fn()} onRetrySource={vi.fn()} sourceError={null} diffError={null} />)
+    expect(screen.queryByText('Select a source file')).not.toBeInTheDocument()
+    expect(screen.getByRole('gridcell', { name: '<script>danger()</script>' })).toBeInTheDocument()
+  })
+
+  it('says why a linked file that is not in the analysis cannot be shown', () => {
+    const retry = vi.fn()
+    render(<ProjectCodeWorkspace index={index} source={null} diff={null} selectedPath="k8s/secret.yaml" selectedFindingId={null} view="source" onSelectFile={vi.fn()} onSelectFinding={vi.fn()} onView={vi.fn()} onRetrySource={retry} sourceError="not found" diffError={null} />)
+    expect(screen.getByText('not found')).toBeInTheDocument()
+    expect(screen.queryByText('Select a source file')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(retry).toHaveBeenCalled()
+  })
+
   it('disables diff modes for an unchanged file', () => {
     const onView = vi.fn()
     const unchangedIndex = { ...index, files: [{ ...index.files[0], status: 'unchanged' as const, changedLineCount: 0 }] }
