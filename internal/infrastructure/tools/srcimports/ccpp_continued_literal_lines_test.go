@@ -83,7 +83,7 @@ func TestCppContinuedLiteralKeepsReferencesUnchanged(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if want := []string{"ns::real::go"}; !reflect.DeepEqual(refs, want) {
+			if want := []symreach.SymbolReference{{Symbol: "ns::real::go", ModulePath: "a.cpp", Line: 3}}; !reflect.DeepEqual(refs, want) {
 				t.Fatalf("refs = %v, want %v", refs, want)
 			}
 			want := []symreach.UnresolvedReference{{Member: "close", Reason: symreach.UnresolvedChainedMember, ModulePath: "a.cpp", Line: 3}}
