@@ -163,6 +163,8 @@ func TestKubernetesUnreadObjectIsReported(t *testing.T) {
 		{"binding", "apiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata: {name: r}\nroleRef: ${R}\n", 1},
 		{"deployment", "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: r}\nspec: {template: \"${T}\"}\n", 1},
 		{"job", "apiVersion: batch/v1\nkind: Job\nmetadata: {name: r}\nspec: {template: \"${T}\"}\n", 1},
+		{"key that occurs twice", pod + "  hostNetwork: true\nspec: {hostPID: true}\n", 1},
+		{"key that occurs twice in a custom resource", "apiVersion: x/v1\nkind: Job\nspec: {}\nspec: {}\n", 0},
 		{"template text outside a chart", pod + "  hostNetwork: {{ .Values.h }}\n", 1},
 		{"custom resource", "apiVersion: x/v1\nkind: Policy\nmetadata: {name: r}\nspec: {containers: [a]}\n", 0},
 		{"custom job", "apiVersion: x/v1\nkind: Job\nmetadata: {name: r}\nspec: {template: \"${T}\"}\n", 0},

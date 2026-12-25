@@ -5334,7 +5334,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 					result.SourceWarnings = append(result.SourceWarnings, warning)
 				}
 				// An attribute whose effective value the bounded evaluator could not establish is a place a
-				// rule read source text rather than a value. Coverage stays complete, because the evaluation
+				// rule read source text rather than a value, or skipped a Kubernetes field. Coverage stays complete, because the evaluation
 				// contract is documented and these are inside it, but the reader is told where it stopped.
 				if n := len(misReport.UnresolvedInputs); n > 0 {
 					shown := misReport.UnresolvedInputs
@@ -5342,7 +5342,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 						shown = shown[:maxUnresolvedInputsReported]
 					}
 					result.SourceWarnings = append(result.SourceWarnings, fmt.Sprintf(
-						"%d infrastructure-as-code attribute(s) did not resolve to a value, so the rules read their source text: %s",
+						"%d infrastructure-as-code attribute(s) did not resolve to a value, so the rules did not fully evaluate them: %s",
 						n, strings.Join(shown, "; ")))
 				}
 			} else {
@@ -5402,7 +5402,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 							shown = shown[:maxUnresolvedInputsReported]
 						}
 						result.SourceWarnings = append(result.SourceWarnings, fmt.Sprintf(
-							"%d image-filesystem infrastructure-as-code attribute(s) did not resolve to a value, so the rules read their source text: %s",
+							"%d image-filesystem infrastructure-as-code attribute(s) did not resolve to a value, so the rules did not fully evaluate them: %s",
 							n, strings.Join(shown, "; ")))
 					}
 					switch {
