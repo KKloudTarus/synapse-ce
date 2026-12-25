@@ -458,3 +458,21 @@ func TestListPageMatchesTheFilterAndPagesInOrder(t *testing.T) {
 		t.Fatalf("offset past end: rows=%d total=%d err=%v, want 0 rows and total 4", len(rows), total, err)
 	}
 }
+
+func TestUndecidedJudgmentKeepsTheFindingLabel(t *testing.T) {
+	service, _, _, _, _, judgments, clock := newBusinessAssetService(t)
+	row, err := judgment.New("j1", "e1", judgment.CapReachability, judgment.SubjectFinding, "f1", judgment.ReachabilityClaim{Reachable: judgment.ReachUnknown, Tier: judgment.Tier2, BlindConstructs: []string{"cpp:unresolved_reference:chained_member"}}, "agent", clock.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row.State, row.EvidenceScore = judgment.StateConfirmed, 100
+	if err := judgments.Save(context.Background(), row); err != nil {
+		t.Fatal(err)
+	}
+	for label, want := range map[string]judgment.ReachabilityState{"reachable": judgment.Reachable, "": judgment.ReachUnknown} {
+		got, err := service.findingReachability(context.Background(), "e1", finding.Finding{ID: "f1", Reachability: label})
+		if err != nil || got.State != want || len(got.History) != 1 || (len(got.Reasons) == 1) != (want == judgment.ReachUnknown) {
+			t.Fatalf("label %q: %+v, err %v", label, got, err)
+		}
+	}
+}

@@ -364,3 +364,35 @@ func TestCppScannerCastCallUnderUsingDirective(t *testing.T) {
 		t.Fatalf("unresolved = %+v, want %+v", got, want)
 	}
 }
+
+// A call that a partial scan did not see may still be there, so the scanner says when it left a file out.
+func TestCppScanSaysWhetherItReadEveryFile(t *testing.T) {
+	for _, tc := range []struct {
+		name, file, body string
+		complete         bool
+	}{
+		{"parser limit", "b.cpp", strings.Repeat("{", cppMaxNesting+1) + strings.Repeat("}", cppMaxNesting+1), false},
+		{"every file", "b.cpp", "int b;\n", true},
+		{"a file of another language", "b.py", "\xe9", true},
+		{"not UTF-8", "b.cpp", "// caf\xe9\nint b;\n", false},
+		{"too large", "b.cpp", strings.Repeat("//\n", int(defaultScanLimits().maxFileBytes)/3+1), false},
+		{"in an excluded directory", "out/b.cpp", "int b;\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, body := range map[string]string{"a.cpp": "void f() { auto p = make(); p.close(); }\n", tc.file: tc.body} {
+				path := filepath.Join(dir, filepath.FromSlash(name))
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, unresolved, complete, err := NewCppSymbolScanner().ScanSymbolRefsWithCoverage(context.Background(), dir)
+			if err != nil || complete != tc.complete || len(unresolved) == 0 {
+				t.Fatalf("complete = %v, want %v (%d unresolved, err %v)", complete, tc.complete, len(unresolved), err)
+			}
+		})
+	}
+}

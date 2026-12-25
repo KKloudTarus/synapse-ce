@@ -1504,6 +1504,7 @@ type AuditReader interface {
 // findings: license coverage, scan completeness, reproducibility, and the
 // evidence-integrity attestation. Assembled from the latest scan + evidence chain.
 type ReportInsight struct {
+	UndecidedReachability   map[string]string
 	DetectionSources        []string // confirmed source IDs from the current execution, independent of finding counts
 	ScanTarget              string
 	HasScan                 bool

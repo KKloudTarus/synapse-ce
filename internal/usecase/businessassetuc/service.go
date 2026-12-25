@@ -282,7 +282,9 @@ type ReachabilityProjection struct {
 	Path       []string                   `json:"path,omitempty"`
 	Status     judgment.State             `json:"status,omitempty"`
 	Source     string                     `json:"source"`
-	History    []ReachabilityEvidence     `json:"history"`
+	// Reasons holds the codes that say why the state is unknown (judgment.UnresolvedReasonText).
+	Reasons []string               `json:"reasons,omitempty"`
+	History []ReachabilityEvidence `json:"history"`
 }
 
 func (s *Service) Findings(ctx context.Context, tenantID, id shared.ID) ([]AggregatedFinding, error) {
@@ -373,13 +375,17 @@ func (s *Service) findingReachability(ctx context.Context, engagementID shared.I
 			selectedClaim = claim
 		}
 	}
-	if selected != nil {
+	// An undecided judgment does not take back what the finding itself records as reachable.
+	if selected != nil && (selected.State != judgment.ReachUnknown || projection.State != judgment.Reachable) {
 		projection.State = selected.State
 		projection.Tier = selected.Tier
 		projection.Confidence = selected.Confidence
 		projection.Path = append([]string(nil), selected.Path...)
 		projection.Status = selected.Status
 		projection.Source = "judgment"
+	}
+	if projection.State == judgment.ReachUnknown {
+		projection.Reasons = judgment.UnresolvedReachability(rows)[f.ID.String()]
 	}
 	return projection, nil
 }

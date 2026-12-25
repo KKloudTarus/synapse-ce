@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/judgment"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/symbolcanon"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/reachability"
@@ -53,14 +54,14 @@ type ProvenanceSymbolReferenceScanner interface {
 const (
 	// UnresolvedUnknownReceiver is a member call whose receiver's type is not declared in scope
 	// (`auto s = make(); s.close()`).
-	UnresolvedUnknownReceiver = "unknown_receiver_type"
+	UnresolvedUnknownReceiver = judgment.UnresolvedUnknownReceiver
 	// UnresolvedUsingNamespace is an unqualified call that only a `using namespace` directive could resolve.
-	UnresolvedUsingNamespace = "using_namespace_only"
+	UnresolvedUsingNamespace = judgment.UnresolvedUsingNamespace
 	// UnresolvedChainedMember is a member call reached through another member (`a.b.close()`).
-	UnresolvedChainedMember = "chained_member"
+	UnresolvedChainedMember = judgment.UnresolvedChainedMember
 	// UnresolvedUnqualifiedCall is a call to a name the file neither declares nor defines, such as a C library
 	// function from an included header (`deflateEnd(&strm)`). The source does not name the library.
-	UnresolvedUnqualifiedCall = "unqualified_call"
+	UnresolvedUnqualifiedCall = judgment.UnresolvedUnqualifiedCall
 )
 
 // UnresolvedReference is a call the scanner saw but could not qualify. Member is the called name as written.
@@ -81,10 +82,16 @@ type UnresolvedSymbolReferenceScanner interface {
 	ScanUnresolvedSymbolRefs(ctx context.Context, dir string) ([]SymbolReference, []UnresolvedReference, error)
 }
 
+// CoverageSymbolReferenceScanner is an optional extension for scanners that also say whether they read every source
+// file. Without it a scan counts as partial, so nothing is concluded from a call that it did not see.
+type CoverageSymbolReferenceScanner interface {
+	ScanSymbolRefsWithCoverage(ctx context.Context, dir string) (refs []SymbolReference, unresolved []UnresolvedReference, complete bool, err error)
+}
+
 // unresolvedBlindConstruct is the blind-construct label a subject carries when it may sit behind an
 // unresolved reference of the given reason.
 func unresolvedBlindConstruct(lang symbolcanon.Language, reason string) string {
-	return string(lang) + ":unresolved_reference:" + reason
+	return judgment.UnresolvedReferenceLabel(string(lang), reason)
 }
 
 // Analyzer is the parameterized raise-only symbol-reachability analyzer for one ecosystem.
@@ -122,7 +129,7 @@ func (a *Analyzer) Analyze(ctx context.Context, dir string, subjects []string) (
 	if strings.TrimSpace(dir) == "" {
 		return nil, fmt.Errorf("%w: symreach analysis requires a target directory", shared.ErrValidation)
 	}
-	refs, local, unresolved, err := scanReferences(ctx, dir, a.scanner)
+	refs, local, unresolved, complete, err := scanReferences(ctx, dir, a.scanner)
 	if err != nil {
 		return nil, fmt.Errorf("symreach: %s symbol scan (no coverage, prior tier stands): %w", a.purlType, err)
 	}
@@ -182,7 +189,7 @@ func (a *Analyzer) Analyze(ctx context.Context, dir string, subjects []string) (
 			results = append(results, reachability.Result{Symbol: subject, Reachable: false, BlindConstructs: reasons})
 		}
 	}
-	return &reachability.Analysis{Results: results}, nil
+	return &reachability.Analysis{Results: results, SourceComplete: complete}, nil
 }
 
 // unresolvedReasons returns the blind-construct labels of every unresolved reference the subject could sit
@@ -192,8 +199,8 @@ func (a *Analyzer) Analyze(ctx context.Context, dir string, subjects []string) (
 // A C header often wraps `name_` in a macro `name` (zlib's deflateInit), so a call to `name` also marks a global
 // function `name_`.
 // The result is a not-reachable verdict that names what the scanner could not see, so a reader treats the
-// subject as unknown. A raise-only coordinator never mints it, and it never displaces a proven reference, which
-// the caller checks first.
+// subject as unknown. A raise-only coordinator records it as undecided, and it never displaces a proven reference,
+// which the caller checks first.
 func (a *Analyzer) unresolvedReasons(want symbolcanon.Symbol, byMember map[string][]UnresolvedReference) []string {
 	if len(want.Segments) == 0 || len(byMember) == 0 {
 		return nil
@@ -271,17 +278,21 @@ type observedReference struct {
 	provenance *reachability.SourceProvenance
 }
 
-func scanReferences(ctx context.Context, dir string, scanner SymbolReferenceScanner) ([]SymbolReference, []SymbolReference, []UnresolvedReference, error) {
+func scanReferences(ctx context.Context, dir string, scanner SymbolReferenceScanner) (located, local []SymbolReference, unresolved []UnresolvedReference, complete bool, err error) {
 	if scannerWithProvenance, ok := scanner.(ProvenanceSymbolReferenceScanner); ok {
 		refs, local, err := scannerWithProvenance.ScanSymbolRefsWithProvenance(ctx, dir)
-		return withoutLocation(refs), local, nil, err
+		return withoutLocation(refs), local, nil, false, err
+	}
+	if scannerWithCoverage, ok := scanner.(CoverageSymbolReferenceScanner); ok {
+		refs, unresolved, complete, err := scannerWithCoverage.ScanSymbolRefsWithCoverage(ctx, dir)
+		return refs, nil, unresolved, complete, err
 	}
 	if scannerWithUnresolved, ok := scanner.(UnresolvedSymbolReferenceScanner); ok {
 		refs, unresolved, err := scannerWithUnresolved.ScanUnresolvedSymbolRefs(ctx, dir)
-		return refs, nil, unresolved, err
+		return refs, nil, unresolved, false, err
 	}
 	refs, err := scanner.ScanSymbolRefs(ctx, dir)
-	return withoutLocation(refs), nil, nil, err
+	return withoutLocation(refs), nil, nil, false, err
 }
 
 func withoutLocation(symbols []string) []SymbolReference {

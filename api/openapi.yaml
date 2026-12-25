@@ -12498,6 +12498,10 @@ components:
         path: {type: array, items: {type: string}}
         status: {type: string}
         source: {type: string, enum: [none, finding_metadata, judgment, external]}
+        reasons:
+          type: array
+          items: {type: string, enum: [chained_member, unknown_receiver_type, unqualified_call, using_namespace_only]}
+          description: Why the state is unknown, when source holds a call that could not be resolved. Absent otherwise.
         history: {type: array, items: {$ref: '#/components/schemas/BusinessAssetReachabilityEvidence'}}
     BusinessAssetFindingProvenance:
       type: object
@@ -13120,11 +13124,13 @@ components:
         source: {type: string, enum: [reachability]}
         label:
           type: string
-          enum: [reachable, conditionally_reachable, present_unreached, no_analysis]
+          enum: [reachable, conditionally_reachable, present_unreached, no_analysis, undecided]
           description: >
             reachable = the vulnerable code is reached (call path in `path`); conditionally_reachable =
             reachable only under a precondition (reserved for the conditional engine); present_unreached =
-            proven present but not reached; no_analysis = no conclusive reachability analysis.
+            proven present but not reached; no_analysis = no conclusive reachability analysis; undecided = the
+            source holds a call that can be the vulnerable code, but it could not be resolved (see `reasons`).
+            `undecided` never means "not reached".
         tier:
           type: string
           enum: [tier-0, tier-1, tier-1.5, tier-2]
@@ -13133,6 +13139,10 @@ components:
           type: array
           items: {type: string}
           description: The call/exploit path (importPath.Symbol frames) for a reachable label.
+        reasons:
+          type: array
+          items: {type: string, enum: [chained_member, unknown_receiver_type, unqualified_call, using_namespace_only]}
+          description: Why the reachability is undecided. Present only for that label.
     Finding:
       allOf:
       - $ref: "#/components/schemas/AttackPathScoreComponents"
