@@ -200,7 +200,8 @@ func newCorrelationRuns() *correlationRuns {
 // schedule starts a run for the tenant's engagement. If one is running or waiting for a slot, it marks a
 // rerun, except for a resume, which changes nothing: it brings no new detections, and the next pass finds
 // what the run leaves. A resumed run that still waits for a resume slot gives way to that rerun. run is
-// invoked on a goroutine; a rerun gets the context, actor and sealed count of the request that marked it last.
+// invoked on a goroutine; a rerun gets the context and actor of the request that marked it last, and the
+// sealed count of every request that marked it.
 func (r *correlationRuns) schedule(ctx context.Context, actor string, sealed int, tenantID, engagementID shared.ID, run func(context.Context, string, int)) {
 	key := correlationKey{tenant: tenantID, engagement: engagementID}
 	r.mu.Lock()
@@ -212,6 +213,9 @@ func (r *correlationRuns) schedule(ctx context.Context, actor string, sealed int
 		if cur.giveWay != nil {
 			close(cur.giveWay)
 			cur.giveWay = nil
+		}
+		if cur.pending {
+			sealed += cur.sealed // of the batches that already joined this rerun
 		}
 		cur.pending, cur.actor, cur.ctx, cur.sealed = true, actor, ctx, sealed
 		return
@@ -919,11 +923,12 @@ func (s *Service) ResumePendingDetections(ctx context.Context, cursor ports.Pend
 	}
 	completed := 0
 	var failures reconcileFailures
-	touched := map[shared.ID]shared.ID{} // engagement -> tenant, for the engagements that gained a complete detection
+	type engagementKey struct{ tenant, engagement shared.ID }
+	touched := map[engagementKey]int{} // the detections completed per engagement
 	// Completed rows leave the pending list, so correlate them even when the visit is interrupted.
 	defer func() {
-		for engagementID, tenantID := range touched {
-			s.scheduleCorrelation(shared.WithTenant(ctx, tenantID), "system:detection-reconcile", engagementID, 1)
+		for key, sealed := range touched {
+			s.scheduleCorrelation(shared.WithTenant(ctx, key.tenant), "system:detection-reconcile", key.engagement, sealed)
 		}
 	}()
 	pageSize := s.pendingPageSize()
@@ -960,7 +965,7 @@ func (s *Service) ResumePendingDetections(ctx context.Context, cursor ports.Pend
 			}
 			if status == detectionprovenance.StatusComplete {
 				completed++
-				touched[state.EngagementID] = state.TenantID
+				touched[engagementKey{tenant: state.TenantID, engagement: state.EngagementID}]++
 			}
 		}
 		if len(page) < pageSize {
