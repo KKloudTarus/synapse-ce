@@ -467,3 +467,36 @@ func TestRustImportScannerStripsComments(t *testing.T) {
 		})
 	}
 }
+
+func TestDotNetVBCommentDoesNotHideFollowingImports(t *testing.T) {
+	for _, name := range []string{"Code.vb", "obj/Debug/Generated.vb"} {
+		t.Run(name, func(t *testing.T) {
+			got := dotNetImportedForTest(t, map[string]string{"Placeholder.cs": "class Placeholder {}\n", name: "' /*\r\nImports Newtonsoft.Json\r\n"})
+			if !got["newtonsoft.json"] {
+				t.Fatalf("import after VB comment was lost: %v", got)
+			}
+		})
+	}
+}
+
+func TestDotNetVBSymbolAfterComment(t *testing.T) {
+	dir := writeTemp(t, "Code.vb", "' /*\nSystem.IO.File.ReadAllText(path)\n")
+	got, err := NewDotNetSymbolScanner().ScanSymbolRefs(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !contains(got, "System.IO.File.ReadAllText") {
+		t.Fatalf("symbol after VB comment was lost: %v", got)
+	}
+}
+
+func TestDotNetVBCommentPreservesStringsAndLines(t *testing.T) {
+	input := "Dim s = \"a\"\"'b\" ' System.Fake.Call()\r\nImports Real.Package\r\n"
+	got := stripDotNetSourceComments("a.VB", input)
+	if len(got) != len(input) || strings.Count(got, "\n") != strings.Count(input, "\n") {
+		t.Fatalf("comment stripping moved source offsets: %q", got)
+	}
+	if !strings.Contains(got, "Dim s = \"a\"\"'b\"") || strings.Contains(got, "System.Fake.Call") || !strings.Contains(got, "Imports Real.Package") {
+		t.Fatalf("incorrect VB comment stripping: %q", got)
+	}
+}

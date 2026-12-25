@@ -95,7 +95,7 @@ func NewDotNetSymbolScanner() *DotNetSymbolScanner {
 
 // ScanSymbolRefs walks dir and returns the dotted qualified .NET symbol references it observed.
 func (s *DotNetSymbolScanner) ScanSymbolRefs(ctx context.Context, dir string) ([]string, error) {
-	return scanQualifiedRefs(ctx, dir, s.limits, []string{".cs", ".vb", ".cshtml", ".razor"}, dotnetSkipDir, stripDotNetComments, func(body string, add func(string)) {
+	return scanQualifiedRefs(ctx, dir, s.limits, []string{".cs", ".vb", ".cshtml", ".razor"}, dotnetSkipDir, stripDotNetSourceComments, func(body string, add func(string)) {
 		for _, m := range dotnetQualifiedRE.FindAllStringSubmatch(body, -1) {
 			add(m[1])
 		}
@@ -626,11 +626,11 @@ func rubyBlockMarker(body []byte, index int, marker string) bool {
 
 // scanQualifiedRefs walks source, strips comments with the supplied language stripper, and collects each
 // match the emit callback adds, de-duplicated and sorted for deterministic output.
-func scanQualifiedRefs(ctx context.Context, dir string, limits scanLimits, exts []string, skip map[string]bool, strip func(string) string, emit func(body string, add func(string))) ([]string, error) {
+func scanQualifiedRefs(ctx context.Context, dir string, limits scanLimits, exts []string, skip map[string]bool, strip func(string, string) string, emit func(body string, add func(string))) ([]string, error) {
 	seen := map[string]bool{}
 	walker := newSourceWalker(limits, exts, skip)
-	_, err := walker.walk(ctx, dir, func(_ string, content []byte, _ *scanAccumulator) {
-		emit(strip(string(content)), func(ref string) {
+	_, err := walker.walk(ctx, dir, func(p string, content []byte, _ *scanAccumulator) {
+		emit(strip(p, string(content)), func(ref string) {
 			if ref = strings.TrimSpace(ref); ref != "" {
 				seen[ref] = true
 			}
@@ -642,8 +642,38 @@ func scanQualifiedRefs(ctx context.Context, dir string, limits scanLimits, exts 
 	return sortedKeys(seen), nil
 }
 
-// stripDotNetComments removes C#/VB `//` line and `/* */` block comments in one pass that knows string,
-// verbatim string and character literals, keeping every newline.
+// stripDotNetSourceComments uses the source file extension to select the comment syntax.
+func stripDotNetSourceComments(name, body string) string {
+	if !strings.HasSuffix(strings.ToLower(name), ".vb") {
+		return stripDotNetComments(body)
+	}
+	b := []byte(body)
+	for i := 0; i < len(b); {
+		switch b[i] {
+		case '"':
+			i++
+			for i < len(b) && b[i] != '\n' {
+				if b[i] == '"' {
+					i++
+					if i >= len(b) || b[i] != '"' {
+						break
+					}
+				}
+				i++
+			}
+		case '\'':
+			for i < len(b) && b[i] != '\n' && b[i] != '\r' {
+				b[i] = ' '
+				i++
+			}
+		default:
+			i++
+		}
+	}
+	return string(b)
+}
+
+// stripDotNetComments preserves C# literals while blanking comments and keeping newlines.
 func stripDotNetComments(body string) string {
 	return stripComments(body, dotNetCommentDialect)
 }
