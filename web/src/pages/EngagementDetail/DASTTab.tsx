@@ -49,7 +49,8 @@ function ScanPhases({ label, phases }: { label: string; phases: DastPhaseStatuse
         return (
           <li key={phase} className="flex flex-wrap items-center gap-2">
             <span className="text-sm font-medium text-primary">{phaseLabel(phase)}</span>
-            <Pill className={status.state === 'complete' ? COMPLETE_TONE : status.state === 'incomplete' ? INCOMPLETE_TONE : undefined}>{status.state === 'not_requested' ? 'not requested' : status.state}</Pill>
+            <Pill className={status.state === 'complete' && !status.noCheckRequests ? COMPLETE_TONE : status.state === 'incomplete' ? INCOMPLETE_TONE : undefined}>{status.state === 'not_requested' ? 'not requested' : status.state}</Pill>
+            {status.noCheckRequests && <span className="text-sm text-secondary">No check request was sent</span>}
             {status.state === 'incomplete' && <span className="text-sm text-secondary">Reason: {status.reason || 'no reason was recorded'}</span>}
           </li>
         )
@@ -59,16 +60,32 @@ function ScanPhases({ label, phases }: { label: string; phases: DastPhaseStatuse
 }
 
 function StoredPhaseDetails({ outcome }: { outcome: StoredDastOutcome }) {
+  const { accounting } = outcome
   return (
     <div className="space-y-2 border-t border-secondary pt-2">
       <p className="text-xs text-tertiary">{phaseLabel(outcome.phase)} {outcome.sealedAt && `sealed ${new Date(outcome.sealedAt).toLocaleString()}`}</p>
       <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
         {outcome.requests !== null && <Stat label="Requests" value={outcome.requests} />}
+        {accounting && <Stat label="Preparation requests" value={accounting.preparationRequests} />}
+        {accounting && <Stat label="Check requests" value={accounting.checkRequests} />}
         {outcome.insertionPoints !== null && <Stat label="Insertion points" value={outcome.insertionPoints} />}
         {outcome.skipped !== null && <Stat label="Skipped" value={outcome.skipped} />}
         {outcome.proofs !== null && <Stat label="Proofs" value={outcome.proofs} />}
         {outcome.confirmed !== null && <Stat label="Confirmed" value={outcome.confirmed} />}
       </div>
+      {outcome.phase === 'active' && (
+        <p className="text-sm text-secondary">
+          {accounting ? (
+            <>
+              Insertion points: {accounting.pointsChecked} checked, {accounting.pointsNotApplicable} not applicable, {accounting.pointsAlreadyConfirmed} already confirmed, {accounting.pointsNotReached} not reached.
+              {accounting.checkRequests === 0 && ' Any recorded request is shared preparation, not a completed check.'}
+              {accounting.checkRequests === 0 && !!outcome.insertionPoints && accounting.pointsNotApplicable === outcome.insertionPoints && ' No selected check applied to any insertion point found.'}
+            </>
+          ) : (
+            'This record has no usable split between preparation and check requests, so its check activity is unknown.'
+          )}
+        </p>
+      )}
       <p className="font-mono text-[11px] text-quaternary" title={outcome.hash}>evidence {outcome.evidenceId}</p>
     </div>
   )
@@ -396,7 +413,7 @@ export function DASTTab({ engagementId }: { engagementId: string }) {
       setResult(r)
       stored.refetch()
       const complete = Object.values(r.phases).every((phase) => phase.state === 'complete' || phase.state === 'not_requested')
-      notify(scanCompletion(r.phases), complete ? 'success' : 'info')
+      notify(scanCompletion(r.phases), complete && !r.phases.active.noCheckRequests ? 'success' : 'info')
     } catch (e) {
       const m = e instanceof Error ? e.message : 'The scan failed to run'
       setErr(m)

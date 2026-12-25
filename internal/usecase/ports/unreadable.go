@@ -1,6 +1,7 @@
 package ports
 
 import (
+	"fmt"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -34,6 +35,17 @@ func (u *UnreadablePaths) Add(rel string) {
 	if len(u.Paths) < MaxUnreadablePaths {
 		u.Paths = append(u.Paths, DisplayPath(rel))
 	}
+}
+
+// OversizedWarning names the source files over the size limit and says what the reader can do, because no
+// setting raises that limit.
+func (r SASTSourceReport) OversizedWarning() string {
+	names := strings.Join(r.OversizedFiles.Paths, ", ")
+	if more := r.OversizedFiles.Total - len(r.OversizedFiles.Paths); more > 0 {
+		names += fmt.Sprintf(", and %d more", more)
+	}
+	return fmt.Sprintf("static analysis did not scan %d file(s) over its size limit (1 MiB of source, 16 MiB for a notebook), so no rule ran over them: %s. "+
+		"No setting raises this limit. Split the file, or, if a tool generates it, let the first lines say \"Code generated ... DO NOT EDIT\"", r.OversizedFiles.Total, names)
 }
 
 // DisplayPath makes a path from the scanned tree safe to print in a report, a warning or a log line. A name

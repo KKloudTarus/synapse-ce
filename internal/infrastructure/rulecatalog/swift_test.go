@@ -86,8 +86,8 @@ func TestSwiftCatalogRuntimeMetadata(t *testing.T) {
 	if len(byKey) != 120 {
 		t.Fatalf("Swift AST catalog entries = %d, want 120", len(byKey))
 	}
-	if patternPack != 14 {
-		t.Fatalf("Swift pattern-pack catalog entries = %d, want 14", patternPack)
+	if patternPack != 15 {
+		t.Fatalf("Swift pattern-pack catalog entries = %d, want 15", patternPack)
 	}
 	for _, key := range []string{"swift:ats-disabled", "swift:cognitive-complexity"} {
 		if _, ok := byKey[rule.Key(key)]; !ok {

@@ -235,8 +235,9 @@ func scanTerraform(ctx context.Context, rel string, data []byte) ([]ports.Miscon
 // lowerTFSource, in which every attribute whose value could be evaluated carries that value instead of its
 // source spelling, with the original line numbering intact. A file that did not parse is passed through
 // unchanged, so a syntax error degrades to literal matching rather than to no scan at all.
-func scanTerraformText(rel, text string, facts *tfBucketFacts, policySpans tfPolicySpans) []ports.MisconfigRawFinding {
-	lines := strings.Split(text, "\n")
+func scanTerraformText(rel, text string, parsed bool, facts *tfBucketFacts, policySpans tfPolicySpans) []ports.MisconfigRawFinding {
+	source := strings.Split(text, "\n")
+	lines, places := tfUnfoldRuleLists(source, parsed)
 	var out []ports.MisconfigRawFinding
 
 	type frame struct {
@@ -265,26 +266,34 @@ func scanTerraformText(rel, text string, facts *tfBucketFacts, policySpans tfPol
 	// braceStack holds the line index where each currently-open brace block started, so the innermost
 	// block a line sits in can be walked when a rule needs the block's own attributes.
 	var braceStack []int
+	// openOnLine holds the "rule|line" of each open-network finding from a line that holds several pieces.
+	openOnLine := map[string]bool{}
 
 	for i, raw := range lines {
+		place := places[i]
 		line := stripHCLComment(raw)
 		trimmed := strings.TrimSpace(line)
 		if m := tfResourceOpen.FindStringSubmatch(trimmed); m != nil {
-			stack = append(stack, &frame{typ: m[1], name: m[2], depth: depth, start: i + 1})
+			stack = append(stack, &frame{typ: m[1], name: m[2], depth: depth, start: place.line})
 		}
 		if m := tfModuleOpen.FindStringSubmatch(trimmed); m != nil {
-			stack = append(stack, &frame{typ: "module:" + m[1], name: m[1], depth: depth, start: i + 1})
+			stack = append(stack, &frame{typ: "module:" + m[1], name: m[1], depth: depth, start: place.line})
 		}
 		// The brace is expected on the same line as ingress/egress (the near-universal HCL style); a
 		// brace on the following line would miss attribution, acceptable for this depth heuristic.
 		if m := tfSubBlockOpen.FindStringSubmatch(trimmed); m != nil && strings.Contains(trimmed, "{") {
 			subBlock, subOpenDepth = m[1], depth
 		}
+		if place.list != "" {
+			subBlock, subOpenDepth = place.list, depth // each object of the list is a rule of its own
+		}
 		curType, curName := "", ""
 		if len(stack) > 0 {
 			curType, curName = stack[len(stack)-1].typ, stack[len(stack)-1].name
-			stack[len(stack)-1].body.WriteString(trimmed)
-			stack[len(stack)-1].body.WriteByte('\n')
+			if place.first { // the block rules count the lines of the body, so it keeps the lines of the file
+				stack[len(stack)-1].body.WriteString(strings.TrimSpace(stripHCLComment(source[place.line-1])))
+				stack[len(stack)-1].body.WriteByte('\n')
+			}
 		}
 		cidrMatch := tfCIDRAttrAssign.FindStringSubmatch(trimmed)
 		cidrAttr := openCIDRAttr
@@ -302,10 +311,23 @@ func scanTerraformText(rel, text string, facts *tfBucketFacts, policySpans tfPol
 			// A rule opened on the matched line itself (a folded or one-line block) is not the block the walk
 			// would read, so it gets no attribution rather than another block's facts.
 			if !strings.Contains(braces, "{") {
-				net = tfNetworkAttribution(lines, braceStack[len(braceStack)-1], trimmed, curType, curName, subBlock)
+				open := braceStack[len(braceStack)-1]
+				net = tfNetworkAttribution(lines, open, places[open].line, trimmed, curType, curName, subBlock)
 			}
 		}
-		out = append(out, tfDropStructurallyAssessed(tfLineRules(rel, i+1, trimmed, curType, subBlock, cidrAttr, blockDir, blockAction, net), policySpans, rel, i+1)...)
+		found := tfDropStructurallyAssessed(tfLineRules(rel, place.line, trimmed, curType, subBlock, cidrAttr, blockDir, blockAction, net), policySpans, rel, place.line)
+		if net != nil && place.folded {
+			for j := range found {
+				// Several rules can share this line. The first keeps the plain identity of the line, and each
+				// later one names its object and field, so it is not dropped as a repeat.
+				key := fmt.Sprintf("%s|%d", found[j].RuleID, place.line)
+				if openOnLine[key] {
+					found[j].ListItem = fmt.Sprintf("%s #%d %s", place.list, place.object, cidrAttr)
+				}
+				openOnLine[key] = true
+			}
+		}
+		out = append(out, found...)
 		// Braces apply in line order, so a "}, {" line closes one list object and records the next one.
 		for _, c := range braces {
 			switch {

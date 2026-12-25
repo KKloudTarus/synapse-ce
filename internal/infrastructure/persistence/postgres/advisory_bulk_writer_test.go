@@ -3,6 +3,8 @@ package postgres
 import (
 	"context"
 	"os"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -279,5 +281,59 @@ func TestMaterializingAdvisoryWriterSkipsConflictAndContinues(t *testing.T) {
 	}
 	if _, err := NewAdvisoryMaterializer(pool).GetCanonical(ctx, goodID); err != nil {
 		t.Fatalf("valid advisory not materialized: %v", err)
+	}
+}
+
+// The stored scan-facing advisory names the records behind conflicting Go ranges, whichever record was
+// imported first, and importing an unchanged record again creates no new revision.
+func TestMaterializingAdvisoryWriterKeepsRecordIDsOfGoRanges(t *testing.T) {
+	pool, suffix := withheldTestPool(t)
+	ctx := context.Background()
+	for run, reversed := range []bool{false, true} {
+		id := strings.ToUpper(string(rune('A'+run)) + "-" + suffix)
+		pkg := "example.com/mod-" + strings.ToLower(id)
+		record := func(prefix, introduced string) advisory.Advisory {
+			return advisory.Advisory{ID: prefix + id, Aliases: []string{"SHARED-" + id}, Affected: []advisory.AffectedPackage{{
+				Ecosystem: "Go", Package: pkg, FixedVersion: "0.52.0",
+				Ranges: []advisory.Range{{Type: "SEMVER", Events: []advisory.Event{{Introduced: introduced}, {Fixed: "0.52.0"}}}},
+			}}}
+		}
+		records := []advisory.Advisory{record("GO-", "0.43.0"), record("GHSA-", "0")}
+		if reversed {
+			records[0], records[1] = records[1], records[0]
+		}
+		writer, err := NewMaterializingAdvisoryWriter(ctx, pool, "go-records-"+strings.ToLower(id), "feed", "osv", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range records {
+			if err := writer.Upsert(ctx, a); err != nil {
+				t.Fatal(err)
+			}
+		}
+		stored, err := NewAdvisoryRepository(pool).ByPackage(ctx, "Go", pkg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The advisory of the first record is retired when the second one joins it.
+		stored = slices.DeleteFunc(stored, func(a advisory.Advisory) bool { return a.Withdrawn })
+		if len(stored) != 1 {
+			t.Fatalf("live advisories = %+v, want one", stored)
+		}
+		got, conflict := stored[0].RangeDisagreement("Go", pkg, "0.36.0", "")
+		if !conflict || !slices.Equal(got.Including, []string{">= 0, < 0.52.0 (GHSA-" + id + ")"}) ||
+			!slices.Equal(got.Excluding, []string{">= 0.43.0, < 0.52.0 (GO-" + id + ")"}) {
+			t.Fatalf("reversed=%t: conflict=%v %+v", reversed, conflict, got)
+		}
+		before, err := writer.materializer.CurrentRevision(ctx, stored[0].ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.Upsert(ctx, records[0]); err != nil {
+			t.Fatal(err)
+		}
+		if after, err := writer.materializer.CurrentRevision(ctx, stored[0].ID); err != nil || after != before {
+			t.Fatalf("reversed=%t: revision %d after an unchanged import, want %d (err %v)", reversed, after, before, err)
+		}
 	}
 }

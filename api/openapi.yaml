@@ -1711,6 +1711,9 @@ paths:
         or age. A development API that starts its own ticket runner can report `available` with
         source `this_process`, an observation time and an age. Disabled capabilities report
         `unavailable` with source `configuration`.
+        The analysis helpers `synapse_ast`, `helm` and `kustomize` are checked once, when an API that
+        runs scans itself starts. Their readiness covers that API process only. An API that sends scans to
+        synapse-worker checks no helper and reports an enabled one as `unknown`.
         Any authenticated role can read this catalog. It names configuration variables without
         exposing their values, host paths or worker identities.
       responses:
@@ -11080,7 +11083,8 @@ components:
           type: string
           description: >
             Stable subsystem identifier a client keys its navigation off. Includes `notifications`,
-            `notifications.channel_types`, `ticketing` and `docpublish`.
+            `notifications.channel_types`, `ticketing`, `docpublish`, `synapse_ast`, `helm` and
+            `kustomize`.
           example: fleet
         name:
           type: string
@@ -12834,6 +12838,13 @@ components:
             Recorded stage of the latest scan job. A running job whose stage is still queued has been
             admitted but not claimed by a worker. Present with last_scan_date when the job records a stage.
           type: string
+        last_scan_queue_state:
+          description: >-
+            Delivery state of a running scan on a queued deployment. Retry means the job waits for a worker
+            after an earlier attempt, and its stage belongs to that attempt. Absent for finished scans and
+            inline execution.
+          type: string
+          enum: [queued, retry, claimed, reclaimed, unavailable]
         project_id:
           type: string
           description: Present when the engagement is the analysis context of a code-quality Project.
@@ -13261,6 +13272,13 @@ components:
           type: string
           enum: [running, succeeded, failed]
         stage: {type: string}
+        queue_state:
+          description: >-
+            Delivery state of a running scan on a queued deployment. Retry means the job waits for a worker
+            after an earlier attempt, and its stage belongs to that attempt. Absent for finished scans and
+            inline execution. Also absent when a newer scan exists.
+          type: string
+          enum: [queued, retry, claimed, reclaimed, unavailable]
         progress: {type: integer, minimum: 0, maximum: 100}
         error: {type: string}
         started_at: {type: string, format: date-time}

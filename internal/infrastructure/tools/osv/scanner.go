@@ -578,7 +578,8 @@ func matchUnresolved(identity sbom.ComponentIdentity, affected []osvAffected) bo
 }
 
 // validatedFixedVersions splits the published fixes into valid, rejected and unresolved ones. An unresolved
-// fix is one the matching contract cannot order against the installed build (advisory.FixRelation).
+// fix is one the matching contract cannot order against the installed build (advisory.FixRelation) or
+// against another affected range (advisory.RangesInclude).
 func validatedFixedVersions(identity sbom.ComponentIdentity, affected []osvAffected) ([]string, []string, []string) {
 	if identity.Status != sbom.IdentityResolved {
 		return nil, nil, nil
@@ -609,10 +610,16 @@ func validatedFixedVersions(identity sbom.ComponentIdentity, affected []osvAffec
 			unresolved[candidate] = true
 			continue
 		}
-		if candidate == "" || !comparable || comparison >= 0 || advisory.Affected(identity.Ecosystem, candidate, ranges, nil) {
-			if candidate != "" {
-				rejected[candidate] = true
-			}
+		if candidate == "" {
+			continue
+		}
+		included, supported := advisory.RangesInclude(identity.Ecosystem, candidate, ranges)
+		if !comparable || comparison >= 0 || supported {
+			rejected[candidate] = true
+			continue
+		}
+		if included {
+			unresolved[candidate] = true
 			continue
 		}
 		valid[candidate] = true
@@ -682,10 +689,13 @@ func dedupRaws(raws []vulnerability.RawFinding) []vulnerability.RawFinding {
 			// Union symbols across duplicates BEFORE picking the richer record, so a RustSec advisory's
 			// affected functions are not lost when a GHSA alias (which carries none) wins on severity/fix.
 			merged := unionSymbols(out[i].AffectedSymbols, v.AffectedSymbols)
+			// One record that supports the match is enough, whichever record is kept, as in correlation.
+			unresolved := out[i].MatchUnresolved && v.MatchUnresolved
 			if richerRaw(v, out[i]) {
 				out[i] = v
 			}
 			out[i].AffectedSymbols = merged
+			out[i].MatchUnresolved = unresolved
 			continue
 		}
 		idx[k] = len(out)

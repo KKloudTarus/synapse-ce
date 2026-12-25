@@ -37,8 +37,12 @@ func eachK8sObject(steps *nodeSteps, node *yaml.Node, use func(k8sObject)) (comp
 		}
 		object := k8sObject{node: n.node}
 		steps.start(n.node, n.repeated)
-		if err := steps.decode(n.node, &object.doc); err != nil || object.doc.Kind == "" {
-			complete = complete && !isList
+		if err := decodeK8sDoc(steps, n.node, &object.doc); err != nil || object.doc.Kind == "" {
+			// The kind is set although another field did not decode, but not when a key occurs twice.
+			if object.doc.Kind == "" {
+				object.doc.Kind, object.doc.APIVersion = scalarValue(steps, n.node, "kind"), scalarValue(steps, n.node, "apiVersion")
+			}
+			complete = complete && !isList && !object.doc.isBuiltinWorkload() && !object.doc.isBuiltinRBAC()
 			continue // not a manifest we recognise; try the next object
 		}
 		if doc := object.doc; isList {
@@ -146,10 +150,16 @@ func (w *k8sListWalk) isList(node *yaml.Node) bool {
 	return strings.HasSuffix(w.kind(node), "List") && mappingValue(w.steps, node, "items") != nil
 }
 
-func (w *k8sListWalk) kind(node *yaml.Node) string {
-	kind := resolveAlias(mappingValue(w.steps, node, "kind"))
-	if kind == nil || kind.Kind != yaml.ScalarNode || isNullNode(kind) {
+func (w *k8sListWalk) kind(node *yaml.Node) string { return scalarValue(w.steps, node, "kind") }
+
+// scalarValue is the scalar that key has in a mapping or in the document that holds it, or "".
+func scalarValue(steps *nodeSteps, node *yaml.Node, key string) string {
+	if node.Kind == yaml.DocumentNode && len(node.Content) == 1 {
+		node = node.Content[0]
+	}
+	value := resolveAlias(mappingValue(steps, node, key))
+	if value == nil || value.Kind != yaml.ScalarNode || isNullNode(value) {
 		return ""
 	}
-	return kind.Value
+	return value.Value
 }

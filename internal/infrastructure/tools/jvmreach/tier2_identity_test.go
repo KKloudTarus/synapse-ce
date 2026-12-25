@@ -354,8 +354,8 @@ func TestPathPickRanksFullDepthAcrossDisplayCap(t *testing.T) {
 			prev := map[string]string{}
 			chainPrev(prev, "a", targetA, tc.depthA)
 			chainPrev(prev, "z", targetZ, tc.depthZ)
-			keysA, depthA := methodKeyPath(prev, targetA)
-			keysZ, depthZ := methodKeyPath(prev, targetZ)
+			keysA, _, depthA := methodKeyPath(prev, targetA)
+			keysZ, _, depthZ := methodKeyPath(prev, targetZ)
 			if depthA != tc.depthA || depthZ != tc.depthZ {
 				t.Fatalf("depths = %d, %d; want %d, %d", depthA, depthZ, tc.depthA, tc.depthZ)
 			}
@@ -366,9 +366,9 @@ func TestPathPickRanksFullDepthAcrossDisplayCap(t *testing.T) {
 				var pick pathPick
 				for _, m := range order {
 					if m == targetA {
-						pick.consider(m, keysA, depthA)
+						pick.consider(m, rootApplicationMethod, keysA, depthA)
 					} else {
-						pick.consider(m, keysZ, depthZ)
+						pick.consider(m, rootApplicationMethod, keysZ, depthZ)
 					}
 				}
 				if pick.method != tc.want || pick.depth != tc.wantDepth || len(pick.keys) != tc.wantKeys {

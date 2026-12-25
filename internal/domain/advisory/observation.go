@@ -187,6 +187,9 @@ type Canonical struct {
 	// SupersededBy names the canonical that absorbed this identity. It is set only on the retirement
 	// revision Supersede writes, so every ordinary canonical keeps its existing content hash.
 	SupersededBy string `json:",omitempty"`
+	// affectedRecords holds, for each entry of Advisory.Affected, the sorted ids of the records that published
+	// it. Unexported so the content hash, the stored revision and Diff do not see it; Project copies it out.
+	affectedRecords [][]string
 }
 
 // Project returns the SCAN-FACING Advisory projection for this canonical: the base Advisory with the
@@ -202,6 +205,12 @@ func (c Canonical) Project() Advisory {
 	a.PublicExploit = derefBool(c.PublicExploit)
 	a.EPSS = derefFloat(c.EPSS)
 	a.EPSSPercentile = derefFloat(c.EPSSPercentile)
+	if len(c.affectedRecords) == len(a.Affected) {
+		a.Affected = append([]AffectedPackage(nil), a.Affected...)
+		for index, records := range c.affectedRecords {
+			a.Affected[index].Records = append([]string(nil), records...)
+		}
+	}
 	return a
 }
 

@@ -26,9 +26,18 @@ type ephemeralList []k8sContainer
 
 func (l *ephemeralList) UnmarshalYAML(value *yaml.Node) error {
 	var list []k8sContainer
-	if value.Kind == yaml.SequenceNode && value.Decode(&list) == nil {
-		*l = list
+	if value.Decode(&list) != nil {
+		items, unread := readableContainers((*yaml.Node).Decode, value)
+		list = make([]k8sContainer, len(items))
+		for i, item := range items {
+			_ = item.Decode(&list[i]) // readableContainers has decoded it
+			list[i].unread = unread[i]
+		}
+		if items == nil { // one entry stands for the list, so the object can say it was not read
+			list = []k8sContainer{{unread: []k8sUnreadField{{list: true, line: value.Line}}}}
+		}
 	}
+	*l = list
 	return nil
 }
 
@@ -65,11 +74,7 @@ func k8sContainerRefs(steps *nodeSteps, doc k8sDoc, spec k8sSpec, node *yaml.Nod
 	if legacy {
 		// The legacy EphemeralContainers update object (the ephemeralcontainers subresource body before
 		// Kubernetes 1.23) carries its list at the top level and no pod spec. It is read only for that kind.
-		var list ephemeralList
-		if l := ephemeralContainerList(steps, node, true); l != nil {
-			_ = l.Decode(&list) // never fails: a malformed list decodes as empty
-		}
-		ephemeral, pod, scope = list, nil, k8sContainerScope{ephemeral: true, podUnknown: true}
+		ephemeral, pod, scope = doc.EphemeralContainers, nil, k8sContainerScope{ephemeral: true, podUnknown: true}
 	}
 	for i, loc := range ephemeralContainerLocs(steps, node, legacy, len(ephemeral), docLine) {
 		refs = append(refs, k8sContainerRef{class: "ephemeralContainer", container: ephemeral[i], node: loc.node, fallback: loc.fallback, pod: pod, scope: scope})

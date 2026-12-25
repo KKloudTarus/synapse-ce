@@ -126,8 +126,8 @@ func TestFindingGateNoticesAndVerdict(t *testing.T) {
 	}
 }
 
-// TestScanJSONDocumentKeepsTheResultAtTheTopLevel guards the --json shape: the gate object is added and
-// every ScanResult key stays where existing consumers read it.
+// TestScanJSONDocumentKeepsTheResultAtTheTopLevel guards the --json shape: the gate and filters objects are
+// added and every ScanResult key stays where existing consumers read it.
 func TestScanJSONDocumentKeepsTheResultAtTheTopLevel(t *testing.T) {
 	res := &scauc.ScanResult{Target: "t", ScanMode: "full", Findings: []finding.Finding{gateFinding("u", shared.SeverityUnknown, "")}}
 	gate := evaluateFindingGate(res, shared.SeverityInfo, false, false, nil)
@@ -139,7 +139,7 @@ func TestScanJSONDocumentKeepsTheResultAtTheTopLevel(t *testing.T) {
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"target", "scan_mode", "findings", "engine_coverage", "gate"} {
+	for _, key := range []string{"target", "scan_mode", "findings", "engine_coverage", "gate", "filters"} {
 		if _, ok := doc[key]; !ok {
 			t.Fatalf("--json document lacks %q: %s", key, raw)
 		}
@@ -156,8 +156,8 @@ func TestScanJSONDocumentKeepsTheResultAtTheTopLevel(t *testing.T) {
 	if err := json.Unmarshal(plain, &plainDoc); err != nil {
 		t.Fatal(err)
 	}
-	if len(doc) != len(plainDoc)+1 {
-		t.Fatalf("--json document has %d keys, want the %d ScanResult keys plus gate", len(doc), len(plainDoc))
+	if len(doc) != len(plainDoc)+2 {
+		t.Fatalf("--json document has %d keys, want the %d ScanResult keys plus gate and filters", len(doc), len(plainDoc))
 	}
 }
 
