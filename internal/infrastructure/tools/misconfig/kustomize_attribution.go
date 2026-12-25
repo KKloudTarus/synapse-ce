@@ -901,7 +901,7 @@ func (a *kustomizeAttribution) resolveField(ctx context.Context, aggRel string) 
 		}
 		return reset
 	}
-	locate := func(r *k8sAttrResource, docNode *yaml.Node, renderLine int, rule, resourceName string) (string, int, string) {
+	locate := func(r *k8sAttrResource, doc k8sDoc, docNode *yaml.Node, renderLine int, rule, resourceName string) (string, int, string) {
 		resource := func() (string, int, string) { return r.decl.file, r.decl.kindLine, ports.MisconfigLocationResource }
 		rootMap := docNode
 		if rootMap != nil && rootMap.Kind == yaml.DocumentNode && len(rootMap.Content) == 1 {
@@ -910,6 +910,15 @@ func (a *kustomizeAttribution) resolveField(ctx context.Context, aggRel string) 
 		path, leaf, found := pathAtLine(steps, rootMap, renderLine, itemKeyRules[rule])
 		if !found || len(path) == 0 || (len(path) == 1 && !path[0].item && (path[0].key == "kind" || path[0].key == "apiVersion")) {
 			return resource()
+		}
+		// The first verbs key can belong to a rule that did not cause the finding.
+		if rule == "kubernetes-rbac-escalation-verbs" {
+			items := sequenceItems(mappingValue(steps, rootMap, "rules"))
+			if len(path) != 3 || path[0].key != "rules" || !path[1].item || path[2].key != "verbs" ||
+				len(items) != len(doc.Rules) || path[1].index >= len(doc.Rules) ||
+				!rbacHasEscalationVerb(doc.Rules[path[1].index:path[1].index+1]) {
+				return resource()
+			}
 		}
 		if r.dup || r.unsure {
 			return resource()
@@ -1046,7 +1055,7 @@ func (a *kustomizeAttribution) resolveField(ctx context.Context, aggRel string) 
 			runsDoc, runs, resets = docNode, map[string]map[string]bool{}, map[string]bool{}
 			steps.start(docNode, true)
 		}
-		file, line, location := locate(r, docNode, renderLine, rule, resourceName)
+		file, line, location := locate(r, doc, docNode, renderLine, rule, resourceName)
 		if steps.spent() {
 			return r.decl.file, r.decl.kindLine, ports.MisconfigLocationResource
 		}

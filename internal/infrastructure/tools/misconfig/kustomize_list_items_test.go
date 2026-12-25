@@ -253,7 +253,7 @@ func listItemCases() []listItemCase {
 		{
 			name: "an operation inserts a rule before the reported one", rule: "kubernetes-rbac-escalation-verbs",
 			files: map[string]string{"a.yaml": listRole("get", "escalate"), "ops.yaml": insertRule("0"), "kustomization.yaml": roleOps},
-			want:  map[string]string{"Role/reader": "ops.yaml:6 field"},
+			want:  map[string]string{"Role/reader": "a.yaml:2 resource"},
 		},
 		{
 			name: "an operation inserts a rule after the reported one", rule: "kubernetes-rbac-escalation-verbs",
