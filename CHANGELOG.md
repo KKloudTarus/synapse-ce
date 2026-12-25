@@ -318,6 +318,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   changed the list there. Items without a name, such as RBAC rules, are read at an index only while no patch moved
   them. Otherwise the finding keeps the resource declaration. A finding whose line changes is stored as a new
   finding on the next scan.
+- **A URL in a block comment no longer hides the code after it (#2523).** C/C++, Rust and .NET
+  source stripped line comments before block comments, so `//` inside a `/* ... */` header cut the
+  line and lost the closing `*/` and the code that followed. Comment stripping now runs in one pass
+  that knows string, character and raw literals, nesting Rust block comments, blanks comments while
+  keeping every line, and is used by the C/C++, Rust and .NET symbol and import scanners. The .NET
+  build-aware scanner could therefore miss a namespace and conclude a package is not referenced,
+  producing a `not_affected` result.
 - **A source file that is too large for static analysis no longer passes as analyzed.** Static analysis does not
   read a source file over 1 MiB or a notebook over 16 MiB, and used to skip it without a notice. `gate` and
   `rating --fail-below` now exit `3` when such a file leaves the result open, also when the file was there
