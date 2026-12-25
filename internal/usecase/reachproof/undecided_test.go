@@ -206,3 +206,36 @@ func TestObservationWaitsBeforeReadingPriorReasons(t *testing.T) {
 		t.Fatalf("stale reasons: %v", got)
 	}
 }
+
+// Which undecided judgment counts is decided by age. A proposal from before the last one is not confirmed late.
+func TestAnOldUnconfirmedReasonIsProposedAgain(t *testing.T) {
+	f := newPriorFixture(t)
+	scan := func(reason string) {
+		t.Helper()
+		result := reachability.Result{Symbol: "close", BlindConstructs: []string{judgment.UnresolvedReferenceLabel("cpp", reason)}}
+		c, err := NewCoordinatorForLanguage(fakeAnalyzer{res: []reachability.Result{result}, complete: true}, f.judgments, f.audit, fakeClock{}, judgment.Tier2, LanguageCPP)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = c.WithRaiseOnly().Record(context.Background(), "eng", "/src", []ports.ReachabilitySubject{{FindingID: "f", Symbols: []string{"close"}}})
+		if (err != nil) != f.sealer.fail {
+			t.Fatalf("scan with reason %s: %v", reason, err)
+		}
+	}
+	f.sealer.fail = true
+	scan("chained_member")
+	scan("chained_member")
+	if n := len(f.list()); n != 1 {
+		t.Fatalf("%d judgments, want one proposal however often its confirmation fails", n)
+	}
+	f.sealer.fail = false
+	for _, reason := range []string{"unqualified_call", "chained_member", "chained_member"} {
+		scan(reason)
+		if got := judgment.UnresolvedReachability(f.list())["f"]; !slices.Equal(got, []string{reason}) {
+			t.Fatalf("reasons = %v, want %s", got, reason)
+		}
+	}
+	if n := len(f.list()); n != 3 {
+		t.Fatalf("%d judgments, want 3", n)
+	}
+}

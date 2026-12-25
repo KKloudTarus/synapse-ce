@@ -478,6 +478,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   a process stop or restart as unknown. Both read an interrupted `poll` call as a failed check of the process.
   They now repeat the call, and still refuse on every other error.
 
+- **An unconfirmed reachability claim no longer blocks a proven result.** A scan skipped a finding when any claim of
+  the same or a higher tier existed for it, also one that an AI agent had only proposed, that a reviewer had
+  refuted, or that an earlier scan could not confirm. The finding then stayed without a confirmed reachability.
+  Only confirmed claims count now, so the next scan records its proof. A scan can therefore also confirm a result
+  that a reviewer refuted when an agent proposed it.
+- **A changed reachability result is recorded once.** When a function became reachable in the code, every later scan
+  recorded the same result again. One finding whose confirmation failed also kept the findings after it from
+  being recorded.
+
 - **Registry logins in Docker configuration files are reported.** The new `docker-registry-auth` rule reads the
   `auth` values in `config.json`, `.dockercfg` and Kubernetes pull secrets, at any length and without
   showing any part of them. Before, a short value was only a `generic-high-entropy` finding, which does not
