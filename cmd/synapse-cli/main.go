@@ -255,6 +255,9 @@ func printDoctorReport(rep doctor.Report) {
 		where := printable(t.Detail)
 		if t.Path != "" {
 			where = printable(t.Path)
+			if t.Detail != "" {
+				where += " - " + printable(t.Detail)
+			}
 		}
 		if where != "" {
 			fmt.Printf("    %-12s %-7s %s%s\n", printable(t.Name), state, where, version)

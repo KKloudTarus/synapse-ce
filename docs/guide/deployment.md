@@ -183,7 +183,7 @@ Which engine uses the helpers depends on how the scan runs:
 
 - **`synapse-cli` inside the image** runs as the `synapse` user and executes the helpers directly,
   the trusted-local posture it also uses for Maven and Gradle. Run `synapse-cli doctor <path>` in the
-  container to see each helper's resolved path and version before scanning.
+  container to see each helper's resolved path, and whether it runs, before scanning.
 - **The API server in the full Compose stack** runs with `SYNAPSE_SANDBOX_ENABLED=false`. Rendering a
   chart or overlay executes untrusted templates, so the API leaves Helm and Kustomize rendering off
   without a sandbox runner, even though the binaries are present. A chart is reported as not
@@ -196,6 +196,9 @@ Which engine uses the helpers depends on how the scan runs:
   JavaScript tier-2 reachability when those are enabled. It logs a warning saying so; the helper
   parses target source and never executes it. Set `SYNAPSE_PYTAINT_ENABLED=false` to keep it off. A host
   with bubblewrap and the sandbox enabled renders charts and overlays confined, with egress denied.
+  `GET /api/v1/capabilities` lists the helpers as `synapse_ast`, `helm` and `kustomize`. In this stack the
+  two renderers report `enabled: false`, although the CLI in the same image can use them. See
+  [Reading the enabled set back](configuration.md#reading-the-enabled-set-back).
 
 ## Execution modes: one product, three placements
 
