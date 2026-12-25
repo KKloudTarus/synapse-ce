@@ -310,6 +310,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Kustomize findings no longer name a patch that did not set the value (#2522).** A JSON 6902 operation
+  names a list item by its index when it runs, and the finding compared that index with the rendered one. When
+  another patch added, removed or moved items, for example a merge patch that adds a container, which kustomize
+  puts first, the finding named an operation that never touched the item. An operation now names a container,
+  volume or other named item by the name of the declared item it went into, or by its index while no other patch
+  changed the list there. Items without a name, such as RBAC rules, are read at an index only while no patch moved
+  them. Otherwise the finding keeps the resource declaration. A finding whose line changes is stored as a new
+  finding on the next scan.
 - **A pushed Project scan runs the structural and bug checks, or its gate says they are missing.**
   `synapse-cli scan --project` never ran them and recorded a pass where a server scan of the same source
   failed. It now runs them through `synapse-ast`. When the helper is missing or fails, and for every push from

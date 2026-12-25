@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -83,7 +82,9 @@ type k8sPatchList struct {
 type k8sEdits struct{ labels, annotations, name, namespace bool }
 
 type k8sJSONOp struct {
+	verb  string // add, replace, copy, move or remove
 	path  []string
+	from  [][]string // where a move or a copy reads
 	value *yaml.Node
 	line  int
 }
@@ -556,7 +557,6 @@ func patchFromNode(steps *nodeSteps, node *yaml.Node, file string) (k8sPatchLaye
 				continue
 			}
 			op := k8sJSONOp{line: item.Line}
-			verb, from := "", [][]string(nil)
 			for i := 0; i+1 < len(item.Content); i += 2 {
 				var text string // what an alias names, not the name of its anchor
 				if v := resolveAlias(item.Content[i+1]); v != nil {
@@ -564,16 +564,17 @@ func patchFromNode(steps *nodeSteps, node *yaml.Node, file string) (k8sPatchLaye
 				}
 				switch item.Content[i].Value {
 				case "op":
-					verb = text
+					op.verb = text
 				case "path":
 					op.path = splitPointer(text)
 				case "from":
-					from = append(from, splitPointer(text))
+					op.from = append(op.from, splitPointer(text))
 				case "value":
 					op.value = item.Content[i+1]
 				}
 			}
-			if verb == "add" || verb == "replace" || verb == "copy" || verb == "move" {
+			verb := op.verb
+			if verb == "add" || verb == "replace" || verb == "copy" || verb == "move" || verb == "remove" {
 				layer.ops = append(layer.ops, op)
 			}
 			if (verb == "add" || verb == "replace") && op.setsIdentity() && !isOldBool(op.value) {
@@ -585,7 +586,7 @@ func patchFromNode(steps *nodeSteps, node *yaml.Node, file string) (k8sPatchLaye
 			}
 			layer.edits.add(op.path)
 			if verb != "copy" { // a copy leaves its source as it is; an unread verb may be a move
-				for _, path := range from {
+				for _, path := range op.from {
 					layer.edits.add(path)
 				}
 			}
@@ -804,6 +805,7 @@ func (a *kustomizeAttribution) resolveField(ctx context.Context, aggRel string) 
 		runs[key] = fired // nil when the copy failed, so it is not retried
 		return fired, fired != nil
 	}
+	var items *k8sListItems // of the current document
 	locate := func(r *k8sAttrResource, docNode *yaml.Node, renderLine int, rule, resourceName string) (string, int, string) {
 		resource := func() (string, int, string) { return r.decl.file, r.decl.kindLine, ports.MisconfigLocationResource }
 		rootMap := docNode
@@ -817,10 +819,13 @@ func (a *kustomizeAttribution) resolveField(ctx context.Context, aggRel string) 
 		if r.dup || r.unsure {
 			return resource()
 		}
+		if items == nil || items.r != r || items.render != rootMap {
+			items = &k8sListItems{steps: steps, r: r, render: rootMap, changes: map[string]k8sListHistory{}, names: map[string]bool{}}
+		}
 		// The last pinned patch after the given one that sets the field.
 		byPatch := func(after int) (string, int, string, bool) {
 			for p := r.patches; p != nil && p.order > after; p = p.before {
-				line, val, ok := p.locate(steps, path)
+				line, val, ok := p.locate(items, path)
 				if !ok {
 					continue
 				}
@@ -838,7 +843,7 @@ func (a *kustomizeAttribution) resolveField(ctx context.Context, aggRel string) 
 			return "", 0, "", false
 		}
 		for p := r.unpinned; p != nil; p = p.before {
-			if _, _, touches := p.locate(steps, path); touches {
+			if _, _, touches := p.locate(items, path); touches {
 				if leaf.Kind == yaml.ScalarNode && patchAuthors(path) {
 					if file, line, location, ok := byPatch(p.order); ok {
 						return file, line, location
@@ -847,7 +852,7 @@ func (a *kustomizeAttribution) resolveField(ctx context.Context, aggRel string) 
 				return resource()
 			}
 		}
-		baseLine, baseVal, inBase := locatePath(steps, r.decl.node, path, 0)
+		baseLine, baseVal, inBase := items.inBase(path)
 		if len(path) == 1 && !path[0].item && path[0].key == "metadata" {
 			// Only the rule about a missing namespace reports metadata as a whole. A merge patch repeats metadata to
 			// name what it changes and cannot set the namespace, so the finding is the declaration's or it comes
@@ -865,7 +870,7 @@ func (a *kustomizeAttribution) resolveField(ctx context.Context, aggRel string) 
 			// The rule reports env, but a Secret reaches the environment through env or envFrom.
 			block, sources = c, [][]pathSeg{childPath(c, "env"), childPath(c, "envFrom")}
 		}
-		blockLine, baseBlock, blockInBase := locatePath(steps, r.decl.node, block, 0)
+		blockLine, baseBlock, blockInBase := items.inBase(block)
 		if _, rendered, ok := locatePath(steps, rootMap, block, 0); ok && blockInBase && rendered.Kind != yaml.ScalarNode {
 			if !inBase {
 				baseLine = blockLine
@@ -874,7 +879,7 @@ func (a *kustomizeAttribution) resolveField(ctx context.Context, aggRel string) 
 			var lines []int
 			for p := r.patches; p != nil; p = p.before {
 				for _, src := range sources {
-					if line, ok := p.touch(steps, src); ok {
+					if line, ok := p.touch(items, src); ok {
 						writers, lines = append(writers, p.k8sPatchLayer), append(lines, line)
 						break
 					}
@@ -883,7 +888,7 @@ func (a *kustomizeAttribution) resolveField(ctx context.Context, aggRel string) 
 			unpinned := false
 			for p := r.unpinned; p != nil; p = p.before {
 				for _, src := range sources {
-					if _, ok := p.touch(steps, src); ok {
+					if _, ok := p.touch(items, src); ok {
 						unpinned = true
 					}
 				}
@@ -969,21 +974,21 @@ func sameScalar(a, b *yaml.Node) bool {
 
 // touch reports whether a patch layer writes at path or anywhere beneath it, and the line that does. A JSON
 // 6902 operation that adds into a block touches the block even though its pointer is longer.
-func (p *k8sPatchLayer) touch(steps *nodeSteps, path []pathSeg) (int, bool) {
-	if line, _, ok := p.locate(steps, path); ok {
+func (p *k8sPatchLayer) touch(items *k8sListItems, path []pathSeg) (int, bool) {
+	if line, _, ok := p.locate(items, path); ok {
 		return line, true
 	}
 	for i := len(p.ops) - 1; i >= 0; i-- {
 		op := p.ops[i]
-		if !steps.take(1) {
+		if !items.steps.take(1) {
 			return 0, false
 		}
-		if len(op.path) <= len(path) {
+		if len(op.path) <= len(path) || op.verb == "remove" {
 			continue
 		}
 		matched := true
 		for j := range path {
-			if !pointerMatches(op.path[j], path[j], nil) {
+			if !items.pointsAt(op, p.order, i, j, path) {
 				matched = false
 				break
 			}
@@ -1038,8 +1043,12 @@ func childPath(p []pathSeg, key string) []pathSeg {
 }
 
 // locate finds the path inside one patch layer and returns the line of the key or item that sets it.
-func (p *k8sPatchLayer) locate(steps *nodeSteps, path []pathSeg) (int, *yaml.Node, bool) {
+func (p *k8sPatchLayer) locate(items *k8sListItems, path []pathSeg) (int, *yaml.Node, bool) {
+	steps := items.steps
 	if p.smp != nil {
+		if !items.held(path, 0, p.order, 0) {
+			return 0, nil, false
+		}
 		return locatePath(steps, p.smp, path, 0)
 	}
 	for i := len(p.ops) - 1; i >= 0; i-- {
@@ -1047,17 +1056,17 @@ func (p *k8sPatchLayer) locate(steps *nodeSteps, path []pathSeg) (int, *yaml.Nod
 		if !steps.take(1) {
 			return 0, nil, false
 		}
-		if len(op.path) > len(path) {
+		if len(op.path) > len(path) || op.verb == "remove" {
 			continue
 		}
 		matched := true
-		for j, seg := range op.path {
-			if !pointerMatches(seg, path[j], op.value) {
+		for j := range op.path {
+			if !items.pointsAt(op, p.order, i, j, path) {
 				matched = false
 				break
 			}
 		}
-		if !matched {
+		if !matched || !items.held(path, len(op.path), p.order, i) {
 			continue
 		}
 		if op.value == nil {
@@ -1073,22 +1082,6 @@ func (p *k8sPatchLayer) locate(steps *nodeSteps, path []pathSeg) (int, *yaml.Nod
 		return op.value.Line, nil, true // the operation wrote this subtree; the exact child is not in its value
 	}
 	return 0, nil, false
-}
-
-func pointerMatches(seg string, ps pathSeg, value *yaml.Node) bool {
-	if !ps.item {
-		return seg == ps.key
-	}
-	if seg == "-" {
-		// An append: the rendered index is unknown, so match only when the appended item names itself the
-		// same way.
-		if value == nil || value.Kind != yaml.MappingNode || ps.name == "" {
-			return false
-		}
-		return scalarChild(value, "name") == ps.name
-	}
-	n, err := strconv.Atoi(seg)
-	return err == nil && n == ps.index
 }
 
 func scalarChild(m *yaml.Node, key string) string {
