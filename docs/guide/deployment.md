@@ -762,11 +762,36 @@ A missing progress table means the backfill has not started or has already finis
 status and runtime grants before resuming the rollout. Never drop the checkpoint to clear a timeout.
 
 A concurrent delete or assignment can leave a stale marker during backfill. Both reads recheck the
-detection and assignment, so stale markers cannot cause duplicate assignments. After backfill, the
-schema owner can remove stale markers in small transactions. Set the tenant with the usual transaction-local
-`app.current_tenant` value and limit each delete to 1,000 IDs already present in the immutable assignment
-ledger for that same tenant and engagement. For markers whose detection has disappeared, wait until
-writes for the engagement have stopped and recheck absence in the same transaction before cleanup.
+detection and assignment, so stale markers cannot cause duplicate assignments. If markers remain
+after the engagement has finished processing, pause writes to that engagement before cleanup. In
+`psql` as the schema owner, set the `tenant` and `engagement` variables to the affected IDs. Run the
+following transaction until it reports `DELETE 0`, then resume writes. Each transaction removes at
+most 1,000 markers and leaves unassigned detections in place.
+
+```sql
+BEGIN;
+SELECT set_config('app.current_tenant', :'tenant', true);
+WITH stale AS (
+    SELECT p.tenant_id, p.engagement_id, p.signal_id
+    FROM correlation_pending_detections p
+    WHERE p.tenant_id = :'tenant' AND p.engagement_id = :'engagement'
+      AND (EXISTS (
+          SELECT 1 FROM correlation_assignments a
+          WHERE (a.tenant_id, a.engagement_id, a.signal_id) =
+                (p.tenant_id, p.engagement_id, p.signal_id)
+      ) OR NOT EXISTS (
+          SELECT 1 FROM detections d
+          WHERE (d.tenant_id, d.engagement_id, d.id) =
+                (p.tenant_id, p.engagement_id, p.signal_id)
+      ))
+    ORDER BY p.signal_id
+    LIMIT 1000
+)
+DELETE FROM correlation_pending_detections p USING stale s
+WHERE (p.tenant_id, p.engagement_id, p.signal_id) =
+      (s.tenant_id, s.engagement_id, s.signal_id);
+COMMIT;
+```
 
 ## Upgrading with pending imported SBOM license jobs
 
