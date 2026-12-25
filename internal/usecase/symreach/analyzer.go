@@ -15,6 +15,7 @@ package symreach
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -30,7 +31,8 @@ type SymbolReferenceScanner interface {
 	ScanSymbolRefs(ctx context.Context, dir string) ([]string, error)
 }
 
-// SymbolReference identifies a locally resolved source reference by its symbol and declaration location.
+// SymbolReference identifies a source reference by its symbol and a location: the declaration for a
+// ProvenanceSymbolReferenceScanner, the first use for an UnresolvedSymbolReferenceScanner.
 // ModulePath must be slash-separated and relative to the scan root; Line is one-based.
 type SymbolReference struct {
 	Symbol     string
@@ -74,9 +76,9 @@ type UnresolvedReference struct {
 }
 
 // UnresolvedSymbolReferenceScanner is an optional extension for scanners that also report the references
-// they saw but could not qualify. The refs keep the ScanSymbolRefs contract.
+// they saw but could not qualify. The refs are those of ScanSymbolRefs, each with its first use.
 type UnresolvedSymbolReferenceScanner interface {
-	ScanUnresolvedSymbolRefs(ctx context.Context, dir string) ([]string, []UnresolvedReference, error)
+	ScanUnresolvedSymbolRefs(ctx context.Context, dir string) ([]SymbolReference, []UnresolvedReference, error)
 }
 
 // unresolvedBlindConstruct is the blind-construct label a subject carries when it may sit behind an
@@ -129,10 +131,15 @@ func (a *Analyzer) Analyze(ctx context.Context, dir string, subjects []string) (
 	}
 	observed := make([]observedReference, 0, len(refs)+len(local))
 	for _, ref := range refs {
-		canonical := symbolcanon.Canonicalize(a.lang, ref)
-		if len(canonical.Segments) >= 2 { // an owner+member reference; a bare leaf is not a sound identity
-			observed = append(observed, observedReference{symbol: canonical})
+		canonical := symbolcanon.Canonicalize(a.lang, ref.Symbol)
+		if len(canonical.Segments) < 2 { // an owner+member reference; a bare leaf is not a sound identity
+			continue
 		}
+		reference := observedReference{symbol: canonical}
+		if provenance, ok := reachability.NormalizeSourceProvenance(reachability.SourceProvenance{ModulePath: ref.ModulePath, Line: ref.Line}); ok {
+			reference.provenance = &provenance
+		}
+		observed = append(observed, reference)
 	}
 	for _, ref := range local {
 		provenance, ok := reachability.NormalizeSourceProvenance(reachability.SourceProvenance{
@@ -168,7 +175,7 @@ func (a *Analyzer) Analyze(ctx context.Context, dir string, subjects []string) (
 			continue
 		}
 		if match, ok := tailMatchAny(want, observed); ok {
-			results = append(results, reachability.Result{Symbol: subject, Reachable: true, Path: []string{a.purlType + " qualified reference " + match.symbol.String()}})
+			results = append(results, reachability.Result{Symbol: subject, Reachable: true, Path: []string{a.purlType + " qualified reference " + match.symbol.String()}, Provenance: match.provenance})
 			continue
 		}
 		if reasons := a.unresolvedReasons(want, unresolvedByMember); len(reasons) > 0 {
@@ -182,6 +189,8 @@ func (a *Analyzer) Analyze(ctx context.Context, dir string, subjects []string) (
 // behind: one whose called name equals the subject's member and, for a using-namespace call, whose opened
 // namespaces include a prefix of the subject's owner. A subject without an owner is a global function, which
 // only an unqualified or using-namespace call can name; an unqualified call taints no subject with an owner.
+// A C header often wraps `name_` in a macro `name` (zlib's deflateInit), so a call to `name` also marks a global
+// function `name_`.
 // The result is a not-reachable verdict that names what the scanner could not see, so a reader treats the
 // subject as unknown. A raise-only coordinator never mints it, and it never displaces a proven reference, which
 // the caller checks first.
@@ -189,10 +198,14 @@ func (a *Analyzer) unresolvedReasons(want symbolcanon.Symbol, byMember map[strin
 	if len(want.Segments) == 0 || len(byMember) == 0 {
 		return nil
 	}
-	owner := want.Segments[:len(want.Segments)-1]
+	owner, member := want.Segments[:len(want.Segments)-1], want.Segments[len(want.Segments)-1]
+	refs := byMember[member]
+	if macro, ok := strings.CutSuffix(member, "_"); ok && len(owner) == 0 {
+		refs = slices.Concat(refs, byMember[macro])
+	}
 	seen := map[string]bool{}
 	var reasons []string
-	for _, ref := range byMember[want.Segments[len(want.Segments)-1]] {
+	for _, ref := range refs {
 		switch {
 		case len(owner) == 0: // a global function is never a member
 			if ref.Reason != UnresolvedUnqualifiedCall && ref.Reason != UnresolvedUsingNamespace {
@@ -258,17 +271,25 @@ type observedReference struct {
 	provenance *reachability.SourceProvenance
 }
 
-func scanReferences(ctx context.Context, dir string, scanner SymbolReferenceScanner) ([]string, []SymbolReference, []UnresolvedReference, error) {
+func scanReferences(ctx context.Context, dir string, scanner SymbolReferenceScanner) ([]SymbolReference, []SymbolReference, []UnresolvedReference, error) {
 	if scannerWithProvenance, ok := scanner.(ProvenanceSymbolReferenceScanner); ok {
 		refs, local, err := scannerWithProvenance.ScanSymbolRefsWithProvenance(ctx, dir)
-		return refs, local, nil, err
+		return withoutLocation(refs), local, nil, err
 	}
 	if scannerWithUnresolved, ok := scanner.(UnresolvedSymbolReferenceScanner); ok {
 		refs, unresolved, err := scannerWithUnresolved.ScanUnresolvedSymbolRefs(ctx, dir)
 		return refs, nil, unresolved, err
 	}
 	refs, err := scanner.ScanSymbolRefs(ctx, dir)
-	return refs, nil, nil, err
+	return withoutLocation(refs), nil, nil, err
+}
+
+func withoutLocation(symbols []string) []SymbolReference {
+	refs := make([]SymbolReference, 0, len(symbols))
+	for _, symbol := range symbols {
+		refs = append(refs, SymbolReference{Symbol: symbol})
+	}
+	return refs
 }
 
 func reachableLocalResult(subject, purlType string, match observedReference) reachability.Result {
