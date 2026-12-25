@@ -66,11 +66,13 @@ func (a *Analyzer) swiftSource(lines []string) swiftSource {
 
 // matches evaluates a Swift pack rule on line i. Comments and the text of multi-line literals never
 // count. Token rules additionally see the line with string literal contents blanked. A statement is
-// reported on the line its match starts on.
+// reported on the line its match starts on. A line of a multi-line literal is read on its own as well, which
+// finds a query inside an interpolation.
 func (src swiftSource) matches(r *rule, i int) bool {
 	v := &src.views[i]
 	if hits, ok := src.statementHits[r.id]; ok {
-		return hits[i] && !r.skip(v.code)
+		nested := i > 0 && src.views[i-1].openLiteral && r.re.MatchString(v.code)
+		return (hits[i] || nested) && !r.skip(v.code)
 	}
 	if swiftCodeTokenRules[r.id] {
 		return r.re.MatchString(v.blanked) && !r.skip(v.code)
@@ -142,10 +144,11 @@ type swiftFrame struct {
 	depth   int  // interpolation: brackets still open
 }
 
-// swiftLexState is what one line leaves open for the next: nested block comments, and multi-line
-// literals with their interpolations.
+// swiftLexState is what one line leaves open for the next: nested block comments, a regex literal over
+// several lines, and multi-line literals with their interpolations.
 type swiftLexState struct {
 	comment int
+	regex   int // the number of # that end the open regex literal
 	frames  []swiftFrame
 }
 
@@ -158,14 +161,15 @@ func swiftLineViews(lines []string) []swiftLineView {
 	return views
 }
 
-// view reads one line and advances the state. It reads each byte a bounded number of times. A regex
-// literal is not recognised: a quote inside one opens a string that ends with the line.
+// view reads one line and advances the state. Only a regex literal between #/ and /# is recognised: in
+// a plain /.../ a quote opens a string that ends with the line.
 func (s *swiftLexState) view(line string) swiftLineView {
 	code, blanked, text := []byte(line), []byte(line), []byte(line)
 	end, commentStart := len(line), 0
 	// singleAt is the index of the first single-line literal opened here; it and everything above it
 	// cannot outlive the line.
 	singleAt := -1
+	unclosed := len(line) + 1 // no regex literal with this many # or more ends on the rest of the line
 	blank := func(from, to int, views ...[]byte) {
 		for _, view := range views {
 			for k := from; k < to && k < len(view); k++ {
@@ -185,8 +189,18 @@ func (s *swiftLexState) view(line string) swiftLineView {
 			}
 		}
 	}
+	start := 0
+	if s.regex > 0 {
+		// The end of a regex literal over several lines stands first on its line.
+		closing := "/" + strings.Repeat("#", s.regex)
+		indent := len(line) - len(strings.TrimLeft(line, " \t"))
+		if !strings.HasPrefix(line[indent:], closing) {
+			return swiftLineView{openLiteral: len(s.frames) > 0}
+		}
+		s.regex, start = 0, indent+len(closing)
+	}
 scan:
-	for i := 0; i < len(line); {
+	for i := start; i < len(line); {
 		rest := line[i:]
 		if s.comment > 0 {
 			width := 1
@@ -253,6 +267,19 @@ scan:
 		case '#', '"':
 			hashes := swiftHashes(rest, len(rest))
 			i += hashes
+			if hashes > 0 && hashes < unclosed && strings.HasPrefix(line[i:], "/") {
+				closing := "/" + strings.Repeat("#", hashes)
+				if at := strings.Index(line[i+1:], closing); at >= 0 {
+					blank(i+1, i+1+at, blanked)
+					requote(i+1, i+1+at)
+					i += 1 + at + len(closing)
+				} else if strings.TrimLeft(line[i+1:], " \t\r") == "" {
+					s.regex, i = hashes, len(line)
+				} else {
+					unclosed = hashes
+				}
+				continue
+			}
 			if i == len(line) || line[i] != '"' {
 				continue
 			}
