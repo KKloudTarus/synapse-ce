@@ -439,17 +439,19 @@ func ingestTier2Zip(ctx context.Context, zr *zip.Reader, path string, g *methodG
 }
 
 // packaging says whether a class was read from an archive that the project built from its own classes.
+// A copy gives way to one with a lower value.
 type packaging int
 
 const (
 	original  packaging = iota // any other source
-	ownBundle                  // the coordinate can be that of a bundled library
 	ownModule                  // the coordinate is that of the module
+	ownBundle                  // the coordinate can be that of a bundled library
 )
 
 // addTier2Class keeps the first copy of a class, except that a repackaged copy gives way to the
-// original: the application's own classes directory, or the library archive that was bundled. The classes
-// directory has no coordinate, so its class keeps the one of its module's archive.
+// original: the application's own classes directory, or the library archive that was bundled. A copy in
+// a bundle also gives way to the one in its module's archive. The classes directory has no coordinate,
+// so its class keeps the one of its module's archive.
 func addTier2Class(ctx context.Context, g *methodGraph, data []byte, coord string, app bool, from packaging, pointsTo bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -467,7 +469,7 @@ func addTier2Class(ctx context.Context, g *methodGraph, data []byte, coord strin
 	}
 	m.packaging = from
 	if prev := g.classes[m.name]; prev != nil {
-		if prev.packaging == original || from != original {
+		if prev.packaging <= from {
 			return nil
 		}
 		for _, method := range prev.methods {

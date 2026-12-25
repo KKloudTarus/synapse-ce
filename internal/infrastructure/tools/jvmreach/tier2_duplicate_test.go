@@ -138,6 +138,12 @@ func TestTier2DuplicateClassOwnership(t *testing.T) {
 			"app/target/classes/com/demo/App.class": loose(app),
 			"app/target/dependency/api-1.0.jar":     fixtureJar(t, apiCoord, api),
 		}, []string{appMain, apiSolo}, direct},
+		{"archive that bundles a module comes first", map[string][]byte{
+			"app/target/app-1.0.jar":                fixtureJar(t, []string{"com.demo:app", "com.lib:api"}, app, api),
+			"app/target/classes/com/demo/App.class": loose(app),
+			"lib/target/api-1.0.jar":                fixtureJar(t, apiCoord, api),
+			"lib/target/classes/com/lib/Api.class":  loose(api),
+		}, []string{appMain, apiSolo}, direct},
 		{"module of the project called from a class without main", map[string][]byte{
 			"api/target/api-1.0.jar":                fixtureJar(t, apiCoord, api),
 			"api/target/classes/com/lib/Api.class":  loose(api),
