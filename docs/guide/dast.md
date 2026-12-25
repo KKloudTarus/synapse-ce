@@ -276,7 +276,9 @@ Each guard below is enforced in code and covered by a test.
   service authorizes it again immediately before the helper starts (`phase=active_preflight`). The
   helper then asks the parent to authorize every request, including each active probe, over a pipe
   separate from its input; the parent runs the same execution guard. A refusal stops the phase. Every
-  decision, allowed or denied, is written to the audit log.
+  decision, allowed or denied, is written to the audit log. There a path parameter such as
+  `;jsessionid=...` reads `;[REDACTED]`. The URL that a person submits for approval is recorded as it is,
+  so do not put a secret in it.
 - **Origin.** The helper probes only the crawl origin. It refuses any probe whose host differs, or
   whose path is denied, before the request exists. Cross-origin forms are never insertion points.
 - **Execution.** The helper runs as an argv-only tool through the sandbox runner with the
@@ -322,6 +324,27 @@ Each guard below is enforced in code and covered by a test.
   egress grant issuer, so a native worker cannot obtain a grant for it either. With the opt-in, a
   `SYNAPSE_ENV` of `development`, `dev`, `local`, `test`, or `ci` enables the suite when the sandbox
   can enforce egress.
+
+## Evidence and audit records from older versions
+
+Version 0.5.0 and earlier, and builds of `main` whose changelog has no entry "DAST evidence and the audit log
+keep fewer private values from a target", could store private values from a target:
+
+- Evidence of verifier probes and of passive or active DAST scans could hold parts of a response, such as page
+  text, cookies or tokens, and path parameters of URLs, such as `;jsessionid=...`.
+- The audit log could hold the same path parameters.
+
+An upgrade does not change these records. Evidence and audit records are append-only and hash-chained, so do not
+edit or delete them: a report fails when its evidence chain does not verify.
+
+If you ran DAST scans or verifier probes with such a version:
+
+1. End the sessions that the scans used on the target.
+2. Rotate the test credentials, and any token or key that the scanned pages or responses could show.
+3. Restrict access to the old evidence, and to backups, reports and exports made from it.
+
+A search for secrets in old evidence is not a reliable check. The older versions removed only values under known
+names and the scan's own credentials, so a search by name misses the same values.
 
 ## Limits
 

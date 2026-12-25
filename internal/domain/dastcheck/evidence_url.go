@@ -3,6 +3,7 @@ package dastcheck
 import (
 	"net/url"
 	"regexp"
+	"strings"
 )
 
 // pathParameter matches the parameters of one path segment: everything after a ';' up to the next '/'.
@@ -36,4 +37,24 @@ func EvidenceURL(raw string) string {
 	u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, query.Encode(), false, "", ""
 	DropPathParameters(u)
 	return u.String()
+}
+
+// RedactPathParameters replaces each path parameter of a URL with ";[REDACTED]" and keeps every other byte.
+// The marker shows that the request had a parameter, which can decide whether it was in scope. It works on
+// the text, so a URL that does not parse is redacted too. An encoded ';' without a '=' counts as part of a
+// name, and a ';' in the host stays.
+func RedactPathParameters(raw string) string {
+	start := 0
+	if scheme, rest, ok := strings.Cut(raw, "://"); ok && !strings.ContainsAny(scheme, `/?#;%\`) {
+		slash := strings.IndexAny(rest, `/\?#`)
+		if slash < 0 {
+			return raw
+		}
+		start = len(raw) - len(rest) + slash
+	}
+	end := len(raw)
+	if i := strings.IndexAny(raw[start:], "?#"); i >= 0 {
+		end = start + i
+	}
+	return raw[:start] + pathParameter.ReplaceAllString(raw[start:end], ";[REDACTED]") + raw[end:]
 }

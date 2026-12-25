@@ -310,6 +310,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A source file that is too large for static analysis no longer passes as analyzed.** Static analysis does not
+  read a source file over 1 MiB or a notebook over 16 MiB, and used to skip it without a notice. `gate` and
+  `rating --fail-below` now exit `3` when such a file leaves the result open, also when the file was there
+  before. `scan --require-complete` exits `1`. Vendored, minified and recognized generated files do not count.
+  **Action needed:** if a pipeline starts to exit `3`, stderr names the files. Split the file, or let its
+  generator write `Code generated ... DO NOT EDIT` in the first three lines; for a notebook, clear its output or
+  split it. In a pull-request pipeline, `gate --new-code-only` counts only changed files.
+
 - **A pushed Project scan runs the structural and bug checks, or its gate says they are missing.**
   `synapse-cli scan --project` never ran them and recorded a pass where a server scan of the same source
   failed. It now runs them through `synapse-ast`. When the helper is missing or fails, and for every push from
@@ -2320,6 +2328,16 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   command and explicit `-h` and `--help` flags still print usage.
 
 ### Security
+
+- **DAST evidence and the audit log keep fewer private values from a target.** Evidence of verifier probes
+  and DAST scans could hold page text, cookies or tokens, and the audit log could hold path parameters such as
+  `;jsessionid=...`. New records leave these values out. A secret in a plain path segment or a parameter name
+  stays visible, and the URL submitted for approval is still recorded as it is. **Action needed:** older
+  records keep all these values. If you ran DAST scans or verifier probes with 0.5.0 or earlier, end the
+  sessions on the target, rotate the credentials and tokens that the scans could see, and restrict access to the
+  old evidence, backups and exports.
+  Do not edit or delete the records, because reports need an unbroken evidence chain. See
+  `docs/guide/dast.md`.
 
 - **`synapse-cli publish-source` keeps the project key and analysis id in one path segment (#2290).**
   The publish and readback URLs joined both identifiers into the request path unescaped, so a `/` added a

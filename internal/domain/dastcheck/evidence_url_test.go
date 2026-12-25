@@ -41,6 +41,30 @@ func TestInterpretPolicyDropsPathParameters(t *testing.T) {
 	}
 }
 
+func TestRedactPathParametersKeepsEveryOtherByte(t *testing.T) {
+	for raw, want := range map[string]string{
+		"https://app.test/a;jsessionid=INERT":              "https://app.test/a;[REDACTED]",
+		"https://app.test/a;v=INERT/b;w=INERT?x=1;y=2#f;g": "https://app.test/a;[REDACTED]/b;[REDACTED]?x=1;y=2#f;g",
+		"https://app.test/a%253bsid%253DINERT/b":           "https://app.test/a;[REDACTED]/b",
+		"https://app.test/a;s=x%2FINERT/b":                 "https://app.test/a;[REDACTED]/b",
+		"https://app.test/app/..;/admin":                   "https://app.test/app/..;[REDACTED]/admin",
+		"https://app.test/%zz;s=INERT":                     "https://app.test/%zz;[REDACTED]",
+		"/a;s=INERT":                                       "/a;[REDACTED]",
+		"https://app.test/a;[REDACTED]":                    "https://app.test/a;[REDACTED]",
+		"https://user;x@app.test/A%2fb%20c/?q=a%3Bb=c":     "https://user;x@app.test/A%2fb%20c/?q=a%3Bb=c",
+		"https://app.test/dl/report%3Bv2.js.map":           "https://app.test/dl/report%3Bv2.js.map",
+		"app.test/a;s=INERT?u=https://x.test/":             "app.test/a;[REDACTED]?u=https://x.test/",
+		`https://app.test\a;s=INERT`:                       `https://app.test\a;[REDACTED]`,
+		"https://app.test?next=/a;b=c":                     "https://app.test?next=/a;b=c",
+		"https://app.test":                                 "https://app.test",
+		"":                                                 "",
+	} {
+		if got := RedactPathParameters(raw); got != want {
+			t.Errorf("RedactPathParameters(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}
+
 // The inputs are several megabytes, so a match that is not linear does not finish in test time.
 func TestDropPathParametersOnHostilePaths(t *testing.T) {
 	for name, path := range map[string]string{
