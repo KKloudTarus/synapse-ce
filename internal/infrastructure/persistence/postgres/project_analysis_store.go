@@ -43,6 +43,7 @@ func NewProjectAnalysisStore(pool *pgxpool.Pool) *ProjectAnalysisStore {
 }
 
 var _ ports.ProjectAnalysisStore = (*ProjectAnalysisStore)(nil)
+var _ ports.ProjectAnalysisFileStore = (*ProjectAnalysisStore)(nil)
 var _ ports.IntegrationAnalysisMatcher = (*ProjectAnalysisStore)(nil)
 
 func (r *ProjectAnalysisStore) MatchIntegrationAnalysis(ctx context.Context, projectID shared.ID, revision string) (analysisID shared.ID, state integration.CorrelationState, err error) {
@@ -307,11 +308,46 @@ func (r *ProjectAnalysisStore) Get(ctx context.Context, tenantID, projectID, ana
 	return analysis, nil
 }
 
+// analysisForFileSQL selects in the database, because decoding the whole payload grows with the project.
+const analysisForFileSQL = `
+SELECT (payload - ARRAY['snapshot','annotations','file_changes','coverage','duplication','internal_issues','coupling','behavioral_hotspots'])
+  || jsonb_build_object(
+    'snapshot', jsonb_build_object('nodes', jsonb_path_query_array(payload, '$.snapshot.nodes[*] ? (@.path == $path)', vars)),
+    'annotations', jsonb_path_query_array(payload, '$.annotations[*] ? (@.location.file == $path)', vars),
+    'file_changes', jsonb_path_query_array(payload, '$.file_changes[*] ? (@.new_path == $path || @.old_path == $path)', vars),
+    'coverage', CASE WHEN payload #> ARRAY['coverage','lines',$4::text] IS NOT NULL
+      THEN jsonb_build_object('lines', jsonb_build_object($4::text, payload #> ARRAY['coverage','lines',$4::text])) END,
+    'duplication', jsonb_build_object('blocks', jsonb_path_query_array(payload, '$.duplication.blocks[*] ? (exists (@.occurrences[*] ? (@.file == $path)))', vars)))
+FROM project_analyses, LATERAL (SELECT jsonb_build_object('path', $4::text) AS vars) v
+WHERE tenant_id=$1 AND project_id=$2 AND id=$3`
+
+// GetForFile satisfies ports.ProjectAnalysisFileStore.
+func (r *ProjectAnalysisStore) GetForFile(ctx context.Context, tenantID, projectID, analysisID shared.ID, path string) (projectanalysis.Analysis, error) {
+	var payload []byte
+	if err := requireTenant(ctx, r.pool, tenantID, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, analysisForFileSQL, tenantID.String(), projectID.String(), analysisID.String(), path).Scan(&payload)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return shared.ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("get project analysis for a file: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return projectanalysis.Analysis{}, err
+	}
+	return decodeProjectAnalysis(payload)
+}
+
 func scanProjectAnalysis(row rowScanner) (projectanalysis.Analysis, error) {
 	var payload []byte
 	if err := row.Scan(&payload); err != nil {
 		return projectanalysis.Analysis{}, err
 	}
+	return decodeProjectAnalysis(payload)
+}
+
+func decodeProjectAnalysis(payload []byte) (projectanalysis.Analysis, error) {
 	var analysis projectanalysis.Analysis
 	if err := json.Unmarshal(payload, &analysis); err != nil {
 		return projectanalysis.Analysis{}, fmt.Errorf("decode project analysis: %w", err)

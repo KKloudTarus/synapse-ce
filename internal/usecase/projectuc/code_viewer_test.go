@@ -104,6 +104,12 @@ func TestReadCodeFileRejectsPathOutsideSnapshot(t *testing.T) {
 	if _, _, err := svc.ReadCodeFile(ctx, p.TenantID, p.Key, "analysis", "missing.go", 1, 1); !errors.Is(err, shared.ErrNotFound) {
 		t.Fatalf("error=%v, want not found", err)
 	}
+	// A path from a scan result reaches this read through a link, so each form that leaves the snapshot fails.
+	for _, path := range []string{"../main.go", "../../etc/passwd", "/etc/passwd", "./main.go", "dir/../main.go", `..\main.go`, "https://evil.example/main.go", "//evil.example/main.go", "main.go\x00.png"} {
+		if _, _, err := svc.ReadCodeFile(ctx, p.TenantID, p.Key, "analysis", path, 1, 1); !errors.Is(err, shared.ErrNotFound) && !errors.Is(err, shared.ErrValidation) {
+			t.Errorf("path %q: error=%v, want a refusal", path, err)
+		}
+	}
 	if artifacts.loaded {
 		t.Fatal("artifact store was called for a path outside the immutable snapshot")
 	}
