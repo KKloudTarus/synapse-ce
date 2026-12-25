@@ -265,11 +265,14 @@ std::vector<T> samples(T step)
 func scanCppLibraryUnits(t *testing.T, cName, cppName string) ([]string, []string) {
 	t.Helper()
 	dir := writeCppTree(t, map[string]string{cName: cppLibraryUnitC, cppName: cppLibraryUnitCpp})
-	refs, unresolved, err := NewCppSymbolScanner().ScanUnresolvedSymbolRefs(context.Background(), dir)
+	located, unresolved, err := NewCppSymbolScanner().ScanUnresolvedSymbolRefs(context.Background(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var missed []string
+	var refs, missed []string
+	for _, ref := range located {
+		refs = append(refs, fmt.Sprintf("%s:%d", ref.Symbol, ref.Line))
+	}
 	for _, u := range unresolved {
 		missed = append(missed, fmt.Sprintf("%s:%s:%d", u.Reason, u.Member, u.Line))
 	}
@@ -279,8 +282,8 @@ func scanCppLibraryUnits(t *testing.T, cName, cppName string) ([]string, []strin
 func TestCppSymbolScannerLibraryUnits(t *testing.T) {
 	refs, missed := scanCppLibraryUnits(t, "a_pack.c", "b_samples.cpp")
 	wantRefs := []string{
-		"std::numeric_limits::denorm_min", "std::numeric_limits::max", "std::numeric_limits::min",
-		"std::random_shuffle", "std::vector::begin", "std::vector::emplace_back", "std::vector::end", "std::vector::size",
+		"std::numeric_limits::denorm_min:6", "std::numeric_limits::max:12", "std::numeric_limits::min:5",
+		"std::random_shuffle:15", "std::vector::begin:15", "std::vector::emplace_back:12", "std::vector::end:15", "std::vector::size:16",
 	}
 	if !reflect.DeepEqual(refs, wantRefs) {
 		t.Errorf("refs = %v, want %v", refs, wantRefs)
@@ -457,7 +460,7 @@ func TestCppUsingDeclaredNameDefinitionIsNotACall(t *testing.T) {
 		{"using curl::easy::init;\nvoid f(bool b) { if (b) init(); else init(); }\n", true},
 	} {
 		var got []string
-		cppFileRefs(stripCppSource(tc.body), func(s string) { got = append(got, s) }, func(string, string, []string, int) {})
+		cppFileRefs(stripCppSource(tc.body), func(s string, _ int) { got = append(got, s) }, func(string, string, []string, int) {})
 		if contains(got, "curl::easy::init") != tc.want {
 			t.Errorf("%q: refs %v, want call reported = %v", tc.body, got, tc.want)
 		}
@@ -511,10 +514,11 @@ func TestCppShadowedReceiverKeepsNoOuterType(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := writeTemp(t, "a.cpp", tc.body)
-			refs, unresolved, err := NewCppSymbolScanner().ScanUnresolvedSymbolRefs(context.Background(), dir)
+			located, unresolved, err := NewCppSymbolScanner().ScanUnresolvedSymbolRefs(context.Background(), dir)
 			if err != nil {
 				t.Fatal(err)
 			}
+			refs := refSymbols(located)
 			if got := contains(refs, "curl::easy::Session::close"); got != tc.borrow {
 				t.Fatalf("refs %v: curl::easy::Session::close reported = %v, want %v", refs, got, tc.borrow)
 			}
@@ -539,7 +543,7 @@ func TestCppFileRefsAdversarialInputStaysLinear(t *testing.T) {
 		"a<b<c>", "a<b>::", "a<b>::c<", "x && f(a)", "(*f)(", "f(a){"} {
 		in := strings.Repeat(unit, size/len(unit))
 		start := time.Now()
-		cppFileRefs(in, func(string) {}, func(string, string, []string, int) {})
+		cppFileRefs(in, func(string, int) {}, func(string, string, []string, int) {})
 		if d := time.Since(start); d > 30*time.Second {
 			t.Errorf("scanning %d bytes of %q took %v", len(in), unit, d)
 		}
@@ -553,7 +557,7 @@ func TestCppFileRefsPunctuationFloodAllocation(t *testing.T) {
 		in := strings.Repeat(unit, size/len(unit))
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
-		cppFileRefs(in, func(string) {}, func(string, string, []string, int) {})
+		cppFileRefs(in, func(string, int) {}, func(string, string, []string, int) {})
 		runtime.ReadMemStats(&after)
 		if got := after.TotalAlloc - before.TotalAlloc; got > 64<<20 {
 			t.Errorf("scanning %d bytes of %q allocated %d MiB", len(in), unit, got>>20)

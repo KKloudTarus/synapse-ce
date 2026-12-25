@@ -350,19 +350,20 @@ func TestCppConstructorOperatorAndArrayShapes(t *testing.T) {
 		{
 			name: "array of smart pointers reaches the pointee only through an element",
 			body: "void f(){ std::unique_ptr<ns::A> arr[4]; arr->reset(); arr[0].release(); arr[1]->go(); }",
-			want: []string{"ns::A::go"}, forbid: []string{"ns::A::reset", "ns::A::release"}, unresolved: []string{"reset"},
+			want: []string{"ns::A::go"}, forbid: []string{"ns::A::reset", "ns::A::release"}, unresolved: []string{"reset", "release"},
 		},
 		{
 			name: "plain and pointer arrays",
 			body: "void f(){ ns::A vals[4]; vals[0].a(); vals->b(); ns::B* ptrs[2]; ptrs[0]->c(); ptrs[1].d(); }",
-			want: []string{"ns::A::a", "ns::A::b", "ns::B::c"}, forbid: []string{"ns::B::d"},
+			want: []string{"ns::A::a", "ns::A::b", "ns::B::c"}, forbid: []string{"ns::B::d"}, unresolved: []string{"d"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			refs, unresolved, err := NewCppSymbolScanner().ScanUnresolvedSymbolRefs(context.Background(), writeTemp(t, "shape.cpp", tc.body))
+			located, unresolved, err := NewCppSymbolScanner().ScanUnresolvedSymbolRefs(context.Background(), writeTemp(t, "shape.cpp", tc.body))
 			if err != nil {
 				t.Fatal(err)
 			}
+			refs := refSymbols(located)
 			for _, want := range tc.want {
 				if !contains(refs, want) {
 					t.Errorf("missing %q in %v", want, refs)
@@ -428,7 +429,7 @@ func TestCppScopedNamesAdversarialInputStaysLinear(t *testing.T) {
 	} {
 		in := strings.Repeat(unit, size/len(unit))
 		start := time.Now()
-		cppFileRefs(in, func(string) {}, func(string, string, []string, int) {})
+		cppFileRefs(in, func(string, int) {}, func(string, string, []string, int) {})
 		if d := time.Since(start); d > 30*time.Second {
 			t.Errorf("scanning %d bytes of %q took %v", len(in), unit, d)
 		}
@@ -444,7 +445,7 @@ func TestCppScopedNamesBraceFloodAllocation(t *testing.T) {
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
 		start := time.Now()
-		cppFileRefs(in, func(string) {}, func(string, string, []string, int) {})
+		cppFileRefs(in, func(string, int) {}, func(string, string, []string, int) {})
 		elapsed := time.Since(start)
 		runtime.ReadMemStats(&after)
 		if got := after.TotalAlloc - before.TotalAlloc; got > 64<<20 {

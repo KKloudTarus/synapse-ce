@@ -18,8 +18,12 @@ func (f fakeUnresolvedScanner) ScanSymbolRefs(context.Context, string) ([]string
 	return f.refs, nil
 }
 
-func (f fakeUnresolvedScanner) ScanUnresolvedSymbolRefs(context.Context, string) ([]string, []UnresolvedReference, error) {
-	return f.refs, f.unresolved, nil
+func (f fakeUnresolvedScanner) ScanUnresolvedSymbolRefs(context.Context, string) ([]SymbolReference, []UnresolvedReference, error) {
+	var refs []SymbolReference
+	for i, symbol := range f.refs {
+		refs = append(refs, SymbolReference{Symbol: symbol, ModulePath: "a.cpp", Line: i + 1})
+	}
+	return refs, f.unresolved, nil
 }
 
 func analyzeCpp(t *testing.T, scanner SymbolReferenceScanner, subjects ...string) map[string]reachability.Result {
@@ -81,8 +85,9 @@ func TestUnresolvedReferenceMarksTheSubjectUnknown(t *testing.T) {
 		}
 	}
 
-	if r := got["curl::easy::Session::setopt"]; !r.Reachable || len(r.BlindConstructs) != 0 {
-		t.Fatalf("proven reference = %+v, want reachable with no blind construct", r)
+	if r := got["curl::easy::Session::setopt"]; !r.Reachable || len(r.BlindConstructs) != 0 ||
+		r.Provenance == nil || *r.Provenance != (reachability.SourceProvenance{ModulePath: "a.cpp", Line: 1}) {
+		t.Fatalf("proven reference = %+v, want reachable at a.cpp:1 with no blind construct", r)
 	}
 	if _, ok := got["boost::asio::perform"]; ok {
 		t.Fatal("a using-namespace call was tied to a subject in another namespace")
@@ -99,11 +104,15 @@ func TestUnqualifiedCallMarksOnlyAGlobalFunctionUnknown(t *testing.T) {
 		{Member: "deflateEnd", Reason: UnresolvedUnqualifiedCall, ModulePath: "a.c", Line: 3},
 		{Member: "inflateEnd", Namespaces: []string{"std"}, Reason: UnresolvedUsingNamespace, ModulePath: "a.cpp", Line: 4},
 		{Member: "crc32", Reason: UnresolvedUnknownReceiver, ModulePath: "a.cpp", Line: 5},
+		{Member: "deflateInit", Reason: UnresolvedUnqualifiedCall, ModulePath: "a.c", Line: 6},
 	}}
-	got := analyzeCpp(t, scanner, "deflateEnd", "inflateEnd", "crc32", "adler32", "zlib::Stream::deflateEnd")
+	got := analyzeCpp(t, scanner, "deflateEnd", "inflateEnd", "crc32", "adler32", "zlib::Stream::deflateEnd",
+		"deflateInit_", "deflateInit2_", "deflateInit__", "crc32_", "zlib::Stream::deflateInit_")
 	want := map[string]reachability.Result{
 		"deflateEnd": {Symbol: "deflateEnd", BlindConstructs: []string{"cpp:unresolved_reference:unqualified_call"}},
 		"inflateEnd": {Symbol: "inflateEnd", BlindConstructs: []string{"cpp:unresolved_reference:using_namespace_only"}},
+		// The macro a header puts before `deflateInit_` is named `deflateInit`.
+		"deflateInit_": {Symbol: "deflateInit_", BlindConstructs: []string{"cpp:unresolved_reference:unqualified_call"}},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("results = %+v, want %+v", got, want)
