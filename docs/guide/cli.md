@@ -898,10 +898,16 @@ record names discloses it: `--json` lists it in `withheld_advisories` with the s
 reason, identities, package version and the relationship of the record's own ranges to that version
 (`includes_version`, `undetermined` or `excludes_version`), and a source warning says the same. When the
 ranges include the version or cannot be evaluated for it, the `sca` engine reports partial coverage with
-the reason `advisory_withheld` and `--require-complete` exits 1. A version the ranges exclude keeps
-complete coverage with the warning. A scan whose packages no withheld record names is unchanged. The
-next import that merges the record deletes the withheld entry, and the notice clears. A record withheld
-for `multiple_cve_identities` is withheld in any input order. An `alias_owned_by_other_canonical`
+the reason `advisory_withheld` and `--require-complete` exits 1. A GIT range lists commits, so it is
+ignored when the record also has a version range. A version the ranges exclude keeps complete coverage
+with the warning, and the warning does not make a server run partial. A scan whose packages no withheld
+record names is unchanged. The next import from the same source that merges the record deletes the
+withheld entry, and the notice clears. The notice also clears for a package version when catalog
+advisories that match it carry the record's own id and every CVE it names, hold the same affected ranges
+with at least its severity and CVSS score. A record that itself names several CVEs is
+withheld in any input order. When two records each name one CVE and conflict only through a shared alias,
+the one that arrives second is withheld, so the order decides which of the two is a finding and which is
+a notice. An `alias_owned_by_other_canonical`
 conflict withholds whichever of the two records arrives second, and the scan discloses that one. The
 scheduled vulnerability-source sync keeps the records it quarantines the same way.
 

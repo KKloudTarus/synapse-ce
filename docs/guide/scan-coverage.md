@@ -225,7 +225,8 @@ identities, and keeps it by source and record id. A scan of a package version th
 names lists it in `withheld_advisories` and adds a source warning. When the record's ranges
 include the version or cannot be evaluated for it, the `sca` engine's coverage is partial
 with `advisory_withheld`. A version the ranges exclude keeps complete coverage. A later
-import that merges the record clears the notice. [CLI](cli.md#advisory-sync-optional-owned-store) describes the
+import of the record from the same source clears the notice once it merges. So does a catalog that reports
+the record's id and every CVE it names for that version, with the same affected ranges. [CLI](cli.md#advisory-sync-optional-owned-store) describes the
 import side.
 
 ## Go build metadata and dependency resolution

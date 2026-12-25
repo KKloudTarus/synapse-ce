@@ -132,6 +132,24 @@ func BoundRelationUnresolved(ecosystem, version string, ranges []Range) bool {
 	return false
 }
 
+// RangesInclude reports whether any range includes version. supported is true when at least one including
+// range has only bounds the contract can order against the version; included without supported means every
+// including range rests on an undecidable order. Each range is judged on its own, so the answer does not
+// depend on how a record groups its ranges into affected blocks.
+func RangesInclude(ecosystem, version string, ranges []Range) (included, supported bool) {
+	for _, current := range ranges {
+		single := []Range{current}
+		if !affectedRanges(ecosystem, version, single) {
+			continue
+		}
+		if !BoundRelationUnresolved(ecosystem, version, single) {
+			return true, true
+		}
+		included = true
+	}
+	return included, false
+}
+
 // FixRelation relates an installed version to a candidate fixed version with the same contract the matcher
 // uses for range bounds, so a fix and the range it closes are ordered alike. comparable is false when the
 // ecosystem has no owned ordering or either version is unparseable. resolved is false when both parse but
@@ -283,6 +301,17 @@ func CompareVersions(ecosystem, left, right string) (int, bool) {
 		return 0, false
 	}
 	return sc.compare(left, right), true
+}
+
+// OrderVersions is the total order CompareVersions refines: versions it calls equal but that differ in a PyPI
+// local segment are ordered by PEP 440, so "1.0+abc.9" sorts before "1.0+abc.10". Use it to sort versions,
+// never to decide whether one version is affected or fixed.
+func OrderVersions(ecosystem, left, right string) (int, bool) {
+	sc, ok := schemeFor(ecosystem, "ECOSYSTEM")
+	if !ok || !sc.valid(left) || !sc.valid(right) {
+		return 0, false
+	}
+	return sc.sortOrder(left, right), true
 }
 
 // affectedRanges reports whether version falls in any of the advisory's ranges, each matched with its
