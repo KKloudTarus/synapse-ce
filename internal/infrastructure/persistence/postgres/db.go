@@ -776,24 +776,23 @@ func GrantRuntimePrivileges(ctx context.Context, adminDSN, runtimeDSN string, ha
 		}
 	}
 	// Check after the blanket grant, so a concurrently created table cannot retain DML.
-	var pendingInstalled bool
-	if err := tx.QueryRowContext(ctx, "SELECT to_regclass('public.correlation_pending_detections') IS NOT NULL").Scan(&pendingInstalled); err != nil {
-		return fmt.Errorf("inspect pending correlation table: %w", err)
-	}
-	if pendingInstalled {
-		// #nosec G701 -- quoteIdentifier escapes the DSN role identifier.
-		if _, err := tx.ExecContext(ctx, "REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public.correlation_pending_detections FROM "+quotedRole); err != nil {
-			return fmt.Errorf("revoke pending correlation writes: %w", err)
+	// PostgreSQL quotes the role as an identifier. Both tables can be absent during a phased upgrade.
+	for _, query := range []string{
+		`SELECT format('REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public.correlation_pending_detections FROM %I', $1::text)
+		 WHERE to_regclass('public.correlation_pending_detections') IS NOT NULL`,
+		`SELECT format('REVOKE ALL ON public.correlation_pending_backfill_progress FROM %I', $1::text)
+		 WHERE to_regclass('public.correlation_pending_backfill_progress') IS NOT NULL`,
+	} {
+		var revoke string
+		err := tx.QueryRowContext(ctx, query, role).Scan(&revoke)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
 		}
-	}
-	var progressInstalled bool
-	if err := tx.QueryRowContext(ctx, "SELECT to_regclass('public.correlation_pending_backfill_progress') IS NOT NULL").Scan(&progressInstalled); err != nil {
-		return fmt.Errorf("inspect pending correlation backfill progress: %w", err)
-	}
-	if progressInstalled {
-		// #nosec G701 -- quoteIdentifier escapes the DSN role identifier.
-		if _, err := tx.ExecContext(ctx, "REVOKE ALL ON public.correlation_pending_backfill_progress FROM "+quotedRole); err != nil {
-			return fmt.Errorf("revoke pending correlation backfill access: %w", err)
+		if err != nil {
+			return fmt.Errorf("prepare correlation privileges: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, revoke); err != nil {
+			return fmt.Errorf("restrict correlation privileges: %w", err)
 		}
 	}
 	if err := tx.Commit(); err != nil {
