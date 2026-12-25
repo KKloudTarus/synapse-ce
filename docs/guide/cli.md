@@ -309,7 +309,7 @@ the JSON document says what the cap left out in `result_accounting`:
 | `inputs_not_evaluated` | Retained files the rules never reached because the 500-finding limit was already full. |
 | `inputs_at_input_limit` | Evaluated files where a per-file class share refused at least one match. A file holding exactly 50 in a class with nothing refused is not counted. |
 | `inputs_stopped_early` | Those of them whose security share refused a match, which stops the file. The others kept being evaluated with their refused quality matches counted in `results_omitted`. |
-| `inputs_unscanned` | Files the walk reached but did not retain, because the source budget was full. |
+| `inputs_unscanned` | Files the walk reached but did not retain, because the source budget was full or the file is [over the size limit](#source-files-over-the-size-limit). |
 | `results_retained` | Findings the analyzer kept, before the severity floor and `.synapseignore` apply. |
 | `result_limit`, `result_limit_reached` | The cap, and whether the scan reached it. |
 | `results_omitted` | Matches found and dropped. It is exact only when `omissions_exact` is true; otherwise rules stopped early and later matches were never counted, so it is a lower bound. A `0` that is not exact means that the number is unknown, and the summary line says `an unknown number omitted`. |
@@ -337,7 +337,8 @@ analysis looks at the changed lines once more with a limit of their own and adds
 
 With a scan time limit, the second look gets at most a quarter of the time that is left, so the scans after it can
 still run. `filters.changed_lines_incomplete` is `true` when static analysis may have missed changed lines: the
-time or a limit ended it early, a changed file did not fit the source budget, or a path was unreadable. The SARIF
+time or a limit ended it early, a changed file did not fit the source budget or is over the size limit, or a
+path was unreadable. The SARIF
 run and stderr then carry a warning. The exit code does not change; use `--require-complete` to fail such a scan.
 
 ### Filtered results
@@ -669,12 +670,33 @@ keeps the catalogue and omits `properties`.
 | Status | Meaning |
 |---|---|
 | `evaluated` | Evaluation completed for every admitted file. |
-| `partial` | Evaluation started, but at least one file was missing or incomplete. The reason is `source_budget` for source, line or statement limits and `finding_budget` for a finding limit. |
+| `partial` | Evaluation started, but at least one file was missing or incomplete. The reason is `source_budget` for source, file size, line or statement limits and `finding_budget` for a finding limit. |
 | `not_evaluated` | Language rules exist, but evaluation reached no admitted file. |
 | `unsupported` | No security rule targets the language (`no_language_rules`). Only generic rules could inspect the `files_unsupported` files. |
 
 Every status other than `evaluated` also prints a source warning naming the language.
 The SAST engine outcome still describes the walk as a whole. These rows do not change `--require-complete`.
+
+### Source files over the size limit
+
+Pattern SAST does not read a source file over 1 MiB, or a notebook over 16 MiB. No setting raises this limit.
+Such a file makes the analysis incomplete: a warning names the first 20 of them, `inputs_unscanned` counts them,
+the `sast` engine is `partial`, and `--require-complete` exits `1`. Without that flag the exit code of `scan`
+does not change. `gate` and `rating` treat it as a safety cap and name the files on stderr.
+
+These files do not make the analysis incomplete:
+
+- A file that is not program source, such as JSON, a lock file, CSS or an SQL dump, and a file in a directory that
+  SAST skips. A JSP file is program source, although it has no row in the language coverage.
+- A vendored file, or a minified or generated file that is not a notebook. SAST looks at the path and the start of the file, for example for
+  `Code generated ... DO NOT EDIT`, `@generated` or "This file is auto-generated". A path with a directory such as
+  `deps` or `Pods` counts as vendored; `external` or `cache` does not. The warning about skipped files counts the file.
+- With `scan --base` or `gate --new-code-only`, a file that the change does not touch. `scan` still shows it as a
+  missing file in the language coverage, except for a notebook.
+
+If a file is reported and somebody wrote it by hand, split it. If a tool generates it, let the tool write
+`Code generated ... DO NOT EDIT` in the first three lines. This does not work for a notebook: clear its output or
+split it.
 
 ### Paths the scan cannot read
 
@@ -1235,7 +1257,7 @@ and unknown branches are reported as unavailable rather than as zeroes.
 | `--dry-run` | off | With `--decorate`, print the resolved decoration target and gate verdict without any forge write, and without needing a token. Use it to confirm decoration will land before provisioning a credential. |
 
 When static analysis stops at a safety cap (the whole-report or per-file finding budget, the retained-source
-budget, or the walk limit), the findings it reports are a lower bound, and the gate says so on its output and
+budget, a source file [over the size limit](#source-files-over-the-size-limit), or the walk limit), the findings it reports are a lower bound, and the gate says so on its output and
 in the markdown summary. Findings it missed can only raise `new_critical`, `new_high`, `new_medium`,
 `new_vulnerability`, `new_issues`, `total_critical` and `security_rating`. `total_critical` counts every
 critical finding in the analysed tree and is set even when it is 0. A condition on those metrics is
@@ -1254,8 +1276,8 @@ value outside the range exits `2` before the target is read, and `scan` checks i
 database, so the exit code names the budget even when the target does not exist or the database is down.
 
 With `--new-code-only` the analysis keeps and counts only findings on the changed lines, so a backlog in
-unchanged code cannot spend the finding budget, and a file the source budget could not retain marks the
-result as capped only when the change touches it. A clean change in a large repository gets a verdict.
+unchanged code cannot spend the finding budget, and a file the source budget could not retain, or one over the
+size limit, marks the result as capped only when the change touches it. A clean change in a large repository gets a verdict.
 `total_critical` is defined over the whole codebase, and a scoped run never reads the lines outside the
 change, so its count is a lower bound, exactly as under a cap. Only a condition whose verdict the findings
 outside the change could still change is open. A failed `total_critical <= N` still fails with exit `1`, and

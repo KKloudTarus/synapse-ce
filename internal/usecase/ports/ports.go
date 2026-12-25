@@ -2499,7 +2499,8 @@ type SASTAnalyzer interface {
 // SASTSourceReport is the bounded output of a deterministic SAST scan.
 //
 // Truncated means a safety cap (per-file finding budget, whole-tree finding budget, retained-source
-// budget, or an oversized line) stopped the scan, so Findings is a LOWER BOUND: a caller must not
+// budget, a source file over the size limit, or an oversized line) stopped the scan, so Findings is a LOWER
+// BOUND: a caller must not
 // read it as a clean result.
 //
 // SkippedFiles counts files the analyzer excluded by policy rather than by budget: a vendored
@@ -2512,9 +2513,14 @@ type SASTSourceReport struct {
 	Truncated    bool
 	SkippedFiles int
 	// UnscannedFiles counts files the walk reached but could not retain, because the source budget was
-	// already full. A large monorepo can hold several times the budget in source, and every rule reports
+	// already full, or because they are over the size limit (OversizedFiles). A large monorepo can hold
+	// several times the budget in source, and every rule reports
 	// nothing for the part that was never held, so the count is what makes "lower bound" actionable.
 	UnscannedFiles int
+	// OversizedFiles names the part of UnscannedFiles that is over the analyzer's size limit. A larger source
+	// budget does not help there. A vendored, minified or generated file counts in SkippedFiles instead, and a
+	// file that is not in a source language is not counted.
+	OversizedFiles UnreadablePaths
 	// SourceBudget is the retained-source budget in bytes that UnscannedFiles was measured against.
 	SourceBudget int64
 	// EntryCapReached is true when the walk stopped after visiting EntryCap tree entries. Truncated is

@@ -25,7 +25,7 @@ type newCodeSAST struct {
 }
 
 func (a *newCodeSAST) AnalyzeSourceReport(ctx context.Context, root string) (ports.SASTSourceReport, error) {
-	report, err := a.Analyzer.AnalyzeSourceReport(ctx, root)
+	report, err := a.Analyzer.WithOversizedScope(a.scope).AnalyzeSourceReport(ctx, root)
 	if err != nil {
 		return report, err
 	}
