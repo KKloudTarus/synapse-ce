@@ -204,19 +204,27 @@ func TestTier2BundledDescriptorDoesNotNameProjectClasses(t *testing.T) {
 	const ownAPI = "com/demo/Api"
 	app := method(rootAppOwner, "main", mainDesc, fixtureCall{ownAPI, "solo", "()V"})
 	own := method(ownAPI, "solo", "()V")
-	root := t.TempDir()
-	for path, data := range map[string][]byte{
-		"target/app-1.0.jar":                fixtureJar(t, []string{"com.lib:api"}, app, own, method(apiOwner, "solo", "()V")),
-		"target/classes/com/demo/App.class": buildFixtureClass(app.name, app.methods),
-		"target/classes/com/demo/Api.class": buildFixtureClass(own.name, own.methods),
-	} {
-		writeFixtureFile(t, filepath.Join(root, filepath.FromSlash(path)), data)
+	lib := method(apiOwner, "solo", "()V")
+	files := map[string][]byte{
+		"app/target/app-1.0.jar":                fixtureJar(t, []string{"com.lib:api"}, app, own, lib),
+		"app/target/classes/com/demo/App.class": buildFixtureClass(app.name, app.methods),
+		"app/target/classes/com/demo/Api.class": buildFixtureClass(own.name, own.methods),
 	}
-	analysis, err := NewTier2(false).Analyze(context.Background(), root, []string{rootLibPURL + tier2SubjectSeparator + "com.lib.Api.solo"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(analysis.Entrypoints) != 2 || len(analysis.Results) != 0 {
-		t.Fatalf("entrypoints = %q, results = %+v, want the project's two methods and no result", analysis.Entrypoints, analysis.Results)
+	for _, libraryIsModule := range []bool{false, true} {
+		if libraryIsModule {
+			files["api/target/api-1.0.jar"] = fixtureJar(t, []string{"com.lib:api"}, lib)
+			files["api/target/classes/com/lib/Api.class"] = buildFixtureClass(lib.name, lib.methods)
+		}
+		root := t.TempDir()
+		for path, data := range files {
+			writeFixtureFile(t, filepath.Join(root, filepath.FromSlash(path)), data)
+		}
+		analysis, err := NewTier2(false).Analyze(context.Background(), root, []string{rootLibPURL + tier2SubjectSeparator + "com.lib.Api.solo"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(analysis.Entrypoints) < 2 || len(analysis.Results) != 0 {
+			t.Errorf("library is a module %v: entrypoints = %q, results = %+v, want the project's methods and no result", libraryIsModule, analysis.Entrypoints, analysis.Results)
+		}
 	}
 }
