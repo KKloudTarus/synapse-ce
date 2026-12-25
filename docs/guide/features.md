@@ -116,11 +116,14 @@ still be reported when its `executable=`, `env=` or unpacked arguments are not c
 quotes, or when a string in it names a command call. In other languages
 `generic-command-injection-sink` reads one line, so it does not see arguments that start below the call.
 
-Swift has its own pack of `swift-` rules for iOS and macOS sinks: interpolated SQL and `NSPredicate`
-format strings, weak CryptoKit and CommonCrypto primitives, server trust accepted in an authentication
-challenge, cleartext URLs, credentials in `UserDefaults` or logs, `WKWebView` file access and script
-evaluation, permissive Keychain classes, and `sh -c` commands. Swift lines are read without their
-comments, and a rule that names an API token does not match the token inside a string literal.
+Swift has its own pack of `swift-` rules for iOS and macOS sinks: SQL and `NSPredicate` format strings
+that hold a value (interpolated, joined with `+` or put in by `String(format:)`), weak CryptoKit and
+CommonCrypto primitives, server trust accepted in an authentication challenge, cleartext URLs,
+credentials in `UserDefaults` or logs, `WKWebView` file access, script evaluation and native message
+handlers, permissive Keychain classes, and `sh -c` commands. Swift files are read without their comments
+and without the text of multi-line literals, and a rule that names an API token does not match the token
+inside a string literal. The SQL and `NSPredicate` rules read a whole statement: a multi-line literal,
+operands of `+` on the next line, and arguments below an opening bracket.
 
 The stronger asset is the **reachability engine**: a taint and call-graph analysis over the sandboxed
 `go/ssa` and tree-sitter graphs (`taintcallgraph`, `ssacallgraph`, `jvmreach`, `pyreach`, `srcreach`).
