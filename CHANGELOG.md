@@ -410,7 +410,7 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   API or worker logs it with the reason, and the audit entry counts it in `timeline_skipped`. A missing event is
   awaited for one minute after the detection was received, and an event that is stored after its detection was
   correlated is not added later. Engagements that are already blocked continue after the upgrade, which can create
-  many incidents and notifications at once. A skipped timeline is now reported once instead of by every later
+  many incidents and notifications at once. A skipped timeline is no longer reported again by every later
   snapshot, also for a detection over its reference limit.
 
 - **A checksum that lockfiles disagree on stays out of the inventory for every lockfile type (#2481).**

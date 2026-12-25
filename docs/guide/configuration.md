@@ -752,9 +752,11 @@ logged and counted like one over its [reference limit](#correlation-signal-limit
 - `missing_event`: a cited event is still not stored **one minute** after the detection was received.
 
 A detection is recorded only when all telemetry it cites is stored, and the request that stored the
-telemetry then adds the timeline events. A missing event is therefore normally moments away. One minute
-covers an agent request that runs into its 30-second timeout and is sent again. If adding the event failed
-(`fleet.timeline.projection_failed` in the audit log), nothing adds it later. The wait has no setting.
+telemetry then adds the timeline events. A missing event is therefore normally moments away, and one minute is
+twice the 30-second timeout of an agent request. If adding the event failed
+(`fleet.timeline.projection_failed` in the audit log), nothing adds it later. The same holds when the request
+ended before it added the events: the batch that the agent sends again can be acknowledged as a duplicate, which
+adds none and leaves no audit entry about it. The wait has no setting.
 
 The minute counts from the stored receipt time, or from the start of the snapshot if that is earlier.
 Restarts, other API or worker processes and further detections do not extend it. While it lasts, the
@@ -766,9 +768,11 @@ no progress for 30 seconds. With the default interval of one minute this is abou
 when no batch arrives. A backlog larger than one run, or passes that wait for a free run, take longer.
 
 The outcome is final. An event that is stored after its detection was correlated is not added to the
-incident later, and the skip is reported once, not by every snapshot that reads the detection again. The
-same holds for a detection that was over its limit when the limit is raised later. A failed read of the
-timeline store is not a skip: the step fails and is tried again.
+incident later, and the skip is reported once, not by every snapshot that reads the detection again. Two
+processes that stage the same page at the same moment can each report it, and if writing the audit entry fails
+after the page was staged, only the log has the skip. The outcome is also final for a detection that was over
+its limit when the limit is raised later. A failed read of the timeline store is not a skip: the step fails and
+is tried again.
 
 ### Response settings
 

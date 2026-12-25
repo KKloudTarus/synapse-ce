@@ -22,9 +22,9 @@ import (
 // timelineEventWait is how long a detection waits for a cited timeline event that is not stored, counted
 // from its receipt. A detection is recorded only once the telemetry it cites is stored, and the request that
 // stored the telemetry then adds the timeline events, so a missing event is normally moments away. A minute
-// covers an agent request that runs into its 30-second timeout and the retry after it. An event missing for
-// longer was not added when its telemetry was stored, and nothing adds it later. The snapshot policy digest
-// leaves the wait out, so a snapshot an earlier release began goes on.
+// is twice the 30-second timeout of an agent request. An event missing for longer was not added when its
+// telemetry was stored, and nothing adds it later: a batch sent again can count as a duplicate. The snapshot
+// policy digest leaves the wait out, so a snapshot an earlier release began goes on.
 const timelineEventWait = time.Minute
 
 type IncidentRecorder interface {

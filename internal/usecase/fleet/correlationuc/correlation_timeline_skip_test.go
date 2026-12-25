@@ -393,7 +393,7 @@ func TestSnapshotBlockedByAnEarlierReleaseGoesOn(t *testing.T) {
 }
 
 // Two processes stage the same page at the end of the wait. The event is stored between their reads, so one
-// skips the timeline and the other has it. The first commit decides; the other step drops its result.
+// skips the timeline and the other has it. The first commit decides which signals are staged.
 func TestProcessesThatDisagreeOnAMissingEventStageItOnce(t *testing.T) {
 	ctx := testCtx()
 	e := newFanoutEngagement(t, nil)
