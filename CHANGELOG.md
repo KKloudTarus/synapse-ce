@@ -602,6 +602,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   memory, file descriptors or disk space, and a killed probe, are now retried within the same readiness
   window. A refusal is still reported at once.
 
+- **Security hotspots can be reviewed on a phone or in a narrow window.** Below 1024 px, the inspector takes the
+  place of the list when a hotspot is selected, and closing it returns to the same row. Before, selecting a
+  hotspot showed nothing.
+
 - **The project Activity page is readable in both themes and on a phone.** Gate values had a contrast of 3.1:1
   in the light theme, and a card under the pointer went down to 1.1:1 in the dark theme. Success and error text
   is now one step darker in the light theme on every page, as warning text already was. The trend chart is
