@@ -8,13 +8,16 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/dastcheck"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/dastsession"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/dastsurface"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/platform/redact"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/dastcrawl"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/evidence"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/execution"
@@ -105,7 +108,7 @@ func (s *Service) execute(ctx context.Context, admitted safety.AdmittedAction, h
 		})
 		return err
 	})
-	payload, err := json.Marshal(outcome)
+	payload, err := json.Marshal(evidenceOutcome(outcome))
 	if err != nil {
 		return ports.DASTOutcome{}, fmt.Errorf("marshal DAST evidence: %w", err)
 	}
@@ -116,6 +119,33 @@ func (s *Service) execute(ctx context.Context, admitted safety.AdmittedAction, h
 		return outcome, fmt.Errorf("run authenticated DAST: %w", runErr)
 	}
 	return outcome, nil
+}
+
+// evidenceOutcome copies outcome into the form that may be sealed. The caller still needs the concrete
+// URLs and the page excerpts to evaluate the scan, but both can carry a session id or another private
+// value, so the record keeps sanitized URLs, the body hashes and the header states.
+func evidenceOutcome(outcome ports.DASTOutcome) ports.DASTOutcome {
+	request := func(r dastsurface.Request) dastsurface.Request {
+		r.URL, r.ExecutionURL = dastcheck.EvidenceURL(r.URL), dastcheck.EvidenceURL(r.ExecutionURL)
+		return r
+	}
+	outcome.Observations = slices.Clone(outcome.Observations)
+	for i := range outcome.Observations {
+		o := &outcome.Observations[i]
+		o.URL = dastcheck.EvidenceURL(o.URL)
+		if o.BodyExcerpt != "" {
+			o.BodyExcerpt = redact.Placeholder
+		}
+	}
+	outcome.Surface.Requests = slices.Clone(outcome.Surface.Requests)
+	for i, r := range outcome.Surface.Requests {
+		outcome.Surface.Requests[i] = request(r)
+	}
+	outcome.Coverage.Entries = slices.Clone(outcome.Coverage.Entries)
+	for i, entry := range outcome.Coverage.Entries {
+		outcome.Coverage.Entries[i].Request = request(entry.Request)
+	}
+	return outcome
 }
 
 func sessionEgressPolicy(ctx context.Context, base *url.URL) (*ports.EgressPolicy, error) {
@@ -277,7 +307,7 @@ func (s *Service) crawl(ctx context.Context, admitted safety.AdmittedAction, hel
 		summary.Proofs = nil
 		record.Active = &summary
 	}
-	payload, err := json.Marshal(record)
+	payload, err := json.Marshal(evidenceOutcome(record))
 	if err != nil {
 		return dastcrawl.Result{}, nil, fmt.Errorf("marshal DAST evidence: %w", err)
 	}

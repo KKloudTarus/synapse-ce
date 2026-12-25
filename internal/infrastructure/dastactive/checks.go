@@ -51,8 +51,11 @@ func runXSS(p *prober, point Point, _ *observed) (*ports.DASTActiveProof, error)
 	if !isHTML(o.resp.Header) || !hasStartTag(o.resp.Body, "sx"+marker) {
 		return nil, nil
 	}
-	return p.proof(dastcheck.ActiveXSSReflected, point, marker, "html_element",
-		p.exchange(o, p.excerpt(o, "<sx"+marker), "")), nil
+	excerpt := p.excerpt(o, "<sx"+marker+">")
+	if excerpt == "" {
+		excerpt = "<sx" + marker + " [REDACTED]>" // the page added text inside the tag
+	}
+	return p.proof(dastcheck.ActiveXSSReflected, point, marker, "html_element", p.exchange(o, excerpt, "")), nil
 }
 
 // hasStartTag reports whether the tokenizer, which tracks comments, raw-text elements such as
@@ -147,7 +150,7 @@ func runSQLiError(p *prober, point Point, baseline *observed) (*ports.DASTActive
 		}
 		match := string(o.resp.Body[loc[0]:loc[1]])
 		return p.proof(dastcheck.ActiveSQLiError, point, "", "database_error:"+engine,
-			p.exchange(baseline, "", ""), p.exchange(o, p.excerpt(o, match), "")), nil
+			p.exchange(baseline, "", ""), p.exchange(o, match, "")), nil
 	}
 	return nil, nil
 }
@@ -386,7 +389,7 @@ func runSSTI(p *prober, point Point, baseline *observed) (*ports.DASTActiveProof
 			continue
 		}
 		return p.proof(dastcheck.ActiveSSTI, point, marker, "arithmetic_marker",
-			p.exchange(baseline, "", ""), p.exchange(o, p.excerpt(o, evaluated), "")), nil
+			p.exchange(baseline, "", ""), p.exchange(o, evaluated, "")), nil
 	}
 	return nil, nil
 }
