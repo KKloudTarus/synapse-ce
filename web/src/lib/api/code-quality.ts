@@ -549,7 +549,7 @@ export const codeQualityApi = {
   },
 
   listProjectCodeFiles: async (projectKey: string, analysisId: string, signal?: AbortSignal): Promise<ProjectCodeFileIndex> =>
-    mapProjectCodeFileIndex(await req(`/projects/${encodeURIComponent(projectKey)}/analyses/${encodeURIComponent(analysisId)}/code/files`, { signal })),
+    mapProjectCodeFileIndex(await req(`/projects/${encodeURIComponent(projectKey)}/analyses/${encodeURIComponent(analysisId)}/code/files?include_withheld=true`, { signal })),
 
   projectCodeFile: async (projectKey: string, analysisId: string, path: string, fromLine: number, signal?: AbortSignal, toLine?: number): Promise<ProjectCodeFileView> => {
     const query = new URLSearchParams({ path, from_line: String(fromLine) })

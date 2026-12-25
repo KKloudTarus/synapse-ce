@@ -5942,9 +5942,21 @@ func (s *Service) captureProjectComparison(ctx context.Context, engagementID sha
 		result.Comparison = projectanalysis.Comparison{Reason: projectanalysis.UnavailableNoComparableBase}
 		return
 	}
+	inventory := map[string]struct{}{}
+	if result.CodeQuality != nil {
+		for _, file := range result.CodeQuality.Inventory.Files {
+			inventory[file.Path] = struct{}{}
+		}
+	}
+	measured := func(path string) bool { _, found := inventory[path]; return found }
 	baseFiles := make(map[string][]byte)
-	for _, change := range changes {
-		if change.OldPath == "" || change.Binary || change.Status == projectanalysis.FileStatusAdded {
+	for i, change := range changes {
+		if !projectanalysis.ChangeShown(change, measured) {
+			changes[i] = change.WithoutText()
+			continue
+		}
+		const submodule = "160000" // the object is in another repository
+		if change.OldPath == "" || change.Binary || change.Status == projectanalysis.FileStatusAdded || change.ModeOld == submodule {
 			continue
 		}
 		data, err := s.comparisonSource.FileAtRevision(ctx, sourceDir, result.Comparison.MergeBase, change.OldPath)

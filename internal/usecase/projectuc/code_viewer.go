@@ -19,6 +19,7 @@ const maxCodeLines = 1000
 
 type CodeFileFilter struct {
 	IncludeGenerated bool
+	IncludeWithheld  bool
 	Changed          *bool
 	HasFindings      *bool
 	Prefix           string
@@ -122,6 +123,10 @@ func (s *Service) ListCodeFilesWithFilter(ctx context.Context, tenantID shared.I
 	files := codeFiles(analysis)
 	out := files[:0]
 	for _, file := range files {
+		// publish-source uploads what this list names, so it has a withheld file only on request.
+		if file.SourceReason == projectanalysis.UnavailableWithheld && !filter.IncludeWithheld {
+			continue
+		}
 		if file.Generated && !filter.IncludeGenerated {
 			continue
 		}
@@ -187,6 +192,9 @@ func (s *Service) ReadCodeFile(ctx context.Context, tenantID shared.ID, key, ana
 	}
 	baseSide := file.Status == projectanalysis.FileStatusDeleted.String()
 	if !file.SourceAvailable {
+		if file.SourceReason == projectanalysis.UnavailableWithheld {
+			return CodeFileView{}, analysis.Capabilities, projectanalysis.ErrSourceWithheld
+		}
 		if file.SourceReason == projectanalysis.UnavailableLimitExceeded || (!baseSide && analysis.SourceManifest.Truncated) || (baseSide && analysis.Comparison.BaseManifest.Truncated) {
 			return CodeFileView{}, analysis.Capabilities, projectanalysis.ErrSourceLimit
 		}
@@ -265,8 +273,12 @@ func (s *Service) ReadCodeDiff(ctx context.Context, tenantID shared.ID, key, ana
 		return CodeDiffView{}, analysis.Capabilities, projectanalysis.ErrSourceNotRetained
 	}
 	for _, change := range analysis.FileChanges {
-		if change.NewPath != canonical && change.OldPath != canonical {
+		if !changes(change, canonical) {
 			continue
+		}
+		// An analysis stored before the recorder removed this text still holds it.
+		if !projectanalysis.ChangeShown(change, measuredFiles(analysis.Snapshot)) {
+			return CodeDiffView{}, analysis.Capabilities, projectanalysis.ErrSourceWithheld
 		}
 		if change.Binary {
 			return CodeDiffView{}, analysis.Capabilities, projectanalysis.ErrSourceUnsupported
@@ -282,6 +294,25 @@ func (s *Service) ReadCodeDiff(ctx context.Context, tenantID shared.ID, key, ana
 		return out, analysis.Capabilities, nil
 	}
 	return CodeDiffView{}, analysis.Capabilities, shared.ErrNotFound
+}
+
+// changes reports whether path is a file that the change is about. The source of a copy is not: it keeps its own
+// text, and an edit of it is another change.
+func changes(change projectanalysis.FileChange, path string) bool {
+	return change.NewPath == path || change.OldPath == path && change.Status != projectanalysis.FileStatusCopied
+}
+
+func measuredFiles(snapshot measure.Snapshot) func(path string) bool {
+	files := make(map[string]struct{}, len(snapshot.Nodes))
+	for _, node := range snapshot.Nodes {
+		if node.Kind == measure.NodeFile {
+			files[node.Path] = struct{}{}
+		}
+	}
+	return func(path string) bool {
+		_, found := files[path]
+		return found
+	}
 }
 
 func trimFileChange(change projectanalysis.FileChange, contextLines int) (projectanalysis.FileChange, bool) {
@@ -345,13 +376,12 @@ func codeFiles(analysis projectanalysis.Analysis) []CodeFile {
 	for _, file := range analysis.Comparison.BaseManifest.Files {
 		bases[file.Path] = file
 	}
-	changes := map[string]projectanalysis.FileChange{}
+	byPath := map[string]projectanalysis.FileChange{}
 	for _, change := range analysis.FileChanges {
-		if change.NewPath != "" {
-			changes[change.NewPath] = change
-		}
-		if change.OldPath != "" {
-			changes[change.OldPath] = change
+		for _, path := range []string{change.OldPath, change.NewPath} {
+			if path != "" && changes(change, path) {
+				byPath[path] = change
+			}
 		}
 	}
 	annotations := map[string]int{}
@@ -366,17 +396,32 @@ func codeFiles(analysis projectanalysis.Analysis) []CodeFile {
 			languages[node.Path] = node.Language
 		}
 	}
+	measured := func(path string) bool { _, found := languages[path]; return found }
+	withheld := map[string]struct{}{}
 	for _, change := range analysis.FileChanges {
-		if change.Status == projectanalysis.FileStatusDeleted && change.OldPath != "" {
-			paths[change.OldPath] = struct{}{}
+		path := change.NewPath
+		if change.Status == projectanalysis.FileStatusDeleted {
+			path = change.OldPath
+		}
+		shown := projectanalysis.ChangeShown(change, measured)
+		if path == "" || shown && change.Status != projectanalysis.FileStatusDeleted {
+			continue
+		}
+		// The page lists a changed file that it does not show, so that the reader learns why.
+		paths[path] = struct{}{}
+		if !shown && !measured(path) {
+			withheld[path] = struct{}{}
 		}
 	}
 	out := make([]CodeFile, 0, len(paths))
 	for path := range paths {
-		change, changed := changes[path]
+		change, changed := byPath[path]
 		source, sourceFound := sources[path]
 		if !sourceFound && changed && change.Status == projectanalysis.FileStatusDeleted {
 			source, sourceFound = bases[path]
+		}
+		if _, found := withheld[path]; found {
+			source, sourceFound = projectanalysis.SourceFile{Path: path, Reason: projectanalysis.UnavailableWithheld}, true
 		}
 		if !sourceFound {
 			reason := projectanalysis.UnavailableNotRetained

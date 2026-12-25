@@ -349,3 +349,47 @@ func TestImportAnalysisDuplicationLimitNeedsAReport(t *testing.T) {
 		})
 	}
 }
+
+// A pipeline can send the text of a diff. The recorder applies the rule of the Code page to it, in the analysis
+// and in the stored result, and keeps the line numbers.
+func TestImportAnalysisStoresNoTextOfAChangeOutsideSourceCode(t *testing.T) {
+	ctx := context.Background()
+	svc, analyses, _, _ := newImportService(t)
+	change := func(file string) projectanalysis.FileChange {
+		return projectanalysis.FileChange{
+			Status: projectanalysis.FileStatusModified, OldPath: file, NewPath: file, Added: []projectanalysis.LineRange{{Start: 1, End: 1}},
+			Hunks: []projectanalysis.DiffHunk{{OldStart: 1, NewStart: 1, NewLines: 1, Rows: []projectanalysis.DiffRow{{Kind: projectanalysis.DiffRowAdded, NewLine: 1, Text: "text of " + file}}}},
+		}
+	}
+	result := pipelineResult()
+	result.FileChanges = []projectanalysis.FileChange{change("src/main.go"), change("k8s/env.yaml"), change(".env")}
+	analysis, err := svc.ImportAnalysis(ctx, "tenant", "project", ImportAnalysisInput{Actor: "ci-bot", CI: projectanalysis.CIContext{Provider: "github-actions", Branch: "main"}, Result: result})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := svc.Get(ctx, "tenant", "project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, latest, err := analyses.LatestWithResult(ctx, "tenant", p.ID, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := json.Marshal(analysis)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string]string{"analysis": string(stored), "result": string(latest)} {
+		if !strings.Contains(data, "text of src/main.go") || strings.Contains(data, "text of k8s") || strings.Contains(data, "text of .env") {
+			t.Errorf("%s=%s", name, data)
+		}
+	}
+	for _, got := range analysis.FileChanges {
+		if len(got.Added) != 1 || got.Hunks[0].Rows[0].NewLine != 1 || got.Validate() != nil {
+			t.Errorf("the line numbers changed: %+v", got)
+		}
+	}
+	if result.FileChanges[2].Hunks[0].Rows[0].Text == "" {
+		t.Error("the recorder changed the result of the caller")
+	}
+}

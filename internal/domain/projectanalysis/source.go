@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"strings"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/measure"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/rule"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/sourcepolicy"
 )
 
 // ScanKind identifies the acquisition mode that produced an analysis snapshot.
@@ -46,13 +48,14 @@ const (
 	UnavailableLimitExceeded     UnavailableReason = "limit_exceeded"
 	UnavailableBinary            UnavailableReason = "binary"
 	UnavailableNonUTF8           UnavailableReason = "non_utf8"
+	UnavailableWithheld          UnavailableReason = "withheld"
 )
 
 func (r UnavailableReason) Valid() bool {
 	switch r {
 	case UnavailableNotRetained, UnavailableCaptureFailed, UnavailableAlreadyRetained, UnavailableFirstAnalysis,
 		UnavailableNoComparableBase, UnavailableUnsupportedTarget, UnavailableLimitExceeded,
-		UnavailableBinary, UnavailableNonUTF8:
+		UnavailableBinary, UnavailableNonUTF8, UnavailableWithheld:
 		return true
 	default:
 		return false
@@ -73,6 +76,7 @@ var (
 	ErrSourceIntegrity        = errors.New("source artifact integrity mismatch")
 	ErrSourceLimit            = errors.New("source artifact exceeds retained limit")
 	ErrSourceUnsupported      = errors.New("source artifact content is unsupported")
+	ErrSourceWithheld         = errors.New("content is not shown: the file or its old name is not source code that the project can show")
 	ErrSourceTransient        = errors.New("source artifact temporarily unavailable")
 )
 
@@ -364,6 +368,35 @@ type FileChange struct {
 	Removed  []LineRange `json:"removed,omitempty"`
 	Modified []LineRange `json:"modified,omitempty"`
 	Hunks    []DiffHunk  `json:"hunks,omitempty"`
+}
+
+// ChangeShown reports whether the project may keep and show the text of a change. It follows the Code page, which
+// holds source code only and never a file that the retention policy refuses. Both names of a renamed file count.
+// measured says whether the inventory of the analysis has the path. It cannot have the old one of a rename, so a file that
+// only moved to another folder counts as measured under both.
+func ChangeShown(change FileChange, measured func(path string) bool) bool {
+	moved := change.Status == FileStatusRenamed && path.Base(change.OldPath) == path.Base(change.NewPath) && measured(change.NewPath)
+	for _, name := range []string{change.OldPath, change.NewPath} {
+		if name != "" && (!sourcepolicy.RetainPath(name) || !moved && !measured(name) && !sourcepolicy.CodePath(name)) {
+			return false
+		}
+	}
+	return change.OldPath != "" || change.NewPath != ""
+}
+
+// WithoutText returns the change with empty rows. The line numbers stay, because pull request comments and the
+// measures on new code need them.
+func (c FileChange) WithoutText() FileChange {
+	hunks := c.Hunks
+	c.Hunks = nil
+	for _, hunk := range hunks {
+		hunk.Rows = append([]DiffRow(nil), hunk.Rows...)
+		for i := range hunk.Rows {
+			hunk.Rows[i].Text = ""
+		}
+		c.Hunks = append(c.Hunks, hunk)
+	}
+	return c
 }
 
 // Annotation is an immutable, detection-time source marker. Current issue and

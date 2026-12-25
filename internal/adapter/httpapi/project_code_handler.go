@@ -162,7 +162,7 @@ func codeFilesParams(r *http.Request) (projectuc.CodeFileFilter, error) {
 	query := r.URL.Query()
 	for key := range query {
 		switch key {
-		case "include_generated", "changed", "has_findings", "prefix", "status":
+		case "include_generated", "include_withheld", "changed", "has_findings", "prefix", "status":
 		default:
 			return projectuc.CodeFileFilter{}, fmt.Errorf("%w: unsupported query parameter: %s", shared.ErrValidation, key)
 		}
@@ -184,6 +184,11 @@ func codeFilesParams(r *http.Request) (projectuc.CodeFileFilter, error) {
 		return filter, err
 	} else if include != nil {
 		filter.IncludeGenerated = *include
+	}
+	if include, err := parseBool("include_withheld"); err != nil {
+		return filter, err
+	} else if include != nil {
+		filter.IncludeWithheld = *include
 	}
 	if filter.Changed, err = parseBool("changed"); err != nil {
 		return filter, err
@@ -257,7 +262,7 @@ func writeCodeError(w http.ResponseWriter, rt *Router, err error) {
 	// holding it succeeds. 410 would tell the client the artifact is gone for good.
 	case errors.Is(err, projectanalysis.ErrSourceMissingFromStore):
 		writeJSON(w, http.StatusServiceUnavailable, errorBody{Error: err.Error()})
-	case errors.Is(err, projectanalysis.ErrSourceNotRetained):
+	case errors.Is(err, projectanalysis.ErrSourceNotRetained), errors.Is(err, projectanalysis.ErrSourceWithheld):
 		writeJSON(w, http.StatusGone, errorBody{Error: err.Error()})
 	default:
 		writeError(w, rt.log, err)

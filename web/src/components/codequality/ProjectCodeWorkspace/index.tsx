@@ -211,6 +211,8 @@ export function ProjectCodeWorkspace({
               title="Select a source file"
               hint="Choose a captured file to inspect the immutable analysis snapshot."
             />
+          ) : selectedFile.sourceReason === 'withheld' ? (
+            <Unavailable file={selectedFile} analysisId={index.analysisId} />
           ) : view === 'source' ? (
             !selectedFile.sourceAvailable ? (
               <Unavailable file={selectedFile} analysisId={index.analysisId} />
@@ -1155,6 +1157,8 @@ export function unavailableHint(file: ProjectCodeFile, analysisId: string): stri
     case 'binary':
     case 'non_utf8':
       return 'This file is not UTF-8 text, so the snapshot keeps no rendered copy.'
+    case 'withheld':
+      return 'The project shows source code only, so the content of this file is not kept.'
     case null:
     case '':
       return 'Source was not retained for this immutable analysis.'

@@ -40,6 +40,13 @@ GET  /api/v1/projects/{key}/analyses/{id}/code/diff       new-code diff
 POST /api/v1/projects/{key}/analyses/{id}/source          publish source
 ```
 
+These views show source code only. The diff follows the same rule: the server returns no text for a changed file that
+the inventory did not measure as code, such as a Kubernetes manifest, or that it never keeps, such as `.env`. A
+deleted file, or the old name of a renamed one, counts as code by its extension; a measured file that only moved to
+another folder keeps its diff. The Code page still lists such a file as changed and says why, and `code/files` returns
+it with `include_withheld=true`. The analysis records which lines changed, so the measures on new code do not depend on
+this rule.
+
 Only files the analysis listed as retainable are accepted. `synapse-cli publish-source` uploads the
 source files an existing analysis listed, so the console can annotate code; it does not upload
 findings. To record a pipeline's scan result as an analysis, use

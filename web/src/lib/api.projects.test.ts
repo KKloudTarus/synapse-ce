@@ -271,7 +271,7 @@ describe('Projects API', () => {
     }) } as Response)
     const index = await api.listProjectCodeFiles('a b', 'a1')
     expect(index).toMatchObject({ analysisId: 'a1', head: { artifactDigest: 'sha256:head' }, capabilities: { unifiedDiff: true }, files: [{ path: 'src/main.go', sourceReason: null }] })
-    expect(fetchSpy).toHaveBeenLastCalledWith('/api/v1/projects/a%20b/analyses/a1/code/files', expect.any(Object))
+    expect(fetchSpy).toHaveBeenLastCalledWith('/api/v1/projects/a%20b/analyses/a1/code/files?include_withheld=true', expect.any(Object))
 
     fetchSpy.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({
       analysis_id: 'a1', head: {}, file: { path: 'src/main.go', status: 'modified', lines: 2, finding_count: 1, changed_line_count: 1, binary: false, generated: false, source_available: true }, from_line: 1, to_line: 2, total_lines: 2,

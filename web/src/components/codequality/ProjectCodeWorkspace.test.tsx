@@ -158,4 +158,14 @@ describe('ProjectCodeWorkspace', () => {
     expect(screen.queryByRole('dialog', { name: 'Captured files' })).not.toBeInTheDocument()
     expect(trigger).toHaveFocus()
   })
+
+  it('says why a changed file is withheld, also when its diff was requested', () => {
+    const withheld = { ...index.files[0], path: '.env', status: 'modified' as const, sourceAvailable: false, sourceReason: 'withheld' }
+    for (const view of ['source', 'unified'] as const) {
+      const { unmount } = render(<ProjectCodeWorkspace index={{ ...index, files: [withheld] }} source={null} diff={null} selectedPath=".env" selectedFindingId={null} view={view} onSelectFile={vi.fn()} onSelectFinding={vi.fn()} onView={vi.fn()} onRetrySource={vi.fn()} sourceError="gone" diffError="gone" />)
+      expect(screen.getByText(/shows source code only/)).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /retry/i })).not.toBeInTheDocument()
+      unmount()
+    }
+  })
 })
