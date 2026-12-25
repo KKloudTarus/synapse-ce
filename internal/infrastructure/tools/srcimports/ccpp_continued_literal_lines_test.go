@@ -118,3 +118,23 @@ func TestCppResolvedReferenceLineAfterContinuedLiteral(t *testing.T) {
 		})
 	}
 }
+
+func TestCppDirectiveContinuedLiteralKeepsTemplateReference(t *testing.T) {
+	for _, newline := range []string{"\n", "\r\n"} {
+		body := "#define LOG_MAX(T) printf(\"max:\\" + newline + "%d\", (int)std::numeric_limits<T>::max())" + newline
+		dir := writeCppTree(t, map[string]string{"a.cpp": body})
+		refs, _, err := NewCppSymbolScanner().ScanUnresolvedSymbolRefs(context.Background(), dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, ref := range refs {
+			if ref.Symbol == "std::numeric_limits::max" && ref.Line == 2 {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("refs = %+v, want std::numeric_limits::max on line 2", refs)
+		}
+	}
+}
