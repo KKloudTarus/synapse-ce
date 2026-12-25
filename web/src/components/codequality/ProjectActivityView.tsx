@@ -10,6 +10,7 @@ import {
   InfoCircle,
 } from '@untitledui/icons'
 import { useState } from 'react'
+import { useMeasuredWidth } from '../../hooks/useMeasuredWidth'
 import { overallDuplicationDensity } from '../../lib/projectDuplication'
 import type { ProjectAnalysis } from '../../lib/types'
 import { Button, Card, EmptyState, Pill, Select, cn } from '../ui'
@@ -191,10 +192,8 @@ export function ProjectActivityView({
               >
                 <button
                   type="button"
-                  className={cn(
-                    'flex w-full flex-wrap items-center justify-between gap-3.5 px-4 py-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand-solid',
-                    passed ? 'hover:bg-success-secondary' : isIncomplete ? 'hover:bg-warning-secondary' : 'hover:bg-error-secondary',
-                  )}
+                  // The hover mixes the state colour with the page background, so text only gains contrast.
+                  className="flex w-full flex-wrap items-center justify-between gap-3.5 px-4 py-3 text-left transition-colors hover:bg-primary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand-solid"
                   aria-expanded={open}
                   onClick={() => setExpanded(open ? null : analysis.id)}
                 >
@@ -406,14 +405,20 @@ function pointOf(analysis: ProjectAnalysis | undefined, mode: Mode, metric: Metr
   }
 }
 
+// The widest chart label is a 12-character commit; its neighbours need this much room.
+const LABEL_WIDTH = 92
+
 function Trend({ metric, points }: { metric: MetricKey; points: TrendPoint[] }) {
-  const width = 760
-  const height = 150
+  // Drawn at its real width: a fixed viewBox scales the text down with the card.
+  const [canvasRef, width] = useMeasuredWidth<HTMLDivElement>(760)
+  const height = 176
   const padLeft = 48
   const padRight = 32
   const padTop = 28
   const baselineY = height - 38
-  const plotWidth = width - padLeft - padRight
+  // The first value badge starts right of the axis labels, not over them.
+  const plotLeft = padLeft + 26
+  const plotWidth = Math.max(0, width - plotLeft - padRight)
   const plotHeight = baselineY - padTop
 
   const grade = ['security', 'reliability', 'maintainability'].includes(metric)
@@ -436,12 +441,16 @@ function Trend({ metric, points }: { metric: MetricKey; points: TrendPoint[] }) 
   const range = Math.max(1, max - min)
 
   const coords = points.map((point, index) => {
-    const x = points.length === 1 ? padLeft + plotWidth / 2 : padLeft + (index * plotWidth) / (points.length - 1)
+    const x = points.length === 1 ? plotLeft + plotWidth / 2 : plotLeft + (index * plotWidth) / (points.length - 1)
     const y = grade
       ? padTop + ((point.value - 1) / 4) * plotHeight
       : padTop + plotHeight - ((point.value - min) / range) * plotHeight
     return { x, y }
   })
+
+  // Labels that would overlap are left out, counted from the newest analysis. The table names every value.
+  const labelStep = points.length > 1 ? Math.ceil(LABEL_WIDTH / (plotWidth / (points.length - 1))) : 1
+  const labelled = (index: number) => (points.length - 1 - index) % labelStep === 0
 
   const title = grade
     ? `${metricLabel(`${metric}_rating`)} (A is best)`
@@ -470,12 +479,13 @@ function Trend({ metric, points }: { metric: MetricKey; points: TrendPoint[] }) 
   return (
     <div>
       {/* Seamless Chart Canvas */}
-      <div className="relative px-4 pt-3 pb-1">
+      <div className="px-4 pt-3 pb-1">
+        <div ref={canvasRef}>
         <svg
           viewBox={`0 0 ${width} ${height}`}
           role="img"
           aria-label={`${title} trend`}
-          className="h-44 w-full overflow-visible"
+          className="block h-44 w-full overflow-visible"
         >
           <title>{title} trend</title>
 
@@ -500,10 +510,10 @@ function Trend({ metric, points }: { metric: MetricKey; points: TrendPoint[] }) 
                 strokeWidth="1"
               />
               <text
-                x={padLeft - 10}
+                x={padLeft - 15}
                 y={tick.y + 3.5}
                 textAnchor="end"
-                className="fill-current text-secondary font-mono font-bold text-[10px]"
+                className="fill-current text-secondary font-mono font-bold text-[11px]"
               >
                 {tick.label}
               </text>
@@ -560,7 +570,7 @@ function Trend({ metric, points }: { metric: MetricKey; points: TrendPoint[] }) 
           )}
 
           {/* X-Axis Date & Commit Ticks below baseline */}
-          {coords.map((coord, index) => (
+          {coords.map((coord, index) => labelled(index) && (
             <g key={`xtick-${points[index].id}`}>
               <text
                 x={coord.x}
@@ -573,9 +583,9 @@ function Trend({ metric, points }: { metric: MetricKey; points: TrendPoint[] }) 
               {points[index].commit && (
                 <text
                   x={coord.x}
-                  y={baselineY + 26}
+                  y={baselineY + 28}
                   textAnchor="middle"
-                  className="fill-current text-tertiary font-mono text-[9.5px] font-medium"
+                  className="fill-current text-tertiary font-mono text-[11px] font-medium"
                 >
                   {points[index].commit}
                 </text>
@@ -586,17 +596,20 @@ function Trend({ metric, points }: { metric: MetricKey; points: TrendPoint[] }) 
           {/* GitHub Milestone Nodes ("Con ruồi") with High-Contrast Value Badges */}
           {coords.map((coord, index) => {
             const p = points[index]
+            const badgeWidth = Math.max(48, p.display.length * 7 + 12)
             return (
               <g key={p.id} className="cursor-pointer">
                 {/* Outer Glow Halo */}
-                <circle
-                  cx={coord.x}
-                  cy={coord.y}
-                  r="8"
-                  fill="var(--color-utility-blue-50)"
-                  stroke="var(--color-utility-blue-600)"
-                  strokeWidth="2.5"
-                />
+                {labelled(index) && (
+                  <circle
+                    cx={coord.x}
+                    cy={coord.y}
+                    r="8"
+                    fill="var(--color-utility-blue-50)"
+                    stroke="var(--color-utility-blue-600)"
+                    strokeWidth="2.5"
+                  />
+                )}
 
                 {/* Inner Core */}
                 <circle
@@ -612,11 +625,11 @@ function Trend({ metric, points }: { metric: MetricKey; points: TrendPoint[] }) 
                 </circle>
 
                 {/* Top Callout Value Badge */}
-                <g transform={`translate(${coord.x}, ${coord.y - 16})`}>
+                {labelled(index) && <g transform={`translate(${coord.x}, ${coord.y - 16})`}>
                   <rect
-                    x="-24"
+                    x={-badgeWidth / 2}
                     y="-11"
-                    width="48"
+                    width={badgeWidth}
                     height="18"
                     rx="4"
                     fill="var(--color-bg-primary)"
@@ -632,42 +645,41 @@ function Trend({ metric, points }: { metric: MetricKey; points: TrendPoint[] }) 
                     y="-2"
                     textAnchor="middle"
                     dominantBaseline="middle"
-                    className="fill-current text-primary font-mono font-bold text-[10px]"
+                    className="fill-current text-primary font-mono font-bold text-[11px]"
                   >
                     {p.display}
                   </text>
-                </g>
+                </g>}
               </g>
             )
           })}
         </svg>
+        </div>
       </div>
 
-      {/* Seamless History Data Table Strip */}
-      <div className="border-t border-secondary">
+      {/* One row per analysis, so a long history grows down inside the card and not sideways. */}
+      <div
+        role="region"
+        aria-label={`${title} history`}
+        tabIndex={0}
+        className="max-h-64 overflow-y-auto border-t border-secondary focus-visible:outline-2 focus-visible:outline-brand"
+      >
         <table className="w-full text-left text-xs">
-          <thead>
-            <tr className="border-b border-secondary bg-secondary text-secondary">
-              <th className="px-4 py-2 font-bold">Analysis</th>
-              {points.map((point) => (
-                <th key={point.id} className="px-4 py-2 text-right font-semibold">
-                  {shortDate(point.label)}
-                </th>
-              ))}
+          <thead className="sticky top-0 bg-secondary text-secondary">
+            <tr>
+              <th scope="col" className="px-4 py-2 font-bold">Analysis ({points.length})</th>
+              <th scope="col" className="px-2 py-2 font-bold">Commit</th>
+              <th scope="col" className="px-4 py-2 text-right font-bold first-letter:uppercase">{title}</th>
             </tr>
           </thead>
           <tbody>
-            <tr>
-              <th className="px-4 py-2 font-semibold text-tertiary">{title}</th>
-              {points.map((point) => (
-                <td
-                  key={point.id}
-                  className="px-4 py-2 text-right font-mono font-bold tabular-nums text-primary"
-                >
-                  {point.display}
-                </td>
-              ))}
-            </tr>
+            {[...points].reverse().map((point) => (
+              <tr key={point.id} className="border-t border-secondary">
+                <th scope="row" className="px-4 py-2 font-medium text-primary">{point.label}</th>
+                <td className="whitespace-nowrap px-2 py-2 font-mono text-tertiary">{point.commit || 'unknown'}</td>
+                <td className="px-4 py-2 text-right font-mono font-bold tabular-nums text-primary">{point.display}</td>
+              </tr>
+            ))}
           </tbody>
         </table>
       </div>
@@ -758,7 +770,7 @@ function AuditMetric({ label, value, delta }: { label: string; value: number; de
       {delta !== undefined && (
         <div
           className={cn(
-            'mt-0.5 font-mono text-[10px] font-semibold tabular-nums',
+            'mt-0.5 font-mono text-[11px] font-semibold tabular-nums',
             delta > 0
               ? 'text-error-primary'
               : delta < 0

@@ -187,10 +187,10 @@ export function GateEvidence({
             <div
               key={`${result.condition.metric}-${index}`}
               className={cn(
-                'flex items-center justify-between gap-2.5 rounded-lg border px-3.5 py-2.5 text-xs transition-all shadow-2xs',
+                'flex items-center justify-between gap-2.5 rounded-lg border px-3.5 py-2.5 text-xs shadow-2xs',
                 isPassed
-                  ? 'border-utility-green-300 bg-success-primary hover:bg-success-secondary'
-                  : 'border-error bg-error-primary hover:bg-error-secondary',
+                  ? 'border-utility-green-300 bg-success-primary'
+                  : 'border-error bg-error-primary',
               )}
             >
               <div className="min-w-0 flex-1">

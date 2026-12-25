@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ProjectActivityView } from './ProjectActivityView'
 
 const analysis = {
@@ -43,12 +43,67 @@ describe('ProjectActivityView', () => {
     const labels = [...chart.querySelectorAll('text')]
     expect(labels.length).toBeGreaterThan(3)
     for (const label of labels) {
-      expect(label).toHaveClass('fill-current')
+      expect(label).toHaveClass('fill-current', 'text-[11px]')
       expect(label.getAttribute('class')).toMatch(/\btext-(primary|secondary|tertiary)\b/)
     }
     for (const badge of chart.querySelectorAll('rect')) {
       expect(badge).toHaveAttribute('fill', 'var(--color-bg-primary)')
     }
+  })
+
+  describe('at a measured width', () => {
+    const history = (count: number) => Array.from({ length: count }, (_, i) => ({
+      ...analysis, id: `h${i}`, createdAt: new Date(Date.UTC(2026, 6, 30 - i, 12)).toISOString(),
+      sourceCommit: `c0ffee${String(i).padStart(6, '0')}ff`, issues: { ...analysis.issues, total: 100 + i },
+    }))
+    const at = (width: number) => vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(width)
+    afterEach(() => vi.restoreAllMocks())
+
+    it.each([290, 1326])('draws the chart at %d px without scaling its text', (width) => {
+      at(width)
+      render(<ProjectActivityView analyses={history(3)} />)
+      expect(screen.getByRole('img', { name: /issues trend/ })).toHaveAttribute('viewBox', `0 0 ${width} 176`)
+    })
+
+    it.each([
+      [290, 25],
+      [290, 3],
+      [290, 1],
+      [1326, 25],
+      [1326, 100],
+    ])('keeps chart labels apart at %d px with %d analyses', (width, count) => {
+      at(width)
+      render(<ProjectActivityView analyses={history(count)} />)
+      const chart = screen.getByRole('img', { name: /issues trend/ })
+      const commits = within(chart).getAllByText(/^c0ffee/, { selector: 'text' }).map((label) => Number(label.getAttribute('x')))
+      expect(within(chart).getByText('c0ffee000000', { selector: 'text' })).toBeInTheDocument()
+      commits.slice(1).forEach((x, i) => expect(x - commits[i]).toBeGreaterThanOrEqual(92))
+      const badges = [...chart.querySelectorAll('rect')]
+      expect(badges).toHaveLength(commits.length)
+      const tick = Math.max(...[...chart.querySelectorAll('text[text-anchor="end"]')].map((t) => Number(t.getAttribute('x'))))
+      expect(commits[0] - Number(badges[0].getAttribute('width')) / 2).toBeGreaterThan(tick)
+    })
+
+    it('widens the badge for a large value', () => {
+      at(290)
+      render(<ProjectActivityView analyses={[{ ...analysis, issues: { ...analysis.issues, total: 1234567 } }]} />)
+      const chart = screen.getByRole('img', { name: /issues trend/ })
+      expect(within(chart).getByText('1,234,567')).toBeInTheDocument()
+      expect(Number(chart.querySelector('rect')!.getAttribute('width'))).toBeGreaterThanOrEqual(9 * 7)
+    })
+
+    it('lists every analysis in the history table, newest first, whatever the chart labels', () => {
+      at(290)
+      render(<ProjectActivityView analyses={history(25)} />)
+      const table = screen.getByRole('region', { name: 'issues history' })
+      expect(table).toHaveAttribute('tabindex', '0')
+      expect(table).toHaveClass('max-h-64', 'overflow-y-auto')
+      const rows = within(table).getAllByRole('row').slice(1)
+      expect(rows).toHaveLength(25)
+      expect(rows[0]).toHaveTextContent('c0ffee000000100')
+      expect(rows[24]).toHaveTextContent('c0ffee000024124')
+      expect(within(table).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Analysis (25)', 'Commit', 'issues'])
+    })
   })
 
   it('omits coverage direction when the immediate predecessor has no coverage', () => {
