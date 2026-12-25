@@ -28,6 +28,7 @@ type projectIssueResponse struct {
 	Language            string                  `json:"language"`
 	File                string                  `json:"file"`
 	Location            string                  `json:"location"`
+	FindingIdentity     string                  `json:"finding_identity,omitempty"`
 	SourceLocation      *finding.SourceLocation `json:"source_location,omitempty"`
 	Status              string                  `json:"status"`
 	Version             int                     `json:"version"`
@@ -160,10 +161,14 @@ func (rt *Router) projectIssueHistory(w http.ResponseWriter, r *http.Request) {
 }
 
 func projectIssueDTO(item issue.Issue, ruleName string) projectIssueResponse {
+	var identity string
+	if item.SourceLocation != nil {
+		identity = item.FindingIdentity
+	}
 	return projectIssueResponse{
 		ID: item.ID.String(), RuleKey: item.RuleKey, RuleName: ruleName, Type: string(item.Type),
 		Title: item.Title, Description: item.Description, Severity: string(item.Severity), FindingKind: string(item.Kind),
-		CWE: item.CWE, Language: item.Language, File: item.File, Location: item.Location, SourceLocation: item.SourceLocation,
+		CWE: item.CWE, Language: item.Language, File: item.File, Location: item.Location, SourceLocation: item.SourceLocation, FindingIdentity: identity,
 		Status: string(item.Status), Version: item.Version, IsNew: item.IsNew,
 		FirstSeenAnalysisID: item.FirstSeenAnalysisID, LastSeenAnalysisID: item.LastSeenAnalysisID,
 		FirstSeenAt: item.FirstSeenAt, LastSeenAt: item.LastSeenAt,

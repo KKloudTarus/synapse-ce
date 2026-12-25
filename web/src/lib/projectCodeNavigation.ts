@@ -83,11 +83,6 @@ export function findingPosition(finding: { location: string; sourceLocation?: Fi
   return position
 }
 
-/** The Code page itself, keeping an explicitly chosen branch. */
-export function projectCodeRoot(projectKey: string, branch: string | null): string {
-  return projectCodePath(projectKey, { analysisId: null, path: null, view: 'source', line: null, findingId: null }, branch ?? '')
-}
-
 export function projectCodePath(projectKey: string, selection: ProjectCodeSelection, branch = ''): string {
   const params = new URLSearchParams()
   if (selection.analysisId) params.set('analysis', selection.analysisId)

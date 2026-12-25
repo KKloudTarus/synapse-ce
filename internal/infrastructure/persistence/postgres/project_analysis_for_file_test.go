@@ -56,11 +56,10 @@ func TestProjectAnalysisStoreGetForFileKeepsWhatTheFileNeeds(t *testing.T) {
 	full := projectanalysis.Analysis{
 		ID: "file-" + suffix, TenantID: tenantID.String(), ProjectID: projectID.String(), ProjectKey: "k", CreatedAt: time.Now().UTC().Truncate(time.Microsecond),
 		SourceRef: "main", SourceCommit: "head", SourceBackend: projectanalysis.SourceBackendLocal,
-		SourceRevision:     projectanalysis.SourceRevision{Head: "head"},
-		Capabilities:       projectanalysis.SourceCapabilities{Source: projectanalysis.Capability{Available: true}},
-		SourceManifest:     projectanalysis.SourceManifest{Files: []projectanalysis.SourceFile{{Path: "main.go", Digest: "1", Lines: 3, Available: true}, {Path: odd, Digest: "2", Lines: 4, Available: true}}},
-		Comparison:         projectanalysis.Comparison{Available: true, BaseRef: "main", BaseManifest: projectanalysis.SourceManifest{Files: []projectanalysis.SourceFile{{Path: "gone.go", Digest: "3", Available: true}}}},
-		ConfigurationFiles: []string{"pod.yaml"},
+		SourceRevision: projectanalysis.SourceRevision{Head: "head"},
+		Capabilities:   projectanalysis.SourceCapabilities{Source: projectanalysis.Capability{Available: true}},
+		SourceManifest: projectanalysis.SourceManifest{Files: []projectanalysis.SourceFile{{Path: "main.go", Digest: "1", Lines: 3, Available: true}, {Path: odd, Digest: "2", Lines: 4, Available: true}}},
+		Comparison:     projectanalysis.Comparison{Available: true, BaseRef: "main", BaseManifest: projectanalysis.SourceManifest{Files: []projectanalysis.SourceFile{{Path: "gone.go", Digest: "3", Available: true}}}},
 		FileChanges: []projectanalysis.FileChange{
 			{Status: projectanalysis.FileStatusModified, OldPath: "main.go", NewPath: "main.go", Added: []projectanalysis.LineRange{{Start: 1, End: 2}}},
 			{Status: projectanalysis.FileStatusDeleted, OldPath: "gone.go"},

@@ -2085,6 +2085,7 @@ export interface FindingPosition {
 
 export interface Hotspot {
   id: string
+  findingIdentity?: string
   ruleKey: string
   ruleName: string
   title: string
@@ -2161,6 +2162,7 @@ export type IssueStatus = 'open' | 'accepted' | 'false_positive' | 'wont_fix'
 
 export interface ProjectIssue {
   id: string
+  findingIdentity?: string
   ruleKey: string
   ruleName: string
   type: RuleType

@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { LocatedFinding } from '../../hooks/useFindingSourceLink'
+import { codeQualityApi } from '../../lib/api/code-quality'
 import { FindingLocation } from './FindingLocation'
 
 const finding: LocatedFinding = {
@@ -62,12 +63,13 @@ describe('FindingLocation', () => {
 
   it('names the line even when the analysis holds no matching marker', async () => {
     serve(200, file('overlay/change.yaml', 3, { findings: [] }))
-    show(finding)
+    show({ ...finding, findingIdentity: 'identity-1' })
     const link = await screen.findByRole('link')
     expect(link.getAttribute('href')).toMatch(/&line=3$/)
   })
 
   it.each([
+    ['a legacy finding without a matching marker', 200, file('overlay/change.yaml', 3, { findings: [] })],
     ['source that was not retained', 410, { error: 'source not retained' }],
     ['source that fails its integrity check', 409, { error: 'integrity' }],
     ['a storage failure', 503, { error: 'try again' }],
@@ -83,13 +85,62 @@ describe('FindingLocation', () => {
     expect(screen.queryByRole('link')).not.toBeInTheDocument()
   })
 
-  it('stays text for a secret that is only in the Git history', async () => {
+  it.each(['', ':history:abc123'])('keeps a legacy secret as text even with a single marker (%s)', async (suffix) => {
     const marker = (id: string) => ({ id, rule_key: 'k8s-privileged', location: { file: 'overlay/change.yaml', start_line: 3, end_line: 3 } })
-    const fetch = serve(200, file('overlay/change.yaml', 3, { findings: [marker('secret:k8s-privileged:overlay/change.yaml:3:history:abc123')] }))
+    const fetch = serve(200, file('overlay/change.yaml', 3, { findings: [marker('secret:k8s-privileged:overlay/change.yaml:3' + suffix)] }))
     show(finding)
     await waitFor(() => expect(fetch).toHaveBeenCalled())
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(screen.queryByRole('link')).not.toBeInTheDocument()
+  })
+
+  it.each([false, true])('stays text when current and history markers match in either order (%s)', async (historyFirst) => {
+    const marker = (id: string) => ({ id, rule_key: 'k8s-privileged', location: { file: 'overlay/change.yaml', start_line: 3, end_line: 3 } })
+    const markers = [marker('secret:k8s-privileged:overlay/change.yaml:3'), marker('secret:k8s-privileged:overlay/change.yaml:3:history:abc123')]
+    if (historyFirst) markers.reverse()
+    const fetch = serve(200, file('overlay/change.yaml', 3, { findings: markers }))
+    show(finding)
+    await waitFor(() => expect(fetch).toHaveBeenCalled())
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(screen.queryByRole('link')).not.toBeInTheDocument()
+  })
+
+  it.each([false, true])('links only the exact current finding with either marker order (%s)', async (historyFirst) => {
+    const marker = (id: string) => ({ id, rule_key: 'k8s-privileged', location: { file: 'overlay/change.yaml', start_line: 3, end_line: 3 } })
+    const current = 'secret:k8s-privileged:overlay/change.yaml:3'
+    const markers = [marker(current), marker(current + ':history:abc123')]
+    if (historyFirst) markers.reverse()
+    serve(200, file('overlay/change.yaml', 3, { findings: markers }))
+    show({ ...finding, findingIdentity: current })
+    expect((await screen.findByRole('link')).getAttribute('href')).toContain('finding=' + encodeURIComponent(current))
+  })
+
+  it.each([false, true])('leaves history findings as text with either marker order (%s)', async (historyFirst) => {
+    const marker = (id: string) => ({ id, rule_key: 'k8s-privileged', location: { file: 'overlay/change.yaml', start_line: 3, end_line: 3 } })
+    const current = 'secret:k8s-privileged:overlay/change.yaml:3'
+    const markers = [marker(current), marker(current + ':history:abc123')]
+    if (historyFirst) markers.reverse()
+    const fetch = serve(200, file('overlay/change.yaml', 3, { findings: markers }))
+    show({ ...finding, findingIdentity: current + ':history:abc123' })
+    await waitFor(() => expect(fetch).toHaveBeenCalled())
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(screen.queryByRole('link')).not.toBeInTheDocument()
+  })
+
+  it('leaves a known history finding as text even without a marker', async () => {
+    const fetch = serve(200, file('overlay/change.yaml', 3, { findings: [] }))
+    show({ ...finding, findingIdentity: 'secret:k8s-privileged:overlay/change.yaml:3:history:abc123' })
+    await waitFor(() => expect(fetch).toHaveBeenCalled())
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(screen.queryByRole('link')).not.toBeInTheDocument()
+  })
+
+  it.each(['issue', 'hotspot'] as const)('maps the %s finding identity from the API', async (kind) => {
+    serve(200, { finding_identity: 'identity-1' })
+    const result = kind === 'issue'
+      ? await codeQualityApi.getProjectIssue('p', 'id')
+      : await codeQualityApi.getProjectHotspot('p', 'id')
+    expect(result.findingIdentity).toBe('identity-1')
   })
 
   it('drops the link of the previous finding while the next one is being checked', async () => {

@@ -125,13 +125,10 @@ type Analysis struct {
 	SourceManifest SourceManifest     `json:"source_manifest,omitempty"`
 	// SourceBackend is the storage that holds SourceManifest's bytes. It is storage metadata, separate
 	// from the analysis's server or CI provenance, and empty for analyses that predate it (local).
-	SourceBackend string       `json:"source_backend,omitempty"`
-	Comparison    Comparison   `json:"comparison,omitempty"`
-	FileChanges   []FileChange `json:"file_changes,omitempty"`
-	Annotations   []Annotation `json:"annotations,omitempty"`
-	// ConfigurationFiles lists the files outside the measured code that a reader may open. It is decided once,
-	// from the scan that made the analysis, and is empty on analyses stored before it existed.
-	ConfigurationFiles []string                          `json:"configuration_files,omitempty"`
+	SourceBackend      string                            `json:"source_backend,omitempty"`
+	Comparison         Comparison                        `json:"comparison,omitempty"`
+	FileChanges        []FileChange                      `json:"file_changes,omitempty"`
+	Annotations        []Annotation                      `json:"annotations,omitempty"`
 	Measures           qualitygate.Snapshot              `json:"measures"`
 	Gate               qualitygate.Result                `json:"gate"`
 	GateInfo           GateInfo                          `json:"gate_info"`
@@ -249,7 +246,6 @@ type Input struct {
 	Comparison               Comparison
 	FileChanges              []FileChange
 	Annotations              []Annotation
-	ConfigurationFiles       []string
 	Findings                 []finding.Finding
 	Gate                     qualitygate.Gate
 	GateSource               string
@@ -371,7 +367,7 @@ func Build(in Input) (Analysis, error) {
 		ID: in.ID, TenantID: in.TenantID.String(), ProjectID: in.ProjectID.String(),
 		ProjectKey: in.ProjectKey, CreatedAt: in.CreatedAt, Origin: origin, CI: in.CI, SourceRef: in.SourceRef,
 		SourceCommit: in.SourceCommit, SourceRevision: in.SourceRevision,
-		Capabilities: in.Capabilities, SourceManifest: in.SourceManifest, SourceBackend: in.SourceBackend, Comparison: in.Comparison, FileChanges: in.FileChanges, Annotations: in.Annotations, ConfigurationFiles: in.ConfigurationFiles,
+		Capabilities: in.Capabilities, SourceManifest: in.SourceManifest, SourceBackend: in.SourceBackend, Comparison: in.Comparison, FileChanges: in.FileChanges, Annotations: in.Annotations,
 		Measures: measures, Gate: gate,
 		GateInfo: GateInfo{Key: gateDef.Key, Name: gateName, Source: gateSource}, Issues: counts,
 		InternalIssues: issues, NewCode: newCode,

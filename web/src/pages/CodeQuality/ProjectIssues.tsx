@@ -1,5 +1,4 @@
 import {
-  ArrowRight,
   ChevronDown,
   ChevronRight,
   ChevronUp,
@@ -11,7 +10,7 @@ import {
   XClose,
 } from '@untitledui/icons'
 import { useEffect, useMemo, useState } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { useSearchParams } from 'react-router-dom'
 import { Button, EmptyState, ErrorState, Spinner, cn } from '../../components/ui'
 import { useFetch } from '../../hooks'
 import { api, ApiError } from '../../lib/api'
@@ -25,7 +24,6 @@ import {
   type Severity,
 } from '../../lib/types'
 import { useProjectRouteContext } from './CodeQualityProject'
-import { projectCodePath, projectCodeRoot } from '../../lib/projectCodeNavigation'
 import { FacetItem, IssueItemRow } from './components/IssueItemRow'
 import { IssueDetail } from './components/IssueDetail'
 import { DEFAULT_FILE_LIMIT, groupIssuesByFile, severityBadge, statusBadge } from './components/projectIssueHelpers'
@@ -498,16 +496,6 @@ export function ProjectIssuesPage() {
                                 </span>
                               )}
                             </div>
-
-                            <Link
-                              to={fileIssues[0].file
-                                ? projectCodePath(projectKey, { analysisId: fileIssues[0].lastSeenAnalysisId, path: fileIssues[0].file, view: 'source', line: null, findingId: null }, params.get('branch') ?? '')
-                                : projectCodeRoot(projectKey, params.get('branch'))}
-                              className="inline-flex items-center gap-1 font-semibold text-brand-secondary hover:underline pl-1"
-                            >
-                              <span>Open</span>
-                              <ArrowRight className="size-3" aria-hidden="true" />
-                            </Link>
                           </div>
                         </div>
 

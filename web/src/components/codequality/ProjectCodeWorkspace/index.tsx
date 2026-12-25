@@ -203,6 +203,8 @@ export function ProjectCodeWorkspace({
           />
           {!selectedFile && selectedPath && contentError ? (
             <PaneError message={contentError} onRetry={onRetrySource} />
+          ) : !selectedFile && selectedPath ? (
+            <CodeSkeleton />
           ) : !selectedFile ? (
             <EmptyState
               icon={FileCode2}
@@ -447,8 +449,7 @@ function SourcePane({
   onSelectFinding: (finding: ProjectCodeFinding | null) => void
   onNavigateLine?: (line: number) => void
 }) {
-  // A link can name a line without a finding. The first line of a window is where paging lands, not a choice.
-  const targetLine = !selectedFinding && selectedLine !== source.fromLine ? selectedLine : null
+  const targetLine = !selectedFinding ? selectedLine : null
   const parent = useRef<HTMLDivElement>(null)
 
   const byLine = useMemo(() => {

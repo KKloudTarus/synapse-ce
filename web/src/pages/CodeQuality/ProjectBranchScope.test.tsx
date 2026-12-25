@@ -103,7 +103,7 @@ describe('project pages follow the chosen branch', () => {
     expect(search.get('branch')).toBe('dev')
     expect(search.get('status')).toBe('open')
     expect(search.get('id')).toBeNull()
-    expect(screen.getByRole('link', { name: 'Open' })).toHaveAttribute('href', `${BASE}/code?analysis=a1&path=src%2Fon-dev.go&branch=dev`)
+    expect(screen.queryByRole('link', { name: 'Open' })).not.toBeInTheDocument()
   })
 
   it('does not add a late page of the previous branch to the new one', async () => {

@@ -195,6 +195,7 @@ function mapFindingPosition(r: any): FindingPosition | undefined {
 function mapHotspot(r: any): Hotspot {
   return {
     id: r.id ?? '',
+    findingIdentity: r.finding_identity || undefined,
     ruleKey: r.rule_key ?? '',
     ruleName: r.rule_name ?? '',
     title: r.title ?? '',
@@ -226,6 +227,7 @@ function mapHotspotReviewEvent(r: any): HotspotReviewEvent {
 function mapProjectIssue(r: any): ProjectIssue {
   return {
     id: r.id ?? '',
+    findingIdentity: r.finding_identity || undefined,
     ruleKey: r.rule_key ?? '',
     ruleName: r.rule_name ?? '',
     type: asRuleType(r.type),

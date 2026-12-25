@@ -360,9 +360,6 @@ func codeFiles(analysis projectanalysis.Analysis) []CodeFile {
 	}
 	languages := map[string]string{}
 	paths := map[string]struct{}{}
-	for _, path := range analysis.ConfigurationFiles {
-		paths[path] = struct{}{}
-	}
 	for _, node := range analysis.Snapshot.Nodes {
 		if node.Kind == measure.NodeFile {
 			paths[node.Path] = struct{}{}

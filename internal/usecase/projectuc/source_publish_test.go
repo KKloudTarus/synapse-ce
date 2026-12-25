@@ -133,7 +133,6 @@ func TestPublishSourceIsServedThroughReadCodeFileAndExcludesSecrets(t *testing.T
 			{FindingKey: "pod", RuleKey: "kubernetes-privileged", Kind: finding.KindMisconfig, Severity: shared.SeverityHigh, Status: finding.StatusOpen, Location: finding.SourceLocation{File: "deploy/pod.yaml", StartLine: 2, EndLine: 2}},
 			{FindingKey: "token", RuleKey: "secret", Kind: finding.KindSecret, Severity: shared.SeverityHigh, Status: finding.StatusOpen, Location: finding.SourceLocation{File: "deploy/token.yaml", StartLine: 1, EndLine: 1}},
 		},
-		ConfigurationFiles: []string{"deploy/pod.yaml"},
 	}
 	if err := analyses.Save(ctx, analysis); err != nil {
 		t.Fatal(err)
@@ -156,7 +155,7 @@ func TestPublishSourceIsServedThroughReadCodeFileAndExcludesSecrets(t *testing.T
 	if manifest.Writer == nil || manifest.Writer.Actor != "ci-bot" || manifest.Writer.ToolVersion != "synapse-cli/test" || manifest.Digest == "" || manifest.Digest != manifest.ArtifactDigest() {
 		t.Fatalf("manifest provenance/digest not sealed: %+v", manifest)
 	}
-	if len(manifest.Files) != 2 || manifest.Files[0].Path != "deploy/pod.yaml" || !manifest.Files[0].Available || manifest.Files[1].Path != "src/main.go" || !manifest.Files[1].Available {
+	if len(manifest.Files) != 1 || manifest.Files[0].Path != "src/main.go" || !manifest.Files[0].Available {
 		t.Fatalf("unexpected retained files: %+v", manifest.Files)
 	}
 	if len(analyses.audits) != 1 || analyses.audits[0].Actor != "ci-bot" || analyses.audits[0].Action != ports.ProjectSourcePublishAuditAction || analyses.audits[0].Metadata["artifact_digest"] != manifest.Digest {
@@ -172,15 +171,8 @@ func TestPublishSourceIsServedThroughReadCodeFileAndExcludesSecrets(t *testing.T
 	if !caps.Source.Available || view.File.Path != "src/main.go" || len(view.Lines) != 3 || view.Lines[0].Content != "package main" {
 		t.Fatalf("view=%+v caps=%+v", view, caps)
 	}
-	// A reader can open the line of a finding in a manifest, which is not measured as code.
-	manifestView, _, err := svc.ReadCodeFile(ctx, p.TenantID, p.Key, analysis.ID, "deploy/pod.yaml", 2, 2)
-	if err != nil || len(manifestView.Lines) != 1 || manifestView.Lines[0].Content != "privileged: true" || len(manifestView.Findings) != 1 || manifestView.Findings[0].ID != "pod" {
-		t.Fatalf("manifest view=%+v err=%v", manifestView, err)
-	}
-	if _, _, err := svc.ReadCodeFile(ctx, p.TenantID, p.Key, analysis.ID, "deploy/token.yaml", 1, 1); !errors.Is(err, shared.ErrNotFound) {
-		t.Fatalf("file with a secret finding: error=%v, want not found", err)
-	}
-	for _, forbidden := range []string{".env", "deploy/private.pem", "outside.txt", "deploy/token.yaml"} {
+	// An annotation alone cannot authorize retaining an uploaded file outside the snapshot.
+	for _, forbidden := range []string{".env", "deploy/private.pem", "outside.txt", "deploy/pod.yaml", "deploy/token.yaml"} {
 		if _, _, err := artifacts.Load(ctx, p.TenantID, p.ID, analysis.ID, forbidden); !errors.Is(err, projectanalysis.ErrSourceNotRetained) {
 			t.Fatalf("%s load error=%v, want not retained", forbidden, err)
 		}

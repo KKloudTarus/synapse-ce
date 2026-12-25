@@ -17,7 +17,7 @@ vi.mock('./CodeQualityProject', () => ({
   useProjectRouteContext: () => context,
 }))
 vi.mock('../../components/codequality/ProjectCodeWorkspace', () => ({
-  ProjectCodeWorkspace: ({ index, view, onSelectFile, onSelectFinding, onNavigateLine }: { index: { analysisId: string }; view: string; onSelectFile: (path: string) => void; onSelectFinding: (finding: null) => void; onNavigateLine: (line: number) => void }) => <div>Analysis {index.analysisId}<div>View {view}</div><button onClick={() => onSelectFile('unchanged.go')}>Select unchanged</button><button onClick={() => onSelectFinding(null)}>Clear finding</button><button onClick={() => onNavigateLine(1001)}>Next source window</button></div>,
+  ProjectCodeWorkspace: ({ index, source, sourceError, view, onSelectFile, onSelectFinding, onNavigateLine }: { index: { analysisId: string }; source: { file: { path: string } } | null; sourceError: string | null; view: string; onSelectFile: (path: string) => void; onSelectFinding: (finding: null) => void; onNavigateLine: (line: number) => void }) => <div>Analysis {index.analysisId}<div>View {view}</div>{source?.file && <div>Source {source.file.path}</div>}{sourceError && <div>{sourceError}</div>}<button onClick={() => onSelectFile('unchanged.go')}>Select unchanged</button><button onClick={() => onSelectFinding(null)}>Clear finding</button><button onClick={() => onNavigateLine(1001)}>Next source window</button></div>,
 }))
 
 import { api } from '../../lib/api'
@@ -74,6 +74,31 @@ describe('ProjectCodePage', () => {
     expect(await screen.findByText('Analysis pinned')).toBeInTheDocument()
     expect(api.projectOverview).not.toHaveBeenCalled()
     expect(screen.getByTestId('location')).toHaveTextContent('?analysis=pinned')
+  })
+
+  it('opens a selected source file omitted from an empty index', async () => {
+    vi.mocked(api.listProjectCodeFiles).mockResolvedValueOnce({ ...index('pinned'), files: [] })
+    vi.mocked(api.projectCodeFile).mockResolvedValueOnce({ file: { path: 'generated.go' } } as never)
+    renderPage('/code?analysis=pinned&path=generated.go&line=42')
+
+    expect(await screen.findByText('Source generated.go')).toBeInTheDocument()
+    expect(api.projectCodeFile).toHaveBeenCalledWith('project', 'pinned', 'generated.go', 1, expect.any(AbortSignal))
+  })
+
+  it('shows an empty state when no file is selected and the index is empty', async () => {
+    vi.mocked(api.listProjectCodeFiles).mockResolvedValueOnce({ ...index('pinned'), files: [] })
+    renderPage('/code?analysis=pinned')
+
+    expect(await screen.findByText('No captured files')).toBeInTheDocument()
+    expect(api.projectCodeFile).not.toHaveBeenCalled()
+  })
+
+  it('shows a source error when a selected file is unavailable and the index is empty', async () => {
+    vi.mocked(api.listProjectCodeFiles).mockResolvedValueOnce({ ...index('pinned'), files: [] })
+    vi.mocked(api.projectCodeFile).mockRejectedValueOnce(new Error('Source unavailable'))
+    renderPage('/code?analysis=pinned&path=generated.go&line=42')
+
+    expect(await screen.findByText('Source unavailable')).toBeInTheDocument()
   })
 
   it('uses source for a direct diff URL to an unchanged file', async () => {

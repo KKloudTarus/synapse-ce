@@ -116,7 +116,7 @@ export function ProjectCodePage() {
   if (error && !index) return <div className="space-y-3"><ErrorState message={error} /><Button variant="secondary" onClick={() => setRefresh((value) => value + 1)}>Retry</Button></div>
   if (!analysisId) return loading ? <div className="h-20" /> : <ProjectRouteEmpty running={isRunning} />
   if (loading || !index) return <div className="h-20" />
-  if (!index.files.length) return <EmptyState icon={FileCode01} title="No captured files" hint="This immutable analysis has no source files available for Code review." />
+  if (!index.files.length && !selection.path) return <EmptyState icon={FileCode01} title="No captured files" hint="This immutable analysis has no source files available for Code review." />
 
   return <div className="space-y-3">
     {isRunning && <div className="rounded-lg border border-brand/30 bg-brand/10 px-4 py-3 text-sm text-tertiary">A new analysis is running. This workspace remains {selection.analysisId ? 'pinned to immutable analysis ' : 'on the latest completed analysis '}<span className="font-mono">{analysisId}</span>.</div>}

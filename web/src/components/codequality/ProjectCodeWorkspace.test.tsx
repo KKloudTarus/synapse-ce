@@ -54,14 +54,23 @@ describe('ProjectCodeWorkspace', () => {
     expect(select).toHaveBeenCalledWith(null)
   })
 
-  it('marks a linked line that has no finding, but not the line that paging lands on', () => {
+  it('marks a linked line even at the start of a source window', () => {
     const quiet = { ...source, findings: [] }
     const props = { index, source: quiet, diff: null, selectedPath: 'src/main.ts', selectedFindingId: null, view: 'source' as const, onSelectFile: vi.fn(), onSelectFinding: vi.fn(), onView: vi.fn(), onRetrySource: vi.fn(), sourceError: null, diffError: null }
     const { container, rerender } = render(<ProjectCodeWorkspace {...props} selectedLine={2} />)
     const marked = () => [...container.querySelectorAll('[data-index].border-l-brand-solid')].map((row) => row.getAttribute('data-index'))
     expect(marked()).toEqual(['1'])
     rerender(<ProjectCodeWorkspace {...props} selectedLine={1} />)
-    expect(marked()).toEqual([])
+    expect(marked()).toEqual(['0'])
+    const nextWindow = { ...quiet, fromLine: 1001, toLine: 1001, totalLines: 1001, lines: [{ ...quiet.lines[0], number: 1001 }] }
+    rerender(<ProjectCodeWorkspace {...props} source={nextWindow} selectedLine={1001} />)
+    expect(marked()).toEqual(['0'])
+  })
+
+  it('shows loading while a selected file outside the index is requested', () => {
+    render(<ProjectCodeWorkspace index={{ ...index, files: [] }} source={null} diff={null} selectedPath="generated.go" selectedFindingId={null} view="source" onSelectFile={vi.fn()} onSelectFinding={vi.fn()} onView={vi.fn()} onRetrySource={vi.fn()} sourceError={null} diffError={null} />)
+    expect(screen.getByRole('status', { name: 'Loading code' })).toBeInTheDocument()
+    expect(screen.queryByText('Select a source file')).not.toBeInTheDocument()
   })
 
   it('shows a linked generated file, which the file list leaves out', () => {

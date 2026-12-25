@@ -40,14 +40,6 @@ GET  /api/v1/projects/{key}/analyses/{id}/code/diff       new-code diff
 POST /api/v1/projects/{key}/analyses/{id}/source          publish source
 ```
 
-The inventory holds the files measured as code, and each other file that a finding names, such as a Kubernetes
-manifest. A file of the second kind is left out when the secret scan or a rule for hardcoded credentials had a hit
-in it. That includes a hit that a severity, path, changed-lines or quality profile filter keeps out of the
-findings. A line that its author marked as allowed, for example with `gitleaks:allow`, is not a hit. If the secret
-scan was off or did not read the whole tree, the inventory holds only measured code. The
-same applies to a result that an older CLI pushed. Upgrade the server before the CLI, because a server without this
-feature refuses the result of a CLI that has it.
-
 Only files the analysis listed as retainable are accepted. `synapse-cli publish-source` uploads the
 source files an existing analysis listed, so the console can annotate code; it does not upload
 findings. To record a pipeline's scan result as an analysis, use

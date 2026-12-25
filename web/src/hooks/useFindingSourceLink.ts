@@ -5,6 +5,7 @@ import { useFetch } from './useFetch'
 
 export interface LocatedFinding {
   ruleKey: string
+  findingIdentity?: string
   location: string
   sourceLocation?: FindingPosition
   lastSeenAnalysisId: string
@@ -25,8 +26,11 @@ export function useFindingSourceLink(projectKey: string, finding: LocatedFinding
     { enabled: position !== null && analysisId !== '', deps: [projectKey, analysisId, file, line] },
   )
   if (!data || data.analysisId !== analysisId || data.file.path !== file || !data.lines.some((item) => item.number === line)) return null
-  const marker = data.findings.find((item) => item.ruleKey === finding.ruleKey && item.location.startLine === line)
-  // A secret found in the Git history names a line of an old commit, not of the scanned source.
-  if (marker && /^secret:.*:history(:|$)/.test(marker.id)) return null
+  // A history finding names an old commit, not the scanned source.
+  if (finding.findingIdentity && /^secret:.*:history(:|$)/.test(finding.findingIdentity)) return null
+  const matches = data.findings.filter((item) => item.ruleKey === finding.ruleKey && item.location.startLine === line)
+  // shortcut: ambiguous legacy findings stay text until their API returns identities.
+  if (!finding.findingIdentity && (matches.length !== 1 || matches[0].id.startsWith('secret:'))) return null
+  const marker = finding.findingIdentity ? matches.find((item) => item.id === finding.findingIdentity) : matches[0]
   return projectCodePath(projectKey, { analysisId, path: file, view: 'source', line, findingId: marker?.id ?? null }, branch ?? '')
 }
