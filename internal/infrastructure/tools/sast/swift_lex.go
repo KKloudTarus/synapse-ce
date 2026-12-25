@@ -267,14 +267,16 @@ scan:
 		case '#', '"':
 			hashes := swiftHashes(rest, len(rest))
 			i += hashes
-			if hashes > 0 && hashes < unclosed && strings.HasPrefix(line[i:], "/") {
+			// Behind other characters, the # can belong to a plain regex such as /^#/.
+			opens := i == hashes || strings.IndexByte(" \t([{,:=!", line[i-hashes-1]) >= 0
+			if opens && hashes > 0 && hashes < unclosed && strings.HasPrefix(line[i:], "/") {
 				closing := "/" + strings.Repeat("#", hashes)
 				if at := strings.Index(line[i+1:], closing); at >= 0 {
 					blank(i+1, i+1+at, blanked)
 					requote(i+1, i+1+at)
 					i += 1 + at + len(closing)
 				} else if strings.TrimLeft(line[i+1:], " \t\r") == "" && !strings.Contains(line[start:i-hashes], "/") {
-					// With a slash before it, this can be the end of a plain regex such as /^#/.
+					// With a slash before it, this can be the end of a plain regex such as /a #/.
 					s.regex, i = hashes, len(line)
 				} else {
 					unclosed = hashes
