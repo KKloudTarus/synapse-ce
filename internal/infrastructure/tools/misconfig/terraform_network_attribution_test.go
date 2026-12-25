@@ -640,10 +640,9 @@ func TestTfBlockStep(t *testing.T) {
 	}
 }
 
-// Value substitution can fold a literal-only security_rule list onto the line that opens it. The walk
-// cannot read a rule opened on the matched line, so the finding carries no attribution and no block
-// label from that line, rather than "protocol not set" for a rule that sets Tcp/22.
-func TestTerraformOpenNetworkAttributionSkipsRuleOpenedOnMatchedLine(t *testing.T) {
+// Value substitution folds a literal-only security_rule list onto the line that opens it. The finding keeps
+// that line and describes its own Tcp/22 rule, not the private sibling on the same line.
+func TestTerraformOpenNetworkAttributionReadsFoldedList(t *testing.T) {
 	fs := scan(t, map[string]string{"fold.tf": `resource "azurerm_network_security_group" "nsg" {
   security_rule = [{
     access                 = "Allow"
@@ -658,16 +657,15 @@ func TestTerraformOpenNetworkAttributionSkipsRuleOpenedOnMatchedLine(t *testing.
   }]
 }
 `})
-	for _, f := range fs {
-		if f.RuleID != "terraform-azure-nsg-open" {
-			continue
-		}
-		if strings.Contains(f.Resource, "block at line") || strings.Contains(f.Description, "protocol not set") {
-			t.Errorf("finding at line %d borrowed a block or missed its fields: %q\n%s", f.Line, f.Resource, f.Description)
-		}
-		if strings.Contains(f.Description, " Attribution:") && !strings.HasSuffix(f.Description, "allows tcp port 22; service: SSH.") {
-			t.Errorf("finding at line %d attributes something other than its own Tcp/22 rule:\n%s", f.Line, f.Description)
-		}
+	f := openNetworkFindingAt(t, fs, "fold.tf", 2)
+	if n := len(countRule(fs, "terraform-azure-nsg-open")); n != 1 || f.ListItem != "" {
+		t.Errorf("%d findings, list item %q; want one with the plain identity of its line", n, f.ListItem)
+	}
+	if want := "Terraform azurerm_network_security_group.nsg, security_rule block at line 2"; f.Resource != want {
+		t.Errorf("Resource = %q, want %q", f.Resource, want)
+	}
+	if !strings.HasSuffix(f.Description, "allows tcp port 22; service: SSH.") {
+		t.Errorf("the finding does not describe its own rule:\n%s", f.Description)
 	}
 }
 

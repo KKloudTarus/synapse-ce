@@ -60,7 +60,11 @@ func sastResultAccounting(report ports.SASTSourceReport, complete bool) ResultAc
 // stderr summary through the source warnings.
 func (a ResultAccounting) Summary() string {
 	omitted := fmt.Sprintf("%d", a.ResultsOmitted)
-	if !a.OmissionsExact {
+	switch {
+	case a.OmissionsExact:
+	case a.ResultsOmitted == 0:
+		omitted = "an unknown number" // the rules stopped before they counted a dropped match
+	default:
 		omitted = "at least " + omitted
 	}
 	limit := "within"

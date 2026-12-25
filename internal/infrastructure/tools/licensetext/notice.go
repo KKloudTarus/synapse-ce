@@ -16,9 +16,12 @@ var textExt = map[string]bool{"": true, ".md": true, ".txt": true, ".markdown": 
 var nonCodeSuffix = map[string]bool{
 	"docs": true, "doc": true, "documentation": true,
 	"logo": true, "logos": true, "artwork": true, "art": true, "images": true, "assets": true,
-	"third-party": true, "third_party": true, "thirdparty": true,
-	"3rd-party": true, "3rd_party": true, "3rdparty": true, "notices": true,
+	"notices": true,
 }
+
+// aggregateSuffix names a collection of third-party notices or licenses, as in
+// LICENSE-THIRD-PARTY-NOTICES.txt. A longer name such as THIRD-PARTY-SQLITE names one part.
+var aggregateSuffix = regexp.MustCompile(`^(?:third|3rd)[-_.]?part(?:y|ies)(?:[-_.]?(?:software|dependenc(?:y|ies)|notices?|licen[cs]es?))*$`)
 
 // licenseSuffix names a license or a license version rather than a bundled part, as in
 // LICENSE-MIT, COPYING.LESSER or LICENSE-2.0.txt. Such a file covers the whole package.
@@ -61,7 +64,7 @@ func NoticeName(name string) (ok bool, scope string, code bool) {
 		switch {
 		case stem == "" || licenseSuffix.MatchString(stem):
 			return true, "", true
-		case nonCodeSuffix[stem]:
+		case nonCodeSuffix[stem] || aggregateSuffix.MatchString(stem):
 			return true, "", false
 		}
 		if len(lower) == len(base) {

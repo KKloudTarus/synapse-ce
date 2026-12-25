@@ -537,7 +537,12 @@ func (c *Coordinator) mint(ctx context.Context, engagementID, findingID shared.I
 func (c *Coordinator) proofRationale(claim judgment.ReachabilityClaim) string {
 	if claim.Reachable == judgment.Reachable {
 		if len(claim.Path) > 0 {
-			return c.proofLabel + ": reachable via " + strings.Join(claim.Path, " → ")
+			text := c.proofLabel + ": reachable via " + strings.Join(claim.Path, " → ")
+			if len(text) > verdict.MaxRationaleBytes {
+				// The claim keeps the full path; an over-long rationale would make the verdict invalid.
+				text = strings.ToValidUTF8(text[:verdict.MaxRationaleBytes-len("...")], "") + "..."
+			}
+			return text
 		}
 		return c.proofLabel + ": the analyzed target references the dependency"
 	}

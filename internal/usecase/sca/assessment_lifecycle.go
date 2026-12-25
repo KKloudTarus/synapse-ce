@@ -528,7 +528,7 @@ func assessmentSCALane(item *engagement.Engagement, runID string, startedAt, fin
 	if result.VulnsBelowThreshold > 0 || result.UnfixedSuppressed > 0 {
 		status = scanrun.StatusPartial
 	}
-	if !immutable || !result.Completeness.Confident || len(result.SourceWarnings) > 0 || strings.TrimSpace(result.ReproDigest) == "" {
+	if !immutable || !result.Completeness.Confident || result.hasCoverageWarning() || strings.TrimSpace(result.ReproDigest) == "" {
 		status = scanrun.StatusPartial
 	}
 	if len(outcomes) > 0 && !scanrun.ComputeEngineCoverage(outcomes).Complete() {

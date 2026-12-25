@@ -1194,7 +1194,7 @@ type ImportedSBOMStore interface {
 	MetadataByEngagements(ctx context.Context, tenantID shared.ID, engagementIDs []shared.ID) (map[shared.ID]importedsbom.Metadata, error)
 }
 
-// HostScan is the latest scan shown on a host. QueueState is absent for inline and terminal scans.
+// HostScan is the latest scan of an engagement, shown on hosts and engagements. QueueState is absent for inline and terminal scans.
 type HostScan struct {
 	ID         string     `json:"job_id"`
 	Status     ScanStatus `json:"status"`
@@ -1205,7 +1205,7 @@ type HostScan struct {
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
 }
 
-// HostScanReader reads each host's latest scan and durable queue state in one snapshot.
+// HostScanReader reads the latest scan of each host or other engagement and durable queue state in one snapshot.
 type HostScanReader interface {
 	LatestHostScans(ctx context.Context, tenantID shared.ID, engagementIDs []shared.ID) (map[shared.ID]*HostScan, error)
 }
@@ -2499,7 +2499,8 @@ type SASTAnalyzer interface {
 // SASTSourceReport is the bounded output of a deterministic SAST scan.
 //
 // Truncated means a safety cap (per-file finding budget, whole-tree finding budget, retained-source
-// budget, or an oversized line) stopped the scan, so Findings is a LOWER BOUND: a caller must not
+// budget, a source file over the size limit, or an oversized line) stopped the scan, so Findings is a LOWER
+// BOUND: a caller must not
 // read it as a clean result.
 //
 // SkippedFiles counts files the analyzer excluded by policy rather than by budget: a vendored
@@ -2512,9 +2513,14 @@ type SASTSourceReport struct {
 	Truncated    bool
 	SkippedFiles int
 	// UnscannedFiles counts files the walk reached but could not retain, because the source budget was
-	// already full. A large monorepo can hold several times the budget in source, and every rule reports
+	// already full, or because they are over the size limit (OversizedFiles). A large monorepo can hold
+	// several times the budget in source, and every rule reports
 	// nothing for the part that was never held, so the count is what makes "lower bound" actionable.
 	UnscannedFiles int
+	// OversizedFiles names the part of UnscannedFiles that is over the analyzer's size limit. A larger source
+	// budget does not help there. A vendored, minified or generated file counts in SkippedFiles instead, and a
+	// file that is not in a source language is not counted.
+	OversizedFiles UnreadablePaths
 	// SourceBudget is the retained-source budget in bytes that UnscannedFiles was measured against.
 	SourceBudget int64
 	// EntryCapReached is true when the walk stopped after visiting EntryCap tree entries. Truncated is
@@ -2687,6 +2693,8 @@ type MisconfigRawFinding struct {
 	// ListItem names the object, as "namespace/name", when the file declares it as an item of a Kubernetes
 	// List. Several items can share one File:Line in a compact file or a chart template, so storage keys on
 	// this and on Resource as well. Empty for an object declared in its own document.
+	// For a Terraform rule list with several findings of one rule on a line, it names the object and field of
+	// each finding after the first, as "ingress #2 cidr_blocks".
 	ListItem string
 }
 
@@ -2761,11 +2769,12 @@ type MisconfigScanReport struct {
 	// UnresolvedInputs names the configuration attributes whose effective value the scanner could not
 	// establish within its bounded evaluation contract, as "file:line: attribute". These are the places a
 	// rule saw source text rather than a value, so a clean result there means "not evaluated", not "secure".
+	// It also names each Kubernetes container field whose value has the wrong type, such as a placeholder.
 	UnresolvedInputs []string
 	// UnassessedInputs counts the inputs a rendering or parsing capability could not evaluate at all: a
 	// Kustomize overlay left unrendered because the capability is off, absent, or failed. The raw manifests
 	// behind such an input are still scanned, so this is a coverage gap rather than a lost scan.
-	// It also counts each file whose Kubernetes List held an item that could not be read, and each Kubernetes
+	// It also counts each file with a Kubernetes object or List item that could not be read, and each Kubernetes
 	// manifest with an object that took too much work to read.
 	UnassessedInputs int
 	// UnassessedReasons holds up to a few distinct reasons for UnassessedInputs, so a reader learns what to

@@ -285,10 +285,20 @@ Kubernetes manifest on that basis sent it to a parser that scanned nothing.
 The items of a `List`, of a typed list such as `DeploymentList` and of a list nested in either are
 checked as if each had its own document. A finding points at the item's own line, and its description
 names the item. An item of a typed list that carries no `kind` takes it from the list. An item the
-scanner cannot read, for example an item of a plain `List` without a `kind`, or a field of an
-unexpected type, is not evaluated. The scan then reports an unassessed input that names the file.
+scanner cannot read, for example an item of a plain `List` without a `kind`, is not evaluated. The scan
+then reports an unassessed input that names the file.
 The same applies to lists nested more than 16 levels deep and to a list whose YAML aliases expand
 past the parser's limit.
+
+A container field whose value has the wrong type, such as a placeholder that was never filled in, costs
+only that field. The other fields and the other containers are still checked, and a rule that needs the
+field gives no answer for that container. The scan names the field in a warning, and coverage stays
+complete. The same holds for a whole `ephemeralContainers` list. Elsewhere, such a value in a field that
+the rules read, for example `hostNetwork` or `runAsUser` in the pod's own `securityContext`, or such a
+field given twice, leaves the whole object unread. A workload, role or binding of Kubernetes itself that
+is not read for this reason is reported as an unassessed input. Another kind is skipped without a notice
+when it is a document of its own. A wrong value in a field that no rule reads, such as `replicas`, changes
+nothing.
 
 YAML aliases let a small Kubernetes manifest repeat a large part of itself many times. The work on
 objects that use aliases is therefore limited in proportion to the size of the file. The limit is far
@@ -323,9 +333,10 @@ An input left unrendered is reported, never returned as a clean result:
 
 | Situation | What is reported |
 | --- | --- |
-| Helm rendering disabled, binary absent, or the render failed | an unrendered chart, with the reason |
-| Kustomize rendering disabled, binary absent, the render failed, or the render budget was reached | an unassessed input, with the reason |
+| Helm rendering disabled, binary absent, the renderer could not start, or the render failed | an unrendered chart, with the reason |
+| Kustomize rendering disabled, binary absent, the renderer could not start, the render failed, or the render budget was reached | an unassessed input, with the reason |
 | A Kubernetes `List` holds an item that could not be read | an unassessed input that names the file |
+| A Kubernetes workload, role or binding could not be read | an unassessed input that names the file |
 | The aliases of a Kubernetes object take more work to read than the file size allows | an unassessed input that names the file |
 
 Each makes the `iac` engine's coverage partial, so `--require-complete` rejects the run.
@@ -334,7 +345,7 @@ and never a lost scan: a base manifest's findings stand, and only the patches or
 that were never applied are missing. A Helm library chart declares no resources of its
 own and is not counted as a gap.
 
-Unresolved Terraform attributes are different. They sit inside the published evaluation
+Unresolved Terraform attributes and unread Kubernetes container fields are different. They sit inside the published evaluation
 contract above, so they are reported as a warning that names them rather than as a
 coverage gap.
 

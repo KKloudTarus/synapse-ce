@@ -56,6 +56,16 @@ environment lookups, URLs and password hashes are left out. A registry login in 
 `docker-registry-auth`. A key block, PEM or PuTTY, gives one finding. Every match is redacted
 before it is stored, so the raw secret never reaches a log, the evidence ledger, or a report.
 
+**Commit author in history findings.** With `SYNAPSE_SECRET_HISTORY_ENABLED=true`, the description
+of a secret found in git history names the short commit id, the author name recorded in that commit,
+and the date. It tells the team whom to ask about the credential. Redaction covers the secret, not
+the author name. The name appears wherever the finding description is shown: the findings in the
+console and the API, the finding detail that agents read, the scan result, the HTML and DOCX
+reports, the engagement bundle, project issues, project code annotations and pull-request comments, and tickets
+whose mapping allows `detail` data. It does not appear in the PDF report, the SARIF and CSAF
+exports, or the sealed scan evidence record. If author names must not be stored, leave the setting
+off. Turning it off later does not remove names from existing findings, reports, or bundles.
+
 **Misconfiguration and IaC scanning.** Owned checks over parsed Dockerfiles, Kubernetes
 manifests, Helm charts, Kustomize overlays, Docker Compose, GitHub Actions workflows, Terraform
 (HCL), CloudFormation, and Azure Resource Manager and Bicep templates flag issues such as running as
@@ -116,11 +126,14 @@ still be reported when its `executable=`, `env=` or unpacked arguments are not c
 quotes, or when a string in it names a command call. In other languages
 `generic-command-injection-sink` reads one line, so it does not see arguments that start below the call.
 
-Swift has its own pack of `swift-` rules for iOS and macOS sinks: interpolated SQL and `NSPredicate`
-format strings, weak CryptoKit and CommonCrypto primitives, server trust accepted in an authentication
-challenge, cleartext URLs, credentials in `UserDefaults` or logs, `WKWebView` file access and script
-evaluation, permissive Keychain classes, and `sh -c` commands. Swift lines are read without their
-comments, and a rule that names an API token does not match the token inside a string literal.
+Swift has its own pack of `swift-` rules for iOS and macOS sinks: SQL and `NSPredicate` format strings
+that hold a value (interpolated, joined with `+` or put in by `String(format:)`), weak CryptoKit and
+CommonCrypto primitives, server trust accepted in an authentication challenge, cleartext URLs,
+credentials in `UserDefaults` or logs, `WKWebView` file access, script evaluation and native message
+handlers, permissive Keychain classes, and `sh -c` commands. Swift files are read without their comments
+and without the text of multi-line literals, and a rule that names an API token does not match the token
+inside a string literal. The SQL and `NSPredicate` rules read a whole statement: a multi-line literal,
+operands of `+` on the next line, and arguments below an opening bracket.
 
 The stronger asset is the **reachability engine**: a taint and call-graph analysis over the sandboxed
 `go/ssa` and tree-sitter graphs (`taintcallgraph`, `ssacallgraph`, `jvmreach`, `pyreach`, `srcreach`).

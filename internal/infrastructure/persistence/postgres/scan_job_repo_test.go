@@ -229,7 +229,7 @@ func TestLatestHostScansQueueState(t *testing.T) {
 		INSERT INTO fleet_assets (id,tenant_id,kind,"key",name) VALUES
 			('one','fleet','host','one','one'), ('two','fleet','host','two','two'), ('three','other','host','three','three');
 		INSERT INTO engagements (id,tenant_id,name,host_asset_id) VALUES
-			('a','fleet','a','one'), ('b','fleet','b','two'), ('c','other','c','three');
+			('a','fleet','a','one'), ('b','fleet','b',NULL), ('c','other','c','three');
 		INSERT INTO scan_jobs (id,engagement_id,target,kind,status,stage,started_at) VALUES
 			('old','a','one','imported-sbom','succeeded','done',now()-interval '1 day'),
 			('new','a','one','imported-sbom','running','queued',now()),

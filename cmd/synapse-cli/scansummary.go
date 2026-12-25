@@ -98,8 +98,20 @@ func pushStatusWriter(jsonOut, sbomOut, sarifOut bool, sarifPath string) io.Writ
 	return os.Stdout
 }
 
-// writeScanCompletionSummary closes a --json scan on stderr with what a reader would otherwise have to
-// dig out of the document: whether every required engine completed, which did not and why, and the
+// incompleteEngines describes each required engine that did not complete, with its reason and coverage.
+func incompleteEngines(res *scauc.ScanResult) []string {
+	var out []string
+	for _, o := range res.EngineOutcomes {
+		if !o.Required || o.Execution == scanrun.EngineCompleted && o.Coverage == scanrun.CoverageComplete {
+			continue
+		}
+		out = append(out, fmt.Sprintf("%s %s (%s), coverage %s", o.Engine, o.Execution, reasonText(o.Reason, "no reason recorded"), o.Coverage))
+	}
+	return out
+}
+
+// writeScanCompletionSummary closes a --json scan, or a --sarif scan that owns stdout, on stderr with what a
+// reader would otherwise have to dig out of the document: whether every required engine completed, which did not and why, and the
 // source warnings. It reads the structured engine outcomes and coverage, never the warning text, so an
 // engine left out on purpose is reported as excluded rather than as a failure. Warnings are printed in
 // full, because a truncated one is where the reason gets cut.
@@ -114,12 +126,10 @@ func writeScanCompletionSummary(w io.Writer, res *scauc.ScanResult) {
 	for _, o := range res.EngineOutcomes {
 		if !o.Required {
 			excluded = append(excluded, fmt.Sprintf("%s (%s)", o.Engine, reasonText(o.Reason, "not required")))
-			continue
 		}
-		if o.Execution == scanrun.EngineCompleted && o.Coverage == scanrun.CoverageComplete {
-			continue
-		}
-		_, _ = fmt.Fprintf(w, "synapse-cli:   incomplete: %s %s (%s), coverage %s\n", o.Engine, o.Execution, reasonText(o.Reason, "no reason recorded"), o.Coverage)
+	}
+	for _, engine := range incompleteEngines(res) {
+		_, _ = fmt.Fprintf(w, "synapse-cli:   incomplete: %s\n", engine)
 	}
 	if len(excluded) > 0 {
 		_, _ = fmt.Fprintf(w, "synapse-cli:   excluded from this scan: %s\n", strings.Join(excluded, ", "))

@@ -169,8 +169,8 @@ type GoModule struct {
 	// supplied a different module. It is a recorded declaration: nothing fetched or hashed the module. It
 	// covers the module's file tree, so it is not a digest of the module zip, an executable or a single file,
 	// and a "/go.mod" checksum never fills it. Empty when go.sum records no content line for this version,
-	// when the line is malformed or contradicted, or when a local or unresolved replacement supplies the
-	// module.
+	// when the line is malformed or contradicted, when a local or unresolved replacement supplies the module, or
+	// when nested modules without a root requirement disagree about its source or checksum.
 	ContentH1 string `json:",omitempty"`
 	// ContentModule is the effective "<path>@<version>" that ContentH1 hashes when a versioned
 	// replace directive supplied the module from a different path or version. Empty when ContentH1
@@ -206,6 +206,8 @@ type Component struct {
 	DependencyRef    string          `json:",omitempty"`
 	DeclaredLicenses []LicenseChoice `json:",omitempty"`
 	DeclaredScope    string          `json:",omitempty"`
+	// DeclaredImage names the container image an imported SBOM describes. Only its subject carries it.
+	DeclaredImage *DeclaredImage `json:",omitempty"`
 
 	// License provenance: where the license data came from and, when it
 	// is still unknown, why – so coverage is explainable + audit-ready.
@@ -269,6 +271,14 @@ type Component struct {
 
 	// DeclaredEvidence is supplied by the importing client. It does not establish a local path or verify artifact bytes.
 	DeclaredEvidence *DeclaredEvidence `json:",omitempty"`
+}
+
+// DeclaredImage is the identity of a container image as the importing client states it.
+type DeclaredImage struct {
+	Platform      string `json:",omitempty"`
+	Digest        string `json:",omitempty"`
+	IndexDigest   string `json:",omitempty"`
+	IndexPlatform string `json:",omitempty"`
 }
 
 // GoBinaryOccurrence keeps the Go module sum separate from the digest of the file containing it.

@@ -136,6 +136,8 @@ func buildFindings(engagementID shared.ID, res *ScanResult, now time.Time, minSe
 		desc := v.Description
 		if v.FixedVersion != "" {
 			desc = strings.TrimSpace(desc + "\nFixed in: " + v.FixedVersion)
+		} else if len(v.UnresolvedFixedVersions) > 0 {
+			desc = strings.TrimSpace(desc + "\nA fix is published (" + strings.Join(v.UnresolvedFixedVersions, ", ") + "), but it cannot be confirmed for the installed build.")
 		} else if note := noFixNote(v.FixState); note != "" {
 			desc = strings.TrimSpace(desc + "\n" + note)
 		}

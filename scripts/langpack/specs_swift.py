@@ -10,6 +10,23 @@ CC = "commentOnlyLine"
 
 APPLE_SEC = "https://developer.apple.com/documentation/security"
 
+# Fragments of the statement rules. The analyzer hands those rules a whole statement.
+# TEXT: literal text, across literals that are joined with +.
+TEXT = r'''(?:[^"\\\n]|\\.|"\s*\+\s*")*'''
+# SQL: a statement in any letter case that has got as far as the clause holding its values.
+SQL = (r'''(?i:\bselect\s''' + TEXT + r'''\bfrom\b''' + TEXT + r'''\bwhere|\binsert\s+into\s''' + TEXT +
+       r'''\bvalues|\bupdate\s+\w+\s+set|\bdelete\s+from\s''' + TEXT + r'''\bwhere)\b''' + TEXT)
+# SQL_VALUE and PREDICATE_VALUE: the text right before a value, as opposed to a table, column or key path.
+SQL_VALUE = r'''(?:[=<>(,]\s*'%*|[=<>]\s*|(?i:\blike)\s+'?%*)'''
+PREDICATE_VALUE = r'''(?:[=<>]|(?i:\b(?:contains|like|matches|beginswith|endswith))(?:\[\w+\])?)\s*(?:'|\\")?\*?'''
+# INTERPOLATION: \( ) of a variable or property. A label, as in \(bind: name), is a query builder's own
+# binding, and a type member, as in \(Status.done.rawValue), is nearly always a constant.
+INTERPOLATION = r'''\\\(\s*[a-z_]\w*(?:\s*[^\w\s:]|\s+\w)'''
+# OPERAND: + and a variable or property. A call or a type member may escape the value or be a constant.
+OPERAND = r'''"\s*\+\s*(?:self\.)?[a-z_][\w.!?]*\s*(?:[+,;)\]}]|$)'''
+FORMAT = r'''\b(?:NS)?String\s*\(\s*format:\s*"'''
+FORMAT_VALUE = r'''%(?:\d+\$)?@'''
+
 
 def r(**k):
     k.setdefault("lang", "swift")
@@ -23,22 +40,31 @@ def r(**k):
 
 RULES = [
     r(id="swift-sql-interpolation", type="vuln", qual="sec", sev="high", cwe="CWE-89", owasp="A03:2021",
-      title="SQL statement built with string interpolation",
-      desc="A string literal that holds a SQL statement interpolates a value with \\( ), so the value becomes part of the SQL text.",
-      rationale="When a value is interpolated into the SQL text, a quote or keyword inside it changes the statement that SQLite compiles, which lets the value read or modify rows the query was never meant to touch (CWE-89). A prepared statement with ? placeholders and sqlite3_bind_* keeps the value out of the SQL text entirely.",
+      title="SQL statement built with a value in its text",
+      desc="A string literal that holds a SQL statement takes a value through \\( ), + or String(format:), so the value becomes part of the SQL text.",
+      rationale="When a value is placed in the SQL text, a quote or keyword inside it changes the statement that SQLite compiles, which lets the value read or modify rows the query was never meant to touch (CWE-89). A prepared statement with ? placeholders and sqlite3_bind_* keeps the value out of the SQL text entirely.",
       remediation="Prepare the statement with ? placeholders and bind each value with sqlite3_bind_text / sqlite3_bind_int (or the equivalent in your SQLite wrapper).",
       source="https://cwe.mitre.org/data/definitions/89.html",
-      re=r'''"[^"\n]*(?:\b(?:SELECT\s[^"\n]*\bFROM|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM)\b[^"\n]*\\\(|\b(?:SELECT|INSERT|UPDATE|DELETE)\s[^"\n]*\\\([^"\n]*\b(?:FROM|INTO|SET|WHERE)\b)''',
+      # The first form is for one-line literals: a multi-line one usually interpolates column and table
+      # constants, so it counts only when a value follows a comparison or an opening quote.
+      re=r'''(?:^|[^"])"[^"\n]*(?:\b(?:SELECT\s[^"\n]*\bFROM|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM)\b[^"\n]*\\\(|\b(?:SELECT|INSERT|UPDATE|DELETE)\s[^"\n]*\\\([^"\n]*\b(?:FROM|INTO|SET|WHERE)\b)''' +
+         r'''|"\s*''' + SQL + SQL_VALUE + INTERPOLATION +
+         r'''|"''' + TEXT + SQL + SQL_VALUE + OPERAND +
+         "|" + FORMAT + TEXT + SQL + SQL_VALUE + FORMAT_VALUE,
       nc="let query = \"SELECT * FROM users WHERE name = '\\(name)'\"",
       c="sqlite3_prepare_v2(db, \"SELECT * FROM users WHERE name = ?\", -1, &stmt, nil)\nprint(\"Updated \\(count) rows\")",
-      effort=30),
+      effort=30, skip="skipSwiftExpectedSQL"),
     r(id="swift-nspredicate-interpolation", type="vuln", qual="sec", sev="high", cwe="CWE-943", owasp="A03:2021",
       title="NSPredicate format string built with interpolation",
-      desc="NSPredicate(format:) receives a format string that interpolates a value with \\( ), so the value is parsed as predicate syntax.",
-      rationale="The predicate parser treats the interpolated text as part of the query language, so a value containing quotes, operators or keypaths changes which objects the fetch returns, and with a Core Data SQLite store it changes the generated SQL (CWE-943). Format arguments such as %@ and %K are substituted as values and keypaths after parsing.",
+      desc="NSPredicate(format:) receives a format string that already holds a value, added with \\( ), + or String(format:), so the value is parsed as predicate syntax.",
+      rationale="The predicate parser treats the added text as part of the query language, so a value containing quotes, operators or keypaths changes which objects the fetch returns, and with a Core Data SQLite store it changes the generated SQL (CWE-943). Format arguments such as %@ and %K are substituted as values and keypaths after parsing.",
       remediation="Pass the value as a format argument: NSPredicate(format: \"name == %@\", name). Use %K for a keypath that comes from code.",
       source="https://developer.apple.com/documentation/foundation/nspredicate",
-      re=r'''\bNSPredicate\s*\(\s*format:\s*"[^"\n]*\\\(''',
+      # The first form is for a call on one line. Over lines a key path is as likely as a value, so
+      # only a value counts.
+      re=r'''\bNSPredicate(?:[ \t]*\([ \t]*format:[ \t]*"[^"\n]*\\\(''' +
+         r'''|\s*\(\s*format:\s*(?:"''' + TEXT + PREDICATE_VALUE + "(?:" + INTERPOLATION + "|" + OPERAND + ")" +
+         "|" + FORMAT + TEXT + PREDICATE_VALUE + FORMAT_VALUE + "))",
       nc="return NSPredicate(format: \"name == '\\(predicateName)'\")",
       c="return NSPredicate(format: \"name == %@\", predicateName)",
       effort=15),
@@ -104,7 +130,7 @@ RULES = [
       rationale="UserDefaults is an unencrypted property list in the app container: it is included in device backups and readable by anyone with file access to the container, so a credential stored there is exposed in cleartext (CWE-312). The Keychain encrypts items and ties them to the device's protection classes.",
       remediation="Store the credential in the Keychain (SecItemAdd with an appropriate kSecAttrAccessible class) and keep only non-sensitive preferences in UserDefaults.",
       source="https://developer.apple.com/documentation/security/keychain_services",
-      re=r'''(?:\bUserDefaults\b[^\n]*\.set\s*\([^\n]*forKey:\s*|@AppStorage\s*\(\s*)"[^"\n]*(?i:password|passwd|passcode|auth_?token|access_?token|refresh_?token|api_?key|secret|credential)[^"\n]*"''',
+      re=r'''(?:(?:\bUserDefaults\b[^\n]*|\b(?:defaults|userDefaults|sharedDefaults|groupDefaults|appDefaults)[!?]?)\.set(?:Value)?\s*\([^\n]*forKey:\s*|@AppStorage\s*\(\s*)"[^"\n]*(?i:password|passwd|passcode|auth_?token|access_?token|refresh_?token|api_?key|secret|credential)[^"\n]*"''',
       nc="UserDefaults.standard.set(token, forKey: \"authToken\")",
       c="UserDefaults.standard.set(true, forKey: \"hasSeenOnboarding\")\ntry keychain.set(token, for: \"authToken\")",
       skip="skipSwiftBooleanPreference"),
@@ -117,6 +143,16 @@ RULES = [
       re=r'''\bsetValue\s*\(\s*true\s*,\s*forKey:\s*"allow(?:File|Universal)AccessFromFileURLs"''',
       nc="view.configuration.preferences.setValue(true, forKey: \"allowFileAccessFromFileURLs\")",
       c="view.loadFileURL(page, allowingReadAccessTo: page.deletingLastPathComponent())"),
+    r(id="swift-webview-script-bridge", type="hotspot", qual="sec", sev="medium", cwe="CWE-749", owasp="A03:2021",
+      title="Native message handler exposed to web content",
+      desc="A script message handler is registered on a WKUserContentController, so script in the page can call native code.",
+      rationale="Any script that runs in the web view's page world, including script injected into the page or loaded by a frame, can post a message to the handler. If the handler acts on the message without checking where it came from and what it holds, web content reaches functions the app meant to keep to itself (CWE-749). This line marks the place to confirm those checks.",
+      remediation="Load only trusted pages in the web view. In the handler, check message.frameInfo.securityOrigin and isMainFrame, validate message.body, and expose the narrowest action. Register handlers for the app's own scripts in an isolated WKContentWorld.",
+      source="https://developer.apple.com/documentation/webkit/wkscriptmessagehandler",
+      re=r'''(?:[cC]ontroller[!?]?\.add|\.addScriptMessageHandler)\s*\(\s*[^,\n]+,\s*(?:contentWorld:\s*(?:WKContentWorld)?\.page\s*,\s*)?name:''',
+      nc="configuration.userContentController.add(self, name: \"native\")",
+      c="configuration.userContentController.add(self, contentWorld: .defaultClient, name: \"native\")\nconfiguration.userContentController.removeScriptMessageHandler(forName: \"native\")",
+      effort=30),
     r(id="swift-webview-js-interpolation", type="vuln", qual="sec", sev="medium", cwe="CWE-94", owasp="A03:2021",
       title="JavaScript evaluated from an interpolated string",
       desc="evaluateJavaScript receives a string literal that interpolates a value with \\( ), so the value becomes script source.",

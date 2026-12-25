@@ -73,8 +73,9 @@ const maxLocatorDepth = 1000
 // k8sDoc is the slice of a Kubernetes object we inspect. A workload (Deployment, StatefulSet, ...) nests
 // the pod under spec.template.spec; a bare Pod uses spec directly – podSpec() resolves both.
 type k8sDoc struct {
-	Kind     string `yaml:"kind"`
-	Metadata struct {
+	APIVersion string `yaml:"apiVersion"`
+	Kind       string `yaml:"kind"`
+	Metadata   struct {
 		Name        string            `yaml:"name"`
 		Namespace   string            `yaml:"namespace"`
 		Annotations map[string]string `yaml:"annotations"`
@@ -86,6 +87,8 @@ type k8sDoc struct {
 	Subjects                     []k8sSubject      `yaml:"subjects"`
 	Data                         map[string]string `yaml:"data"`
 	StringData                   map[string]string `yaml:"stringData"`
+	// EphemeralContainers is read only from a legacy EphemeralContainers update object.
+	EphemeralContainers ephemeralList `yaml:"ephemeralContainers"`
 }
 
 type k8sSpec struct {
@@ -176,6 +179,8 @@ type k8sContainer struct {
 	// RestartPolicy is set only on an init container; Always makes it a sidecar that runs beside the app. It is
 	// kept as a node, so a value of the wrong type does not drop the whole object.
 	RestartPolicy yaml.Node `yaml:"restartPolicy"`
+	// unread names the fields whose value does not have the type the API defines, such as a ${VAR} placeholder.
+	unread []k8sUnreadField
 }
 
 type k8sEnvVar struct {
@@ -273,10 +278,12 @@ type k8sScanResult struct {
 	chartRenderReasons  []string
 	// unprocessed names each chart that did not render, by directory, with its reason.
 	unprocessed []ports.MisconfigUnprocessedInput
-	// partialLists names each file whose List held an item that could not be read.
+	// partialLists names each file with a workload, an RBAC object or a List item that could not be read.
 	partialLists []string
 	// unfinished names each file with an object that ran out of steps, so that object was not checked.
 	unfinished []string
+	// unevaluated names each container field that could not be read, as "file:line: field".
+	unevaluated []string
 }
 
 // scanKubernetes decodes every YAML document in data and returns findings plus namespace facts. Best-effort:
@@ -380,6 +387,16 @@ func (out *k8sScanResult) addObject(steps *nodeSteps, rel string, object k8sObje
 		found[i].ListItem = object.item
 	}
 	out.findings = append(out.findings, found...)
+	for _, u := range unreadContainerFields(doc) {
+		file, line := docRel, u.line
+		switch {
+		case fields != nil:
+			file, line, _ = fields(doc, node, firstKeyLine(steps, node, "kind"), "", "")
+		case docLine > 0:
+			line = docLine
+		}
+		out.unevaluated = append(out.unevaluated, fmt.Sprintf("%s:%d: %s (not evaluated)", file, line, u.path))
+	}
 	if isWorkloadKind(doc.Kind) {
 		resource := clip(doc.Kind)
 		if doc.Metadata.Name != "" {
@@ -465,6 +482,7 @@ func mergeK8sScanResult(dst *k8sScanResult, src k8sScanResult) {
 	dst.unprocessed = appendUnprocessed(dst.unprocessed, src.unprocessed...)
 	dst.partialLists = append(dst.partialLists, src.partialLists...)
 	dst.unfinished = append(dst.unfinished, src.unfinished...)
+	dst.unevaluated = append(dst.unevaluated, src.unevaluated...)
 	for _, reason := range src.chartRenderReasons {
 		if !slices.Contains(dst.chartRenderReasons, reason) {
 			dst.chartRenderReasons = append(dst.chartRenderReasons, reason)
@@ -655,6 +673,9 @@ func checkK8sDoc(steps *nodeSteps, rel string, doc k8sDoc, node *yaml.Node) []po
 			return out
 		}
 		c, cnode, cline := ref.container, ref.node, ref.fallback
+		if c.cannotRead("") {
+			continue // nothing of the entry was read
+		}
 		cres := res + " " + ref.class + "=" + clip(c.Name)
 		sc := c.SecurityContext
 		// KSV/CIS hardening: fire when a recommended secure setting is MISSING (the comprehensive
@@ -667,7 +688,7 @@ func checkK8sDoc(steps *nodeSteps, rel string, doc k8sDoc, node *yaml.Node) []po
 		}
 		if sc == nil {
 			// A container with no securityContext of its own still runs as the pod's user.
-			if root, _ := rootUser(nil, ref.pod); root {
+			if root, _ := rootUser(nil, ref.pod); root && !c.cannotRead(k8sRootFields...) {
 				out = append(out, inheritedRootFinding(rel, cres, cline))
 			}
 			continue // the remaining explicit-insecure checks need a securityContext to inspect
@@ -682,7 +703,11 @@ func checkK8sDoc(steps *nodeSteps, rel string, doc k8sDoc, node *yaml.Node) []po
 				"Privilege escalation allowed", shared.SeverityMedium, "allowPrivilegeEscalation",
 				"securityContext.allowPrivilegeEscalation: true lets a process gain more privileges than its parent (e.g. via setuid). Set it to false.", cline))
 		}
-		if root, inherited := rootUser(sc, ref.pod); root && inherited {
+		root, inherited := rootUser(sc, ref.pod)
+		if root && !(sc.RunAsUser != nil && *sc.RunAsUser == 0) && c.cannotRead(k8sRootFields...) {
+			root = false // the field that was not read can overrule the others
+		}
+		if root && inherited {
 			out = append(out, inheritedRootFinding(rel, cres, cline))
 		} else if root {
 			out = append(out, k8sContainerFinding(steps, rel, cnode, cres, "kubernetes-run-as-root",
@@ -715,6 +740,9 @@ func checkK8sDoc(steps *nodeSteps, rel string, doc k8sDoc, node *yaml.Node) []po
 func k8sHardening(steps *nodeSteps, rel string, node *yaml.Node, cres string, docLine int, sc *ctnSecCtx, c k8sContainer, pod *podSecCtx, scope k8sContainerScope) []ports.MisconfigRawFinding {
 	var out []ports.MisconfigRawFinding
 	h := func(rule, title, desc, key string, sev shared.Severity) {
+		if c.cannotRead(k8sRuleFields[rule]...) {
+			return // a field that was not read is not a missing one
+		}
 		out = append(out, k8sContainerFinding(steps, rel, node, cres, rule, title, sev, key, desc, docLine))
 	}
 	if !runAsNonRootEnforced(sc, pod) && scope.podKnown() {

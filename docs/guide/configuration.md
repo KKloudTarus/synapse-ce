@@ -63,7 +63,7 @@ the API could not register its routes, as in this example.
 `unknown` covers `sandbox`, `dast` and `cspm` when their work runs on `synapse-worker` (in
 `SYNAPSE_TOOL_EXECUTION_MODE=dispatch-only` the API constructs no sandbox, and the durable DAST verifier
 probes from the worker). It also covers `agent`, `ai_triage` and `taint` when the API cannot observe
-the model provider or sandboxed helper.
+the model provider or sandboxed helper, and the analysis helpers in dispatch-only mode.
 
 On PostgreSQL, enabled `notifications`, `ticketing` and `docpublish` depend on `synapse-worker`.
 Without a worker observation they report `unknown` with source `none` and omit both `observed_at`
@@ -82,6 +82,16 @@ Treat only `available` as ready. The fixed `reason` never contains a host path o
 - `docpublish` has no dedicated switch. Its `switch` field is empty and
   `enabled` reflects whether the API has PostgreSQL persistence. For schedules,
   see [document publishing requirements](#document-publishing).
+- `synapse_ast`, `helm` and `kustomize` are the analysis helpers. An API that runs scans itself
+  checks each one it uses once, at startup, the way a scan runs it. The result covers that API
+  process only and stays until a restart; `observed_at` says when it was taken. Restart the API after you
+  replace a helper: with the sandbox on, scans also refuse a helper that changed after its first use. `available` means the
+  helper answered. `unavailable` with source `this_process` means it is missing, cannot run or, for
+  `synapse_ast`, was built without its parser; `reason` says which. A dispatch-only API checks
+  nothing and reports an enabled helper as `unknown`: run `synapse-cli doctor` on the worker host.
+  Scans on the server render charts and overlays only in the sandbox, so `helm` and `kustomize` need
+  `SYNAPSE_MISCONFIG_ENABLED` and `SYNAPSE_SANDBOX_ENABLED`. `synapse_ast` has no switch of its own;
+  server scans use it for code quality only with the sandbox on, and for taint analysis also without it.
 - `dast` carries `operations`: `history` (reading recorded DAST outcomes from the evidence ledger),
   `verification` (proposing, approving and running a runtime verifier against an existing judgment)
   and `execution` (proposing and running a new authenticated scan). Each has a `state` of
@@ -500,7 +510,7 @@ Most of these ship ON by default (safe, best-effort). See [Features](features.md
 | Variable | Default | Description |
 | --- | --- | --- |
 | `SYNAPSE_SECRET_SCAN_ENABLED` | `true` | Secret scanning over the workspace (regex plus entropy). Matches are redacted; the raw secret never reaches logs, evidence, or the report. |
-| `SYNAPSE_SECRET_HISTORY_ENABLED` | `false` | Also scan git history (every blob reachable from all refs) for a secret committed then removed. Best-effort on a git repository; matches redacted. Git does not use the configuration or hooks of the scanned repository, and a partial clone is scanned without the objects it lacks. |
+| `SYNAPSE_SECRET_HISTORY_ENABLED` | `false` | Also scan git history (every blob reachable from all refs) for a secret committed then removed. Best-effort on a git repository; matches redacted. Git does not use the configuration or hooks of the scanned repository, and a partial clone is scanned without the objects it lacks. A finding names the commit author; see [Secret and configuration scanning](features.md#secret-and-configuration-scanning). |
 | `SYNAPSE_SECRET_VERIFY_ENABLED` | `false` | Opt-in active verification for GitHub, GitLab, OpenAI, AWS, and Vault credentials. SECURITY-SENSITIVE: it sends raw detected material over the network to the issuing provider, so enable it only for an authorized assessment. AWS is checked only when a unique nearby access-key/secret-key pair (and an `ASIA` session token) can be correlated; ambiguous/incomplete pairs make no request. Requests use SSRF-hardened, rate-limited clients with no proxy or redirects, raw values are never logged/sealed/reported, and at most 100 distinct credentials are checked per scan. A verified credential raises confidence; unknown/unverified never suppresses the finding. `--offline` disables verification. |
 | `SYNAPSE_SECRET_VERIFY_RPS` | `5` | Cap on the secret verifier's outbound provider requests per second. Only meaningful when `SYNAPSE_SECRET_VERIFY_ENABLED` is `true`. |
 | `SYNAPSE_SECRET_VERIFY_VAULT_ADDR` | (none) | Optional absolute HTTPS Vault base address. Required only for Vault-token verification. Private RFC1918 addresses are permitted, while loopback, link-local, multicast, redirects, and ambient proxies remain blocked. |
@@ -629,7 +639,7 @@ reports whether traversal was truncated; lowering a bound never produces a resul
 | `SYNAPSE_REACH_PHP` | `true` | Conservative PHP manifest/import reachability (Tier-1). Default ON; fails to unknown on any coverage gap. Needs judgments. |
 | `SYNAPSE_REACH_DOTNET` | `true` | Build-aware .NET (C#/VB) dead-dependency reachability (Tier-1). Reads each direct NuGet package's REAL exported namespaces from its restored assemblies (`project.assets.json` + the on-disk assembly cache), not a guess from the package id, so `AWSSDK.S3` (namespace `Amazon.S3`) is matched correctly. Concludes `not_affected` only when a direct dependency's full namespace set is known and none of it is referenced in first-party source. Reads bytes only, runs nothing. Fails closed to unknown (mints nothing) on any gap: a reflection/`dynamic` construct, no restore graph (build the project first), an unreadable/forwarder-bearing assembly, or a transitive subject. Needs judgments. |
 | `SYNAPSE_REACH_GOBIN` | `true` | RAISE-ONLY Go-binary affected-symbol reachability (Tier-2). For a Linux/amd64 Go process image, a rooted direct-call path from `main.main` to an affected function can raise the finding only when its exact module and version agree across the advisory, current SBOM, and that binary's build info. Supported inlining metadata can also prove a call. Missing or ambiguous metadata, unsupported binaries, and unresolved indirect calls provide no coverage. It never concludes `not_reachable` or OpenVEX `not_affected`. Reads binaries only, builds nothing. Needs judgments. |
-| `SYNAPSE_REACH_CPP` | `true` | Source-only, RAISE-ONLY C/C++ (Conan) affected-symbol reachability (Tier-2). First-party source that references a curated vulnerable function by its scope-qualified name (`ns::Class::method(`, `ns::Class<T>::method(` with the template arguments dropped, `new ns::Class(`), through a namespace alias or using-declaration, or as a member call on a variable whose qualified type is declared in an enclosing scope of the same file (`ns::Class c; c.method(`) raises that finding's urgency. Receivers of unknown type, `using namespace` lookups, members reached through another member, unqualified calls to a name the file neither declares nor defines, and string literals stay unresolved; the first four are recorded with file and line. An unqualified call such as `deflateEnd(&strm)` does not state which included header or library provides the function, so it never raises a finding, and a macro from a header keeps the name written in the source (`deflateInit`, not `deflateInit_`). A curated symbol whose name such a call could reach (for an unqualified call, only a symbol without a namespace or class) carries `cpp:unresolved_reference:<reason>` in the analyzer result and the reachability benchmark instead of reading as unreferenced. The raise-only coordinator mints no claim from it, so the finding shows no verdict. A namespace alias, using-declaration, alias or typedef applies only in the class, namespace or block that declares it, from its declaration on (a reopened namespace and an out-of-line definition of a class member see the class or namespace's own aliases, and an alias a class declares later stops the lookup instead of falling back to an outer one; a class with a base clause leaves a type or using-declared name it does not declare unresolved), a declaration inside a call's arguments or a constructor's member initializers binds nothing, a smart pointer resolves its pointee only through `->` (for an array of them, only through an element), and a declaration whose type is not resolved hides an outer variable of the same name, so an ambiguous receiver stays unresolved rather than borrowing a type. It NEVER concludes `not_reachable` (macros, function pointers, `dlopen`/`dlsym`, textual `#include`, LTO/inlining, and mangling all hide calls), so it can only raise, never suppress, and its verdict never becomes an OpenVEX `not_affected`. Reads source bytes only, builds nothing. Needs judgments. |
+| `SYNAPSE_REACH_CPP` | `true` | Source-only, RAISE-ONLY C/C++ (Conan) affected-symbol reachability (Tier-2). First-party source that references a curated vulnerable function by its scope-qualified name (`ns::Class::method(`, `ns::Class<T>::method(` with the template arguments dropped, `new ns::Class(`), through a namespace alias or using-declaration, or as a member call on a variable whose qualified type is declared in an enclosing scope of the same file (`ns::Class c; c.method(`) raises that finding's urgency. Receivers of unknown type, `using namespace` lookups, members reached through another member, unqualified calls to a name the file neither declares nor defines, and string literals stay unresolved; the first four are recorded with file and line, and so is the first use of each resolved reference. An unqualified call such as `deflateEnd(&strm)` does not state which included header or library provides the function, so it never raises a finding, and a macro from a header keeps the name written in the source (`deflateInit`, not `deflateInit_`). A call to `name` also counts as a possible call to a global function `name_`, because C headers often wrap one in a macro. A curated symbol whose name such a call could reach (for an unqualified call, only a symbol without a namespace or class) carries `cpp:unresolved_reference:<reason>` in the analyzer result and the reachability benchmark instead of reading as unreferenced. The raise-only coordinator mints no claim from it, so the finding shows no verdict. A namespace alias, using-declaration, alias or typedef applies only in the class, namespace or block that declares it, from its declaration on (a reopened namespace and an out-of-line definition of a class member see the class or namespace's own aliases, and an alias a class declares later stops the lookup instead of falling back to an outer one; a class with a base clause leaves a type or using-declared name it does not declare unresolved), a declaration inside a call's arguments or a constructor's member initializers binds nothing, a smart pointer resolves its pointee only through `->` (for an array of them, only through an element), and a declaration whose type is not resolved hides an outer variable of the same name, so an ambiguous receiver stays unresolved rather than borrowing a type. It NEVER concludes `not_reachable` (macros, function pointers, `dlopen`/`dlsym`, textual `#include`, LTO/inlining, and mangling all hide calls), so it can only raise, never suppress, and its verdict never becomes an OpenVEX `not_affected`. Reads source bytes only, builds nothing. Needs judgments. |
 
 ## Fleet, leader election, and DAST
 
@@ -694,8 +704,9 @@ cap). A source page whose detections cite more references than the per-page cap 
 several steps, each within the cap. A detection that cites more than the per-detection cap is still
 correlated, without its causal timeline, and the detections after it are not held back. The API or
 worker logs the warning `correlation staged a detection without its causal timeline` with the
-engagement, the detection, its reference count and the limit, and the `fleet.correlate_engagement`
-audit entry counts it in `timeline_skipped`.
+engagement, the detection, the `reason` `over_limit`, its reference count and the limit, and the
+`fleet.correlate_engagement` audit entry counts it in `timeline_skipped`. Timeline events that are
+[missing or contradictory](#missing-or-contradictory-timeline-events) are handled in the same way.
 
 A correlation run after a detection batch or a detection repair takes at most 16 steps. With PostgreSQL,
 each detection reconciliation pass (`SYNAPSE_FLEET_DETECTION_RECONCILE_INTERVAL`) also resumes the
@@ -728,10 +739,10 @@ behind` with the tenant, the engagement and the reason:
 
 - `iteration_budget_exhausted`: the backlog is larger than one run. The next pass continues it.
 - `step_conflict`: `last_error` names the cause. If another process advanced the engagement at the same time,
-  no action is needed. If the warning returns on every pass, the engagement is blocked, for example by
-  `missing causal endpoint timeline event`, which names the detection and lasts until that event is stored,
-  or by `correlation policy changed during snapshot`, which needs the correlation settings from before the
-  change until the snapshot is finished.
+  no action is needed. `missing causal endpoint timeline event` names the detection and the
+  [end of its wait](#missing-or-contradictory-timeline-events); no action is needed for it either. If another
+  cause returns on every pass, the engagement is blocked, for example by `correlation policy changed during
+  snapshot`, which needs the correlation settings from before the change until the snapshot is finished.
 - `step_failed`: `err` names the failure. The next pass tries again.
 
 A blocked engagement does not hold back the others. It logs one warning per pass and per process that runs
@@ -739,6 +750,39 @@ the pass. The warning stops when nothing is left to correlate, with one exceptio
 receipt time at or before the last completed position is picked up only when a newer one arrives, so keep
 the clocks of API replicas synchronized. `POST /api/v1/fleet/engagements/{id}/correlate` still runs one step
 on demand.
+
+### Missing or contradictory timeline events
+
+A detection whose cited timeline events cannot be used is correlated without its timeline, and
+logged and counted like one over its [reference limit](#correlation-signal-limit). The `reason` in the warning is one of:
+
+- `contradictory`: the detection cites one event twice, or the event or the stored provenance belongs to
+  another agent, or the event was stored by a release that did not record its agent. Waiting cannot change
+  that, so the detection is not held back. Timeline data of another agent, asset or tenant is never used.
+- `missing_event`: a cited event is still not stored **one minute** after the detection was received.
+
+A detection is recorded only when all telemetry it cites is stored, and the request that stored the
+telemetry then adds the timeline events. A missing event is therefore normally moments away, and one minute is
+twice the 30-second timeout of an agent request. If adding the event failed
+(`fleet.timeline.projection_failed` in the audit log), nothing adds it later. The same holds when the request
+ended before it added the events: the batch that the agent sends again can be acknowledged as a duplicate, which
+adds none and leaves no audit entry about it. The wait has no setting.
+
+The minute counts from the stored receipt time, or from the start of the snapshot if that is earlier.
+Restarts, other API or worker processes and further detections do not extend it. While it lasts, the
+snapshot waits, and so do the other detections of the engagement. A snapshot waits for one minute at most,
+and a detection waits for the open snapshot and then for its own, so an agent that keeps sending detections
+with missing events delays the others by at most two minutes, plus the time until the next run after each
+wait. Runs start with a new batch and, with PostgreSQL, with a reconciliation pass once the engagement made
+no progress for 30 seconds. With the default interval of one minute this is about five minutes in total
+when no batch arrives. A backlog larger than one run, or passes that wait for a free run, take longer.
+
+The outcome is final. An event that is stored after its detection was correlated is not added to the
+incident later, and the skip is reported once, not by every snapshot that reads the detection again. Two
+processes that stage the same page at the same moment can each report it, and if writing the audit entry fails
+after the page was staged, only the log has the skip. The outcome is also final for a detection that was over
+its limit when the limit is raised later. A failed read of the timeline store is not a skip: the step fails and
+is tried again.
 
 ### Response settings
 
