@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -50,6 +51,11 @@ type methodGraph struct {
 	classesSeen   int
 	methodsBudget int
 	subtypes      map[string][]string // direct subtypes by supertype name, built on the first virtual call
+	defaults      map[string]bool     // methodSig of every interface method with a body, built with subtypes
+	initializers  map[string][]string // see classInitializers
+	fieldOwners   map[dispatchKey]string
+	callsOnly     bool            // follow no lambda, class initialization or inherited interface method
+	mainInit      map[string]bool // static initializers that the launcher runs before a main method
 	dispatch      map[dispatchKey][]string
 	dispatchSize  int
 }
@@ -63,6 +69,9 @@ func newMethodGraph() *methodGraph {
 		coordByMethod: map[string]string{},
 		blind:         map[string]bool{},
 		own:           map[string]bool{},
+		initializers:  map[string][]string{},
+		fieldOwners:   map[dispatchKey]string{},
+		mainInit:      map[string]bool{},
 		methodsBudget: maxTier2MethodsTotal,
 	}
 }
@@ -98,6 +107,15 @@ func (a *Tier2Analyzer) Analyze(ctx context.Context, targetRef string, subjects 
 		switch {
 		case g.rootCategory(entry) == rootApplicationMain:
 			executable = append(executable, entry)
+			owner, _, _, _ := splitMethodKey(entry)
+			inits, err := g.classInitializers(ctx, owner)
+			if err != nil {
+				return nil, err
+			}
+			for _, init := range inits {
+				g.mainInit[init] = true
+				executable = append(executable, init)
+			}
 		case g.coordByMethod[entry] == "":
 			assumed = append(assumed, entry)
 		default:
@@ -105,6 +123,10 @@ func (a *Tier2Analyzer) Analyze(ctx context.Context, targetRef string, subjects 
 		}
 	}
 	reached, prev, err := reachableMethods(ctx, g.edges, executable, assumed, packaged)
+	if err != nil {
+		return nil, err
+	}
+	index, err := g.indexSubjectMethods(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -134,7 +156,7 @@ func (a *Tier2Analyzer) Analyze(ctx context.Context, targetRef string, subjects 
 		}
 		wantDesc, hasDesc := subjectDescriptor(symbol)
 		// Overloads share owner and name, so only a supplied descriptor identifies one method, and
-		// only on the owner the subject names. The candidate scan matches the class and method tail,
+		// only on the owner the subject names. The index holds methods by their class and method tail,
 		// so com.lib.Codec and other.lib.Codec both pass it; exact is reserved for the candidate whose
 		// full owner equals the subject's. A descriptor the artifact does not declare on that owner
 		// cannot be honoured exactly; the match then falls back to the name and is labelled
@@ -142,19 +164,13 @@ func (a *Tier2Analyzer) Analyze(ctx context.Context, targetRef string, subjects 
 		// subject's descriptor is still preferred over another overload of the same name.
 		declaredExact := false
 		var exactPick, ownerPick, descPick, namePick pathPick
-		methodIdx := 0
-		for method, coord := range g.coordByMethod {
+		for methodIdx, method := range index[tailKey(expectedCoord, want)] {
 			if methodIdx&0x3ff == 0 {
 				if err := ctx.Err(); err != nil {
 					return nil, err
 				}
 			}
-			methodIdx++
-			observed := canonicalMethodKey(method)
-			if coord != expectedCoord || !symbolcanon.TailMatch(want, observed, 2) {
-				continue
-			}
-			ownerMatches := sameSegments(want, observed)
+			ownerMatches := sameSegments(want, canonicalMethodKey(method))
 			descMatch := false
 			if hasDesc {
 				_, _, desc, _ := splitMethodKey(method)
@@ -166,7 +182,7 @@ func (a *Tier2Analyzer) Analyze(ctx context.Context, targetRef string, subjects 
 				continue
 			}
 			keys, root, depth := methodKeyPath(prev, method)
-			if depth == 1 {
+			if depth == 1 && !g.mainInit[method] {
 				continue // a method of the project where a path starts: no call to it was found
 			}
 			category := g.rootCategory(root)
@@ -205,10 +221,12 @@ func (a *Tier2Analyzer) Analyze(ctx context.Context, targetRef string, subjects 
 		tags := make([]string, len(pick.keys))
 		tags[0] = " [" + category + "]"
 		last := len(tags) - 1
+		identityTag := " [" + identity + "]"
 		if coord := g.coordByMethod[pick.method]; coord != "" {
-			tags[last] += " [maven " + coord + "]"
+			room := maxTier2FrameBytes - len(tags[last]) - len(" [maven ]") - len(identityTag) - min(minTier2MethodBytes, len(displayMethod(pick.method)))
+			tags[last] += " [maven " + cutText(coord, room) + "]"
 		}
-		tags[last] += " [" + identity + "]"
+		tags[last] += identityTag
 		path := displayPath(pick.keys, tags)
 		results = append(results, reachability.Result{Symbol: raw, Reachable: true, Path: path})
 	}
@@ -239,8 +257,37 @@ func canonicalJVMSymbol(raw string) symbolcanon.Symbol {
 	return symbolcanon.Canonicalize(symbolcanon.Generic, raw)
 }
 
+// subjectKey is what a subject and a library method must share: the Maven coordinate and the last
+// two canonical segments, the class and the method name.
+type subjectKey struct{ coord, class, name string }
+
+// tailKey requires a symbol with at least two segments.
+func tailKey(coord string, s symbolcanon.Symbol) subjectKey {
+	n := len(s.Segments)
+	return subjectKey{coord, s.Segments[n-2], s.Segments[n-1]}
+}
+
+// indexSubjectMethods groups the attributed methods by subjectKey, in no particular order.
+func (g *methodGraph) indexSubjectMethods(ctx context.Context) (map[subjectKey][]string, error) {
+	index := make(map[subjectKey][]string, len(g.coordByMethod))
+	methodIdx := 0
+	for method, coord := range g.coordByMethod {
+		if methodIdx&0x3ff == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+		methodIdx++
+		if observed := canonicalMethodKey(method); len(observed.Segments) >= 2 {
+			key := tailKey(coord, observed)
+			index[key] = append(index[key], method)
+		}
+	}
+	return index, nil
+}
+
 // sameSegments reports whether two canonical symbols name the same fully qualified member. The
-// candidate scan compares only the last two segments, which two packages can share.
+// index compares only the last two segments, which two packages can share.
 func sameSegments(a, b symbolcanon.Symbol) bool {
 	if len(a.Segments) != len(b.Segments) {
 		return false
@@ -533,7 +580,23 @@ func markBlindCall(blind map[string]bool, c callSite) {
 	}
 }
 
+var errEdgeLimit = errors.New("jvm tier-2: call-graph edge limit exceeded")
+
+// buildEdges falls back to the direct calls alone when only they fit the edge limit. A part of the
+// other edges would depend on the class order.
 func (g *methodGraph) buildEdges(ctx context.Context, pointsTo bool) error {
+	err := g.addEdges(ctx, pointsTo)
+	if !errors.Is(err, errEdgeLimit) {
+		return err
+	}
+	g.callsOnly = true
+	g.edges = map[string][]string{}
+	g.subtypes, g.dispatchSize = nil, 0
+	g.initializers = map[string][]string{}
+	return g.addEdges(ctx, pointsTo)
+}
+
+func (g *methodGraph) addEdges(ctx context.Context, pointsTo bool) error {
 	edgeCount := 0
 	methodCount := 0
 	for _, cls := range g.classes {
@@ -546,24 +609,45 @@ func (g *methodGraph) buildEdges(ctx context.Context, pointsTo bool) error {
 			methodCount++
 			from := fullMethodKey(method.owner, method.name, method.desc)
 			seen := map[string]bool{}
+			// A running method's own class is already initialized.
+			own, err := g.classInitializers(ctx, cls.name)
+			if err != nil {
+				return err
+			}
+			for _, init := range own {
+				seen[init] = true
+			}
 			for callIdx, call := range method.calls {
 				if callIdx&0x3f == 0 {
 					if err := ctx.Err(); err != nil {
 						return err
 					}
 				}
+				if g.callsOnly && call.lambda {
+					continue
+				}
 				targets, err := g.resolveCall(ctx, call, pointsTo)
 				if err != nil {
 					return err
 				}
-				for _, target := range targets {
-					if target != "" && !seen[target] {
-						if edgeCount >= maxTier2Edges {
-							return fmt.Errorf("jvm tier-2: call-graph edge limit exceeded")
+				initialized, err := g.initializedClass(ctx, call)
+				if err != nil {
+					return err
+				}
+				inits, err := g.classInitializers(ctx, initialized)
+				if err != nil {
+					return err
+				}
+				for _, group := range [][]string{inits, targets} {
+					for _, target := range group {
+						if target != "" && !seen[target] {
+							if edgeCount >= maxTier2Edges {
+								return errEdgeLimit
+							}
+							seen[target] = true
+							g.edges[from] = append(g.edges[from], target)
+							edgeCount++
 						}
-						seen[target] = true
-						g.edges[from] = append(g.edges[from], target)
-						edgeCount++
 					}
 				}
 			}
@@ -571,6 +655,106 @@ func (g *methodGraph) buildEdges(ctx context.Context, pointsTo bool) error {
 		}
 	}
 	return nil
+}
+
+// initializedClass names the class that c initializes if that has not happened yet, or "" (JVMS 5.5).
+func (g *methodGraph) initializedClass(ctx context.Context, c callSite) (string, error) {
+	if g.callsOnly {
+		return "", nil
+	}
+	switch c.opcode {
+	case 0xb2, 0xb3:
+		key := dispatchKey{c.owner, c.name, c.desc}
+		owner, ok := g.fieldOwners[key]
+		if !ok {
+			var err error
+			if owner, err = g.staticFieldOwner(ctx, c.owner, memberKey{c.name, c.desc}, map[string]bool{}); err != nil {
+				return "", err
+			}
+			g.fieldOwners[key] = owner
+		}
+		return owner, nil
+	case 0xb8:
+		if g.lookupDeclared(c.owner, c.name, c.desc) != "" {
+			return c.owner, nil
+		}
+	case 0xbb:
+		return c.owner, nil
+	}
+	return "", nil
+}
+
+// staticFieldOwner resolves a static field: the class, its superinterfaces, then its superclass.
+func (g *methodGraph) staticFieldOwner(ctx context.Context, typ string, field memberKey, seen map[string]bool) (string, error) {
+	for cls := g.classes[typ]; cls != nil && !seen[cls.name]; cls = g.classes[cls.super] {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		seen[cls.name] = true
+		if cls.staticFields[field] {
+			return cls.name, nil
+		}
+		for _, iface := range cls.interfaces {
+			if owner, err := g.staticFieldOwner(ctx, iface, field, seen); owner != "" || err != nil {
+				return owner, err
+			}
+		}
+	}
+	return "", nil
+}
+
+// classInitializers returns the static initializers that run when typ is initialized: its own and,
+// for a class, those of its superclasses and of the superinterfaces with an instance method body.
+// Callers must not change the result.
+func (g *methodGraph) classInitializers(ctx context.Context, typ string) ([]string, error) {
+	if out, ok := g.initializers[typ]; ok || g.classes[typ] == nil {
+		return out, nil
+	}
+	var out []string
+	seen := map[string]bool{typ: true}
+	queue := []string{typ}
+	for visited := 0; visited < len(queue); visited++ {
+		if visited&0x3f == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+		cls := g.classes[queue[visited]]
+		if cls == nil {
+			continue
+		}
+		if cls.name == typ || cls.access&accInterface == 0 || cls.hasInstanceBody() {
+			if cls.clinit == "" {
+				cls.clinit = g.lookupDeclared(cls.name, "<clinit>", "()V")
+			}
+			if cls.clinit != "" {
+				out = append(out, cls.clinit)
+			}
+		}
+		if g.classes[typ].access&accInterface != 0 {
+			break
+		}
+		for _, super := range append([]string{cls.super}, cls.interfaces...) {
+			if !seen[super] {
+				seen[super] = true
+				queue = append(queue, super)
+			}
+		}
+	}
+	if size := len(out) + 1; g.dispatchSize+size <= maxTier2Edges { // shares the ceiling of the dispatch cache
+		g.initializers[typ] = out
+		g.dispatchSize += size
+	}
+	return out, nil
+}
+
+func (m *classModel) hasInstanceBody() bool {
+	for _, method := range m.methods {
+		if method.access&(accAbstract|accStatic) == 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (g *methodGraph) resolveCall(ctx context.Context, c callSite, pointsTo bool) ([]string, error) {
@@ -582,6 +766,11 @@ func (g *methodGraph) resolveCall(ctx context.Context, c callSite, pointsTo bool
 	}
 	if c.opcode != 0xb6 && c.opcode != 0xb9 {
 		return nil, nil
+	}
+	if g.subtypes == nil {
+		if err := g.indexSubtypes(ctx); err != nil {
+			return nil, err
+		}
 	}
 	if pointsTo && !c.receiverUnknown && len(c.receiverTypes) > 0 {
 		var narrowed []string
@@ -596,15 +785,24 @@ func (g *methodGraph) resolveCall(ctx context.Context, c callSite, pointsTo bool
 				return nil, err
 			}
 			if !isSubtype {
+				if !g.callsOnly && g.classes[typ] == nil && !strings.HasPrefix(typ, "java/") {
+					narrowed = nil // a receiver that is not in the scan can be a subtype
+					break
+				}
 				continue
 			}
 			key, err := g.virtualDispatch(ctx, typ, c.name, c.desc)
 			if err != nil {
 				return nil, err
 			}
-			if key != "" {
-				narrowed = append(narrowed, key)
+			if key == "" {
+				if g.callsOnly {
+					continue
+				}
+				narrowed = nil // the method of this receiver is not known
+				break
 			}
+			narrowed = append(narrowed, key)
 		}
 		if len(narrowed) > 0 {
 			return uniqueSorted(narrowed), nil
@@ -618,11 +816,6 @@ func (g *methodGraph) resolveCall(ctx context.Context, c callSite, pointsTo bool
 func (g *methodGraph) hierarchyTargets(ctx context.Context, k dispatchKey) ([]string, error) {
 	if targets, ok := g.dispatch[k]; ok {
 		return targets, nil
-	}
-	if g.subtypes == nil {
-		if err := g.indexSubtypes(ctx); err != nil {
-			return nil, err
-		}
 	}
 	var out []string
 	seen := map[string]bool{k.owner: true}
@@ -660,9 +853,17 @@ func (g *methodGraph) hierarchyTargets(ctx context.Context, k dispatchKey) ([]st
 // not with the depth of the hierarchy. A supertype that was not found still lists its subtypes.
 func (g *methodGraph) indexSubtypes(ctx context.Context) error {
 	subtypes := make(map[string][]string, len(g.classes))
+	defaults := map[string]bool{}
 	for name, cls := range g.classes {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if cls.access&accInterface != 0 && !g.callsOnly {
+			for sig, method := range cls.methods {
+				if method.access&(accAbstract|accStatic|accPrivate) == 0 {
+					defaults[sig] = true
+				}
+			}
 		}
 		if cls.super != "" {
 			subtypes[cls.super] = append(subtypes[cls.super], name)
@@ -674,7 +875,7 @@ func (g *methodGraph) indexSubtypes(ctx context.Context) error {
 			}
 		}
 	}
-	g.subtypes, g.dispatch = subtypes, map[dispatchKey][]string{}
+	g.subtypes, g.defaults, g.dispatch = subtypes, defaults, map[dispatchKey][]string{}
 	return nil
 }
 
@@ -689,7 +890,10 @@ func (g *methodGraph) lookupDeclared(owner, name, desc string) string {
 	return ""
 }
 
+// virtualDispatch returns the method a call selects on typ: the first one in its superclasses, else
+// an inherited interface method.
 func (g *methodGraph) virtualDispatch(ctx context.Context, typ, name, desc string) (string, error) {
+	receiver := typ
 	seen := map[string]bool{}
 	for depth := 0; typ != "" && !seen[typ]; depth++ {
 		if depth&0x3f == 0 {
@@ -700,14 +904,73 @@ func (g *methodGraph) virtualDispatch(ctx context.Context, typ, name, desc strin
 		seen[typ] = true
 		cls := g.classes[typ]
 		if cls == nil {
-			return "", nil
+			break
 		}
 		if _, ok := cls.methods[methodSig(name, desc)]; ok {
 			return fullMethodKey(typ, name, desc), nil
 		}
 		typ = cls.super
 	}
-	return "", nil
+	if g.classes[receiver] == nil || !g.defaults[methodSig(name, desc)] {
+		return "", nil
+	}
+	owner, err := g.defaultMethodOwner(ctx, receiver, methodSig(name, desc))
+	if owner == "" || err != nil {
+		return "", err
+	}
+	return fullMethodKey(owner, name, desc), nil
+}
+
+// defaultMethodOwner returns the interface whose method body typ inherits (JVMS 5.4.6), given that no
+// known superclass declares sig. It returns "" when a missing supertype could decide otherwise. JDK
+// interfaces cannot: they extend no scanned interface, and a clash forces typ to declare the method.
+func (g *methodGraph) defaultMethodOwner(ctx context.Context, typ, sig string) (string, error) {
+	var declaring []string
+	seen := map[string]bool{typ: true, "java/lang/Object": true, "java/lang/Record": true}
+	queue := []string{typ}
+	for visited := 0; visited < len(queue); visited++ {
+		if visited&0x3f == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+		cls := g.classes[queue[visited]]
+		if m := cls.methods[sig]; m != nil && cls.access&accInterface != 0 && m.access&(accStatic|accPrivate) == 0 {
+			declaring = append(declaring, cls.name)
+		}
+		for i, super := range append([]string{cls.super}, cls.interfaces...) {
+			if super == "" || seen[super] {
+				continue
+			}
+			seen[super] = true
+			if g.classes[super] != nil {
+				queue = append(queue, super)
+			} else if i == 0 || !strings.HasPrefix(super, "java/") {
+				return "", nil
+			}
+		}
+	}
+	owner := ""
+	for _, candidate := range declaring {
+		overridden := false
+		for _, other := range declaring {
+			if other == candidate || overridden {
+				continue
+			}
+			var err error
+			if overridden, err = g.isSubtype(ctx, other, candidate, map[string]bool{}); err != nil {
+				return "", err
+			}
+		}
+		if overridden || g.classes[candidate].methods[sig].access&accAbstract != 0 {
+			continue
+		}
+		if owner != "" {
+			return "", nil // the JVM throws IncompatibleClassChangeError
+		}
+		owner = candidate
+	}
+	return owner, nil
 }
 
 func (g *methodGraph) isSubtype(ctx context.Context, typ, want string, seen map[string]bool) (bool, error) {
@@ -799,6 +1062,9 @@ const maxTier2PathFrames = 128
 // make the claim invalid and lose the verdict.
 const maxTier2FrameBytes = 256
 
+// minTier2MethodBytes is the room that a long Maven coordinate must leave for the method text.
+const minTier2MethodBytes = 48
+
 // methodKeyPath returns the BFS witness from a root to target as raw method keys, root first,
 // capped at maxTier2PathFrames frames kept from the target end, the root itself, and the full depth
 // of the chain in frames. The BFS predecessor map is a forest, so the walk ends at a root.
@@ -827,13 +1093,16 @@ func methodKeyPath(prev map[string]string, target string) (keys []string, root s
 func displayPath(keys, tags []string) []string {
 	out := make([]string, len(keys))
 	for i, key := range keys {
-		text := displayMethod(key)
-		if room := maxTier2FrameBytes - len(tags[i]); len(text) > room {
-			text = strings.ToValidUTF8(text[:max(room-len("..."), 0)], "") + "..."
-		}
-		out[i] = text + tags[i]
+		out[i] = cutText(displayMethod(key), maxTier2FrameBytes-len(tags[i])) + tags[i]
 	}
 	return out
+}
+
+func cutText(text string, room int) string {
+	if len(text) > room {
+		return strings.ToValidUTF8(text[:max(room-len("..."), 0)], "") + "..."
+	}
+	return text
 }
 
 // pathPick prefers a witness that starts at an executable entry, then the shortest one by full chain
@@ -852,7 +1121,7 @@ func (p *pathPick) consider(method, category string, keys []string, depth int) {
 		return
 	}
 	better := depth < p.depth || (depth == p.depth && method < p.method)
-	if executable := category == rootApplicationMain; executable != (p.category == rootApplicationMain) {
+	if executable := executableRoot(category); executable != executableRoot(p.category) {
 		better = executable
 	}
 	if p.method == "" || better {
@@ -867,20 +1136,29 @@ const (
 	identityOwnerUnmatched       = "identity: approximate, class and method name only, owner package not matched"
 
 	rootApplicationMain   = "root: application main method"
+	rootMainInitializer   = "root: static initializer of an application main class"
 	rootNonPublicMain     = "root: non-public static main, not a Java 8 launcher entry"
 	rootApplicationMethod = "root: application method, assumed entry"
 	rootNotRecorded       = "root: not recorded, path truncated"
 )
 
-// rootCategory names why a root method was treated as an entry; key must be one of g.entrypoints. Every method of an
-// application class is a root, so only a public static void main(String[]) is an executable entry
-// in its own right: the Java 8 launcher refuses any other main. A static main with another access
+func executableRoot(category string) bool {
+	return category == rootApplicationMain || category == rootMainInitializer
+}
+
+// rootCategory names why a root method was treated as an entry; key must be one of g.entrypoints or
+// g.mainInit. Every method of an application class is a root, so only a public static void
+// main(String[]) and the static initializers the launcher runs before it are executable entries
+// in their own right: the Java 8 launcher refuses any other main. A static main with another access
 // level has the launcher's shape without being callable by it, so it is named apart. Any other
 // application method supports the path only if something outside invokes it.
 func (g *methodGraph) rootCategory(key string) string {
 	owner, name, desc, ok := splitMethodKey(key)
 	if !ok {
 		return rootNotRecorded
+	}
+	if g.mainInit[key] {
+		return rootMainInitializer
 	}
 	if cls := g.classes[owner]; cls != nil && name == "main" && desc == "([Ljava/lang/String;)V" {
 		if m := cls.methods[methodSig(name, desc)]; m != nil && m.access&accStatic != 0 {
