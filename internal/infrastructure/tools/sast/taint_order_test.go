@@ -99,7 +99,7 @@ func TestGuardedTaintEvidenceIsDeterministic(t *testing.T) {
 	}
 	want := "line 14: if (!validate(path)) return res.status(400).end()"
 	for i := 0; i < taintOrderRepeats; i++ {
-		if got := guardedTaintEvidence(lines, 11, tainted, "url", sink); got != want {
+		if got := guardedTaintEvidence(lines, 11, lines[len(lines)-1], tainted, "url", sink); got != want {
 			t.Fatalf("run %d: guardedTaintEvidence = %q, want %q", i, got, want)
 		}
 	}
@@ -108,19 +108,19 @@ func TestGuardedTaintEvidenceIsDeterministic(t *testing.T) {
 	same := []string{"if (!validate(a) || !validate(b)) return", "exec(a + b)"}
 	derived := map[string]taintState{"b": {Steps: []string{"x<-source@1", "b<-x@1"}}, "a": {Steps: []string{"x<-source@1", "a<-x@1"}}}
 	for i := 0; i < taintOrderRepeats; i++ {
-		if got := guardedTaintEvidence(same, 1, derived, "x", taintState{Steps: []string{"x<-source@1"}}); got != "line 1: if (!validate(a) || !validate(b)) return" {
+		if got := guardedTaintEvidence(same, 1, same[len(same)-1], derived, "x", taintState{Steps: []string{"x<-source@1"}}); got != "line 1: if (!validate(a) || !validate(b)) return" {
 			t.Fatalf("run %d: same-line guard = %q", i, got)
 		}
 	}
 
-	if got := guardedTaintEvidence(lines, 11, map[string]taintState{"other": {Steps: []string{"url<-source@10", "other<-url@9"}}}, "url", sink); got != "" {
+	if got := guardedTaintEvidence(lines, 11, lines[len(lines)-1], map[string]taintState{"other": {Steps: []string{"url<-source@10", "other<-url@9"}}}, "url", sink); got != "" {
 		t.Fatalf("unguarded variable reported a guard: %q", got)
 	}
-	if got := guardedTaintEvidence(lines, 11, tainted, "other", taintState{Steps: []string{"other<-source@9"}}); got != "" {
+	if got := guardedTaintEvidence(lines, 11, lines[len(lines)-1], tainted, "other", taintState{Steps: []string{"other<-source@9"}}); got != "" {
 		t.Fatalf("guard of a variable with another origin reported: %q", got)
 	}
 	// A sibling read from the same container shares the origin step but is not an ancestor.
-	if got := guardedTaintEvidence(lines, 11, map[string]taintState{"path": tainted["path"]}, "host", tainted["host"]); got != "" {
+	if got := guardedTaintEvidence(lines, 11, lines[len(lines)-1], map[string]taintState{"path": tainted["path"]}, "host", tainted["host"]); got != "" {
 		t.Fatalf("guard of a sibling variable reported: %q", got)
 	}
 }

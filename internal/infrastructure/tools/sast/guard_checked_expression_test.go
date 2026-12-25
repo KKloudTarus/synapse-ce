@@ -19,6 +19,19 @@ func TestGuardCountsOnlyItsCheckedExpression(t *testing.T) {
 			"    name = request.args.get(\"name\")\n    debug = request.args.get(\"debug\")\n" + guard +
 			"\n    return cursor.execute(\"SELECT * FROM users WHERE name = '\" + name + \"'\")\n"}
 	}
+	jsSink := func(body string) map[string]string {
+		return map[string]string{"routes/proxy.js": "\nrouter.get(\"/proxy\", async (req, res) => {\n" +
+			"  const target = req.query.url\n  const debug = req.query.debug\n  " + body + "\n})\n"}
+	}
+	ruby := func(guard string) map[string]string {
+		return map[string]string{"app.rb": "\nget \"/search\" do\n  target = params[:url]\n  debug = params[:debug]\n" + guard +
+			"\n  ActiveRecord::Base.connection.execute(\"SELECT * FROM t WHERE u = '#{target}'\")\nend\n"}
+	}
+	golang := func(guard string) map[string]string {
+		return map[string]string{"main.go": "package main\n\nfunc init() { http.HandleFunc(\"/search\", func(w http.ResponseWriter, r *http.Request) {\n\tq := r.URL.Query()\n" +
+			"\ttarget := q.Get(\"name\")\n\tdebug := q.Get(\"debug\")\n\t" + guard +
+			"\n\trows, err := db.Query(\"SELECT * FROM users WHERE name = '\" + target + \"'\")\n}) }\n"}
+	}
 	const ssrf, sqli = "ssrf-fetch-user-url", "generic-sql-dynamic-execute"
 	for _, tc := range []struct {
 		name       string
@@ -81,6 +94,104 @@ func TestGuardCountsOnlyItsCheckedExpression(t *testing.T) {
 			name:  "python guard on the sink variable with a comment",
 			files: flask("    if not validate(name):  # reject unknown names\n        abort(400)"),
 			rule:  sqli, confidence: "guarded", want: "guard=line 6: if not validate(name):",
+		},
+		{
+			name:  "condition on the sink line checks another variable",
+			files: jsSink("if (validate(debug)) return fetch(target)"),
+			rule:  ssrf, confidence: "propagated", want: "target<-source",
+		},
+		{
+			name:  "conditional expression on the sink line checks another variable",
+			files: jsSink("return validate(debug) ? fetch(target) : null"),
+			rule:  ssrf, confidence: "propagated", want: "target<-source",
+		},
+		{
+			name:  "short circuit on the sink line checks another variable",
+			files: jsSink("return validate(debug) && fetch(target)"),
+			rule:  ssrf, confidence: "propagated", want: "target<-source",
+		},
+		{
+			name:  "earlier guard on a variable that the sink line only tests",
+			files: jsSink("if (!validate(debug)) return res.end()\n  if (debug) return fetch(target)"),
+			rule:  ssrf, confidence: "propagated", want: "target<-source",
+		},
+		{
+			name:  "sink inside a condition whose branch names another variable",
+			files: jsSink("if (!validate(debug)) return res.end()\n  if ((await fetch(target)).ok) return log(debug)"),
+			rule:  ssrf, confidence: "propagated", want: "target<-source",
+		},
+		{
+			name:  "sink call that reads nothing tracked behind a condition",
+			files: jsSink("if (validate(debug)) return fetch(other)"),
+			rule:  ssrf, confidence: "propagated", want: "debug<-source",
+		},
+		{
+			name:  "condition on the sink line checks the sink variable",
+			files: jsSink("if (validate(target)) return fetch(target)"),
+			rule:  ssrf, confidence: "guarded", want: "guard=line 5: if (validate(target))",
+		},
+		{
+			name:  "conditional expression on the sink line checks the sink variable",
+			files: jsSink("return validate(target) ? fetch(target) : null"),
+			rule:  ssrf, confidence: "guarded", want: "guard=line 5: return validate(target)",
+		},
+		{
+			name:  "python postfix condition on the sink line checks another member",
+			files: map[string]string{"app.py": "\n@app.route(\"/search\")\ndef search():\n    q = request.args\n    return cursor.execute(\"SELECT '\" + q.get(\"name\") + \"'\") if validate(q.get(\"debug\")) else None\n"},
+			rule:  sqli, confidence: "propagated", want: "q<-source",
+		},
+		{
+			name:  "split condition whose rejected branch names the sink variable",
+			files: js("  if (!debug ||\n      !validate(debug)) return log(target)"),
+			rule:  ssrf, confidence: "propagated", want: "target<-source",
+		},
+		{
+			name:  "while condition whose branch names the sink variable",
+			files: js("  while (!validate(debug)) return log(target)"),
+			rule:  ssrf, confidence: "propagated", want: "target<-source",
+		},
+		{
+			name:  "short circuit whose rejected operand names the sink variable",
+			files: js("  validate(debug) || reject(target)"),
+			rule:  ssrf, confidence: "propagated", want: "target<-source",
+		},
+		{
+			name:  "guard cue only in a comment",
+			files: js("  if (!target) return res.end() // validate the host later"),
+			rule:  ssrf, confidence: "propagated", want: "target<-source",
+		},
+		{
+			name:  "guard cue only in the rejected branch",
+			files: js("  if (!target) return res.status(400).send('validate your url')"),
+			rule:  ssrf, confidence: "propagated", want: "target<-source",
+		},
+		{
+			name:  "nested condition checks another variable",
+			files: js("  if (target) { if (!validate(debug)) return res.end() }"),
+			rule:  ssrf, confidence: "propagated", want: "target<-source",
+		},
+
+		{
+			name:  "ruby then branch names the sink variable",
+			files: ruby("  if !validate(debug) then return log(target) end"),
+			rule:  sqli, confidence: "propagated", want: "target<-source",
+		},
+		{
+			name:  "ruby elsif branch names the sink variable",
+			files: ruby("  if debug.nil?\n    log(debug)\n  elsif !validate(debug) then return log(target)\n  end"),
+			rule:  sqli, confidence: "propagated", want: "target<-source",
+		},
+
+		{
+			name:  "go one-line block names the sink variable",
+			files: golang("if !validate(debug) { log(target); return }"),
+			rule:  "go-sql-dynamic-query", confidence: "propagated", want: "target<-q",
+		},
+
+		{
+			name:  "python conditional expression names the sink variable in both results",
+			files: flask("    x = log(name) if validate(debug) else reject(name)"),
+			rule:  sqli, confidence: "propagated", want: "name<-source",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
