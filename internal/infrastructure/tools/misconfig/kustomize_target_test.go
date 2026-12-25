@@ -606,6 +606,57 @@ func targetCases() []targetCase {
 		files: with(two, "a.yaml", one["a.yaml"]+"    - {name: c, image: c:1.5}\n", "c.yaml", merged, "kustomization.yaml", reach("")),
 		want:  map[string]string{"api container=c": "a.yaml:2 resource", "web container=c": "b.yaml:11 field"},
 	})
+	// What decides whether kustomize merges the containers of a merge patch by name, or takes its list.
+	const (
+		replaced  = "spec:\n  containers:\n    - {name: c, image: c:2.0}\n"
+		patchPods = "patches:\n  - {path: c.yaml, target: {kind: Po.*}}\n"
+	)
+	bases := map[string]string{"api container=c": "base/a.yaml:2 resource", "web container=c": "base/a.yaml:15 resource"}
+	both := "resources: [a.yaml, b.yaml]\n" + patchPods
+	inBase := func(more string, pairs ...string) map[string]string {
+		return with(map[string]string{"base/a.yaml": one["a.yaml"] + "---\n" + two["b.yaml"], "base/kustomization.yaml": "resources: [a.yaml]\n" + more, "c.yaml": renamePatch("x") + replaced,
+			"kustomization.yaml": "resources: [base]\n" + patchPods}, pairs...)
+	}
+	version := func(from string) map[string]string {
+		return with(two, "a.yaml", strings.Replace(one["a.yaml"], "apiVersion: v1", "apiVersion: "+from, 1), "b.yaml", strings.Replace(two["b.yaml"], "apiVersion: v1", "apiVersion: "+from, 1), "c.yaml", renamePatch("x")+replaced, "kustomization.yaml", both)
+	}
+	for name, tc := range map[string]struct {
+		files map[string]string
+		want  map[string]string
+	}{
+		"a directive with an aliased key": {with(two, "c.yaml", renamePatch("x")+"  labels: {x: &k \"\\x24patch\"}\nspec:\n  containers:\n    - {? *k : replace}\n    - {name: c, image: c:2.0}\n", "kustomization.yaml", both), dropped},
+		"a directive with a binary key":   {with(two, "c.yaml", renamePatch("x")+"spec:\n  containers:\n    - {? !!binary JHBhdGNo : replace}\n    - {name: c, image: c:2.0}\n", "kustomization.yaml", both), dropped},
+		"a directive in another document": {inBase("replacements:\n  - source: {kind: Pod, name: api, fieldPath: metadata.name}\n    targets: [{select: {kind: Pod, name: api}, fieldPaths: [metadata.name]}]\n", "c.yaml",
+			renamePatch("api")+"  namespace: prod\n"+replaced+"---\n"+renamePatch("web")+"  namespace: prod\n  labels: {$patch: replace, tier: front}\n", "kustomization.yaml", "resources: [base]\npatches: [{path: c.yaml}]\n"),
+			map[string]string{"api container=c": "base/a.yaml:11 field", "web container=c": "base/a.yaml:24 field"}},
+		"a schema in a comment of the patch":    {with(two, "c.yaml", renamePatch("x")+strings.Replace(replaced, "containers:", "containers: # {\"type\": \"array\"}", 1), "kustomization.yaml", both), dropped},
+		"a schema in a comment above a list":    {with(two, "c.yaml", renamePatch("x")+strings.Replace(replaced, "  containers:", "  #{\"note\": \"x\"}\n  containers:", 1), "kustomization.yaml", both), dropped},
+		"a schema in a comment behind a list":   {with(two, "c.yaml", renamePatch("x")+"spec:\n  containers: [{name: c, image: c:2.0}] # {\"type\": \"array\"}\n", "kustomization.yaml", both), dropped},
+		"a schema in a comment of the base":     {with(two, "a.yaml", strings.Replace(one["a.yaml"], "spec:", "spec: # {\"type\": \"object\"}", 1), "b.yaml", strings.Replace(two["b.yaml"], "spec:", "spec: # {\"type\": \"object\"}", 1), "c.yaml", renamePatch("x")+replaced, "kustomization.yaml", both), dropped},
+		"a marker in a comment behind a value":  {with(two, "c.yaml", renamePatch("x")+"spec:\n  containers:\n    - name: c\n      image: c:2.0 # {\"$imagepolicy\": \"ns:c\"}\n", "kustomization.yaml", both), declared},
+		"another version by a replacement":      {inBase("replacements:\n  - source: {kind: ConfigMap, fieldPath: data.v}\n    targets: [{select: {kind: Pod}, fieldPaths: [.apiVersion]}]\n", "base/a.yaml", one["a.yaml"]+"---\n"+two["b.yaml"]+"---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: v, namespace: prod}\ndata: {v: example.com/v1}\n"), bases},
+		"another version by a transformer":      {inBase("transformers:\n  - |-\n    apiVersion: builtin\n    kind: PrefixTransformer\n    metadata: {name: t}\n    prefix: example.com/\n    fieldSpecs: [{path: /apiVersion}]\n"), bases},
+		"another version by a configuration":    {inBase("configurations: [k.yaml]\nnamespace: example.com\n", "base/k.yaml", "namespace: [{path: apiVersion}]\n"), bases},
+		"a version that does not have the kind": {version("apps/v1"), dropped},
+	} {
+		cases = append(cases, targetCase{name: "a missing key of a container beside a merge patch and " + name, rule: noProbe, files: tc.files, want: tc.want})
+	}
+	// The patch reaches the resource whose kind changed, not the one that has the kind in its file.
+	workload := func(kind, namespace, pid string) string {
+		return "apiVersion: apps/v1\nkind: " + kind + "\nmetadata:\n  name: api\n  namespace: " + namespace + "\nspec:\n  template:\n    spec:\n      hostPID: " + pid + "\n"
+	}
+	const moved = "replacements:\n  - source: {kind: Deployment, fieldPath: metadata.namespace}\n    targets: [{select: {kind: Deployment}, fieldPaths: [metadata.namespace]}]\n"
+	for name, change := range map[string]string{
+		"a replacement of a dotted path": "  - source: {kind: Deployment, fieldPath: kind}\n    targets: [{select: {kind: StatefulSet}, fieldPaths: [.kind]}]\n",
+		"a transformer":                  "transformers:\n  - |-\n    apiVersion: builtin\n    kind: ImageTagTransformer\n    metadata: {name: t}\n    imageTag: {name: StatefulSet, newName: Deployment}\n    fieldSpecs: [{path: /kind, kind: StatefulSet}]\n",
+	} {
+		cases = append(cases, targetCase{
+			name: "a merge patch of a resource whose kind changed by " + name,
+			files: map[string]string{"base/a.yaml": workload("Deployment", "prod", "true"), "base/b.yaml": workload("StatefulSet", "dev", "false"), "base/kustomization.yaml": "resources: [a.yaml, b.yaml]\n" + moved + change,
+				"merge.yaml": workload("Deployment", "dev", "true"), "kustomization.yaml": "resources: [base]\npatches:\n  - path: merge.yaml\n"},
+			want: map[string]string{"Deployment/api": "kustomization.yaml:1 render, base/a.yaml:2 resource"},
+		})
+	}
 	// The first patch takes the label or annotation away that the second one selects.
 	for name, tc := range map[string][2]string{
 		"a copied label":              {"- op: copy\n  from: /metadata/namespace\n  path: /metadata/labels/app\n", "labelSelector: app=api"},

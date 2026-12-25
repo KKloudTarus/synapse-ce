@@ -192,7 +192,7 @@ func (a *kustomizeAttribution) markReplaced(ctx context.Context, root, dir strin
 		for _, target := range replacement.Targets {
 			edits := k8sEdits{name: len(target.FieldPaths) == 0} // without a field path the name is replaced
 			for _, p := range target.FieldPaths {
-				path := strings.Split(p, ".")
+				path := strings.Split(strings.TrimPrefix(p, "."), ".")
 				edits.add(path)
 				a.kindChanged = a.kindChanged || path[0] == "kind" || path[0] == "apiVersion"
 			}
@@ -250,6 +250,16 @@ type attrTransformer struct {
 	attrPatchTarget `yaml:",inline"`
 }
 
+// changesKind reports whether a field that the transformer writes is the kind or API version.
+func (t attrTransformer) changesKind() bool {
+	for _, spec := range t.FieldSpecs {
+		if path := strings.TrimPrefix(spec.Path, "/"); path == "kind" || path == "apiVersion" {
+			return true
+		}
+	}
+	return false
+}
+
 // markChanged marks what the transformer may change. The namespace, labels and annotations it certainly sets
 // are applied, since the values are known. It reports false for a transformer whose effect is not known.
 func (t attrTransformer) markChanged(resources []*k8sAttrResource) bool {
@@ -281,7 +291,7 @@ func (t attrTransformer) markChanged(resources []*k8sAttrResource) bool {
 					r.setPair("annotations", key, value)
 				}
 			default:
-				edits.add(strings.Split(spec.Path, "/"))
+				edits.add(strings.Split(strings.TrimPrefix(spec.Path, "/"), "/"))
 			}
 		}
 		r.mark(edits, true)

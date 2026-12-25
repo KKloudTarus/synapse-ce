@@ -74,6 +74,7 @@ type k8sPatchLayer struct {
 	kind       bool        // an op of it may change the kind or API version
 	cuts       []k8sCut    // what its ops may replace or take away
 	directive  bool        // it may replace or delete what it names instead of merging into it
+	ownSchema  bool        // a comment in it may bring a schema
 	deduced    bool        // it reaches the only resource that can be meant, by a name that is not known
 }
 
@@ -108,6 +109,8 @@ type k8sAttrResource struct {
 	dup      bool          // another resource declares the same key or may have taken it: neither is a trustworthy origin
 	unsure   bool          // a patch, transformer or component that may change any field of it was not read
 
+	ownSchema bool // a comment in its document may bring a schema
+
 	changed k8sEdits // what may have changed in a way that key, labels and annotations do not follow
 
 	// What a patch target can select on besides kind and the current name and namespace in key.
@@ -120,9 +123,9 @@ type k8sAttrResource struct {
 type kustomizeAttribution struct {
 	byKey   map[string]*k8sAttrResource
 	applied int // patches read so far
-	// kindChanged says that a patch or replacement may have changed the kind or API version of a resource, which is not followed.
+	// kindChanged says that something may have changed the kind or API version of a resource, which is not followed.
 	kindChanged bool
-	ownSchema   bool // some kustomization brings a schema, which can change how kustomize merges lists
+	ownSchema   bool // some kustomization or comment may bring a schema, which can change how kustomize merges lists
 	reRuns      int  // documents re-evaluated with a base block, over the whole render; read by tests
 }
 
@@ -152,9 +155,10 @@ type attrKustomization struct {
 	HelmChartInflationGenerator []yaml.Node `yaml:"helmChartInflationGenerator"`
 	Generators                  []yaml.Node `yaml:"generators"`
 
-	OpenAPI      map[string]string `yaml:"openapi"`
-	Transformers []yaml.Node       `yaml:"transformers"`
-	Replacements []attrReplacement `yaml:"replacements"`
+	OpenAPI        map[string]string `yaml:"openapi"`
+	Configurations []string          `yaml:"configurations"`
+	Transformers   []yaml.Node       `yaml:"transformers"`
+	Replacements   []attrReplacement `yaml:"replacements"`
 }
 
 type attrReplacement struct {
@@ -193,6 +197,7 @@ func buildKustomizeAttribution(ctx context.Context, root, dir string) *kustomize
 		return nil
 	}
 	for _, r := range resources {
+		a.ownSchema = a.ownSchema || r.ownSchema
 		if r.key == "" {
 			continue
 		}
@@ -245,23 +250,27 @@ func (a *kustomizeAttribution) collect(ctx context.Context, root, dir string, de
 	}
 	krelSlash := filepath.ToSlash(krel)
 	a.ownSchema = a.ownSchema || kd.OpenAPI["path"] != ""
+	a.kindChanged = a.kindChanged || len(kd.Configurations) != 0 // they can make a transformer write any field
 
+	notRead := func() { // a level that was not read may declare any resource and bring a schema
+		hidden, a.ownSchema = append(hidden, ""), true
+	}
 	refs := slices.Concat(kd.Resources, kd.Bases)
 	for _, ref := range refs {
 		abs, inside := resolveRef(root, dir, ref)
 		if !inside {
-			hidden = append(hidden, "")
+			notRead()
 			continue
 		}
 		info, statErr := os.Stat(abs)
 		if statErr != nil {
-			hidden = append(hidden, "")
+			notRead()
 			continue
 		}
 		if info.IsDir() {
 			sub, subHidden, subOK := a.collect(ctx, root, abs, depth+1, visiting, nil, nil)
 			if !subOK {
-				subHidden = []string{""}
+				notRead()
 			}
 			out, hidden = append(out, sub...), append(hidden, subHidden...)
 			continue
@@ -288,7 +297,8 @@ func (a *kustomizeAttribution) collect(ctx context.Context, root, dir string, de
 				continue
 			}
 		}
-		hidden = append(hidden, "")
+		notRead()
+		a.kindChanged = true
 		for _, r := range out {
 			r.unsure = true // by a component that was not read
 			r.mark(k8sEdits{true, true, true, true}, false)
@@ -296,6 +306,7 @@ func (a *kustomizeAttribution) collect(ctx context.Context, root, dir string, de
 	}
 
 	unread := func(sel *attrSelector) { // a patch that was not read may have changed any field of what it reaches
+		a.kindChanged = true
 		reached := out
 		if sel != nil {
 			if target, ok := newAttrTarget(*sel); ok {
@@ -313,7 +324,7 @@ func (a *kustomizeAttribution) collect(ctx context.Context, root, dir string, de
 		longer := map[*k8sPatchList]*k8sPatchList{}
 		a.applied++
 		layer.order = a.applied
-		a.kindChanged = a.kindChanged || layer.kind
+		a.kindChanged, a.ownSchema = a.kindChanged || layer.kind, a.ownSchema || layer.ownSchema
 		edits := layer.edits
 		if !certain {
 			for _, op := range layer.sets {
@@ -421,6 +432,7 @@ func (a *kustomizeAttribution) collect(ctx context.Context, root, dir string, de
 	for _, entry := range append(entries, files...) {
 		transformers, complete := readTransformers(ctx, root, dir, entry)
 		for _, t := range transformers {
+			a.kindChanged = a.kindChanged || t.changesKind()
 			switch {
 			case t.APIVersion != "builtin":
 				complete = false
@@ -556,7 +568,7 @@ func patchLayers(ctx context.Context, body []byte, file string) (out []parsedPat
 			continue // kustomize reads JSON 6902 operations from the first document only
 		}
 		if ok {
-			layer.directive = bytes.Contains(body, []byte("$patch")) || bytes.Contains(body, []byte(`\`)) // an escape can spell it
+			layer.directive, layer.ownSchema = anyNode(&node, namesDirective), anyNode(&node, bringsSchema)
 			out = append(out, parsedPatch{layer: layer, smpTarget: target})
 		} else if root := node.Content; len(root) != 1 || !isNullNode(root[0]) {
 			complete = false // not a document that holds only comments
@@ -640,6 +652,31 @@ func patchFromNode(steps *nodeSteps, node *yaml.Node, file string) (k8sPatchLaye
 		return layer, &doc, true
 	}
 	return k8sPatchLayer{}, nil, false
+}
+
+// anyNode reports whether is holds for n or a node under it. It reads each node once and follows no alias, since what
+// an alias names is in the same document.
+func anyNode(n *yaml.Node, is func(*yaml.Node) bool) bool {
+	return is(n) || slices.ContainsFunc(n.Content, func(c *yaml.Node) bool { return anyNode(c, is) })
+}
+
+// namesDirective reports whether n may be the key of a directive, however it is written.
+func namesDirective(n *yaml.Node) bool { return n.Value == "$patch" || n.ShortTag() == "!!binary" }
+
+// bringsSchema reports whether a mapping has a list or mapping with a comment that holds a JSON object, which
+// kustomize reads as the schema of that field. The comment of a scalar, where other tools keep markers, changes no
+// list.
+func bringsSchema(n *yaml.Node) bool {
+	object := func(comment string) bool {
+		return strings.HasPrefix(strings.TrimSpace(strings.TrimLeft(comment, "#")), "{")
+	}
+	for i := 0; n.Kind == yaml.MappingNode && i+1 < len(n.Content); i += 2 {
+		key, value := n.Content[i], n.Content[i+1]
+		if value.Kind != yaml.ScalarNode && (object(key.HeadComment) || object(key.LineComment) || object(value.LineComment)) {
+			return true
+		}
+	}
+	return false
 }
 
 // mergeEdits returns the labels and annotations a strategic-merge patch sets, and what else it may change besides the
@@ -746,6 +783,7 @@ func declarationsIn(ctx context.Context, root, abs string) (out []*k8sAttrResour
 		if err := dec.Decode(&node); err != nil {
 			return out, complete && errors.Is(err, io.EOF)
 		}
+		ownSchema := anyNode(&node, bringsSchema)
 		// kustomize replaces a List with its items, so each item is a resource of its own.
 		objects, _, readAll := k8sObjectNodes(steps, &node)
 		complete = complete && readAll
@@ -779,7 +817,7 @@ func declarationsIn(ctx context.Context, root, abs string) (out []*k8sAttrResour
 				key: id.Kind + "\x00" + namespace + "\x00" + id.Metadata.Name, kind: id.Kind,
 				decl:       k8sDecl{file: relSlash, node: rootMap, kindLine: max(firstKeyLine(steps, rootMap, "kind"), 1)},
 				apiVersion: id.APIVersion, declaredName: id.Metadata.Name, declaredNamespace: namespace,
-				labels: id.Metadata.Labels, annotations: id.Metadata.Annotations,
+				labels: id.Metadata.Labels, annotations: id.Metadata.Annotations, ownSchema: ownSchema,
 			})
 		}
 	}
@@ -831,7 +869,8 @@ func (a *kustomizeAttribution) origin() k8sOrigin {
 func (a *kustomizeAttribution) resolveField(ctx context.Context, aggRel string) k8sFieldOrigin {
 	steps := newLocateSteps(ctx)
 	// kustomize merges containers by name when it knows the schema of the resource, and replaces the list otherwise.
-	schemas := map[string]bool{"v1": true, "apps/v1": true, "batch/v1": true}
+	schemas := map[string][]string{"v1": {"Pod", "PodTemplate", "ReplicationController"}, "batch/v1": {"Job", "CronJob"},
+		"apps/v1": {"Deployment", "DaemonSet", "ReplicaSet", "StatefulSet"}}
 	// Findings of one document arrive together, so the re-run results are kept for the current document only.
 	var runsDoc *yaml.Node
 	var runs map[string]map[string]bool
@@ -896,7 +935,7 @@ func (a *kustomizeAttribution) resolveField(ctx context.Context, aggRel string) 
 		// both to name what it changes, so it does not cause the finding when the base lacks the key as well, which is
 		// looked at below. After a change of a kind the document may be another resource, and after a patch that takes a
 		// block away the block may be the one of a later patch.
-		lacksKey := inBase && !a.kindChanged && (len(path) == 1 && path[0].key == "metadata" || len(containerEntry(path)) == len(path) && schemas[r.apiVersion] && !a.ownSchema) &&
+		lacksKey := inBase && !a.kindChanged && (len(path) == 1 && path[0].key == "metadata" || len(containerEntry(path)) == len(path) && slices.Contains(schemas[r.apiVersion], r.kind) && !a.ownSchema) &&
 			!mayReset(r, path)
 		for p := r.unpinned; p != nil; p = p.before {
 			if lacksKey && p.smp != nil {
