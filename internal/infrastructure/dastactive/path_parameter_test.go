@@ -64,3 +64,34 @@ func TestActiveProofDropsPathParameters(t *testing.T) {
 		}
 	}
 }
+
+// A redirect can echo a credential or a crawled value that holds characters a URL path escapes.
+func TestActiveProofRedactsEchoedValuesInLocation(t *testing.T) {
+	const credential, crawled = "Inert^Pass|1", "crawled one^two"
+	base := &url.URL{Scheme: "https", Host: "app.test"}
+	for echoed, want := range map[string]string{credential: "/welcome/[REDACTED]", crawled: "/welcome/" + OriginalValue} {
+		point := Point{Method: "GET", Endpoint: "https://app.test/s", Location: LocationQuery, Param: "q", Values: url.Values{"q": {"a"}, "name": {crawled}}}
+		send := func(_ context.Context, request Request) (Response, error) {
+			u, err := url.Parse(request.URL)
+			if err != nil {
+				return Response{}, err
+			}
+			body := "ok"
+			if strings.HasSuffix(u.Query().Get("q"), "'") {
+				body = "You have an error in your SQL syntax"
+			}
+			return Response{Status: http.StatusFound, Header: http.Header{"Location": {"/welcome/" + echoed}}, Body: []byte(body)}, nil
+		}
+		opts := fixedOptions(base)
+		opts.Redact = func(s string) string { return strings.ReplaceAll(s, credential, "[REDACTED]") }
+		outcome, err := Run(context.Background(), ports.DASTActivePlan{CheckIDs: []string{dastcheck.ActiveSQLiError}}, Discovery{Points: []Point{point}}, send, opts)
+		if err != nil || len(outcome.Proofs) != 1 {
+			t.Fatalf("proofs=%d err=%v", len(outcome.Proofs), err)
+		}
+		for _, exchange := range outcome.Proofs[0].Exchanges {
+			if exchange.Location != want {
+				t.Errorf("location=%q, want %q", exchange.Location, want)
+			}
+		}
+	}
+}

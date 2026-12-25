@@ -480,7 +480,9 @@ func (p *prober) exchange(o *observed, excerpt, normalized string) ports.DASTAct
 			}
 		}
 		if loc := o.resp.Header.Get("Location"); loc != "" {
-			ex.Location = truncate(scrubCrawled(p.opts.Redact(dastcheck.EvidenceURL(strings.TrimSpace(loc))), o.point.Values), ports.MaxDASTActiveExcerptBytes)
+			// Known values go first: EvidenceURL escapes the path, and an escaped value no longer matches.
+			loc = scrubCrawled(p.opts.Redact(strings.TrimSpace(loc)), o.point.Values)
+			ex.Location = truncate(dastcheck.EvidenceURL(loc), ports.MaxDASTActiveExcerptBytes)
 		}
 	}
 	if excerpt != "" {
