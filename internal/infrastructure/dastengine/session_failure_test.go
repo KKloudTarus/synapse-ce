@@ -2,6 +2,7 @@ package dastengine
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -68,6 +69,24 @@ func TestSessionCheckFailureKeepsItsCause(t *testing.T) {
 				t.Fatalf("incomplete=%v reason=%q, want %q", incomplete, reason, tc.want)
 			}
 		})
+	}
+}
+
+// A certificate is rejected before any answer arrives, so it is the cause unless the target already refused.
+func TestSessionFailureKeepsARejectedCertificate(t *testing.T) {
+	unanswered, rejected := errors.New("connection refused"), x509.UnknownAuthorityError{}
+	for _, tc := range []struct {
+		name          string
+		check, reauth error
+		want          string
+	}{
+		{"in the check", rejected, errSessionSignal, reasonCertificateUntrusted},
+		{"in the login after an unanswered check", unanswered, rejected, reasonCertificateUntrusted},
+		{"in the login after a refused session", errSessionSignal, rejected, reasonSessionLost},
+	} {
+		if got := sessionFailureReason(tc.check, tc.reauth); got != tc.want {
+			t.Errorf("%s: reason=%q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
 

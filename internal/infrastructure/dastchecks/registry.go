@@ -313,7 +313,12 @@ func normalizeEndpoint(raw string) (string, error) {
 	u.Fragment = ""
 	u.RawQuery = ""
 	u.ForceQuery = false
+	isMap := func() bool { return strings.HasSuffix(strings.ToLower(u.Path), ".map") }
+	wasMap := isMap()
 	dastcheck.DropPathParameters(u)
+	if wasMap && !isMap() { // a name such as "app;v=2.js.map": the source map check needs the extension
+		u.Path, u.RawPath = u.Path+";[REDACTED].map", u.RawPath+";%5BREDACTED%5D.map"
+	}
 	return u.String(), nil
 }
 func mustPath(raw string) string { u, _ := url.Parse(raw); return u.Path }

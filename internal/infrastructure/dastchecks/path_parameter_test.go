@@ -41,6 +41,8 @@ func TestSourceMapFindingWithSemicolonInURL(t *testing.T) {
 		"https://app.test/dl/report%3Bv2.js.map":                         "https://app.test/dl/report%3Bv2.js.map",
 		"https://app.test/dl/report%3Bv2.js.map;jsessionid=INERTSECRET":  "https://app.test/dl/report%3Bv2.js.map",
 		"https://app.test/app.js.map%3Bjsessionid%3DINERTSECRET?v=INERT": "https://app.test/app.js.map",
+		"https://app.test/js/app;v=INERT.js.map":                         "https://app.test/js/app;%5BREDACTED%5D.map",
+		"https://app.test/js/app%3Bv=INERT.JS.MAP":                       "https://app.test/js/app;%5BREDACTED%5D.map",
 	} {
 		findings, err := evaluator.Evaluate([]ports.DASTObservation{{
 			Method: "GET", URL: raw, Status: 200, BodySHA256: strings.Repeat("a", 64), BodyExcerpt: `{"version":3,"mappings":"AA"}`,

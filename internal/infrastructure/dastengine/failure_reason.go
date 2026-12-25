@@ -117,7 +117,7 @@ func requestFailureReason(err error) string {
 // sessionFailureReason classifies a session check that failed and could not be recovered. A rejected
 // certificate on the check keeps its category. Any response that missed the success signal, in the
 // check or in a later login, means the target refused the session; without one the session was never
-// judged, so the check's own failure is recorded.
+// judged, so a certificate rejected in the login or else the check's own failure is recorded.
 func sessionFailureReason(checkErr, reauthErr error) string {
 	if reason := certificateFailureReason(checkErr); reason != "" {
 		return reason
@@ -125,6 +125,9 @@ func sessionFailureReason(checkErr, reauthErr error) string {
 	answered := errors.Join(checkErr, reauthErr)
 	if errors.Is(answered, errSessionSignal) || errors.Is(answered, errRedirectNotAuthorized) {
 		return reasonSessionLost
+	}
+	if reason := certificateFailureReason(reauthErr); reason != "" {
+		return reason
 	}
 	return requestFailureReason(checkErr)
 }

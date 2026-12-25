@@ -480,15 +480,29 @@ func (p *prober) exchange(o *observed, excerpt, normalized string) ports.DASTAct
 			}
 		}
 		if loc := o.resp.Header.Get("Location"); loc != "" {
-			// Known values go first: EvidenceURL escapes the path, and an escaped value no longer matches.
-			loc = scrubCrawled(p.opts.Redact(strings.TrimSpace(loc)), o.point.Values)
-			ex.Location = truncate(dastcheck.EvidenceURL(loc), ports.MaxDASTActiveExcerptBytes)
+			ex.Location = truncate(p.evidenceLocation(o, loc), ports.MaxDASTActiveExcerptBytes)
 		}
 	}
 	if excerpt != "" {
 		ex.Excerpt = truncate(p.opts.Redact(excerpt), ports.MaxDASTActiveExcerptBytes)
 	}
 	return ex
+}
+
+// evidenceLocation reduces a redirect target to what may be sealed. EvidenceURL goes first, so that a
+// replaced value cannot take the '?' with it and turn the query into path text. It escapes what it keeps,
+// so known values are also looked for in the unescaped form.
+func (p *prober) evidenceLocation(o *observed, raw string) string {
+	scrub := func(s string) string { return scrubCrawled(p.opts.Redact(s), o.point.Values) }
+	loc := dastcheck.EvidenceURL(strings.TrimSpace(raw))
+	for _, unescape := range []func(string) (string, error){url.PathUnescape, url.QueryUnescape} {
+		if plain, err := unescape(loc); err == nil {
+			if clean := scrub(plain); clean != plain {
+				loc = dastcheck.EvidenceURL(clean)
+			}
+		}
+	}
+	return scrub(loc)
 }
 
 func (p *prober) proof(check string, point Point, marker, signature string, exchanges ...ports.DASTActiveExchange) *ports.DASTActiveProof {

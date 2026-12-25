@@ -65,12 +65,19 @@ func TestActiveProofDropsPathParameters(t *testing.T) {
 	}
 }
 
-// A redirect can echo a credential or a crawled value that holds characters a URL path escapes.
+// A redirect can echo a credential or a crawled value, also one with characters that a URL escapes or with
+// the '?' that separates the query.
 func TestActiveProofRedactsEchoedValuesInLocation(t *testing.T) {
-	const credential, crawled = "Inert^Pass|1", "crawled one^two"
+	const credential, crawled, target, escaped = "Inert+Pass|1", "crawled one^two", "/account?tab=1", "back%2Fhome"
 	base := &url.URL{Scheme: "https", Host: "app.test"}
-	for echoed, want := range map[string]string{credential: "/welcome/[REDACTED]", crawled: "/welcome/" + OriginalValue} {
-		point := Point{Method: "GET", Endpoint: "https://app.test/s", Location: LocationQuery, Param: "q", Values: url.Values{"q": {"a"}, "name": {crawled}}}
+	for location, want := range map[string]string{
+		"/welcome/" + credential:   "/welcome/[REDACTED]",
+		"/welcome/" + crawled:      "/welcome/" + OriginalValue,
+		"/welcome/" + escaped:      "/welcome/" + OriginalValue,
+		"/w?crawled+one%5etwo=1":   "/w?%5BORIGINAL%5D=%5BREDACTED%5D",
+		target + "&ticket=PRIVATE": "/account?tab=%5BREDACTED%5D&ticket=%5BREDACTED%5D",
+	} {
+		point := Point{Method: "GET", Endpoint: "https://app.test/s", Location: LocationQuery, Param: "q", Values: url.Values{"q": {"a"}, "name": {crawled}, "next": {target}, "raw": {escaped}}}
 		send := func(_ context.Context, request Request) (Response, error) {
 			u, err := url.Parse(request.URL)
 			if err != nil {
@@ -80,7 +87,7 @@ func TestActiveProofRedactsEchoedValuesInLocation(t *testing.T) {
 			if strings.HasSuffix(u.Query().Get("q"), "'") {
 				body = "You have an error in your SQL syntax"
 			}
-			return Response{Status: http.StatusFound, Header: http.Header{"Location": {"/welcome/" + echoed}}, Body: []byte(body)}, nil
+			return Response{Status: http.StatusFound, Header: http.Header{"Location": {location}}, Body: []byte(body)}, nil
 		}
 		opts := fixedOptions(base)
 		opts.Redact = func(s string) string { return strings.ReplaceAll(s, credential, "[REDACTED]") }
@@ -90,7 +97,7 @@ func TestActiveProofRedactsEchoedValuesInLocation(t *testing.T) {
 		}
 		for _, exchange := range outcome.Proofs[0].Exchanges {
 			if exchange.Location != want {
-				t.Errorf("location=%q, want %q", exchange.Location, want)
+				t.Errorf("%s: location=%q, want %q", location, exchange.Location, want)
 			}
 		}
 	}
