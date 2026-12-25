@@ -250,7 +250,9 @@ func (a *kustomizeAttribution) collect(ctx context.Context, root, dir string, de
 	}
 	krelSlash := filepath.ToSlash(krel)
 	a.ownSchema = a.ownSchema || kd.OpenAPI["path"] != ""
-	a.kindChanged = a.kindChanged || len(kd.Configurations) != 0 // they can make a transformer write any field
+	for _, ref := range kd.Configurations {
+		a.kindChanged = a.kindChanged || configurationChangesKind(ctx, root, dir, ref)
+	}
 
 	notRead := func() { // a level that was not read may declare any resource and bring a schema
 		hidden, a.ownSchema = append(hidden, ""), true

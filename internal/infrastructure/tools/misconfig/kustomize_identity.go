@@ -319,6 +319,29 @@ func readTransformers(ctx context.Context, root, dir, entry string) (out []attrT
 	return out, ok
 }
 
+// configurationChangesKind reports whether a file of transformer configurations may make a transformer write the kind or
+// API version: one of its paths names either, or the file was not read. Most files only add name references.
+func configurationChangesKind(ctx context.Context, root, dir, ref string) bool {
+	names := func(n *yaml.Node) bool {
+		for i := 0; n.Kind == yaml.MappingNode && i+1 < len(n.Content); i += 2 {
+			key, value := n.Content[i], n.Content[i+1]
+			if key.Kind != yaml.ScalarNode || key.ShortTag() == "!!binary" {
+				return true
+			}
+			if !strings.EqualFold(key.Value, "path") {
+				continue
+			}
+			path := strings.Trim(value.Value, "/")
+			if value.Kind != yaml.ScalarNode || value.ShortTag() == "!!binary" || path == "kind" || path == "apiVersion" {
+				return true
+			}
+		}
+		return false
+	}
+	body, ok := readReferenced(root, dir, ref)
+	return !ok || !eachDocument(ctx, body, func(_ *nodeSteps, node *yaml.Node) bool { return !anyNode(node, names) })
+}
+
 // readReplacements reads a file of replacements, which holds one or a list of them.
 func readReplacements(ctx context.Context, root, dir, ref string) (out []attrReplacement, ok bool) {
 	body, ok := readReferenced(root, dir, ref)
