@@ -465,13 +465,13 @@ func (p *prober) exchange(o *observed, excerpt, normalized string) ports.DASTAct
 	}
 	values.Set(o.point.Param, o.recorded)
 	ex := ports.DASTActiveExchange{
-		Role: o.role, Payload: o.recorded, Method: o.point.Method, URL: o.point.Endpoint,
+		Role: o.role, Payload: o.recorded, Method: o.point.Method, URL: dastcheck.EvidenceURL(o.point.Endpoint),
 		Status: o.resp.Status, BodySHA256: sha256Hex(o.resp.Body), BodyBytes: len(o.resp.Body), NormalizedSHA256: normalized,
 	}
 	if o.point.Location == LocationForm {
 		ex.Body = values.Encode()
 	} else {
-		ex.URL = o.point.Endpoint + "?" + values.Encode()
+		ex.URL += "?" + values.Encode()
 	}
 	if o.resp.Header != nil {
 		if ct := o.resp.Header.Get("Content-Type"); ct != "" {
@@ -480,7 +480,7 @@ func (p *prober) exchange(o *observed, excerpt, normalized string) ports.DASTAct
 			}
 		}
 		if loc := o.resp.Header.Get("Location"); loc != "" {
-			ex.Location = truncate(scrubCrawled(p.opts.Redact(loc), o.point.Values), ports.MaxDASTActiveExcerptBytes)
+			ex.Location = truncate(scrubCrawled(p.opts.Redact(dastcheck.EvidenceURL(strings.TrimSpace(loc))), o.point.Values), ports.MaxDASTActiveExcerptBytes)
 		}
 	}
 	if excerpt != "" {
@@ -490,7 +490,7 @@ func (p *prober) exchange(o *observed, excerpt, normalized string) ports.DASTAct
 }
 
 func (p *prober) proof(check string, point Point, marker, signature string, exchanges ...ports.DASTActiveExchange) *ports.DASTActiveProof {
-	return &ports.DASTActiveProof{CheckID: check, Version: ProofVersion, Method: point.Method, Endpoint: point.Endpoint,
+	return &ports.DASTActiveProof{CheckID: check, Version: ProofVersion, Method: point.Method, Endpoint: dastcheck.EvidenceURL(point.Endpoint),
 		Location: point.Location, Parameter: point.Param, Marker: marker, Signature: signature, Exchanges: exchanges}
 }
 
@@ -506,15 +506,13 @@ func sha256Hex(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// excerpt redacts the whole response first and then cuts a window around needle, so a secret that
-// straddles the window edge is removed before the cut can split it.
+// excerpt returns only the matched text. The rest of a page can hold a private value under any name.
 func (p *prober) excerpt(o *observed, needle string) string {
-	redacted := []byte(scrubCrawled(p.opts.Redact(string(o.resp.Body)), o.point.Values))
-	idx := indexFoldASCII(redacted, needle)
+	idx := indexFoldASCII(o.resp.Body, needle)
 	if idx < 0 {
 		return ""
 	}
-	return window(redacted, idx, len(needle))
+	return string(o.resp.Body[idx : idx+len(needle)])
 }
 
 // minScrubbedValue is the shortest crawled value removed from excerpts. Shorter values carry too
@@ -537,17 +535,6 @@ func scrubCrawled(text string, values url.Values) string {
 		text = strings.ReplaceAll(text, form, OriginalValue)
 	}
 	return text
-}
-
-// window returns body around [start, start+length), at most MaxDASTActiveExcerptBytes long.
-func window(body []byte, start, length int) string {
-	half := (ports.MaxDASTActiveExcerptBytes - length) / 2
-	if half < 0 {
-		half = 0
-	}
-	from := max(start-half, 0)
-	to := min(start+length+half, len(body))
-	return string(body[from:to])
 }
 
 // truncate makes s valid UTF-8 and cuts it to at most n bytes on a rune boundary. Invalid bytes

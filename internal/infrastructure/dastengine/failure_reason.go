@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -25,6 +26,12 @@ const (
 // errSessionSignal is the login or session check whose response did not match the configured
 // success signal. It is the only failure the helper attributes to the credentials.
 var errSessionSignal = errors.New("session signal did not match")
+
+// errReauthExhausted means the session check failed and no login attempt restored the session.
+var errReauthExhausted = errors.New("DAST reauthentication exhausted")
+
+// errRedirectNotAuthorized means the target answered with a redirect that the parent refused.
+var errRedirectNotAuthorized = fmt.Errorf("redirect: %w", errAuthorizationDenied)
 
 // certificateRejection is the sanitized error send returns for a connection whose certificate the
 // client rejected. It holds one of the fixed certificate codes and nothing from the original error.
@@ -105,4 +112,19 @@ func requestFailureReason(err error) string {
 		return reasonRequestNotAuthorized
 	}
 	return reasonRequestFailed
+}
+
+// sessionFailureReason classifies a session check that failed and could not be recovered. A rejected
+// certificate on the check keeps its category. Any response that missed the success signal, in the
+// check or in a later login, means the target refused the session; without one the session was never
+// judged, so the check's own failure is recorded.
+func sessionFailureReason(checkErr, reauthErr error) string {
+	if reason := certificateFailureReason(checkErr); reason != "" {
+		return reason
+	}
+	answered := errors.Join(checkErr, reauthErr)
+	if errors.Is(answered, errSessionSignal) || errors.Is(answered, errRedirectNotAuthorized) {
+		return reasonSessionLost
+	}
+	return requestFailureReason(checkErr)
 }

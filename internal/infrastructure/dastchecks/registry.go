@@ -313,6 +313,7 @@ func normalizeEndpoint(raw string) (string, error) {
 	u.Fragment = ""
 	u.RawQuery = ""
 	u.ForceQuery = false
+	dastcheck.DropPathParameters(u)
 	return u.String(), nil
 }
 func mustPath(raw string) string { u, _ := url.Parse(raw); return u.Path }

@@ -170,7 +170,7 @@ func TestActiveEvidenceIsRedacted(t *testing.T) {
 			t.Fatalf("evidence contains %q", leaked)
 		}
 	}
-	if !strings.Contains(string(raw), "[REDACTED]") {
+	if !strings.Contains(string(raw), "%5BREDACTED%5D") {
 		t.Fatal("no redaction marker in evidence")
 	}
 }
@@ -528,26 +528,6 @@ func TestProberCapsResponsesItReads(t *testing.T) {
 	}
 }
 
-func TestExcerptRedactsBeforeCutting(t *testing.T) {
-	const secret = "straddling-secret-value-0123456789"
-	needle := "<sxsyn0badc0de0001>"
-	half := (ports.MaxDASTActiveExcerptBytes - len(needle)) / 2
-	// Place the secret so a window cut from the raw body would start in its middle.
-	prefix := strings.Repeat("a", 100)
-	gap := strings.Repeat("b", half-len(secret)/2)
-	body := prefix + secret + gap + needle + strings.Repeat("c", 100)
-	p := &prober{opts: Options{Redact: func(s string) string { return strings.ReplaceAll(s, secret, "[REDACTED]") }}}
-	excerpt := p.excerpt(&observed{resp: Response{Body: []byte(body)}}, needle)
-	if !strings.Contains(excerpt, needle) {
-		t.Fatalf("excerpt lost the needle: %q", excerpt)
-	}
-	for i := 0; i+8 <= len(secret); i++ {
-		if strings.Contains(excerpt, secret[i:i+8]) {
-			t.Fatalf("excerpt kept part of the secret: %q", secret[i:i+8])
-		}
-	}
-}
-
 func TestCrawledValuesNeverReachEvidence(t *testing.T) {
 	_, server, base, crawl := newFixture(t)
 	discovery := Discover(base, crawl.Surface.Requests, crawl.Observations, false, nil)
@@ -638,9 +618,21 @@ func TestRunRequiresRedactorAndValidNonce(t *testing.T) {
 	}
 }
 
+// window cuts an excerpt the way records sealed earlier did: the page around [start, start+length), at
+// most MaxDASTActiveExcerptBytes long.
+func window(body []byte, start, length int) string {
+	half := (ports.MaxDASTActiveExcerptBytes - length) / 2
+	if half < 0 {
+		half = 0
+	}
+	from := max(start-half, 0)
+	to := min(start+length+half, len(body))
+	return string(body[from:to])
+}
+
 // Redaction and UTF-8 repair can make an excerpt longer than the body it came from, and the excerpt
 // window can cut a placeholder in two. A credential such as TED is even redacted inside an earlier
-// placeholder. None of that is a contradiction.
+// placeholder. None of that is a contradiction, so records that hold such an excerpt must still verify.
 func TestVerifierAcceptsExcerptsGrownByRedaction(t *testing.T) {
 	bodies := []string{"", "k=a ", "k=a k=b k=c ", "\xff \xfe ", "https://u@h/ ", "crawled1 ", "Hello TED ", "k=a TED ", strings.Repeat("k=a ", 200)}
 	for n := 460; n < 560; n++ {
@@ -655,21 +647,30 @@ func TestVerifierAcceptsExcerptsGrownByRedaction(t *testing.T) {
 			func(q string) string { return around + q },
 			func(q string) string { return q + around },
 		} {
+			var body []byte
+			values := url.Values{"q": {"tea"}, "sid": {"crawled1"}}
+			redactAll := func(s string) string {
+				return redact.String(strings.ReplaceAll(secret.ReplaceAllString(s, "k=[REDACTED]"), "TED", "[REDACTED]"), nil)
+			}
 			outcome, err := Run(t.Context(), ports.DASTActivePlan{CheckIDs: []string{dastcheck.ActiveXSSReflected}},
-				Discovery{Points: []Point{{Method: "GET", Endpoint: "https://app.test/s", Location: LocationQuery, Param: "q", Values: url.Values{"q": {"tea"}, "sid": {"crawled1"}}}}},
+				Discovery{Points: []Point{{Method: "GET", Endpoint: "https://app.test/s", Location: LocationQuery, Param: "q", Values: values}}},
 				func(_ context.Context, r Request) (Response, error) {
 					u, err := url.Parse(r.URL)
 					if err != nil {
 						return Response{}, err
 					}
-					return Response{Status: 200, Header: http.Header{"Content-Type": {"text/html"}}, Body: []byte(page(u.Query().Get("q")))}, nil
-				}, Options{Base: base, Redact: func(s string) string {
-					return redact.String(strings.ReplaceAll(secret.ReplaceAllString(s, "k=[REDACTED]"), "TED", "[REDACTED]"), nil)
-				}})
+					body = []byte(page(u.Query().Get("q")))
+					return Response{Status: 200, Header: http.Header{"Content-Type": {"text/html"}}, Body: body}, nil
+				}, Options{Base: base, Redact: redactAll})
 			if err != nil || len(outcome.Proofs) != 1 {
 				t.Fatalf("body %.20q: proofs=%d err=%v", around, len(outcome.Proofs), err)
 			}
-			if err := (Verifier{}).VerifyActiveProof(outcome.Proofs[0]); err != nil {
+			// Give the proof the page window a record sealed earlier holds.
+			stored := &outcome.Proofs[0]
+			redacted, needle := []byte(scrubCrawled(redactAll(string(body)), values)), "<sx"+stored.Marker
+			stored.Exchanges[0].Excerpt = truncate(redactAll(window(redacted, indexFoldASCII(redacted, needle), len(needle))), ports.MaxDASTActiveExcerptBytes)
+			stored.Hash = ProofHash(*stored)
+			if err := (Verifier{}).VerifyActiveProof(*stored); err != nil {
 				t.Errorf("body %.20q (%d bytes): %v", around, len(around), err)
 			}
 			if ex := outcome.Proofs[0].Exchanges[0]; len(ex.Excerpt) > ex.BodyBytes {
