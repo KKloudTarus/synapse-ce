@@ -320,16 +320,21 @@ func normalArchitecture(arch string) string {
 
 // mislabeledPlatform returns the platform the index gives an entry when the image config names another one, and
 // "" when they agree. Publishers do ship such images, so the entry is scanned and the difference is reported.
-// listed holds the platforms the index lists for the digest. A config that names no OS or architecture does not
-// disagree, and neither does a variant that only one side names, because many configs leave it out.
+// listed holds the platforms the index lists for the digest. Each field the config states (OS, architecture,
+// variant) is compared; a field it leaves out does not disagree, and neither does a variant that only one side
+// names, because many configs leave it out.
 func mislabeledPlatform(img v1.Image, listed []v1.Platform) string {
 	cfg, err := img.ConfigFile()
-	if err != nil || len(listed) == 0 || cfg.OS == "" || cfg.Architecture == "" {
+	if err != nil || cfg == nil || len(listed) == 0 {
 		return ""
 	}
+	osName := strings.TrimSpace(cfg.OS)
+	arch := strings.TrimSpace(cfg.Architecture)
+	variant := strings.TrimSpace(cfg.Variant)
 	for _, p := range listed {
-		if cfg.OS == p.OS && normalArchitecture(cfg.Architecture) == normalArchitecture(p.Architecture) &&
-			(cfg.Variant == "" || p.Variant == "" || cfg.Variant == p.Variant) {
+		if (osName == "" || osName == p.OS) &&
+			(arch == "" || normalArchitecture(arch) == normalArchitecture(p.Architecture)) &&
+			(variant == "" || p.Variant == "" || variant == p.Variant) {
 			return ""
 		}
 	}
