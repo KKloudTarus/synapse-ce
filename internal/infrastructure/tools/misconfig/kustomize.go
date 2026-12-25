@@ -214,7 +214,7 @@ func (s *Scanner) renderKustomization(ctx context.Context, root, dir, relDir str
 			// No EgressPolicy: a build needs no network, so full isolation neutralizes a remote-base fetch.
 		})
 		if rendererNotStarted(ctx, res, err) {
-			return k8sScanResult{}, false, kustomizeNotStarted
+			return k8sScanResult{}, false, notStartedReason(s.kustomizeBin, kustomizeNotFound, kustomizeNotStarted)
 		}
 		// Truncated output drops trailing manifests, so a covered resource might never be scanned: treat it as
 		// a failed render (ok=false) so those files fall back to the raw scan instead of being hidden.
@@ -223,9 +223,6 @@ func (s *Scanner) renderKustomization(ctx context.Context, root, dir, relDir str
 		}
 		rendered = res.Stdout
 	case s.kustomizeDir:
-		if _, err := exec.LookPath(s.kustomizeBin); err != nil {
-			return k8sScanResult{}, false, "the kustomize binary was not found, so overlay patches were not applied"
-		}
 		cctx, cancel := context.WithTimeout(ctx, kustomizeRenderTimeout)
 		defer cancel()
 		cmd := exec.CommandContext(cctx, s.kustomizeBin, args...)
@@ -233,7 +230,7 @@ func (s *Scanner) renderKustomization(ctx context.Context, root, dir, relDir str
 		cmd.Stdout, cmd.Stderr = cw, io.Discard
 		if err := cmd.Run(); err != nil || cw.truncated {
 			if rendererNotStarted(cctx, ports.ToolResult{}, err) {
-				return k8sScanResult{}, false, kustomizeNotStarted
+				return k8sScanResult{}, false, notStartedReason(s.kustomizeBin, kustomizeNotFound, kustomizeNotStarted)
 			}
 			// Truncation would hide trailing manifests: fall back to the raw scan.
 			return k8sScanResult{}, false, "kustomize build failed, so this overlay's patches were not applied"

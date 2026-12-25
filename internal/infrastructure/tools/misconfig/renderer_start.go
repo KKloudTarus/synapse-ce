@@ -4,13 +4,17 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
 // The reasons for a renderer that never ran. They are fixed: the underlying error can name a host path.
 const (
+	helmNotFound        = "the helm binary was not found, so the chart's values were not applied"
+	kustomizeNotFound   = "the kustomize binary was not found, so overlay patches were not applied"
 	helmNotStarted      = "the helm renderer could not start on the scan host, so the chart's values were not applied"
 	kustomizeNotStarted = "the kustomize renderer could not start on the scan host, so overlay patches were not applied"
 )
@@ -36,6 +40,28 @@ func rendererNotStarted(ctx context.Context, res ports.ToolResult, err error) bo
 	// with its name and systemd-run with "Failed to"; helm and kustomize start theirs with "Error:".
 	return res.ExitCode == 1 && len(res.Stdout) == 0 &&
 		(bytes.HasPrefix(res.Stderr, []byte("bwrap: ")) || bytes.HasPrefix(res.Stderr, []byte("Failed to ")))
+}
+
+// notStartedReason tells a binary that is missing from the PATH of this process from one that is there and
+// cannot run. The scan sandbox resolves the binary on the same PATH, so a sandboxed and a direct scan agree.
+func notStartedReason(bin, notFound, notStarted string) string {
+	if _, err := exec.LookPath(bin); err == nil {
+		return notStarted
+	}
+	// LookPath also reports a file without execute permission, or one in the current directory, as an error.
+	candidates := []string{bin}
+	if filepath.Base(bin) == bin {
+		candidates = nil
+		for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+			candidates = append(candidates, filepath.Join(dir, bin))
+		}
+	}
+	for _, path := range candidates {
+		if info, err := os.Stat(path); err == nil && !info.IsDir() {
+			return notStarted
+		}
+	}
+	return notFound
 }
 
 // cannotExecute reports the exit codes of a shell wrapper whose target cannot be executed or is missing.

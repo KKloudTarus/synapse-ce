@@ -461,7 +461,8 @@ host. It was not evaluated as rendered, so the reason says nothing about its con
 that runs the scan that the binary runs there, for example with `helm version` or `kustomize version`.
 With the sandbox on, also check:
 
-- `helm` and `kustomize` are on the `PATH` of the service, not only of your shell.
+- `helm` and `kustomize` are on the `PATH` of the service, not only of your shell. A missing one gives
+  the reason "the helm binary was not found" instead.
 - A digest for them in `SYNAPSE_TOOL_HASHES` matches the installed binary. After you replace a binary,
   restart the service, because it also refuses a binary that changed since its first run.
 - The startup log has no `scan sandbox has no resource limits` error. If it has, see
