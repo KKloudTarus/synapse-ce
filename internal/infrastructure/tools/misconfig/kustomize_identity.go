@@ -194,7 +194,7 @@ func (a *kustomizeAttribution) markReplaced(ctx context.Context, root, dir strin
 			for _, p := range target.FieldPaths {
 				path := strings.Split(p, ".")
 				edits.add(path)
-				a.kindChanged = a.kindChanged || path[0] == "kind"
+				a.kindChanged = a.kindChanged || path[0] == "kind" || path[0] == "apiVersion"
 			}
 			selector, ok := newAttrTarget(target.Select)
 			for _, r := range resources {

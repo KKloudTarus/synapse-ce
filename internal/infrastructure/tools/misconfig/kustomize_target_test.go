@@ -512,6 +512,12 @@ func targetCases() []targetCase {
 			want: map[string]string{"ClusterRole/reader": "base/role.yaml:2 resource"},
 		},
 		targetCase{
+			name: "a merge patch with a directive of a renamed resource",
+			files: map[string]string{"base/a.yaml": one["a.yaml"], "base/kustomization.yaml": "resources: [a.yaml]\nreplacements:\n  - source: {kind: Pod, fieldPath: metadata.name}\n    targets:\n      - {select: {kind: Pod}, fieldPaths: [metadata.name]}\n",
+				"merge.yaml": renamePatch("api") + "  namespace: prod\nspec:\n  $patch: replace\n  hostPID: true\n", "kustomization.yaml": "resources: [base]\npatches:\n  - path: merge.yaml\n"},
+			want: map[string]string{"api": "base/a.yaml:2 resource"},
+		},
+		targetCase{
 			name: "a container that a merge patch replaces in a renamed resource", rule: noProbe,
 			files: map[string]string{"base/a.yaml": one["a.yaml"], "base/kustomization.yaml": "resources: [a.yaml]\nreplacements:\n  - source: {kind: Pod, fieldPath: metadata.name}\n    targets:\n      - {select: {kind: Pod}, fieldPaths: [metadata.name]}\n",
 				"merge.yaml": renamePatch("api") + "  namespace: prod\nspec:\n  containers:\n    - {$patch: replace}\n    - {name: c, image: c:2.0}\n", "kustomization.yaml": "resources: [base]\npatches:\n  - path: merge.yaml\n"},
@@ -552,6 +558,52 @@ func targetCases() []targetCase {
 			want: map[string]string{"ClusterRole/reader": "base/role.yaml:2 resource"},
 		},
 	)
+	// A patch may take the container of the base away before or while the merge patch of two resources writes it.
+	merged := container("      image: c:2.0\n")
+	reach := func(patches string) string {
+		return "resources: [a.yaml, b.yaml]\npatches:\n" + patches + "  - path: c.yaml\n    target: {kind: Po.*}\n"
+	}
+	op := func(ops string) string {
+		return reach("  - target: {kind: Pod}\n    patch: |\n      " + strings.ReplaceAll(ops, "\n", "\n      ") + "\n")
+	}
+	const other = "- {op: add, path: /spec/containers/-, value: {name: s, image: s:1.0, livenessProbe: {tcpSocket: {port: 80}}}}\n"
+	dropped := map[string]string{"api container=c": "a.yaml:2 resource", "web container=c": "b.yaml:2 resource"}
+	for name, tc := range map[string]struct {
+		patch, kustomization string
+		want                 map[string]string
+	}{
+		"an op removes":                      {merged, op(other + "- {op: remove, path: /spec/containers/0}"), nil},
+		"an op moves":                        {merged, op(other + "- {op: add, path: /spec/initContainers, value: []}\n- {op: move, from: /spec/containers/0, path: /spec/initContainers/-}"), nil},
+		"an op replaces":                     {merged, op("- {op: replace, path: /spec/containers/0, value: {name: s, image: s:1.0, livenessProbe: {tcpSocket: {port: 80}}}}"), nil},
+		"an op replaces the list of":         {merged, op("- {op: replace, path: /spec/containers, value: [{name: s, image: s:1.0, livenessProbe: {tcpSocket: {port: 80}}}]}"), nil},
+		"an op renames":                      {merged, op("- {op: replace, path: /spec/containers/0/name, value: s}\n- {op: add, path: /spec/containers/0/livenessProbe, value: {tcpSocket: {port: 80}}}"), nil},
+		"a null removes":                     {merged, reach("  - target: {kind: Pod}\n    patch: |\n      " + strings.ReplaceAll(renamePatch("x")+"spec: {containers: null}", "\n", "\n      ") + "\n"), nil},
+		"a followed patch deletes":           {merged, reach("  - patch: |\n      " + strings.ReplaceAll(renamePatch("api")+"  namespace: prod\nspec:\n  containers: [{name: c, $patch: delete}, {name: s, image: s:1.0, livenessProbe: {tcpSocket: {port: 80}}}]", "\n", "\n      ") + "\n"), map[string]string{"api container=c": "a.yaml:2 resource", "web container=c": "b.yaml:11 field"}},
+		"the patch removes a missing key of": {container("      livenessProbe: null\n"), reach(""), nil},
+		"an op changes the image of":         {merged, op("- {op: replace, path: /spec/containers/0/image, value: c:3.0}"), declared},
+		"an op adds one beside":              {merged, op("- {op: add, path: /spec/containers/-, value: {name: s, image: s:1.0, livenessProbe: {tcpSocket: {port: 80}}}}"), declared},
+	} {
+		if tc.want == nil {
+			tc.want = dropped
+		}
+		cases = append(cases, targetCase{name: "a container that " + name, rule: noProbe, files: with(two, "c.yaml", tc.patch, "kustomization.yaml", tc.kustomization), want: tc.want})
+	}
+	for name, workload := range map[string][3]string{
+		"Deployment": {"apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: api\nspec:\n  template:\n    spec:\n", "    ", "9"},
+		"CronJob":    {"apiVersion: batch/v1\nkind: CronJob\nmetadata:\n  name: api\nspec:\n  jobTemplate:\n    spec:\n      template:\n        spec:\n", "        ", "11"},
+	} {
+		body := workload[0] + workload[1] + "  containers:\n" + workload[1] + "    - name: c\n" + workload[1] + "      image: c:1.0\n"
+		cases = append(cases, targetCase{
+			name: "a missing key of a container beside a merge patch of two resources of kind " + name, rule: noProbe,
+			files: map[string]string{"a.yaml": body, "b.yaml": strings.Replace(body, "name: api", "name: web", 1), "c.yaml": strings.Replace(body, "c:1.0", "c:2.0", 1), "kustomization.yaml": "resources: [a.yaml, b.yaml]\npatches:\n  - path: c.yaml\n    target: {kind: " + name + "}\n"},
+			want:  map[string]string{name + "/api container=c": "a.yaml:" + workload[2] + " field", name + "/web container=c": "b.yaml:" + workload[2] + " field"},
+		})
+	}
+	cases = append(cases, targetCase{
+		name: "a container whose name the base has twice", rule: noProbe,
+		files: with(two, "a.yaml", one["a.yaml"]+"    - {name: c, image: c:1.5}\n", "c.yaml", merged, "kustomization.yaml", reach("")),
+		want:  map[string]string{"api container=c": "a.yaml:2 resource", "web container=c": "b.yaml:11 field"},
+	})
 	// The first patch takes the label or annotation away that the second one selects.
 	for name, tc := range map[string][2]string{
 		"a copied label":              {"- op: copy\n  from: /metadata/namespace\n  path: /metadata/labels/app\n", "labelSelector: app=api"},
