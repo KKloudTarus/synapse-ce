@@ -534,6 +534,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `GRYPE_CONFIG` or keep it in your home folder; a file inside the scanned folder is ignored.
 - **Syft follows the same configuration rules as Grype,** and works with a relative `TMPDIR`.
 
+- **Grade badges and finding counts can be read in both themes.** The letter of grade B had the colour of its
+  background in the dark theme, and grade D was faint in both. In the code view, the number of findings on a
+  line disappeared in the light theme when the line was selected or under the pointer.
+
 - **The kill switch works on PostgreSQL.** `POST /api/v1/redteam/halt` answered 500 and left offensive work
   orders in flight. The signed halt command ends between two microseconds, PostgreSQL stores whole ones, and
   the check on every later read then refused the order. Orders stored by earlier releases are readable again

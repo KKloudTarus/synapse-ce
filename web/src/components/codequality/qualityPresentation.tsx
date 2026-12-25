@@ -73,15 +73,16 @@ export function gradeNumber(grade: Grade) {
   return grade === '?' ? undefined : { A: 1, B: 2, C: 3, D: 4, E: 5 }[grade]
 }
 
+// The utility colours turn around in the dark theme by themselves, so no step needs a dark: variant.
 export function gradeTone(grade: Grade) {
   return grade === 'A'
     ? 'border-utility-green-400 bg-success-primary text-success-primary'
     : grade === 'B'
-      ? 'border-utility-green-500 bg-success-secondary text-utility-green-600 dark:text-utility-green-400'
+      ? 'border-utility-green-500 bg-primary text-utility-green-700'
       : grade === 'C'
         ? 'border-warning-primary bg-warning-primary text-warning-primary'
         : grade === 'D'
-          ? 'border-utility-orange-500 bg-utility-orange-50 text-utility-orange-600 dark:text-utility-orange-400'
+          ? 'border-utility-orange-500 bg-utility-orange-50 text-utility-orange-700'
           : grade === '?'
             ? 'border-secondary bg-secondary text-tertiary'
             : 'border-error bg-error-primary text-error-primary'

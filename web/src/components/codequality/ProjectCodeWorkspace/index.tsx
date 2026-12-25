@@ -627,8 +627,8 @@ function SourcePane({
                         className={cn(
                           'flex size-4.5 items-center justify-center rounded-full text-[10px] font-extrabold shadow-2xs transition-all',
                           selectedFinding && lineFindings.some((f) => f.id === selectedFinding.id)
-                            ? 'bg-error-primary text-white ring-2 ring-error-primary/40'
-                            : 'bg-error-primary/20 text-error-primary ring-1 ring-inset ring-error-primary/40 hover:bg-error-primary hover:text-white',
+                            ? 'bg-error-solid text-white ring-2 ring-error-primary/40'
+                            : 'bg-error-primary/20 text-error-primary ring-1 ring-inset ring-error-primary/40 hover:bg-error-solid hover:text-white',
                         )}
                       >
                         {lineFindings.length}
