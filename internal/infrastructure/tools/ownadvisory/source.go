@@ -318,8 +318,9 @@ const maxRemediationVersionComparisons = 100_000
 
 // ownedFixedVersions validates the advisory's fix candidates against the installed version. It returns the
 // valid fixes, the rejected ones (not newer, still affected, or unparseable) and the unresolved ones: fixes
-// whose order against the installed build the matching contract cannot decide, such as a PyPI build
-// "1.0+abd" against the fix "1.0+abc.10". An unresolved fix is neither offered nor called invalid.
+// whose order against the installed build, an affected range or a listed build the matching contract cannot
+// decide, such as a PyPI build "1.0+abd" against the fix "1.0+abc.10". An unresolved fix is neither offered
+// nor called invalid.
 func ownedFixedVersions(value advisory.Advisory, identity sbom.ComponentIdentity, architecture, fallback string) ([]string, []string, []string) {
 	candidates := []string{fallback}
 	ranges := make([]advisory.Range, 0)
@@ -354,8 +355,13 @@ func ownedFixedVersions(value advisory.Advisory, identity sbom.ComponentIdentity
 			unresolved[candidate] = true
 			continue
 		}
-		if !comparable || comparison >= 0 || advisory.Affected(identity.Ecosystem, candidate, ranges, nil) {
+		included, supported := advisory.RangesInclude(identity.Ecosystem, candidate, ranges)
+		if !comparable || comparison >= 0 || supported {
 			rejected[candidate] = true
+			continue
+		}
+		if included {
+			unresolved[candidate] = true
 			continue
 		}
 		pending[candidate] = true
@@ -369,18 +375,23 @@ func ownedFixedVersions(value advisory.Advisory, identity sbom.ComponentIdentity
 		return nil, sortedVersionKeys(rejected), sortedVersionKeys(unresolved)
 	}
 	for candidate := range pending {
-		stillAffected := false
+		stillAffected, undecided := false, false
 		for _, versions := range versionSets {
-			if advisory.AffectedVersionList(identity.Ecosystem, advisory.SameGemBuild(identity.Ecosystem, identity.Version, candidate), versions) {
+			listed, supported := advisory.FixListed(identity.Ecosystem, advisory.SameGemBuild(identity.Ecosystem, identity.Version, candidate), versions)
+			if supported {
 				stillAffected = true
 				break
 			}
+			undecided = undecided || listed
 		}
-		if stillAffected {
+		switch {
+		case stillAffected:
 			rejected[candidate] = true
-			continue
+		case undecided:
+			unresolved[candidate] = true
+		default:
+			valid[candidate] = true
 		}
-		valid[candidate] = true
 	}
 	return sortedVersionKeys(valid), sortedVersionKeys(rejected), sortedVersionKeys(unresolved)
 }

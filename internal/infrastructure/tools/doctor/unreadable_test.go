@@ -276,7 +276,7 @@ func TestProbeUnreadableDirectoryLeavesCodeQualityPartialWithTheSidecar(t *testi
 		t.Skip("doctor accepts a sidecar path only with an execute bit, which Windows does not report")
 	}
 	sidecar := filepath.Join(t.TempDir(), "synapse-ast")
-	if err := os.WriteFile(sidecar, []byte("#!/bin/sh\n"), 0o755); err != nil {
+	if err := os.WriteFile(sidecar, []byte("#!/bin/sh\necho '{\"functions\":[]}'\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if got := dimension(probeTree(t, lockedApp(), Options{SidecarPath: sidecar}), "code-quality"); got.Status != StatusFull {

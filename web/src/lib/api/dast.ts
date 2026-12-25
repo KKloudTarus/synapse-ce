@@ -1,5 +1,5 @@
 import { req } from './client'
-import { phaseStatus, type DastPhaseStatus, type DastPhaseStatuses } from '../dastStoredOutcome'
+import { phaseStatus, readAccounting, type DastPhaseStatus, type DastPhaseStatuses } from '../dastStoredOutcome'
 
 // The authenticated DAST scanner and the per-judgment runtime-verification workflow. Requests carry
 // json tags (snake_case). Proposals have a lowercase envelope with PascalCase nested
@@ -156,13 +156,16 @@ function mapRun(raw: any): DastRun {
 
 function mapScanResult(raw: any): DastScanResult {
   const reported = raw?.phase_status
+  const activePhase = reported ? mapPhaseStatus(reported.active) : phaseStatus(raw?.active?.incomplete, raw?.active?.reason)
+  const split = readAccounting(raw?.active?.accounting, raw?.active?.requests, raw?.active?.insertion_points)
+  const active = activePhase.state !== 'not_requested' && split?.checkRequests === 0 ? { ...activePhase, noCheckRequests: true as const } : activePhase
   return {
     digest: raw?.config_sha256 ?? '',
     incomplete: Boolean(raw?.incomplete),
     reason: raw?.reason ?? '',
     phases: {
       passive: reported ? mapPhaseStatus(reported.passive) : phaseStatus(raw?.incomplete, raw?.reason),
-      active: reported ? mapPhaseStatus(reported.active) : phaseStatus(raw?.active?.incomplete, raw?.active?.reason),
+      active,
     },
     requestCount: Array.isArray(raw?.surface?.Requests) ? raw.surface.Requests.length : 0,
     coverageCount: Array.isArray(raw?.coverage?.Entries) ? raw.coverage.Entries.length : 0,

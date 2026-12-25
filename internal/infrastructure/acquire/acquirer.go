@@ -886,6 +886,8 @@ type resolvedImage struct {
 	// indexDigest is the digest of the image index the reference resolved to, empty for a reference
 	// that names a single-platform manifest.
 	indexDigest string
+	// indexPlatform is the platform the index gives the image when its config names another one.
+	indexPlatform string
 	// unscanned lists the other runnable platforms of that index, os/arch[/variant].
 	unscanned []string
 }
@@ -953,7 +955,11 @@ func resolveRemoteImage(ctx context.Context, target remoteImageTarget, want v1.P
 		if err != nil {
 			return resolvedImage{}, fmt.Errorf("image pull failed: %s", truncate(redactCreds(err.Error()), 400))
 		}
-		return resolvedImage{img: img, indexDigest: desc.Digest.String(), unscanned: unscanned(chosen.Digest)}, nil
+		listed := declaredPlatforms(manifest.Manifests, chosen.Digest)
+		if explicit {
+			listed = requestedPlatforms(entries, chosen.Digest, want)
+		}
+		return resolvedImage{img: img, indexDigest: desc.Digest.String(), indexPlatform: mislabeledPlatform(img, listed), unscanned: unscanned(chosen.Digest)}, nil
 	}
 	if !explicit {
 		if top, ok := defaultIndexEntry(manifest.Manifests); ok {
@@ -964,7 +970,8 @@ func resolveRemoteImage(ctx context.Context, target remoteImageTarget, want v1.P
 			if err != nil {
 				return resolvedImage{}, fmt.Errorf("image pull failed: %s", truncate(redactCreds(err.Error()), 400))
 			}
-			return resolvedImage{img: img, indexDigest: desc.Digest.String(), unscanned: unscanned(top.Digest)}, nil
+			return resolvedImage{img: img, indexDigest: desc.Digest.String(),
+				indexPlatform: mislabeledPlatform(img, declaredPlatforms(manifest.Manifests, top.Digest)), unscanned: unscanned(top.Digest)}, nil
 		}
 	}
 	chosen, ok := selectPlatform(entries, want)
@@ -984,7 +991,11 @@ func resolveRemoteImage(ctx context.Context, target remoteImageTarget, want v1.P
 	if err != nil {
 		return resolvedImage{}, fmt.Errorf("image pull failed: %s", truncate(redactCreds(err.Error()), 400))
 	}
-	return resolvedImage{img: img, indexDigest: desc.Digest.String(), unscanned: unscanned(chosen.Digest)}, nil
+	listed := declaredPlatforms(manifest.Manifests, chosen.Digest)
+	if explicit {
+		listed = requestedPlatforms(entries, chosen.Digest, want)
+	}
+	return resolvedImage{img: img, indexDigest: desc.Digest.String(), indexPlatform: mislabeledPlatform(img, listed), unscanned: unscanned(chosen.Digest)}, nil
 }
 
 // ImagePlatforms resolves a registry image reference once, through the same validation and
@@ -1123,6 +1134,7 @@ func (a *Acquirer) acquireImage(ctx context.Context, ref, platform string, pin p
 	ws := &ports.Workspace{Dir: layoutDir, Image: readImageInfo(layoutDir, ref), Cleanup: cleanup}
 	if ws.Image != nil && resolved.indexDigest != "" {
 		ws.Image.IndexDigest = resolved.indexDigest
+		ws.Image.IndexPlatform = resolved.indexPlatform
 		ws.Image.UnscannedPlatforms = resolved.unscanned
 	}
 	// Optionally assemble the layers into a walkable root filesystem (owned OS-package cataloging reads it).

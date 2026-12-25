@@ -175,23 +175,26 @@ func markTakenKeys(resources []*k8sAttrResource) {
 }
 
 // markReplaced marks what replacements may change.
-func markReplaced(ctx context.Context, root, dir string, replacements []attrReplacement, resources []*k8sAttrResource) {
+func (a *kustomizeAttribution) markReplaced(ctx context.Context, root, dir string, replacements []attrReplacement, resources []*k8sAttrResource) {
 	for _, replacement := range replacements {
 		if replacement.Path != "" {
 			read, ok := readReplacements(ctx, root, dir, replacement.Path)
 			if !ok || slices.ContainsFunc(read, func(r attrReplacement) bool { return r.Path != "" }) { // a file names no other file
+				a.kindChanged = true
 				for _, r := range resources {
 					r.mark(k8sEdits{true, true, true, true}, false)
 				}
 				continue
 			}
-			markReplaced(ctx, root, dir, read, resources)
+			a.markReplaced(ctx, root, dir, read, resources)
 			continue
 		}
 		for _, target := range replacement.Targets {
 			edits := k8sEdits{name: len(target.FieldPaths) == 0} // without a field path the name is replaced
 			for _, p := range target.FieldPaths {
-				edits.add(strings.Split(p, "."))
+				path := strings.Split(strings.TrimPrefix(p, "."), ".")
+				edits.add(path)
+				a.kindChanged = a.kindChanged || path[0] == "kind" || path[0] == "apiVersion"
 			}
 			selector, ok := newAttrTarget(target.Select)
 			for _, r := range resources {
@@ -247,6 +250,16 @@ type attrTransformer struct {
 	attrPatchTarget `yaml:",inline"`
 }
 
+// changesKind reports whether a field that the transformer writes is the kind or API version.
+func (t attrTransformer) changesKind() bool {
+	for _, spec := range t.FieldSpecs {
+		if path := strings.TrimPrefix(spec.Path, "/"); path == "kind" || path == "apiVersion" {
+			return true
+		}
+	}
+	return false
+}
+
 // markChanged marks what the transformer may change. The namespace, labels and annotations it certainly sets
 // are applied, since the values are known. It reports false for a transformer whose effect is not known.
 func (t attrTransformer) markChanged(resources []*k8sAttrResource) bool {
@@ -278,7 +291,7 @@ func (t attrTransformer) markChanged(resources []*k8sAttrResource) bool {
 					r.setPair("annotations", key, value)
 				}
 			default:
-				edits.add(strings.Split(spec.Path, "/"))
+				edits.add(strings.Split(strings.TrimPrefix(spec.Path, "/"), "/"))
 			}
 		}
 		r.mark(edits, true)
@@ -304,6 +317,29 @@ func readTransformers(ctx context.Context, root, dir, entry string) (out []attrT
 		return true
 	})
 	return out, ok
+}
+
+// configurationChangesKind reports whether a file of transformer configurations may make a transformer write the kind or
+// API version: one of its paths names either, or the file was not read. Most files only add name references.
+func configurationChangesKind(ctx context.Context, root, dir, ref string) bool {
+	names := func(n *yaml.Node) bool {
+		for i := 0; n.Kind == yaml.MappingNode && i+1 < len(n.Content); i += 2 {
+			key, value := n.Content[i], n.Content[i+1]
+			if key.Kind != yaml.ScalarNode || key.ShortTag() == "!!binary" {
+				return true
+			}
+			if !strings.EqualFold(key.Value, "path") {
+				continue
+			}
+			path := strings.Trim(value.Value, "/")
+			if value.Kind != yaml.ScalarNode || value.ShortTag() == "!!binary" || path == "kind" || path == "apiVersion" {
+				return true
+			}
+		}
+		return false
+	}
+	body, ok := readReferenced(root, dir, ref)
+	return !ok || !eachDocument(ctx, body, func(_ *nodeSteps, node *yaml.Node) bool { return !anyNode(node, names) })
 }
 
 // readReplacements reads a file of replacements, which holds one or a list of them.

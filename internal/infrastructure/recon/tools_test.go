@@ -132,6 +132,11 @@ func TestHTTPXParseKeepsStatusAndCertificateTrustSeparate(t *testing.T) {
 		{"expired with a 200", `{"url":"https://g.example.com","status_code":200,"tls":{"expired":true}}`, 200, recon.CertificateFailed, recon.CertificateReasonExpired},
 		{"mismatched and untrusted", `{"url":"https://h.example.com","status_code":503,"tls":{"mismatched":true,"untrusted":true}}`, 503, recon.CertificateFailed, "mismatched,untrusted"},
 		{"revoked and self signed", `{"url":"https://i.example.com","status_code":401,"tls":{"self_signed":true,"revoked":true}}`, 401, recon.CertificateFailed, "revoked,self_signed"},
+		{"tls section is not an object", `{"url":"https://k.example.com","status_code":200,"tls":true}`, 200, recon.CertificateUnchecked, recon.CertificateReasonNoVerdict},
+		{"tls section is an array", `{"url":"https://l.example.com","status_code":200,"tls":[{"expired":true}]}`, 200, recon.CertificateUnchecked, recon.CertificateReasonNoVerdict},
+		{"tls section is null", `{"url":"https://m.example.com","status_code":200,"tls":null}`, 200, recon.CertificateUnchecked, recon.CertificateReasonNotRecorded},
+		{"tls flag is not a boolean", `{"url":"https://n.example.com","status_code":200,"tls":{"expired":"true"}}`, 200, recon.CertificateUnchecked, recon.CertificateReasonNoVerdict},
+		{"readable flag beside an unreadable one", `{"url":"https://o.example.com","status_code":200,"tls":{"expired":"true","untrusted":true}}`, 200, recon.CertificateFailed, "untrusted"},
 		{"no status recorded", `{"url":"https://j.example.com","tls":{"expired":true}}`, 0, recon.CertificateFailed, recon.CertificateReasonExpired},
 	}
 	for _, tc := range cases {

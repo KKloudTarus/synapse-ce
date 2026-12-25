@@ -315,6 +315,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   blanked the newline with the backslash, moving every later unresolved reference one line up per
   continuation. It now keeps the newline and a CRLF pair in place while still hiding the literal's
   contents, so reported locations match the source.
+- **A source file that is too large for static analysis no longer passes as analyzed.** Static analysis does not
+  read a source file over 1 MiB or a notebook over 16 MiB, and used to skip it without a notice. `gate` and
+  `rating --fail-below` now exit `3` when such a file leaves the result open, also when the file was there
+  before. `scan --require-complete` exits `1`. Vendored, minified and recognized generated files do not count.
+  **Action needed:** if a pipeline starts to exit `3`, stderr names the files. Split the file, or let its
+  generator write `Code generated ... DO NOT EDIT` in the first three lines; for a notebook, clear its output or
+  split it. In a pull-request pipeline, `gate --new-code-only` counts only changed files.
 
 - **A pushed Project scan runs the structural and bug checks, or its gate says they are missing.**
   `synapse-cli scan --project` never ran them and recorded a pass where a server scan of the same source
@@ -409,6 +416,16 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   correlation has started, for example by one call of the correlate route. This can create many incidents
   and notifications at once.
 
+- **A detection with an unusable timeline event no longer blocks correlation for its engagement (#2520).** When a
+  detection cited an event that the endpoint timeline did not hold, cited one event twice, or cited an event of
+  another agent, every step refused the page, and no later detection of the engagement got an incident. One agent
+  could hold back the incidents of the others this way. Such a detection is now correlated without its timeline; the
+  API or worker logs it with the reason, and the audit entry counts it in `timeline_skipped`. A missing event is
+  awaited for one minute after the detection was received, and an event that is stored after its detection was
+  correlated is not added later. Engagements that are already blocked continue after the upgrade, which can create
+  many incidents and notifications at once. A skipped timeline is no longer reported again by every later
+  snapshot, also for a detection over its reference limit.
+
 - **A checksum that lockfiles disagree on stays out of the inventory for every lockfile type (#2481).**
   When two folders pinned one package version with different digests, the owned producer dropped the digest,
   and the step that fills in missing digests then took it from the first `package-lock.json`,
@@ -464,7 +481,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   gives only a kind, a pattern or a selector left its findings on the resource declaration, even when it could
   reach one resource only. They now point at the patch line, also when the patch belongs to a component. A target
   that can reach several resources, or whose match is uncertain, keeps the declaration as before. Findings that
-  move to the patch line are stored as new findings on the next scan, and the ones on the old line close.
+  move to the patch line are stored as new findings on the next scan. In an engagement, the ones on the old line
+  stay as they are until someone closes them.
+
+- **Fewer findings on a Kustomize overlay fall back to the resource.** A missing namespace or container setting
+  lost its line when a merge patch could reach several resources, although such a patch does not cause it. A
+  finding also stayed on the resource when a merge patch named one whose name or namespace a replacement had
+  set, even if no other resource could be meant. These findings point at the line again.
 
 - **Kubernetes objects inside a `List` are checked.** A manifest of `kind: List`, which `kubectl get -o yaml`
   writes for several objects, gave no findings and still counted as fully assessed. Each item of a `List`, a
@@ -2310,6 +2333,16 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   command and explicit `-h` and `--help` flags still print usage.
 
 ### Security
+
+- **DAST evidence and the audit log keep fewer private values from a target.** Evidence of verifier probes
+  and DAST scans could hold page text, cookies or tokens, and the audit log could hold path parameters such as
+  `;jsessionid=...`. New records leave these values out. A secret in a plain path segment or a parameter name
+  stays visible, and the URL submitted for approval is still recorded as it is. **Action needed:** older
+  records keep all these values. If you ran DAST scans or verifier probes with 0.5.0 or earlier, end the
+  sessions on the target, rotate the credentials and tokens that the scans could see, and restrict access to the
+  old evidence, backups and exports.
+  Do not edit or delete the records, because reports need an unbroken evidence chain. See
+  `docs/guide/dast.md`.
 
 - **`synapse-cli publish-source` keeps the project key and analysis id in one path segment (#2290).**
   The publish and readback URLs joined both identifiers into the request path unescaped, so a `/` added a

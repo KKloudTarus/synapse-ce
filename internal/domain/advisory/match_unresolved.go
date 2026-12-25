@@ -6,8 +6,8 @@ package advisory
 // range that closes at "1.0+abc.10", or the public "1.0" against that bound.
 //
 // The match counts as supported, and this reports false, when any applicable block includes the version
-// through its explicit versions list or through ranges whose every bound the contract can order. It
-// reports true only when every including block reached the version through an unresolved bound.
+// through its explicit versions list or through a range whose every bound the contract can order. It
+// reports true only when every including range reached the version through an unresolved bound.
 func (a Advisory) MatchUnresolved(ecosystem, name, version, architecture string) bool {
 	unresolvedHit := false
 	for _, aff := range a.Affected {
@@ -17,13 +17,11 @@ func (a Advisory) MatchUnresolved(ecosystem, name, version, architecture string)
 		if AffectedVersionList(ecosystem, version, aff.Versions) {
 			return false
 		}
-		if !affectedRanges(ecosystem, version, aff.Ranges) {
-			continue
-		}
-		if !BoundRelationUnresolved(ecosystem, version, aff.Ranges) {
+		included, supported := RangesInclude(ecosystem, version, aff.Ranges)
+		if supported {
 			return false
 		}
-		unresolvedHit = true
+		unresolvedHit = unresolvedHit || included
 	}
 	return unresolvedHit
 }

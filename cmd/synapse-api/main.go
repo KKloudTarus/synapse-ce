@@ -1926,6 +1926,11 @@ func main() {
 		router.SetFindingSummaries(summaries)
 	}
 	router.SetScanJobs(scanJobStore)
+	if toolExecution == config.ToolExecutionDispatchOnly || scaWorker != nil {
+		if reader, ok := scanJobStore.(ports.HostScanReader); ok {
+			router.SetQueuedScans(reader)
+		}
+	}
 	observerAwareBindings, err := responseobserverinfra.NewBindingResolver(telemetryTransportStore, responseObserverBindingStore, clock)
 	if err != nil {
 		log.Error("response-observer telemetry binding resolver init failed", "err", err)
@@ -4206,6 +4211,14 @@ func main() {
 		)
 	}
 
+	// One bounded check per analysis helper at startup, never per request. A dispatch-only API runs no helper,
+	// so it leaves them unknown.
+	if toolExecution != config.ToolExecutionDispatchOnly {
+		for _, helper := range scacompose.CheckHelpers(ctx, cfg, scaSandbox) {
+			observeCapability(helper.Key, helper.State, helper.Reason)
+		}
+	}
+
 	// Optional-subsystem catalog for GET /api/v1/capabilities: every field is one resolved
 	// SYNAPSE_* switch, so a client can tell a disabled subsystem from a broken one.
 	capabilitySvc, err := capabilitiesuc.NewService(capabilitiesuc.Flags{
@@ -4230,6 +4243,8 @@ func main() {
 		InboundWebhooks:      cfg.InboundWebhooksEnabled,
 		Notifications:        cfg.NotificationEnabled,
 		Ticketing:            cfg.TicketingEnabled,
+		Misconfig:            cfg.MisconfigEnabled,
+		ASTHelper:            scacompose.UsesASTHelper(cfg),
 		// Document publishing has no feature switch. Its routes are wired above only after a
 		// durable PostgreSQL pool exists and all constructors succeed, so advertise the same
 		// composition condition rather than telling operators to set a nonexistent boolean.

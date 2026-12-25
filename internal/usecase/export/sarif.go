@@ -38,9 +38,21 @@ type SARIFLog struct {
 }
 
 type SARIFRun struct {
-	Tool       SARIFTool      `json:"tool"`
-	Results    []SARIFResult  `json:"results"`
-	Properties map[string]any `json:"properties,omitempty"`
+	Tool        SARIFTool         `json:"tool"`
+	Invocations []SARIFInvocation `json:"invocations,omitempty"`
+	Results     []SARIFResult     `json:"results"`
+	Properties  map[string]any    `json:"properties,omitempty"`
+}
+
+// SARIFInvocation carries what the run has to say about itself, such as results it left out.
+type SARIFInvocation struct {
+	ExecutionSuccessful        bool                `json:"executionSuccessful"` // required by SARIF
+	ToolExecutionNotifications []SARIFNotification `json:"toolExecutionNotifications,omitempty"`
+}
+
+type SARIFNotification struct {
+	Level   string    `json:"level"` // "none", "note", "warning" or "error"
+	Message SARIFText `json:"message"`
 }
 
 type SARIFTool struct {
@@ -161,6 +173,9 @@ type SARIFThreadFlowLocation struct {
 // SARIFOptions carries optional run metadata and per-finding resolvers.
 type SARIFOptions struct {
 	RunProperties map[string]any
+	// Notifications tell a reader of the document what its results do not show. Without any, the run has
+	// no invocation.
+	Notifications []SARIFNotification
 	// Manifest returns the repo-relative manifest/lockfile that declares a dependency finding's
 	// component, so the result gets a physical location a code-scanning UI can annotate. "" when unknown.
 	Manifest func(finding.Finding) string
@@ -599,6 +614,10 @@ func buildSARIF(findings []finding.Finding, version string, opts SARIFOptions) *
 		results = append(results, res)
 	}
 
+	var invocations []SARIFInvocation
+	if len(opts.Notifications) > 0 {
+		invocations = []SARIFInvocation{{ExecutionSuccessful: true, ToolExecutionNotifications: opts.Notifications}}
+	}
 	return &SARIFLog{
 		Schema:  sarifSchema,
 		Version: sarifVersion,
@@ -609,8 +628,9 @@ func buildSARIF(findings []finding.Finding, version string, opts SARIFOptions) *
 				InformationURI: infoURI,
 				Rules:          rules,
 			}},
-			Results:    results,
-			Properties: imageRunProperties(opts.RunProperties, imagePlatform, imageDigest, opts.Image),
+			Invocations: invocations,
+			Results:     results,
+			Properties:  imageRunProperties(opts.RunProperties, imagePlatform, imageDigest, opts.Image),
 		}},
 	}
 }
@@ -645,11 +665,14 @@ func imageRunProperties(runProperties map[string]any, platform, digest string, i
 	if index := strings.TrimSpace(img.IndexDigest); index != "" {
 		props["synapse.imageIndexDigest"] = index
 	}
+	if img.IndexPlatform != "" {
+		props["synapse.imageIndexPlatform"] = img.IndexPlatform
+	}
 	return props
 }
 
 // imageResultProperties is the per-result form of the image attribution, or nil without an image.
-// The same three values the run carries, so a consumer reading one result sees the platform without
+// The same values the run carries, so a consumer reading one result sees the platform without
 // consulting the run.
 func imageResultProperties(platform, digest string, img *sbom.ImageInfo) map[string]any {
 	if img == nil {
@@ -664,6 +687,9 @@ func imageResultProperties(platform, digest string, img *sbom.ImageInfo) map[str
 	}
 	if index := strings.TrimSpace(img.IndexDigest); index != "" {
 		props["synapse.imageIndexDigest"] = index
+	}
+	if img.IndexPlatform != "" {
+		props["synapse.imageIndexPlatform"] = img.IndexPlatform
 	}
 	return props
 }

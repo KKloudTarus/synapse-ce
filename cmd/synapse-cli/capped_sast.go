@@ -10,7 +10,7 @@ import (
 
 // cappedSASTNote is the line rating and gate print when static analysis stopped at a safety cap. The
 // findings it reported are a lower bound, so every grade and count built on them is a best case.
-const cappedSASTNote = "static analysis stopped at a safety cap (finding budget, source budget or walk limit), " +
+const cappedSASTNote = "static analysis stopped at a safety cap (finding budget, source budget, file size or walk limit), " +
 	"so its findings are a lower bound: the security grade and finding counts can only be this or worse"
 
 // sastRaisedMetrics are the gate metrics a static-analysis finding can raise. Every SAST finding counts
@@ -155,7 +155,7 @@ func cappedGateNoVerdict(v cappedGateVerdict) error {
 		return fmt.Errorf("quality gate has no verdict: %s, and %d whole-codebase condition(s) could still change with the findings outside the change (%s); run the gate without --new-code-only to decide them",
 			scopedTotalNote, len(v.unsettled), v.unsettledConditions())
 	}
-	action := "narrow the target or raise SYNAPSE_SAST_SOURCE_BUDGET_BYTES so the analysis completes"
+	action := "narrow the target, or raise SYNAPSE_SAST_SOURCE_BUDGET_BYTES if the source budget was the cap, so the analysis completes"
 	if wholeTree := v.openWholeTreeConditions(); v.scoped && wholeTree != "" {
 		action += fmt.Sprintf(", and run the gate without --new-code-only to decide the whole-codebase condition(s) (%s), because %s",
 			wholeTree, scopedTotalNote)

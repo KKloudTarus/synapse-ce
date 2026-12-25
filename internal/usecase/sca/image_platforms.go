@@ -20,3 +20,13 @@ func unscannedPlatformsWarning(img *sbom.ImageInfo) string {
 	return fmt.Sprintf("image index %s lists other runnable platform(s) that were NOT scanned: %s; only %s was analyzed",
 		img.IndexDigest, strings.Join(img.UnscannedPlatforms, ", "), scanned)
 }
+
+// ImageIndexPlatformWarning reports an image whose config names another platform than the index it was pulled
+// from. It returns "" when they agree. Both names come from the registry, so they are quoted.
+func ImageIndexPlatformWarning(img *sbom.ImageInfo) string {
+	if img == nil || img.IndexPlatform == "" {
+		return ""
+	}
+	return fmt.Sprintf("the image index lists %s as %q, but the image itself says %q; it was scanned, and the results name the platform of the image itself",
+		img.Digest, img.IndexPlatform, img.PlatformString())
+}

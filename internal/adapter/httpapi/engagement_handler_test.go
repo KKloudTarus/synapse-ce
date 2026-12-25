@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -567,5 +568,61 @@ func TestProcessScopeHTTPRoundTripAndInvalidEdit(t *testing.T) {
 		if len(got.Scope.InScope) != 1 || got.Scope.InScope[0] != want {
 			t.Fatal("invalid edit changed durable scope")
 		}
+	}
+}
+
+// TestEngagementScansCarryQueueState: a retried job keeps the stage of the earlier attempt, so the
+// list must carry the queue state of the running scan beside it.
+func TestEngagementScansCarryQueueState(t *testing.T) {
+	rt, _, _ := newEngRouter(t)
+	jobs := memory.NewScanJobStore()
+	job := ports.ScanJob{ID: "job-r", EngagementID: "eng-1", Kind: "sbom", Status: ports.ScanRunning, Stage: "deriving findings", Progress: 92, StartedAt: time.Date(2026, 9, 5, 9, 0, 0, 0, time.UTC)}
+	if err := jobs.CreateRunning(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	rt.SetScanJobs(jobs)
+	list := func() *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		rt.listEngagements(rec, httptest.NewRequest(http.MethodGet, "/api/v1/engagements", nil))
+		return rec
+	}
+	row := func() map[string]any {
+		rec := list()
+		var rows []map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &rows); rec.Code != http.StatusOK || err != nil || len(rows) != 1 {
+			t.Fatalf("list: code=%d err=%v body=%s", rec.Code, err, rec.Body.String())
+		}
+		return rows[0]
+	}
+	absent := func(name string) {
+		t.Helper()
+		if got, ok := row()["last_scan_queue_state"]; ok {
+			t.Fatalf("%s: last_scan_queue_state = %v, want absent", name, got)
+		}
+	}
+
+	absent("reader not wired")
+	reader := &queuedScansFake{scan: &ports.HostScan{ID: "job-r", QueueState: "retry"}}
+	rt.SetQueuedScans(reader)
+	if got := row(); got["last_scan_queue_state"] != "retry" || got["last_scan_stage"] != "deriving findings" {
+		t.Fatalf("retrying scan row = %v", got)
+	}
+	if reader.tenant != shared.DefaultTenant || len(reader.ids) != 1 || reader.ids[0] != "eng-1" {
+		t.Fatalf("reader got tenant %q ids %v", reader.tenant, reader.ids)
+	}
+	reader.scan = &ports.HostScan{ID: "job-newer", QueueState: "retry"}
+	absent("another job")
+	reader.err = errors.New("queue down")
+	if rec := list(); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("reader error: code=%d, want 500", rec.Code)
+	}
+	job.Status = ports.ScanSucceeded
+	if err := jobs.Save(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	reader.calls = 0
+	absent("finished job")
+	if reader.calls != 0 {
+		t.Fatalf("reader called %d times for a finished job", reader.calls)
 	}
 }

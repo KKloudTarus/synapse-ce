@@ -126,18 +126,25 @@ func NewCppSymbolScanner() *CppSymbolScanner { return &CppSymbolScanner{limits: 
 // ScanSymbolRefs walks dir and returns the scope-qualified C/C++ symbol references it observed.
 func (s *CppSymbolScanner) ScanSymbolRefs(ctx context.Context, dir string) ([]string, error) {
 	refs, _, err := s.ScanUnresolvedSymbolRefs(ctx, dir)
-	return refs, err
+	if err != nil {
+		return nil, err
+	}
+	symbols := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		symbols = append(symbols, ref.Symbol)
+	}
+	return symbols, nil
 }
 
 // ScanUnresolvedSymbolRefs walks dir and returns the scope-qualified references, plus every call it saw but
-// could not qualify. Unresolved references are de-duplicated by reason, called name and opened namespaces;
-// each keeps its first location in path and line order, so the output does not depend on walk order.
-func (s *CppSymbolScanner) ScanUnresolvedSymbolRefs(ctx context.Context, dir string) ([]string, []symreach.UnresolvedReference, error) {
+// could not qualify. References are de-duplicated by symbol, unresolved ones by reason, called name and opened
+// namespaces; each keeps its first location in path and line order, so the output does not depend on walk order.
+func (s *CppSymbolScanner) ScanUnresolvedSymbolRefs(ctx context.Context, dir string) ([]symreach.SymbolReference, []symreach.UnresolvedReference, error) {
 	type missKey struct {
 		reason, member string
 		namespaces     int // index into opened
 	}
-	seen := map[string]bool{}
+	seen := map[string]symreach.SymbolReference{}
 	unresolved := map[missKey]symreach.UnresolvedReference{}
 	opened, openedIndex := []string{""}, map[string]int{"": 0} // each distinct namespace list, joined once per file
 	walker := newSourceWalker(s.limits, cppExts, cppSkipDir)
@@ -146,9 +153,13 @@ func (s *CppSymbolScanner) ScanUnresolvedSymbolRefs(ctx context.Context, dir str
 		lines := newLineIndex(body)
 		var fileNamespaces []string // copies, so a record does not keep the file text in memory
 		fileIndex := 0
-		cppFileRefs(body, func(ref string) {
-			if ref = strings.TrimSpace(ref); ref != "" {
-				seen[ref] = true
+		cppFileRefs(body, func(ref string, pos int) {
+			if ref = strings.TrimSpace(ref); ref == "" {
+				return
+			}
+			line := lines.line(pos)
+			if prior, ok := seen[ref]; !ok || path < prior.ModulePath || path == prior.ModulePath && line < prior.Line {
+				seen[ref] = symreach.SymbolReference{Symbol: ref, ModulePath: path, Line: line}
 			}
 		}, func(member, reason string, namespaces []string, pos int) {
 			key := missKey{reason: reason, member: member}
@@ -199,7 +210,12 @@ func (s *CppSymbolScanner) ScanUnresolvedSymbolRefs(ctx context.Context, dir str
 	for _, key := range keys {
 		out = append(out, unresolved[key])
 	}
-	return sortedKeys(seen), out, nil
+	refs := make([]symreach.SymbolReference, 0, len(seen))
+	for _, ref := range seen {
+		refs = append(refs, ref)
+	}
+	sort.Slice(refs, func(i, j int) bool { return refs[i].Symbol < refs[j].Symbol })
+	return refs, out, nil
 }
 
 // lineIndex maps a byte offset to its one-based line number.
@@ -363,11 +379,11 @@ func splitCppName(name string) []string {
 // cppFileRefs reports the qualified references one translation unit states, and passes every call it saw but
 // could not qualify to miss. Name bindings are per file, so the result does not depend on the order files are
 // walked in.
-func cppFileRefs(body string, add func(string), miss cppMiss) {
+func cppFileRefs(body string, add func(string, int), miss cppMiss) {
 	names := collectCppNames(body)
 	emit := func(m []int) {
 		if q, ok := names.resolveAt(body[m[2]:m[3]], m[2]); ok {
-			add(q)
+			add(q, m[2])
 		}
 	}
 	for _, m := range cppQualifiedCallRE.FindAllStringSubmatchIndex(body, -1) {
@@ -736,7 +752,7 @@ func cppOpaqueScope(body string, open int) bool {
 // It also returns which bare matches are calls in a function body to a name no scope binds, and the names
 // declared outside every function body. A declaration may follow the call (a class member), so the caller
 // combines the two.
-func cppScopeRefs(body string, names cppNames, bare [][]int, add func(string), miss cppMiss) (free []bool, defined map[string]bool) {
+func cppScopeRefs(body string, names cppNames, bare [][]int, add func(string, int), miss cppMiss) (free []bool, defined map[string]bool) {
 	free, defined = make([]bool, len(bare)), map[string]bool{}
 	var decls [][]int
 	for _, m := range cppDeclRE.FindAllStringSubmatchIndex(body, -1) {
@@ -795,9 +811,11 @@ func cppScopeRefs(body string, names cppNames, bare [][]int, add func(string), m
 		events = append(events, cppEvent{pos: m[2], kind: cppCall, name: body[m[2]:m[3]], method: body[m[6]:m[7]], smart: body[m[4]:m[5]] == "->"})
 	}
 	for _, m := range cppIndexedCallRE.FindAllStringSubmatchIndex(body, -1) {
-		if cppStandsAlone(body, m[2]) {
-			events = append(events, cppEvent{pos: m[2], kind: cppIndex, name: body[m[2]:m[3]], method: body[m[6]:m[7]], smart: body[m[4]:m[5]] == "->"})
+		if !cppStandsAlone(body, m[2]) {
+			miss(body[m[6]:m[7]], symreach.UnresolvedChainedMember, nil, m[2])
+			continue
 		}
+		events = append(events, cppEvent{pos: m[2], kind: cppIndex, name: body[m[2]:m[3]], method: body[m[6]:m[7]], smart: body[m[4]:m[5]] == "->"})
 	}
 	for i, m := range bare {
 		name := body[m[2]:m[3]]
@@ -907,18 +925,20 @@ func cppScopeRefs(body string, names cppNames, bare [][]int, add func(string), m
 				resolved = !b.smart || ev.smart
 			}
 			if resolved {
-				add(b.typ + "::" + ev.method)
+				add(b.typ+"::"+ev.method, ev.pos)
 			} else if ev.name != "this" {
 				miss(ev.method, symreach.UnresolvedUnknownReceiver, nil, ev.pos)
 			}
 		case cppIndex:
 			// An element of an array: a smart pointer or a pointer reaches typ through `->`, a value through `.`.
 			if b, _, ok := lookup(ev.name); ok && b.typ != "" && !b.callee && b.array && ev.smart == (b.smart || b.ptr) {
-				add(b.typ + "::" + ev.method)
+				add(b.typ+"::"+ev.method, ev.pos)
+			} else {
+				miss(ev.method, symreach.UnresolvedUnknownReceiver, nil, ev.pos)
 			}
 		case cppBare:
 			if b, crossed, ok := lookup(ev.name); ok && b.callee && !crossed {
-				add(b.typ)
+				add(b.typ, ev.pos)
 			}
 		case cppFree:
 			declares, prev := cppDeclaresName(body, ev.pos), cppPrevByte(body, ev.pos)
@@ -969,7 +989,7 @@ func cppScopeRefs(body string, names cppNames, bare [][]int, add func(string), m
 				return
 			}
 			if q, ok := names.resolveAt(strings.Join(segs, "::"), ev.pos); ok {
-				add(q)
+				add(q, ev.pos)
 			}
 		case cppUsing:
 			bind(&top.vars, ev.name, cppBinding{typ: ev.typ, callee: true})
@@ -1042,7 +1062,7 @@ func cppScopeRefs(body string, names cppNames, bare [][]int, add func(string), m
 		if len(frames) > cppMaxNesting || len(parens) > cppMaxNesting {
 			// Past the bound no scope is trusted: the remaining member calls are unresolved.
 			for ; k < len(events); k++ {
-				if ev := events[k]; ev.kind == cppCall && ev.name != "this" {
+				if ev := events[k]; ev.kind == cppIndex || ev.kind == cppCall && ev.name != "this" {
 					miss(ev.method, symreach.UnresolvedUnknownReceiver, nil, ev.pos)
 				}
 			}

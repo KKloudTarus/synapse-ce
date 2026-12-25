@@ -21,6 +21,13 @@ func TestPyPILocalBuildFixThroughScanAndCorrelate(t *testing.T) {
 		Ecosystem: "PyPI", Package: "demo",
 		Ranges: []advisory.Range{{Type: "ECOSYSTEM", Events: []advisory.Event{{Introduced: "0"}, {Fixed: "1.0+abc.10"}}}},
 	}
+	block := func(versions []string, fixes ...string) []advisory.AffectedPackage {
+		affected := advisory.AffectedPackage{Ecosystem: "PyPI", Package: "demo", Versions: versions}
+		for _, fix := range fixes {
+			affected.Ranges = append(affected.Ranges, advisory.Range{Type: "ECOSYSTEM", Events: []advisory.Event{{Introduced: "0"}, {Fixed: fix}}})
+		}
+		return []advisory.AffectedPackage{affected}
+	}
 	for _, test := range []struct {
 		name            string
 		installed       string
@@ -83,6 +90,36 @@ func TestPyPILocalBuildFixThroughScanAndCorrelate(t *testing.T) {
 			}},
 			wantHit: false,
 		},
+		{
+			name: "listed earlier builds do not rule out a later fix", installed: "1.0+abc.2",
+			affected: block([]string{"1.0+abc.1", "1.0+abc.2"}, "1.0+abc.10"),
+			wantHit:  true, wantFix: "1.0+abc.10", wantStatus: vulnerability.FixStatusAvailable,
+		},
+		{
+			name: "a fix that is itself listed is rejected", installed: "1.0+abc.2",
+			affected: block([]string{"1.0+abc.2", "1.0+ABC-10"}, "1.0+abc.10"),
+			wantHit:  true, wantStatus: vulnerability.FixStatusAdvisoryInvalid, wantRejected: []string{"1.0+abc.10"},
+		},
+		{
+			name: "a listed release rules out every build of it", installed: "1.0+abc.2",
+			affected: block([]string{"1.0"}, "1.0+abc.10"),
+			wantHit:  true, wantStatus: vulnerability.FixStatusAdvisoryInvalid, wantRejected: []string{"1.0+abc.10"},
+		},
+		{
+			name: "a listed build of another lineage leaves the fix unresolved", installed: "1.0+abc.2",
+			affected: block([]string{"1.0+xyz.1"}, "1.0+abc.10"),
+			wantHit:  true, wantStatus: vulnerability.FixStatusOrderUnresolved, wantUnresolved: []string{"1.0+abc.10"},
+		},
+		{
+			name: "newer fixes of two lineages are unresolved", installed: "0.9",
+			affected: block(nil, "1.0+abc.10", "1.0+xyz.3"),
+			wantHit:  true, wantStatus: vulnerability.FixStatusOrderUnresolved, wantUnresolved: []string{"1.0+abc.10", "1.0+xyz.3"},
+		},
+		{
+			name: "a public fix past both lineages is offered", installed: "0.9",
+			affected: block(nil, "1.0+abc.10", "1.0+xyz.3", "1.1"),
+			wantHit:  true, wantFix: "1.1", wantStatus: vulnerability.FixStatusAvailable, wantRejected: []string{"1.0+abc.10", "1.0+xyz.3"},
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			adv := advisory.Advisory{ID: "GHSA-demo-0001", Summary: "Demo flaw.", Affected: test.affected}
@@ -113,9 +150,6 @@ func TestPyPILocalBuildFixThroughScanAndCorrelate(t *testing.T) {
 			if v.FixedVersion != test.wantFix || v.FixStatus != test.wantStatus {
 				t.Fatalf("fix = %q status %q (reason %q), want %q status %q", v.FixedVersion, v.FixStatus, v.FixReason, test.wantFix, test.wantStatus)
 			}
-			if v.FixStatus == vulnerability.FixStatusAdvisoryInvalid {
-				t.Fatalf("valid advisory data must not read as invalid: %+v", v)
-			}
 			if !slices.Equal(v.UnresolvedFixedVersions, test.wantUnresolved) {
 				t.Errorf("unresolved fixes = %v, want %v", v.UnresolvedFixedVersions, test.wantUnresolved)
 			}
@@ -130,5 +164,28 @@ func TestPyPILocalBuildFixThroughScanAndCorrelate(t *testing.T) {
 				t.Errorf("description %q: unresolved sentence = %v, want %v", v.Description, hasSentence, test.wantDescription)
 			}
 		})
+	}
+}
+
+// Two records of one vulnerability disagree about a build: one closes its range at it, the other lists it as
+// affected. The build is not offered as a fix.
+func TestPyPILocalBuildListedByAnotherRecordIsNotOffered(t *testing.T) {
+	record := func(id string, listed string) advisory.Advisory {
+		return advisory.Advisory{ID: id, Aliases: []string{"CVE-2099-1001"}, Affected: []advisory.AffectedPackage{{
+			Ecosystem: "PyPI", Package: "demo", Versions: []string{listed},
+			Ranges: []advisory.Range{{Type: "ECOSYSTEM", Events: []advisory.Event{{Introduced: "0"}, {Fixed: "1.0+abc.9"}}}},
+		}}}
+	}
+	first, second := record("GHSA-demo-0001", "1.0+abc.10"), record("GHSA-demo-0002", "1.0+abc.9")
+	for _, catalog := range [][]advisory.Advisory{{first, second}, {second, first}} {
+		store := memStore{byKey: map[string][]advisory.Advisory{"PyPI|demo": catalog}}
+		raws, err := New(store).Scan(context.Background(), &sbom.SBOM{Components: []sbom.Component{{Name: "demo", Version: "1.0+abc.2", PURL: "pkg:pypi/demo@1.0+abc.2"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		vulns := vulnerability.Correlate(raws)
+		if len(vulns) != 1 || vulns[0].FixedVersion != "" || vulns[0].FixStatus != vulnerability.FixStatusAdvisoryInvalid {
+			t.Fatalf("vulnerabilities = %+v, want one without a fix", vulns)
+		}
 	}
 }

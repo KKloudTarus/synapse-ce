@@ -76,3 +76,34 @@ func TestSASTEntryCapReportsPartialCoverage(t *testing.T) {
 		})
 	}
 }
+
+// A file over the size limit is not a source-budget problem, so the two get separate advice.
+func TestSASTOversizedFileWarning(t *testing.T) {
+	var big ports.UnreadablePaths
+	for range ports.MaxUnreadablePaths + 1 {
+		big.Add("big.go")
+	}
+	for name, tc := range map[string]struct {
+		unscanned int
+		budget    bool
+	}{"only over the size limit": {big.Total, false}, "with a full source budget": {big.Total + 7, true}} {
+		t.Run(name, func(t *testing.T) {
+			svc := newSvc(&fakeEngRepo{eng: engagementWithScope(t, "myrepo")}, fakeClock{t: time.Unix(0, 0).UTC()}, &fakeAcquirer{dir: t.TempDir()}, &fakeAudit{}, &fakeDetector{})
+			svc.SetSASTAnalyzer(&reportingSAST{report: ports.SASTSourceReport{Truncated: true, UnscannedFiles: tc.unscanned, OversizedFiles: big, SourceBudget: 64 << 20}})
+			result, err := svc.Scan(context.Background(), "operator", "e1", ports.AcquireRequest{Kind: ports.TargetLocal, Value: "myrepo"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if outcome, ok := result.engineOutcome("sast"); !ok || outcome.Coverage != scanrun.CoveragePartial {
+				t.Errorf("sast outcome %+v, want partial coverage", outcome)
+			}
+			warnings := strings.Join(result.SourceWarnings, "\n")
+			if !strings.Contains(warnings, "did not scan 21 file(s) over its size limit") || !strings.Contains(warnings, "big.go, and 1 more") {
+				t.Errorf("no size warning in %q", warnings)
+			}
+			if strings.Contains(warnings, "did not scan 7 file(s): the retained-source budget") != tc.budget || strings.Contains(warnings, "SYNAPSE_SAST_SOURCE_BUDGET_BYTES") != tc.budget {
+				t.Errorf("source-budget warning, want %v, in %q", tc.budget, warnings)
+			}
+		})
+	}
+}

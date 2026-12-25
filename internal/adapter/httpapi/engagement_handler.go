@@ -305,6 +305,38 @@ func (rt *Router) SetFindingSummaries(r ports.FindingSummaryReader) { rt.finding
 // without it rows carry no last_scan_date.
 func (rt *Router) SetScanJobs(s ports.ScanJobStore) { rt.scanJobs = s }
 
+// SetQueuedScans wires the durable queue state of running scans. Optional: inline execution has no
+// queue, so without it responses carry no queue state.
+func (rt *Router) SetQueuedScans(r ports.HostScanReader) { rt.queuedScans = r }
+
+// scanQueueStates returns the queue state of the given scans, by engagement. A finished scan, or one
+// that is no longer the engagement's latest, has none.
+func (rt *Router) scanQueueStates(ctx context.Context, jobs map[shared.ID]ports.ScanJob) (map[shared.ID]string, error) {
+	if rt.queuedScans == nil {
+		return nil, nil
+	}
+	var running []shared.ID
+	for id, job := range jobs {
+		if job.Status == ports.ScanRunning {
+			running = append(running, id)
+		}
+	}
+	if len(running) == 0 {
+		return nil, nil
+	}
+	scans, err := rt.queuedScans.LatestHostScans(ctx, shared.TenantOrDefault(shared.ID(TenantFrom(ctx))), running)
+	if err != nil {
+		return nil, fmt.Errorf("scan queue state: %w", err)
+	}
+	out := make(map[shared.ID]string, len(scans))
+	for id, scan := range scans {
+		if scan != nil && scan.ID == jobs[id].ID {
+			out[id] = scan.QueueState
+		}
+	}
+	return out, nil
+}
+
 // enrichEngagementViews attaches open finding counts and the latest scan to every row in two batched
 // reads (one GROUP BY over the rows' findings, one lateral latest-job lookup), so the list costs O(1)
 // queries however many engagements the tenant has.
@@ -332,6 +364,10 @@ func (rt *Router) enrichEngagementViews(ctx context.Context, views []engagementV
 		if err != nil {
 			return fmt.Errorf("latest engagement scans: %w", err)
 		}
+		states, err := rt.scanQueueStates(ctx, jobs)
+		if err != nil {
+			return err
+		}
 		for i := range views {
 			job, ok := jobs[ids[i]]
 			if !ok {
@@ -344,6 +380,7 @@ func (rt *Router) enrichEngagementViews(ctx context.Context, views []engagementV
 			views[i].LastScanDate = &at
 			views[i].LastScanStatus = string(job.Status)
 			views[i].LastScanStage = job.Stage
+			views[i].LastScanQueueState = states[ids[i]]
 		}
 	}
 	return nil

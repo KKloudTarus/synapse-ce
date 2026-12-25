@@ -66,9 +66,9 @@ var tfServiceByPort = map[string]map[int]string{
 }
 
 // tfNetworkAttribution reads the rule block opened on line start for the facts behind an open-network
-// finding raised on cidrLine. resType/resName identify the enclosing resource; subBlock is the
+// finding raised on cidrLine. openLine is the line of the file that start stands for. resType/resName identify the enclosing resource; subBlock is the
 // ingress/egress sub-block the line sits in, if any.
-func tfNetworkAttribution(lines []string, start int, cidrLine, resType, resName, subBlock string) *tfNetAttribution {
+func tfNetworkAttribution(lines []string, start, openLine int, cidrLine, resType, resName, subBlock string) *tfNetAttribution {
 	a := &tfNetAttribution{resource: "unnamed rule", family: tfNetFamily(cidrLine)}
 	if resType != "" {
 		a.resource = resType
@@ -77,7 +77,7 @@ func tfNetworkAttribution(lines []string, start int, cidrLine, resType, resName,
 		}
 	}
 	if subBlock != "" {
-		a.resource += fmt.Sprintf(", %s block at line %d", subBlock, start+1)
+		a.resource += fmt.Sprintf(", %s block at line %d", subBlock, openLine)
 	}
 
 	direct := tfPortSpec{}

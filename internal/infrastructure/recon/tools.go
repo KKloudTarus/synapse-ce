@@ -179,11 +179,11 @@ type httpxTLS struct {
 
 func (HTTPX) Parse(stdout []byte) ([]recon.Result, error) {
 	type rec struct {
-		URL    string    `json:"url"`
-		Scheme string    `json:"scheme"`
-		Status int       `json:"status_code"`
-		Title  string    `json:"title"`
-		TLS    *httpxTLS `json:"tls"`
+		URL    string          `json:"url"`
+		Scheme string          `json:"scheme"`
+		Status int             `json:"status_code"`
+		Title  string          `json:"title"`
+		TLS    json.RawMessage `json:"tls"`
 	}
 	return parseJSONLines(stdout, func(r rec) (recon.Result, bool) {
 		identity, err := engagement.NormalizeURL(r.URL)
@@ -200,10 +200,14 @@ func (HTTPX) Parse(stdout []byte) ([]recon.Result, error) {
 				scheme = u.Scheme
 			}
 		}
+		// A flag of an unexpected type stays false, so it reads as unchecked and the observed response is
+		// kept. The line already parsed, so only a type mismatch can fail here.
+		var tls *httpxTLS
+		_ = json.Unmarshal(r.TLS, &tls)
 		ev := recon.CertificateEvidence{}
-		if r.TLS != nil {
-			ev = recon.CertificateEvidence{Recorded: true, Expired: r.TLS.Expired, Revoked: r.TLS.Revoked,
-				SelfSigned: r.TLS.SelfSigned, Mismatched: r.TLS.Mismatched, Untrusted: r.TLS.Untrusted}
+		if tls != nil {
+			ev = recon.CertificateEvidence{Recorded: true, Expired: tls.Expired, Revoked: tls.Revoked,
+				SelfSigned: tls.SelfSigned, Mismatched: tls.Mismatched, Untrusted: tls.Untrusted}
 		}
 		cert := recon.AssessCertificate(scheme, ev)
 		return recon.Result{Kind: recon.ResultURL, Value: identity.URL, Detail: detail, HTTPStatus: r.Status, Certificate: &cert}, true

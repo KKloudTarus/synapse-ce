@@ -32,6 +32,7 @@ func TestKustomizeIdentityChanges(t *testing.T) {
 		"a namespace":                  {more: inline(strings.Replace(builtin("NamespaceTransformer", "fieldSpecs:\n  - {path: metadata/namespace, create: true}\n"), "name: t", "name: t, namespace: dev", 1))},
 		"a namespace for some":         {more: inline(strings.Replace(builtin("NamespaceTransformer", "unsetOnly: true\n"), "name: t", "name: t, namespace: dev", 1)), want: map[string]string{"api": "moved", "web": "moved", "front": "moved"}},
 		"a prefix for one kind":        {more: inline(builtin("PrefixTransformer", names)), want: map[string]string{"front": "renamed"}},
+		"a prefix of a slashed path":   {more: inline(builtin("PrefixTransformer", strings.Replace(names, "metadata/name", "/metadata/name", 1))), want: map[string]string{"front": "renamed"}},
 		"a prefix for no name":         {more: inline(builtin("PrefixTransformer", "prefix: dev-\n"))},
 		"a suffix for every kind":      {more: inline(builtin("SuffixTransformer", strings.Replace(names, ", kind: Service", "", 1))), want: map[string]string{"api": "renamed", "web": "renamed", "front": "renamed"}},
 		"a replaced name":              {more: replace("{select: {kind: Pod, name: api}, fieldPaths: [metadata.name]}"), want: map[string]string{"api": "renamed"}},
@@ -102,6 +103,73 @@ func TestKustomizeKeysThatAreCertain(t *testing.T) {
 		tc.change(&r)
 		if got := [3]bool{r.hasKey("Pod\x00prod\x00api"), r.hasKey("Pod\x00prod\x00dev-api"), r.mayHaveKey("Pod\x00prod\x00other")}; got != tc.want {
 			t.Errorf("%s: declared, prefixed and any key %v, want %v", what, got, tc.want)
+		}
+	}
+}
+
+// A merge patch without a target reaches one resource, so the only one that can have the key it names is that resource.
+func TestKustomizeMergePatchOfAnUnknownName(t *testing.T) {
+	const renamed = "resources: [a.yaml]\nreplacements:\n  - source: {kind: Pod, fieldPath: metadata.labels.app}\n    targets:\n      - {select: {kind: Pod}, fieldPaths: [metadata.name]}\n"
+	one := targetPod("api", "prod", "app: core")
+	for name, tc := range map[string]struct {
+		base, resources, patches, inner string
+		pinned                          bool
+	}{
+		"the only resource":                             {base: one, pinned: true},
+		"beside a certain one":                          {base: one, resources: "b.yaml", pinned: true},
+		"beside a generated one":                        {base: one, resources: "b.yaml]\nconfigMapGenerator: [{name: c}", pinned: true},
+		"two that were renamed":                         {base: one + "---\n" + targetPod("web", "prod", "app: web")},
+		"beside one that is not read":                   {base: one, resources: "none.yaml"},
+		"after an unread patch":                         {base: one, resources: "b.yaml", patches: "  - {path: none.yaml, target: {name: web}}\n"},
+		"after an op on a kind before another document": {base: one, resources: "b.yaml", patches: "  - target: {kind: Job}\n    patch: |\n      - {op: replace, path: /kind, value: Pod}\n      ---\n      - {op: test, path: /kind, value: Pod}\n"},
+		"after an op on a kind by a merge key":          {base: one, resources: "b.yaml", patches: "  - target: {kind: Job}\n    patch: |\n      - &r {op: replace, path: /spec, value: {}}\n      - {<<: *r, path: /kind, value: Pod}\n"},
+		"after a change of a kind in a second document": {base: one, resources: "b.yaml, c.yaml", patches: "  - options: {allowKindChange: true}\n    patch: |\n      " + strings.ReplaceAll(relabel("web")+"---\n"+relabel("cache"), "\n", "\n      ") + "\n"},
+		"after a file of replacements that is not read": {base: one, resources: "unread"},
+		"after a test of a kind":                        {base: one, resources: "b.yaml", patches: "  - {path: test.yaml, target: {kind: Pod}}\n", pinned: true},
+		"after an op on a kind":                         {base: one, resources: "b.yaml", patches: "  - {path: kind.yaml, target: {kind: Job}}\n"},
+		"after a transformer of a kind":                 {base: one, resources: "inner", inner: "transformers:\n  - |-\n    apiVersion: builtin\n    kind: PrefixTransformer\n    metadata: {name: t}\n    prefix: x\n    fieldSpecs: [{path: kind}]\n"},
+		"after a transformer of another field":          {base: one, resources: "inner", inner: "transformers:\n  - |-\n    apiVersion: builtin\n    kind: PrefixTransformer\n    metadata: {name: t}\n    prefix: x\n    fieldSpecs: [{path: spec/x}]\n", pinned: true},
+		"after an unread patch of another kind":         {base: one, resources: "inner", patches: "  - {path: none.yaml, target: {kind: Job}}\n"},
+		"after a configuration that is not read":        {base: one, resources: "inner", inner: "configurations: [none.yaml]\n"},
+		"after a configuration of a kind":               {base: one, resources: "inner", inner: "configurations: [refs.yaml, kind.yaml]\n"},
+		"after a configuration with an aliased path":    {base: one, resources: "inner", inner: "configurations: [alias.yaml]\n"},
+		"after a configuration with a binary path":      {base: one, resources: "inner", inner: "configurations: [binary.yaml]\n"},
+		"after a configuration with a binary key":       {base: one, resources: "inner", inner: "configurations: [key.yaml]\n"},
+		"after a configuration of name references":      {base: one, resources: "inner", inner: "configurations: [refs.yaml]\n", pinned: true},
+		"after a change of a kind":                      {base: one, resources: "b.yaml", patches: "  - {path: job.yaml, target: {kind: Pod}, options: {allowKindChange: true}}\n"},
+	} {
+		root := t.TempDir()
+		writeTree(t, root, map[string]string{
+			"base/a.yaml": tc.base, "base/kustomization.yaml": renamed, "b.yaml": targetPod("web", "prod", ""),
+			"inner/job.yaml": "apiVersion: batch/v1\nkind: Job\nmetadata: {name: job, namespace: prod}\n", "inner/kustomization.yaml": "resources: [job.yaml]\n" + tc.inner,
+			"inner/refs.yaml":   "nameReference:\n  - kind: ConfigMap\n    version: v1\n    fieldSpecs: [{path: spec/config/name, kind: Job}]\n",
+			"inner/kind.yaml":   "commonLabels: [{Path: /kind, create: true}]\n",
+			"inner/alias.yaml":  "x: &p kind\nnamePrefix: [{path: *p}]\n",
+			"inner/binary.yaml": "namePrefix: [{path: !!binary a2luZA==}]\n",
+			"inner/key.yaml":    "namePrefix: [{!!binary cGF0aA==: kind}]\n",
+			"c.yaml":            targetPod("cache", "prod", ""), "test.yaml": "- {op: test, path: /kind, value: Pod}\n",
+			"kind.yaml": "- {op: replace, path: /kind, value: Pod}\n", "job.yaml": strings.Replace(relabel("x"), "Pod", "Job", 1),
+			"merge.yaml":                renamePatch("core") + "  namespace: prod\nspec: {hostPID: true}\n",
+			"unread/kustomization.yaml": "resources: [../job.yaml]\nreplacements: [{path: none.yaml}]\n",
+			"kustomization.yaml":        "resources: [base, " + tc.resources + "]\npatches:\n" + tc.patches + "  - {path: merge.yaml}\n",
+		})
+		r := buildKustomizeAttribution(t.Context(), root, root).byKey["Pod\x00prod\x00api"]
+		if pinned := r.patches != nil && r.patches.file == "merge.yaml"; pinned != tc.pinned {
+			t.Errorf("%s: followed %v, want %v", name, pinned, tc.pinned)
+		}
+	}
+}
+
+// A level that was not read may bring a schema, and a component or patch that was not read may change a kind.
+func TestKustomizeInputThatIsNotRead(t *testing.T) {
+	for more, want := range map[string][2]bool{
+		"resources: [a.yaml]\n": {}, "resources: [a.yaml, none]\n": {true}, "resources: [a.yaml, ../../outside]\n": {true}, "resources: [a.yaml, broken]\n": {true},
+		"resources: [a.yaml]\ncomponents: [none]\n": {true, true}, "resources: [a.yaml]\npatches: [{path: none.yaml}]\n": {false, true},
+	} {
+		root := t.TempDir()
+		writeTree(t, root, map[string]string{"a.yaml": targetPod("api", "prod", ""), "broken/kustomization.yaml": "resources: {}\n", "kustomization.yaml": more})
+		if a := buildKustomizeAttribution(t.Context(), root, root); a.ownSchema != want[0] || a.kindChanged != want[1] {
+			t.Errorf("%q: another schema %v, another kind %v, want %v", more, a.ownSchema, a.kindChanged, want)
 		}
 	}
 }
