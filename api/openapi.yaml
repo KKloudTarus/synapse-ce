@@ -1711,6 +1711,9 @@ paths:
         or age. A development API that starts its own ticket runner can report `available` with
         source `this_process`, an observation time and an age. Disabled capabilities report
         `unavailable` with source `configuration`.
+        The analysis helpers `synapse_ast`, `helm` and `kustomize` are checked once, when an API that
+        runs scans itself starts. Their readiness covers that API process only. An API that sends scans to
+        synapse-worker checks no helper and reports an enabled one as `unknown`.
         Any authenticated role can read this catalog. It names configuration variables without
         exposing their values, host paths or worker identities.
       responses:
@@ -11080,7 +11083,8 @@ components:
           type: string
           description: >
             Stable subsystem identifier a client keys its navigation off. Includes `notifications`,
-            `notifications.channel_types`, `ticketing` and `docpublish`.
+            `notifications.channel_types`, `ticketing`, `docpublish`, `synapse_ast`, `helm` and
+            `kustomize`.
           example: fleet
         name:
           type: string

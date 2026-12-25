@@ -207,6 +207,11 @@ An inventory truncated before it reached every directory the scanner reads is al
 because it may omit render inputs. Truncation inside build output the scanner skips leaves
 misconfig readiness as reported.
 
+Code-quality readiness runs the [`synapse-ast` helper](#the-synapse-ast-helper) once on an empty temporary
+directory, for about 2 seconds at most. It is partial when the helper is missing, fails the check (for
+example, because it was built for another CPU), does not answer in time, was built without its parser, or
+could not be checked because no temporary directory is writable. The reason says which.
+
 Doctor walks build output (`dist`, `build`, `target`, `coverage`, `.next`, `.gradle`,
 `__pycache__`) after the rest of the tree, for the lockfiles the scan reads there.
 
@@ -898,10 +903,16 @@ record names discloses it: `--json` lists it in `withheld_advisories` with the s
 reason, identities, package version and the relationship of the record's own ranges to that version
 (`includes_version`, `undetermined` or `excludes_version`), and a source warning says the same. When the
 ranges include the version or cannot be evaluated for it, the `sca` engine reports partial coverage with
-the reason `advisory_withheld` and `--require-complete` exits 1. A version the ranges exclude keeps
-complete coverage with the warning. A scan whose packages no withheld record names is unchanged. The
-next import that merges the record deletes the withheld entry, and the notice clears. A record withheld
-for `multiple_cve_identities` is withheld in any input order. An `alias_owned_by_other_canonical`
+the reason `advisory_withheld` and `--require-complete` exits 1. A GIT range lists commits, so it is
+ignored when the record also has version ranges with a start and bounds that can be read. A version the ranges exclude keeps complete coverage
+with the warning, and the warning does not make a server run partial. A scan whose packages no withheld
+record names is unchanged. The next import from the same source that merges the record deletes the
+withheld entry, and the notice clears. The notice also clears for a package version when catalog
+advisories that match it carry the record's own id and every CVE it names, hold the same affected ranges
+with at least its severity and CVSS score. A record that itself names several CVEs is
+withheld in any input order. When two records each name one CVE and conflict only through a shared alias,
+the one that arrives second is withheld, so the order decides which of the two is a finding and which is
+a notice. An `alias_owned_by_other_canonical`
 conflict withholds whichever of the two records arrives second, and the scan discloses that one. The
 scheduled vulnerability-source sync keeps the records it quarantines the same way.
 

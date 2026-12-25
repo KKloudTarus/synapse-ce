@@ -15,7 +15,8 @@ type RangeDisagreement struct {
 	Ecosystem string
 	Package   string
 	Version   string
-	// Including and Excluding hold the rendered ranges, for example ">= 0.43.0, < 0.52.0", sorted.
+	// Including and Excluding hold the rendered ranges, sorted, each followed by the ids of the records that
+	// published it when they are known: ">= 0.43.0, < 0.52.0 (GO-2026-5023)".
 	Including []string
 	Excluding []string
 }
@@ -40,6 +41,7 @@ func (a Advisory) RangeDisagreement(ecosystem, name, version, architecture strin
 	}
 	type block struct {
 		ranges   []Range
+		records  []string
 		includes bool
 	}
 	var including, excluding []block
@@ -50,7 +52,7 @@ func (a Advisory) RangeDisagreement(ecosystem, name, version, architecture strin
 		if len(aff.Ranges) == 0 || len(aff.Versions) > 0 || !RangesEvaluable(ecosystem, version, aff.Ranges) {
 			continue
 		}
-		current := block{ranges: aff.Ranges, includes: affectedRanges(ecosystem, version, aff.Ranges)}
+		current := block{ranges: aff.Ranges, records: aff.Records, includes: affectedRanges(ecosystem, version, aff.Ranges)}
 		if current.includes {
 			including = append(including, current)
 		} else {
@@ -60,18 +62,18 @@ func (a Advisory) RangeDisagreement(ecosystem, name, version, architecture strin
 	if len(including) == 0 || len(excluding) == 0 {
 		return RangeDisagreement{}, false
 	}
-	in := map[string]struct{}{}
-	out := map[string]struct{}{}
+	in := map[string][]string{}
+	out := map[string][]string{}
 	for _, inc := range including {
 		for _, exc := range excluding {
 			if !rangesShareBound(inc.ranges, exc.ranges) {
 				continue
 			}
 			for _, r := range inc.ranges {
-				in[renderRange(r)] = struct{}{}
+				in[renderRange(r)] = append(in[renderRange(r)], inc.records...)
 			}
 			for _, r := range exc.ranges {
-				out[renderRange(r)] = struct{}{}
+				out[renderRange(r)] = append(out[renderRange(r)], exc.records...)
 			}
 		}
 	}
@@ -82,8 +84,8 @@ func (a Advisory) RangeDisagreement(ecosystem, name, version, architecture strin
 		Ecosystem: ecosystem,
 		Package:   name,
 		Version:   version,
-		Including: sortedSet(in),
-		Excluding: sortedSet(out),
+		Including: rangesWithRecords(in),
+		Excluding: rangesWithRecords(out),
 	}, true
 }
 
@@ -159,10 +161,13 @@ func renderRange(r Range) string {
 	return strings.Join(parts, ", ")
 }
 
-func sortedSet(values map[string]struct{}) []string {
-	out := make([]string, 0, len(values))
-	for value := range values {
-		out = append(out, value)
+func rangesWithRecords(recordsByRange map[string][]string) []string {
+	out := make([]string, 0, len(recordsByRange))
+	for rendered, records := range recordsByRange {
+		if records = uniqueSorted(records); len(records) > 0 {
+			rendered += " (" + strings.Join(records, ", ") + ")"
+		}
+		out = append(out, rendered)
 	}
 	sort.Strings(out)
 	return out
