@@ -302,6 +302,14 @@ type ProjectIssueProjectionStore interface {
 	SaveWithResultAndProjections(ctx context.Context, analysis projectanalysis.Analysis, result []byte, hotspots []hotspot.Candidate, issues []issue.Candidate) error
 }
 
+// ProjectAnalysisFileStore reads the part of an analysis that describes one file. GetForFile returns the
+// analysis as Get does, except that its snapshot nodes, findings, changes, line coverage and duplicated blocks
+// are only those of path, and that the measures of the whole Project are absent. The manifests stay complete.
+// It is optional: Get returns a superset.
+type ProjectAnalysisFileStore interface {
+	GetForFile(ctx context.Context, tenantID, projectID, analysisID shared.ID, path string) (projectanalysis.Analysis, error)
+}
+
 // ProjectFindingStatusStore resolves current mutable triage by immutable finding key.
 // It is optional for Code reads, which remain available when projections are absent.
 type ProjectFindingStatusStore interface {

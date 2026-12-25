@@ -9,6 +9,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **The location of an issue or a security hotspot opens the scanned source at that line.** The inspector links
+  to the file in the analysis that last saw it, and shows plain text when that source cannot be opened. Before,
+  **View Code** opened the Code page without the file or the line. The Code page now also shows a linked file
+  that its list leaves out because it is generated.
+
 - **Releases ship the `synapse-ast` helper with `synapse-cli`.** The Linux and Windows archives, the CLI image
   and the GitHub Action now contain it, and the CLI uses it without any setting. Until now it had to be built
   with a C compiler, so the complexity, bug and structural checks were skipped where nobody had done that.

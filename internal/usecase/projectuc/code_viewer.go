@@ -142,9 +142,29 @@ func (s *Service) ListCodeFilesWithFilter(ctx context.Context, tenantID shared.I
 	return out, analysis.Capabilities, nil
 }
 
+// analysisForFile returns the analysis with, at least, everything it records about one file. A store that can
+// select that part saves loading and decoding the findings of every other file.
+func (s *Service) analysisForFile(ctx context.Context, tenantID shared.ID, key, id, path string) (projectanalysis.Analysis, error) {
+	store, ok := s.analyses.(ports.ProjectAnalysisFileStore)
+	canonical, err := measure.CanonicalPath(path)
+	if !ok || err != nil || canonical == "" || canonical != path || !utf8.ValidString(path) || strings.ContainsRune(path, 0) {
+		return s.GetAnalysis(ctx, tenantID, key, id)
+	}
+	p, err := s.Get(ctx, tenantID, key)
+	if err != nil {
+		return projectanalysis.Analysis{}, err
+	}
+	analysis, err := store.GetForFile(ctx, tenantID, p.ID, shared.ID(id), path)
+	if err != nil {
+		return projectanalysis.Analysis{}, err
+	}
+	analysis.ProjectKey = p.Key
+	return analysis, nil
+}
+
 // ReadCodeFile resolves exact analysis ownership before reading one bounded source window.
 func (s *Service) ReadCodeFile(ctx context.Context, tenantID shared.ID, key, analysisID, path string, fromLine, toLine int) (CodeFileView, projectanalysis.SourceCapabilities, error) {
-	analysis, err := s.GetAnalysis(ctx, tenantID, key, analysisID)
+	analysis, err := s.analysisForFile(ctx, tenantID, key, analysisID, path)
 	if err != nil {
 		return CodeFileView{}, projectanalysis.SourceCapabilities{}, err
 	}
