@@ -309,14 +309,13 @@ func assignStored(t *testing.T, f *identityFixture, engagement shared.ID, ids ..
 
 func TestCorrelationLateProbe(t *testing.T) {
 	f := newIdentityFixture(t)
-	seedBacklogEngagement(t, f, "tenant-a", "eng-1")
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	storeLate(t, f, "a", now.Add(-correlation.LateStoreWindow))
-	storeLate(t, f, "b", now)
-	assignStored(t, f, "eng-1", "b")
+	seedBacklogEngagement(t, f, "tenant-a", "eng-1", now.Add(-correlation.LateStoreWindow), now)
+	seedCheckpoint(t, f, "tenant-a", "eng-1", false, correlation.SourcePosition{RecordedAt: now, ID: "d001"}, now)
+	assignStored(t, f, "eng-1", "d001")
 	repo := NewCorrelationStateRepository(f.runtime)
 	ctx := shared.WithTenant(t.Context(), "tenant-a")
-	upper := correlation.SourcePosition{RecordedAt: now, ID: "b"}
+	upper := correlation.SourcePosition{RecordedAt: now, ID: "d001"}
 	check := func(want bool) {
 		t.Helper()
 		got, err := repo.HasLateCorrelationDetection(ctx, "eng-1", upper, now)
@@ -325,7 +324,7 @@ func TestCorrelationLateProbe(t *testing.T) {
 		}
 	}
 	check(true)
-	assignStored(t, f, "eng-1", "a")
+	assignStored(t, f, "eng-1", "d000")
 	check(false)
 	other := shared.WithTenant(t.Context(), "tenant-b")
 	if got, err := repo.HasLateCorrelationDetection(other, "eng-1", upper, now); err != nil || got {

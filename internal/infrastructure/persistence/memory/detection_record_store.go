@@ -26,7 +26,7 @@ type recKey struct{ eng, id shared.ID }
 type DetectionRecordStore struct {
 	mu        sync.Mutex
 	byTenant  map[shared.ID]map[recKey]detection.Record // tenant -> (engagement, record id) -> record
-	positions map[shared.ID]map[shared.ID][]correlation.SourcePosition
+	positions map[shared.ID]map[shared.ID]map[int64]map[shared.ID]struct{}
 	now       func() time.Time
 }
 
@@ -34,7 +34,7 @@ var _ ports.DetectionRecordStore = (*DetectionRecordStore)(nil)
 
 // NewDetectionRecordStore constructs the store.
 func NewDetectionRecordStore() *DetectionRecordStore {
-	return &DetectionRecordStore{byTenant: map[shared.ID]map[recKey]detection.Record{}, positions: map[shared.ID]map[shared.ID][]correlation.SourcePosition{}, now: func() time.Time { return time.Now().UTC() }}
+	return &DetectionRecordStore{byTenant: map[shared.ID]map[recKey]detection.Record{}, positions: map[shared.ID]map[shared.ID]map[int64]map[shared.ID]struct{}{}, now: func() time.Time { return time.Now().UTC() }}
 }
 
 // SetClock overrides the store's clock (tests only), so expiry-on-read is deterministic.
@@ -60,15 +60,17 @@ func (s *DetectionRecordStore) AppendDetection(ctx context.Context, r detection.
 	}
 	s.byTenant[tenant][k] = cloneRecord(r)
 	if s.positions[tenant] == nil {
-		s.positions[tenant] = map[shared.ID][]correlation.SourcePosition{}
+		s.positions[tenant] = map[shared.ID]map[int64]map[shared.ID]struct{}{}
 	}
-	position := correlation.SourcePosition{RecordedAt: r.RecordedAt.UTC(), ID: r.ID}
-	positions := s.positions[tenant][r.EngagementID]
-	index := sort.Search(len(positions), func(i int) bool { return !sourceAfter(position, positions[i]) })
-	positions = append(positions, correlation.SourcePosition{})
-	copy(positions[index+1:], positions[index:])
-	positions[index] = position
-	s.positions[tenant][r.EngagementID] = positions
+	if s.positions[tenant][r.EngagementID] == nil {
+		s.positions[tenant][r.EngagementID] = map[int64]map[shared.ID]struct{}{}
+	}
+	buckets := s.positions[tenant][r.EngagementID]
+	second := r.RecordedAt.Unix()
+	if buckets[second] == nil {
+		buckets[second] = map[shared.ID]struct{}{}
+	}
+	buckets[second][r.ID] = struct{}{}
 	return nil
 }
 
@@ -220,12 +222,17 @@ func (s *DetectionRecordStore) DeleteDetection(ctx context.Context, engagementID
 	}
 	record := s.byTenant[tenant][key]
 	delete(s.byTenant[tenant], key)
-	position := correlation.SourcePosition{RecordedAt: record.RecordedAt.UTC(), ID: record.ID}
-	positions := s.positions[tenant][engagementID]
-	index := sort.Search(len(positions), func(i int) bool { return !sourceAfter(position, positions[i]) })
-	if index < len(positions) && positions[index] == position {
-		copy(positions[index:], positions[index+1:])
-		s.positions[tenant][engagementID] = positions[:len(positions)-1]
+	buckets := s.positions[tenant][engagementID]
+	second := record.RecordedAt.Unix()
+	delete(buckets[second], record.ID)
+	if len(buckets[second]) == 0 {
+		delete(buckets, second)
+	}
+	if len(buckets) == 0 {
+		delete(s.positions[tenant], engagementID)
+	}
+	if len(s.positions[tenant]) == 0 {
+		delete(s.positions, tenant)
 	}
 	return true, nil
 }

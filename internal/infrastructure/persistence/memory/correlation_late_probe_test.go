@@ -2,6 +2,7 @@ package memory
 
 import (
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -58,18 +59,75 @@ func TestCorrelationLateProbeHonorsWindowAssignmentsAndTenant(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(false)
+	if _, err := records.DeleteDetection(ctxT("t2"), "e1", "late"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := records.positions["t2"]; ok {
+		t.Fatal("empty tenant bucket retained")
+	}
+	if _, ok := records.positions["t1"]["e1"][upper.RecordedAt.Add(-correlation.LateStoreWindow).Unix()]; ok {
+		t.Fatal("empty time bucket retained")
+	}
+}
+
+func BenchmarkCorrelationProbeWithConcurrentWrites(b *testing.B) {
+	records, state := NewDetectionRecordStore(), NewCorrelationStateStore()
+	now := time.Unix(1000, 0).UTC()
+	rule, ok := detection.Lookup("det.process_enumeration")
+	if !ok {
+		b.Fatal("missing detection rule")
+	}
+	event := detection.Event{Class: detection.ClassProcess, At: now, Host: "host-1", Process: &detection.ProcessEvent{PID: 1, Comm: "ps", Path: "/usr/bin/ps"}}
+	detected, err := detection.NewDetection(rule, "host-1", "agent:1", []detection.Event{event}, now)
+	if err != nil {
+		b.Fatal(err)
+	}
+	ctx := ctxT("t1")
+	for i := 0; i < 10000; i++ {
+		id := shared.ID(fmt.Sprintf("a%05d", i))
+		r := detection.Record{ID: id, TenantID: "t1", EngagementID: "e1", AssetID: "asset-1", AgentID: "agent:1", EvidenceID: "ev", BatchSeq: 1, RecordedAt: now, Detection: detected}
+		if err := records.AppendDetection(ctx, r); err != nil {
+			b.Fatal(err)
+		}
+	}
+	state.ledger["t1"] = map[shared.ID]map[shared.ID]struct{}{"e1": {}}
+	for key := range records.byTenant["t1"] {
+		state.ledger["t1"]["e1"][key.id] = struct{}{}
+	}
+	probe := NewCorrelationLateProbe(records, state)
+	upper := correlation.SourcePosition{RecordedAt: now, ID: "z"}
+	var seq atomic.Uint64
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			id := shared.ID(fmt.Sprintf("w%016d", seq.Add(1)))
+			r := detection.Record{ID: id, TenantID: "t1", EngagementID: "e1", AssetID: "asset-1", AgentID: "agent:1", EvidenceID: "ev", BatchSeq: 1, RecordedAt: now.Add(-time.Second), ExpiresAt: now, Detection: detected}
+			if err := records.AppendDetection(ctx, r); err != nil {
+				b.Error(err)
+				return
+			}
+			if _, err := probe.HasLateCorrelationDetection(ctx, "e1", upper, now); err != nil {
+				b.Error(err)
+				return
+			}
+			if _, err := records.DeleteDetection(ctx, "e1", id); err != nil {
+				b.Error(err)
+				return
+			}
+		}
+	})
 }
 
 func BenchmarkCorrelationLateProbe(b *testing.B) {
 	records, state := NewDetectionRecordStore(), NewCorrelationStateStore()
 	now := time.Unix(1000, 0).UTC()
 	records.byTenant["t1"] = make(map[recKey]detection.Record, 10000)
-	records.positions["t1"] = map[shared.ID][]correlation.SourcePosition{"e1": make([]correlation.SourcePosition, 0, 10000)}
+	records.positions["t1"] = map[shared.ID]map[int64]map[shared.ID]struct{}{"e1": {now.Unix(): make(map[shared.ID]struct{}, 10000)}}
 	state.ledger["t1"] = map[shared.ID]map[shared.ID]struct{}{"e1": make(map[shared.ID]struct{}, 10000)}
 	for i := 0; i < 10000; i++ {
 		id := shared.ID(fmt.Sprintf("a%05d", i))
 		records.byTenant["t1"][recKey{eng: "e1", id: id}] = detection.Record{ID: id, EngagementID: "e1", RecordedAt: now}
-		records.positions["t1"]["e1"] = append(records.positions["t1"]["e1"], correlation.SourcePosition{RecordedAt: now, ID: id})
+		records.positions["t1"]["e1"][now.Unix()][id] = struct{}{}
 		state.ledger["t1"]["e1"][id] = struct{}{}
 	}
 	probe := NewCorrelationLateProbe(records, state)

@@ -3,7 +3,6 @@ package memory
 import (
 	"context"
 	"fmt"
-	"sort"
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/correlation"
@@ -30,27 +29,31 @@ func (p *correlationLateProbe) HasLateCorrelationDetection(ctx context.Context, 
 	if engagementID.IsZero() || position.RecordedAt.IsZero() || position.ID.IsZero() || asOf.IsZero() {
 		return false, fmt.Errorf("%w: invalid correlation lookback", shared.ErrValidation)
 	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	// All code that needs both stores must take the record lock before the state lock.
 	p.records.mu.Lock()
 	defer p.records.mu.Unlock()
 	p.state.mu.Lock()
 	defer p.state.mu.Unlock()
 	lower := position.RecordedAt.Add(-correlation.LateStoreWindow)
-	positions := p.records.positions[tenant][engagementID]
-	start := sort.Search(len(positions), func(i int) bool { return !positions[i].RecordedAt.Before(lower) })
-	for _, candidate := range positions[start:] {
-		if err := ctx.Err(); err != nil {
-			return false, err
+	buckets := p.records.positions[tenant][engagementID]
+	for second := lower.Unix(); ; second++ {
+		for id := range buckets[second] {
+			if err := ctx.Err(); err != nil {
+				return false, err
+			}
+			record := p.records.byTenant[tenant][recKey{eng: engagementID, id: id}]
+			if record.RecordedAt.Before(lower) || sourceAfter(correlation.SourcePosition{RecordedAt: record.RecordedAt, ID: id}, position) || record.Expired(asOf) {
+				continue
+			}
+			if _, assigned := p.state.ledger[tenant][engagementID][id]; !assigned {
+				return true, nil
+			}
 		}
-		if sourceAfter(candidate, position) {
+		if second == position.RecordedAt.Unix() {
 			break
-		}
-		record := p.records.byTenant[tenant][recKey{eng: engagementID, id: candidate.ID}]
-		if record.Expired(asOf) {
-			continue
-		}
-		if _, assigned := p.state.ledger[tenant][engagementID][record.ID]; !assigned {
-			return true, nil
 		}
 	}
 	return false, nil
