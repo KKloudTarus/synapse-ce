@@ -49,7 +49,7 @@ func TestCppUnresolvedReferenceReadsUnknownNotUnreached(t *testing.T) {
 		{"behind a using-directive", "curl::easy::perform", measurement.OutcomeConditionallyReachable},
 		{"same name outside the opened namespace", "boost::asio::perform", measurement.OutcomeNoAnalysis},
 		{"C function from a header", "deflateEnd", measurement.OutcomeConditionallyReachable},
-		{"function behind a header macro", "inflateInit_", measurement.OutcomeNoAnalysis},
+		{"function behind a header macro", "inflateInit_", measurement.OutcomeConditionallyReachable},
 		{"C function never called", "crc32", measurement.OutcomeNoAnalysis},
 		{"never called by any name", "curl::easy::Session::cleanup", measurement.OutcomeNoAnalysis},
 	} {

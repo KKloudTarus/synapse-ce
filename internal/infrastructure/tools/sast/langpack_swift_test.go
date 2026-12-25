@@ -238,9 +238,37 @@ func TestSwiftLineViews(t *testing.T) {
 	}
 }
 
+// Text that looks like a comment or a quote inside a literal hides nothing that follows it.
+func TestSwiftLiteralsHideNoLaterCode(t *testing.T) {
+	const hash, query = "swift-cryptokit-insecure-hash", "swift-sql-interpolation"
+	const weak = "\nlet d = Insecure.MD5.hash(data: x)"
+	for _, tc := range []struct {
+		name, src string
+		want      []string
+	}{
+		{"comment start in a regex", `let r = #/a/*b/#` + weak, []string{hash}},
+		{"comment start in a regex with more #", `let r = ##/a/#/*b/##` + weak, []string{hash}},
+		{"line comment and quote in a regex", `let r = #/https?://"x/#; let d = Insecure.MD5.hash(data: x)`, []string{hash}},
+		{"regex that does not close, then one that does", `f(##/a, #/b/*c/#)` + weak, []string{hash}},
+		{"comment start in a regex over several lines", "let r = #/\n  src/*.swift  # \"\"\"\n  /#" + weak, []string{hash}},
+		{"regex over several lines with more #", "let r = ##/\n  /# a/*\n  /##" + weak, []string{hash}},
+		{"plain regex that ends in #", "let r = /^##/" + weak, []string{hash}},
+		{"plain regex that ends in a space and #", "let r = /a #/" + weak, []string{hash}},
+		{"code between two plain regexes that end in #", "f(/#/, Insecure.MD5.hash(), /#/)", []string{hash}},
+		{"text of a regex", "let r = #/Insecure.MD5.hash()/#\nlet s = #/\n  Insecure.MD5.hash()\n  /#", []string{}},
+		{"block comment behind a regex", `let r = #/a/# /* open` + weak, []string{}},
+		{"query in an interpolation of a multi-line literal", "let s = \"\"\"\n  \\(run(\"SELECT * FROM t WHERE a = '\\(b)'\"))\n  \"\"\"", []string{query}},
+		{"query with a placeholder in such an interpolation", "let s = \"\"\"\n  \\(run(\"SELECT * FROM t WHERE a = ?\"))\n  \"\"\"", []string{}},
+	} {
+		if got := swiftPackHits(t, "Main.swift", tc.src); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: hits = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 // A statement split over lines is reported once, on the line that opens its literal or call.
 func TestSwiftStatementReportsItsFirstLine(t *testing.T) {
-	src := "func f() {\n  run(\n    sql: \"\"\"\n      SELECT * FROM users\n      WHERE name = '\\(name)'\n    \"\"\")\n  let p = NSPredicate(\n    format: \"name == '\\(name)'\")\n  run(\n    \"DELETE FROM users WHERE name = '\\(name)'\")\n}"
+	src := "func f() {\n  run(\n    sql: \"\"\"\n      SELECT * FROM users\n      WHERE name = '\\(name)'\n    \"\"\")\n  let p = NSPredicate(\n    format: \"name == '\\(name)'\")\n  run(\n    \"DELETE FROM users WHERE name = '\\(name)'\")\n  run(\"SELECT a FROM t \" +\n    \"WHERE id IN (SELECT b FROM u WHERE c = \\(c))\")\n}"
 	hits, _, err := New().scanLines(context.Background(), "Main.swift", ".swift", strings.Split(src, "\n"), projectContext{}, map[string]bool{}, 100)
 	if err != nil {
 		t.Fatal(err)
@@ -251,7 +279,7 @@ func TestSwiftStatementReportsItsFirstLine(t *testing.T) {
 			got[h.RuleID] = append(got[h.RuleID], h.Line)
 		}
 	}
-	want := map[string][]int{"swift-sql-interpolation": {3, 10}, "swift-nspredicate-interpolation": {7}}
+	want := map[string][]int{"swift-sql-interpolation": {3, 10, 11}, "swift-nspredicate-interpolation": {7}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("lines = %v, want %v", got, want)
 	}
