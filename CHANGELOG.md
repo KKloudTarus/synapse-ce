@@ -310,6 +310,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Correlation picks up late writes even when an engagement goes quiet (#2521).** A detection stored
+  after a newer one could wait indefinitely for another batch. Correlation now checks for unassigned
+  detections that are still within retention. PostgreSQL reconciliation can resume the engagement
+  without waiting for a new detection.
 - **C/C++ references keep their line numbers after a continued string or character literal (#2524).**
   A backslash at the end of a string or character literal joins it to the next line, and the scanner
   blanked the newline with the backslash, moving every later reference, resolved or unresolved, one line up
