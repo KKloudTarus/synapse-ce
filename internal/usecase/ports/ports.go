@@ -1194,7 +1194,7 @@ type ImportedSBOMStore interface {
 	MetadataByEngagements(ctx context.Context, tenantID shared.ID, engagementIDs []shared.ID) (map[shared.ID]importedsbom.Metadata, error)
 }
 
-// HostScan is the latest scan shown on a host. QueueState is absent for inline and terminal scans.
+// HostScan is the latest scan of an engagement, shown on hosts and engagements. QueueState is absent for inline and terminal scans.
 type HostScan struct {
 	ID         string     `json:"job_id"`
 	Status     ScanStatus `json:"status"`
@@ -1205,7 +1205,7 @@ type HostScan struct {
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
 }
 
-// HostScanReader reads each host's latest scan and durable queue state in one snapshot.
+// HostScanReader reads the latest scan of each host or other engagement and durable queue state in one snapshot.
 type HostScanReader interface {
 	LatestHostScans(ctx context.Context, tenantID shared.ID, engagementIDs []shared.ID) (map[shared.ID]*HostScan, error)
 }

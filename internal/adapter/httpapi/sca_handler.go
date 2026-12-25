@@ -350,7 +350,7 @@ func (rt *Router) scanStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, rt.log, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, job)
+	rt.writeScanJob(w, r, job)
 }
 
 // scanJob returns one asynchronous scan by job ID. The job is resolved first, then its
@@ -370,7 +370,23 @@ func (rt *Router) scanJob(w http.ResponseWriter, r *http.Request) {
 		writeError(w, rt.log, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, job)
+	rt.writeScanJob(w, r, job)
+}
+
+// scanJobView adds the queue state of a running scan to its stored job.
+type scanJobView struct {
+	ports.ScanJob
+	QueueState string `json:"queue_state,omitempty"`
+}
+
+func (rt *Router) writeScanJob(w http.ResponseWriter, r *http.Request, job ports.ScanJob) {
+	id := shared.ID(job.EngagementID)
+	states, err := rt.scanQueueStates(r.Context(), map[shared.ID]ports.ScanJob{id: job})
+	if err != nil {
+		writeError(w, rt.log, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, scanJobView{ScanJob: job, QueueState: states[id]})
 }
 
 // latestScan returns the engagement's most recent full scan result (JSON) so the

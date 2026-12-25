@@ -109,6 +109,7 @@ type Router struct {
 	hostVulns                hostVulnerabilityService   // optional; nil ⇒ host vulnerability routes are not registered (#820)
 	findingSummaries         ports.FindingSummaryReader // optional; nil ⇒ engagement list rows carry no finding counts
 	scanJobs                 ports.ScanJobStore         // optional; nil ⇒ engagement list rows carry no last scan
+	queuedScans              ports.HostScanReader       // optional; nil ⇒ running scans carry no queue state
 	scanRunHistory           scanRunHistoryReader       // optional; normalized provenance read side for the existing scan-runs route
 	offensivePolicy          *offensivepolicy.Register  // optional; nil ⇒ the policy register route is not registered
 	responses                responseService            // optional; nil ⇒ governed defensive-response routes are not registered (#425)

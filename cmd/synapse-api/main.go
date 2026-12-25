@@ -1926,6 +1926,11 @@ func main() {
 		router.SetFindingSummaries(summaries)
 	}
 	router.SetScanJobs(scanJobStore)
+	if toolExecution == config.ToolExecutionDispatchOnly || scaWorker != nil {
+		if reader, ok := scanJobStore.(ports.HostScanReader); ok {
+			router.SetQueuedScans(reader)
+		}
+	}
 	observerAwareBindings, err := responseobserverinfra.NewBindingResolver(telemetryTransportStore, responseObserverBindingStore, clock)
 	if err != nil {
 		log.Error("response-observer telemetry binding resolver init failed", "err", err)

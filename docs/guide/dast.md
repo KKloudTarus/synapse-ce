@@ -150,7 +150,10 @@ the phase reports `crawl_incomplete`.
 
 Engagement reports (PDF, HTML and DOCX) list each recorded phase from the verified evidence chain:
 the sealed record id, the phase, `complete` or `incomplete`, the reason, and the active phase's
-request, insertion-point, skipped and proof counts. A complete passive phase appears with its proof
+request, insertion-point, skipped and proof counts. The preparation / check column splits the active
+phase's requests as stored. `1 / 0` means that only shared preparation was sent and no check ran.
+`unknown` means that the record has no usable split, as in records from before the split was stored.
+The stored outcome in the console shows the same split. A complete passive phase appears with its proof
 count. A passive crawl that stops early makes no claim, but the approver seals a
 `dast_passive_incomplete` record with the stop reason (`page_or_request_limit`, `wall_clock`,
 `context_cancelled`, `authentication_failed`, `login_request_failed`, `request_not_authorized`,

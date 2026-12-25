@@ -56,6 +56,16 @@ environment lookups, URLs and password hashes are left out. A registry login in 
 `docker-registry-auth`. A key block, PEM or PuTTY, gives one finding. Every match is redacted
 before it is stored, so the raw secret never reaches a log, the evidence ledger, or a report.
 
+**Commit author in history findings.** With `SYNAPSE_SECRET_HISTORY_ENABLED=true`, the description
+of a secret found in git history names the short commit id, the author name recorded in that commit,
+and the date. It tells the team whom to ask about the credential. Redaction covers the secret, not
+the author name. The name appears wherever the finding description is shown: the findings in the
+console and the API, the finding detail that agents read, the scan result, the HTML and DOCX
+reports, the engagement bundle, project issues, project code annotations and pull-request comments, and tickets
+whose mapping allows `detail` data. It does not appear in the PDF report, the SARIF and CSAF
+exports, or the sealed scan evidence record. If author names must not be stored, leave the setting
+off. Turning it off later does not remove names from existing findings, reports, or bundles.
+
 **Misconfiguration and IaC scanning.** Owned checks over parsed Dockerfiles, Kubernetes
 manifests, Helm charts, Kustomize overlays, Docker Compose, GitHub Actions workflows, Terraform
 (HCL), CloudFormation, and Azure Resource Manager and Bicep templates flag issues such as running as

@@ -520,8 +520,8 @@ func addDASTPhases(m core.Maroto, insight ports.ReportInsight) {
 	for _, line := range lines {
 		m.AddAutoRow(text.NewCol(12, line, props.Text{Size: 8, Color: gray()}))
 	}
-	widths := []int{3, 1, 2, 2, 1, 1, 1, 1}
-	labels := []string{"RECORD", "PHASE", "STATE", "REASON", "REQUESTS", "POINTS", "SKIPPED", "PROOFS"}
+	widths := []int{3, 1, 1, 2, 1, 1, 1, 1, 1}
+	labels := []string{"RECORD", "PHASE", "STATE", "REASON", "REQUESTS", "PREP/CHK", "POINTS", "SKIPPED", "PROOFS"}
 	header := make([]core.Col, len(labels))
 	for i, label := range labels {
 		header[i] = text.NewCol(widths[i], label, hdr())
