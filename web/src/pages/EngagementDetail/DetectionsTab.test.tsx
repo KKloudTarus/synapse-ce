@@ -12,7 +12,7 @@ vi.mock('../../lib/api', () => ({
   },
 }))
 
-const AUTOMATIC = /When incident correlation is enabled, it runs by itself after each new batch of detections/
+const AUTOMATIC = /When incident correlation is enabled, it runs automatically once a batch completes at least one detection\. Pending detections can trigger a later run when missing telemetry arrives/
 const BUTTON = /While it is enabled, the Correlate button also runs one step right away/
 
 function renderTab(role: string) {

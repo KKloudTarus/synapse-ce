@@ -137,7 +137,7 @@ export function DetectionsTab({ engagementId }: { engagementId: string }) {
       <p className="flex items-center gap-1.5 text-xs text-quaternary">
         <RefreshCw01 className="size-3.5 shrink-0" />
         <span>
-          When incident correlation is enabled, it runs by itself after each new batch of detections, so incidents can appear without a click.
+          When incident correlation is enabled, it runs automatically once a batch completes at least one detection. Pending detections can trigger a later run when missing telemetry arrives.
           {canOperate && ' While it is enabled, the Correlate button also runs one step right away. A backlog can take several steps, and no step creates duplicates.'}
         </span>
       </p>
