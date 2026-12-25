@@ -50,12 +50,15 @@ func scanDispatch(g *methodGraph, c callSite, pointsTo bool) []string {
 	}
 	if pointsTo && !c.receiverUnknown {
 		var narrowed []string
+		known := true
 		for _, typ := range c.receiverTypes {
 			if isSubtype(typ, c.owner) {
-				narrowed = append(narrowed, selected(typ))
+				key := selected(typ)
+				known = known && key != ""
+				narrowed = append(narrowed, key)
 			}
 		}
-		if narrowed = uniqueSorted(narrowed); len(narrowed) > 0 {
+		if narrowed = uniqueSorted(narrowed); known && len(narrowed) > 0 {
 			return narrowed
 		}
 	}

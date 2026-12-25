@@ -9,9 +9,12 @@ import (
 )
 
 const (
-	accPublic = 0x0001
-	accStatic = 0x0008
-	accNative = 0x0100
+	accPublic    = 0x0001
+	accPrivate   = 0x0002
+	accStatic    = 0x0008
+	accNative    = 0x0100
+	accInterface = 0x0200
+	accAbstract  = 0x0400
 
 	// Tier-2 parses attacker-controlled bytecode in-process. Keep every quantity that can
 	// drive allocation or repeated work well below the u2/u4 limits in the class format.
@@ -38,14 +41,20 @@ type cpNameType struct {
 }
 
 type classModel struct {
-	name       string
-	super      string
-	interfaces []string
-	methods    map[string]*methodModel
-	coord      string
-	app        bool
-	packaging  packaging
+	access       uint16
+	name         string
+	super        string
+	interfaces   []string
+	staticFields map[memberKey]bool
+	methods      map[string]*methodModel
+	clinit       string // key of the static initializer, set by classInitializers
+	coord        string
+	app          bool
+	packaging    packaging
 }
+
+// memberKey shares the strings of the constant pool: many members can name one long text.
+type memberKey struct{ name, desc string }
 
 type methodModel struct {
 	owner  string
@@ -55,8 +64,12 @@ type methodModel struct {
 	calls  []callSite
 }
 
+// callSite is an instruction that can run a method: an invocation, or a new or static field access,
+// which can initialize a class.
 type callSite struct {
 	opcode          byte
+	bootstrap       uint16 // of an invokedynamic
+	lambda          bool   // run through the object that an invokedynamic creates
 	owner           string
 	name            string
 	desc            string
@@ -78,7 +91,13 @@ type parsedCP struct {
 	classes   map[uint16]uint16
 	members   map[uint16]cpMember
 	nameTypes map[uint16]cpNameType
-	invokedyn map[uint16]uint16
+	invokedyn map[uint16]uint16 // index into the bootstrap methods
+	handles   map[uint16]cpMethodHandle
+}
+
+type cpMethodHandle struct {
+	kind   byte
+	member uint16
 }
 
 func parseTier2Class(ctx context.Context, data []byte, coord string, app, pointsTo bool, methodsBudget *int) (*classModel, error) {
@@ -100,6 +119,7 @@ func parseTier2Class(ctx context.Context, data []byte, coord string, app, points
 		members:   make(map[uint16]cpMember, cpCount/4+1),
 		nameTypes: make(map[uint16]cpNameType, cpCount/4+1),
 		invokedyn: make(map[uint16]uint16),
+		handles:   make(map[uint16]cpMethodHandle),
 	}
 	for i := 1; i < cpCount; i++ {
 		if i&0x3f == 0 {
@@ -126,10 +146,10 @@ func parseTier2Class(ctx context.Context, data []byte, coord string, app, points
 		case tagDynamic:
 			c.skip(4)
 		case tagInvokeDynamic:
-			c.skip(2)
 			cp.invokedyn[idx] = c.u2()
+			c.skip(2)
 		case tagMethodHandle:
-			c.skip(3)
+			cp.handles[idx] = cpMethodHandle{kind: c.u1(), member: c.u2()}
 		case tagLong, tagDouble:
 			c.skip(8)
 			i++
@@ -141,10 +161,10 @@ func parseTier2Class(ctx context.Context, data []byte, coord string, app, points
 		}
 	}
 	access := c.u2()
-	_ = access
 	thisIdx := c.u2()
 	superIdx := c.u2()
 	m := &classModel{
+		access:  access,
 		name:    cp.className(thisIdx),
 		super:   cp.className(superIdx),
 		methods: map[string]*methodModel{},
@@ -154,19 +174,28 @@ func parseTier2Class(ctx context.Context, data []byte, coord string, app, points
 	if m.name == "" || c.err != nil {
 		return nil, errMalformed
 	}
+	ifaceSeen := map[string]bool{"": true}
 	ifaceCount := int(c.u2())
 	for i := 0; i < ifaceCount; i++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if n := cp.className(c.u2()); n != "" {
+		if n := cp.className(c.u2()); !ifaceSeen[n] {
+			ifaceSeen[n] = true
 			m.interfaces = append(m.interfaces, n)
 		}
 	}
 	fieldCount := int(c.u2())
 	for i := 0; i < fieldCount; i++ {
-		if err := skipMember(ctx, c); err != nil {
+		fieldAccess, name, desc := c.u2(), cp.utf8[c.u2()], cp.utf8[c.u2()]
+		if err := skipAttributes(ctx, c); err != nil {
 			return nil, err
+		}
+		if fieldAccess&accStatic != 0 {
+			if m.staticFields == nil {
+				m.staticFields = map[memberKey]bool{}
+			}
+			m.staticFields[memberKey{name, desc}] = true
 		}
 	}
 	methodCount := int(c.u2())
@@ -188,17 +217,76 @@ func parseTier2Class(ctx context.Context, data []byte, coord string, app, points
 		}
 	}
 	attrs := int(c.u2())
+	var bootstraps []byte
 	for i := 0; i < attrs; i++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		c.skip(2)
-		c.skip(int(c.u4()))
+		name := cp.utf8[c.u2()]
+		n := int(c.u4())
+		start := c.off
+		c.skip(n)
+		if name == "BootstrapMethods" && c.err == nil {
+			bootstraps = c.b[start:c.off]
+		}
 	}
 	if c.err != nil {
 		return nil, errMalformed
 	}
+	m.linkLambdas(cp, bootstraps)
 	return m, nil
+}
+
+// linkLambdas adds to each method the bodies of the lambdas and method references it creates. A body
+// can run once its object exists; the call itself is often made by code outside the graph.
+func (m *classModel) linkLambdas(cp parsedCP, bootstraps []byte) {
+	bodies := map[uint16][]callSite{}
+	c := &cursor{b: bootstraps}
+	for i, n := 0, int(c.u2()); i < n && c.err == nil; i++ {
+		factory := cp.handles[c.u2()]
+		var body cpMethodHandle
+		for arg, args := 0, int(c.u2()); arg < args && c.err == nil; arg++ {
+			// Both LambdaMetafactory methods take the implementation as their second static argument.
+			if idx := c.u2(); arg == 1 {
+				body = cp.handles[idx]
+			}
+		}
+		if owner, _, _, _ := cp.member(factory.member); owner != "java/lang/invoke/LambdaMetafactory" || c.err != nil {
+			continue
+		}
+		owner, name, desc, ok := cp.member(body.member)
+		if !ok {
+			continue
+		}
+		call := callSite{lambda: true, owner: owner, name: name, desc: desc, receiverUnknown: true}
+		switch body.kind { // JVMS 5.4.3.5
+		case 5:
+			call.opcode = 0xb6
+		case 6:
+			call.opcode = 0xb8
+		case 7:
+			call.opcode = 0xb7
+		case 8:
+			bodies[uint16(i)] = []callSite{{lambda: true, opcode: 0xbb, owner: owner}}
+			call.opcode = 0xb7
+		case 9:
+			call.opcode = 0xb9
+		default:
+			continue
+		}
+		// A private body is not overridden by a method of the same name in a subclass.
+		if own := m.methods[methodSig(name, desc)]; owner == m.name && own != nil && own.access&accPrivate != 0 && own.access&accStatic == 0 {
+			call.opcode = 0xb7
+		}
+		bodies[uint16(i)] = append(bodies[uint16(i)], call)
+	}
+	for _, method := range m.methods {
+		for _, call := range method.calls {
+			if call.opcode == 0xba {
+				method.calls = append(method.calls, bodies[call.bootstrap]...)
+			}
+		}
+	}
 }
 
 func (cp parsedCP) className(idx uint16) string {
@@ -221,8 +309,7 @@ func (cp parsedCP) member(idx uint16) (owner, name, desc string, ok bool) {
 	return owner, name, desc, owner != "" && name != "" && desc != ""
 }
 
-func skipMember(ctx context.Context, c *cursor) error {
-	c.skip(6)
+func skipAttributes(ctx context.Context, c *cursor) error {
 	attrs := int(c.u2())
 	for i := 0; i < attrs; i++ {
 		if err := ctx.Err(); err != nil {
@@ -322,11 +409,15 @@ func parseCode(ctx context.Context, c *cursor, cp parsedCP, access uint16, desc 
 				return nil, err
 			}
 		}
-		if in.op != 0xb6 && in.op != 0xb7 && in.op != 0xb8 && in.op != 0xb9 && in.op != 0xba {
+		switch in.op {
+		case 0xb2, 0xb3, 0xb6, 0xb7, 0xb8, 0xb9:
+		case 0xba:
+			calls = append(calls, callSite{opcode: in.op, bootstrap: cp.invokedyn[in.cpIndex], receiverUnknown: true})
 			continue
-		}
-		if in.op == 0xba {
-			calls = append(calls, callSite{opcode: in.op, receiverUnknown: true})
+		case 0xbb:
+			calls = append(calls, callSite{opcode: in.op, owner: cp.className(in.cpIndex)})
+			continue
+		default:
 			continue
 		}
 		owner, name, mdesc, ok := cp.member(in.cpIndex)
