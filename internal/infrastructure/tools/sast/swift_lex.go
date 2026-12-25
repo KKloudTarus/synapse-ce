@@ -273,7 +273,8 @@ scan:
 					blank(i+1, i+1+at, blanked)
 					requote(i+1, i+1+at)
 					i += 1 + at + len(closing)
-				} else if strings.TrimLeft(line[i+1:], " \t\r") == "" {
+				} else if strings.TrimLeft(line[i+1:], " \t\r") == "" && !strings.Contains(line[start:i-hashes], "/") {
+					// With a slash before it, this can be the end of a plain regex such as /^#/.
 					s.regex, i = hashes, len(line)
 				} else {
 					unclosed = hashes

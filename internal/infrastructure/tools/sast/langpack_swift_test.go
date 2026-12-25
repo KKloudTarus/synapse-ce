@@ -252,6 +252,7 @@ func TestSwiftLiteralsHideNoLaterCode(t *testing.T) {
 		{"regex that does not close, then one that does", `f(##/a, #/b/*c/#)` + weak, []string{hash}},
 		{"comment start in a regex over several lines", "let r = #/\n  src/*.swift  # \"\"\"\n  /#" + weak, []string{hash}},
 		{"regex over several lines with more #", "let r = ##/\n  /# a/*\n  /##" + weak, []string{hash}},
+		{"plain regex that ends in #", "let r = /^##/" + weak, []string{hash}},
 		{"text of a regex", "let r = #/Insecure.MD5.hash()/#\nlet s = #/\n  Insecure.MD5.hash()\n  /#", []string{}},
 		{"block comment behind a regex", `let r = #/a/# /* open` + weak, []string{}},
 		{"query in an interpolation of a multi-line literal", "let s = \"\"\"\n  \\(run(\"SELECT * FROM t WHERE a = '\\(b)'\"))\n  \"\"\"", []string{query}},
