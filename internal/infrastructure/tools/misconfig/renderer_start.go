@@ -27,8 +27,9 @@ func rendererNotStarted(ctx context.Context, res ports.ToolResult, err error) bo
 		return !errors.As(err, &exit) || cannotExecute(exit.ExitCode())
 	}
 	// A binary for another architecture is run as a shell script, and the shell then reports a syntax error with exit
-	// code 2. Helm and kustomize exit 1 for a bad chart or overlay, so text from one of those cannot pass for it.
-	if cannotExecute(res.ExitCode) || res.ExitCode == 2 && bytes.Contains(res.Stderr, []byte("yntax error: ")) {
+	// code 2, after the absolute path of the binary. Helm and kustomize exit 1 for a bad chart or overlay and 2 only
+	// for a panic, whose text starts otherwise.
+	if cannotExecute(res.ExitCode) || res.ExitCode == 2 && bytes.HasPrefix(res.Stderr, []byte("/")) && bytes.Contains(res.Stderr, []byte("yntax error: ")) {
 		return true
 	}
 	// The sandbox wrappers exit 1 themselves when they cannot reach the renderer. Bubblewrap starts its message

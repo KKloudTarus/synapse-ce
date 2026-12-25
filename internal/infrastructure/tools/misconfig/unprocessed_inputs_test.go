@@ -296,6 +296,7 @@ func TestRendererStartFailureHasItsOwnReason(t *testing.T) {
 		{"binary for another architecture", exit(2, "/opt/tools/helm: 1: Syntax error: word unexpected (expecting \")\")\n"), true},
 		{"chart that quotes a binary header", exit(1, "Error: execution error at (web/templates/a.yaml:1:4): \x7fELF\n"), false},
 		{"chart that quotes a shell", exit(1, "Error: execution error at (web/templates/a.yaml:1:4): Syntax error: word unexpected\n"), false},
+		{"panic that quotes a shell", exit(2, "panic: cannot unmarshal \"Syntax error: x\"\n\ngoroutine 1 [running]:\n"), false},
 		{"wrapper without its target", exit(127, "/opt/tools/helm: 2: exec: /no/helm: not found\n"), true},
 		{"wrapper target not executable", exit(126, ""), true},
 		{"renderer crashed", exit(2, "panic: runtime error\n"), false},
