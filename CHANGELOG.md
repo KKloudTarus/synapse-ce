@@ -419,6 +419,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   another branch was scanned later. Security Hotspots, Dependencies and Source findings cannot be
   limited to a branch and now say what they show. (#2476)
 
+- **A checked request address keeps its guard when the call also sends a request value.** After a check on
+  `target`, `axios.post(target, data)`, `fetch(target, { body: data })` and
+  `fetch(target).then(data => res.json(data))` lost their `guarded` mark, and the evidence named `data`, which
+  does not decide where the request goes. For `fetch` and the `get`, `post`, `put` and `request` methods of
+  `axios` in JavaScript and TypeScript, the body and the parameters of later callbacks no longer count as part of
+  the address. A value in the address still needs its own check, as in `fetch(target + data)`, and so does a value
+  in another option. The findings themselves stay the same.
+
 - **A Python command call is reported when its arguments start on the next line (#2482).**
   `generic-command-injection-sink` read only the line of the call, so `subprocess.run(` with every argument
   on the lines below, the way Black writes a long call, was not reported. A Python command call is now read

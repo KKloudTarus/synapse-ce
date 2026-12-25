@@ -559,7 +559,8 @@ func dataFlowEvidence(lines []string, firstLine, sinkLine int, source, cwe, rel 
 	if sanitizes(sinkText) {
 		return fmt.Sprintf("sanitized: sink line %d contains sanitizer/validator cue near %s", sinkLine, source), "sanitized"
 	}
-	if ev, conf := propagatedDataFlowEvidence(lines, firstLine, sinkIdx, project.Summaries); ev != "" {
+	jsRequest := cwe == "CWE-918" && jsExts[sastSourceExt(rel)]
+	if ev, conf := propagatedDataFlowEvidence(lines, firstLine, sinkIdx, project.Summaries, jsRequest); ev != "" {
 		return ev, conf
 	}
 	if ev := callerToCurrentWrapperEvidence(lines, firstLine, sinkIdx); ev != "" {
@@ -1107,7 +1108,9 @@ type taintState struct {
 	Steps      []string
 }
 
-func propagatedDataFlowEvidence(lines []string, firstLine, sinkIdx int, projectSummaries map[string]functionSummary) (evidence, confidence string) {
+// propagatedDataFlowEvidence follows request values through lines to the sink line. jsRequest says that the
+// sink is a JavaScript request, whose address alone decides where it goes.
+func propagatedDataFlowEvidence(lines []string, firstLine, sinkIdx int, projectSummaries map[string]functionSummary, jsRequest bool) (evidence, confidence string) {
 	tainted := map[string]taintState{}
 	sanitized := map[string]taintState{}
 	summaries := summarizeLocalFunctions(lines, firstLine, sinkIdx)
@@ -1164,18 +1167,38 @@ func propagatedDataFlowEvidence(lines []string, firstLine, sinkIdx int, projectS
 			if v, st, ok := firstVariableUse(sanitized, raw); ok {
 				return fmt.Sprintf("sanitized: %s reaches sink line %d after sanitizer/validator cue; path=%s", v, lineNo, strings.Join(st.Steps, " -> ")), "sanitized"
 			}
+			window, address := lines[:i+1], ""
+			if jsRequest {
+				if expr, text, ok := jsRequestAddress(lines[i]); ok {
+					// Without a tracked value in the address, the other values stay the best evidence there is.
+					if _, _, ok := firstCodeUse(tainted, expr); ok {
+						address = expr
+						raw, line = text[len(text)-len(raw):], strings.TrimSpace(text)
+						window = append(slices.Clone(lines[:i]), line)
+					}
+				}
+			}
 			if v, st, ok := firstVariableUse(tainted, raw); ok && !resultOnly {
-				ev := guardedTaintEvidence(lines[:i+1], firstLine, line, tainted, v, st)
+				ev := guardedTaintEvidence(window, firstLine, line, tainted, v, st)
 				if ev != "" {
 					// The line can test one variable and pass another one to the sink.
 					rest := uncheckedText(raw)
-					open, used := unguardedVariables(lines[:i+1], firstLine, rest, tainted)
+					open, used := unguardedVariables(window, firstLine, rest, tainted)
+					if len(open) == 0 {
+						// Another argument can read a checked member of the container that the address comes from.
+						if open, _ = unguardedVariables(window, firstLine, address, tainted); len(open) > 0 {
+							rest = address
+						}
+					}
 					if len(open) > 0 {
 						raw, tainted = rest, open
 					}
 					if len(open) > 0 || !used && rest != raw {
 						ev = ""
 					}
+				}
+				if own := fmt.Sprintf("line %d: ", lineNo); strings.HasPrefix(ev, own) {
+					ev = own + clampContext(strings.TrimSpace(lines[i]), 140) // quote the line as written
 				}
 				if ev != "" {
 					return fmt.Sprintf("guarded: %s assigned from request/source at line %d reaches sink line %d after guard cue; guard=%s; path=%s", v, st.SourceLine, lineNo, ev, strings.Join(st.Steps, " -> ")), "guarded"
