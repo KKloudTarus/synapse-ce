@@ -44,6 +44,7 @@ func TestTier2DuplicateClassOwnership(t *testing.T) {
 		appMain   = "com.demo.App.main([Ljava/lang/String;)V"
 		coreRun   = "com.core.Core.run()V"
 		apiSolo   = "com.lib.Api.solo()V"
+		ctlGet    = "com.demo.Ctl.get()V"
 	)
 	class := func(name, method, desc string, calls ...fixtureCall) fixtureClass {
 		return fixtureClass{name, []fixtureMethod{{method, desc, public, calls}}}
@@ -54,6 +55,8 @@ func TestTier2DuplicateClassOwnership(t *testing.T) {
 	core := class(coreOwner, "run", "()V", solo)
 	api := class(apiOwner, "solo", "()V")
 	appTest := class("com/demo/AppTest", "check", "()V", solo)
+
+	module := fixtureClass{"module-info", nil}
 
 	appCoord, coreCoord, apiCoord := []string{"com.demo:app"}, []string{"com.demo:core"}, []string{"com.lib:api"}
 	loose := func(c fixtureClass) []byte { return buildFixtureClass(c.name, c.methods) }
@@ -129,6 +132,34 @@ func TestTier2DuplicateClassOwnership(t *testing.T) {
 			"target/classes/com/demo/App.class": loose(app),
 			"target/dependency/api-1.0.jar":     fixtureJar(t, apiCoord, api),
 		}, []string{appMain}, direct},
+		{"module of the project that is the vulnerable package", map[string][]byte{
+			"api/target/api-1.0.jar":                fixtureJar(t, apiCoord, api),
+			"api/target/classes/com/lib/Api.class":  loose(api),
+			"app/target/classes/com/demo/App.class": loose(app),
+			"app/target/dependency/api-1.0.jar":     fixtureJar(t, apiCoord, api),
+		}, []string{appMain, apiSolo}, direct},
+		{"archive that bundles a module comes first", map[string][]byte{
+			"app/target/app-1.0.jar":                fixtureJar(t, []string{"com.demo:app", "com.lib:api"}, app, api),
+			"app/target/classes/com/demo/App.class": loose(app),
+			"lib/target/api-1.0.jar":                fixtureJar(t, apiCoord, api),
+			"lib/target/classes/com/lib/Api.class":  loose(api),
+		}, []string{appMain, apiSolo}, direct},
+		{"module of the project called from a class without main", map[string][]byte{
+			"api/target/api-1.0.jar":                fixtureJar(t, apiCoord, api),
+			"api/target/classes/com/lib/Api.class":  loose(api),
+			"app/target/classes/com/demo/Ctl.class": loose(class("com/demo/Ctl", "get", "()V", solo)),
+		}, []string{ctlGet, apiSolo}, []string{ctlGet, apiSolo}},
+		{"library in the build directory that is also unpacked", map[string][]byte{
+			"target/api-1.0.jar":                fixtureJar(t, apiCoord, api),
+			"target/classes/com/lib/Api.class":  loose(api),
+			"target/classes/com/demo/App.class": loose(app),
+		}, []string{appMain, apiSolo}, direct},
+		{"modular library in the build directory of a modular project", map[string][]byte{
+			"target/api-1.0.jar":                fixtureJar(t, apiCoord, module, api),
+			"target/classes/module-info.class":  loose(module),
+			"target/classes/com/demo/App.class": loose(app),
+			"target/uber-1.0.jar":               fixtureJar(t, []string{"com.other:uber"}, api),
+		}, []string{appMain}, direct},
 		{"test archive", map[string][]byte{
 			"target/app-1.0-tests.jar":                   fixtureJar(t, appCoord, appTest),
 			"target/app-1.0.jar":                         fixtureJar(t, appCoord, app),
@@ -168,5 +199,41 @@ func TestTier2DuplicateClassOwnership(t *testing.T) {
 				t.Errorf("path = %q, want %q", path, tc.path)
 			}
 		})
+	}
+}
+
+// An archive that bundles a library can name only that library, which says nothing about the project's own classes.
+func TestTier2BundledDescriptorDoesNotNameProjectClasses(t *testing.T) {
+	method := func(owner, name, desc string, calls ...fixtureCall) fixtureClass {
+		return fixtureClass{owner, []fixtureMethod{{name, desc, accPublic | accStatic, calls}}}
+	}
+	const ownAPI = "com/demo/Api"
+	app := method(rootAppOwner, "main", mainDesc, fixtureCall{ownAPI, "solo", "()V"})
+	own := method(ownAPI, "solo", "()V")
+	lib := method(apiOwner, "solo", "()V")
+	files := map[string][]byte{
+		"app/target/app-1.0.jar":                fixtureJar(t, []string{"com.lib:api"}, app, own, lib),
+		"app/target/classes/com/demo/App.class": buildFixtureClass(app.name, app.methods),
+		"app/target/classes/com/demo/Api.class": buildFixtureClass(own.name, own.methods),
+	}
+	for _, layout := range []string{"library", "library is a module", "copy with another name comes first"} {
+		switch layout {
+		case "library is a module":
+			files["api/target/api-1.0.jar"] = fixtureJar(t, []string{"com.lib:api"}, lib)
+			files["api/target/classes/com/lib/Api.class"] = buildFixtureClass(lib.name, lib.methods)
+		case "copy with another name comes first":
+			files["a/service.jar"] = files["app/target/app-1.0.jar"]
+		}
+		root := t.TempDir()
+		for path, data := range files {
+			writeFixtureFile(t, filepath.Join(root, filepath.FromSlash(path)), data)
+		}
+		analysis, err := NewTier2(false).Analyze(context.Background(), root, []string{rootLibPURL + tier2SubjectSeparator + "com.lib.Api.solo"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(analysis.Entrypoints) < 2 || len(analysis.Results) != 0 {
+			t.Errorf("%s: entrypoints = %q, results = %+v, want the project's methods and no result", layout, analysis.Entrypoints, analysis.Results)
+		}
 	}
 }

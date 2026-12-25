@@ -46,6 +46,7 @@ type methodGraph struct {
 	entrypoints   []string
 	coordByMethod map[string]string
 	blind         map[string]bool
+	own           map[string]bool // file keys, coordinates and classes from markOwnArchive
 	classesSeen   int
 	methodsBudget int
 	subtypes      map[string][]string // direct subtypes by supertype name, built on the first virtual call
@@ -61,6 +62,7 @@ func newMethodGraph() *methodGraph {
 		edges:         map[string][]string{},
 		coordByMethod: map[string]string{},
 		blind:         map[string]bool{},
+		own:           map[string]bool{},
 		methodsBudget: maxTier2MethodsTotal,
 	}
 }
@@ -90,15 +92,19 @@ func (a *Tier2Analyzer) Analyze(ctx context.Context, targetRef string, subjects 
 	if err := g.buildEdges(ctx, a.pointsTo); err != nil {
 		return nil, err
 	}
-	var executable, assumed []string
+	// A method with a coordinate can be what a finding asks for, so its callers are searched before it.
+	var executable, assumed, packaged []string
 	for _, entry := range g.entrypoints {
-		if g.rootCategory(entry) == rootApplicationMain {
+		switch {
+		case g.rootCategory(entry) == rootApplicationMain:
 			executable = append(executable, entry)
-		} else {
+		case g.coordByMethod[entry] == "":
 			assumed = append(assumed, entry)
+		default:
+			packaged = append(packaged, entry)
 		}
 	}
-	reached, prev, err := reachableMethods(ctx, g.edges, executable, assumed)
+	reached, prev, err := reachableMethods(ctx, g.edges, executable, assumed, packaged)
 	if err != nil {
 		return nil, err
 	}
@@ -160,6 +166,9 @@ func (a *Tier2Analyzer) Analyze(ctx context.Context, targetRef string, subjects 
 				continue
 			}
 			keys, root, depth := methodKeyPath(prev, method)
+			if depth == 1 {
+				continue // a method of the project where a path starts: no call to it was found
+			}
 			category := g.rootCategory(root)
 			namePick.consider(method, category, keys, depth)
 			if ownerMatches {
@@ -265,7 +274,6 @@ func scanTier2Workspace(ctx context.Context, root string, g *methodGraph, points
 		archive bool
 	}
 	var files []workspaceFile
-	own := map[string]bool{}
 	archives := 0
 	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -287,7 +295,7 @@ func scanTier2Workspace(ctx context.Context, root string, g *methodGraph, points
 			}
 			archives++
 			files = append(files, workspaceFile{path: path, archive: true})
-			return markOwnArchive(ctx, path, own)
+			return markOwnArchive(ctx, path, g.own)
 		}
 		return nil
 	})
@@ -297,9 +305,9 @@ func scanTier2Workspace(ctx context.Context, root string, g *methodGraph, points
 	// Classes are read after the walk: a copy of a module's archive can precede the module itself.
 	for _, f := range files {
 		if f.archive {
-			err = ingestTier2Archive(ctx, f.path, g, own, pointsTo)
+			err = ingestTier2Archive(ctx, f.path, g, pointsTo)
 		} else if err = ctx.Err(); err == nil {
-			err = addTier2Class(ctx, g, readFile(f.path), "", true, false, pointsTo)
+			err = addTier2Class(ctx, g, readFile(f.path), "", true, original, pointsTo)
 		}
 		if err != nil {
 			return fmt.Errorf("jvm tier-2 read %q: %w", f.path, err)
@@ -308,9 +316,12 @@ func scanTier2Workspace(ctx context.Context, root string, g *methodGraph, points
 	return ctx.Err()
 }
 
-// markOwnArchive records the file key, and where it is certain the Maven coordinate, of an archive
-// that packages the classes directory of its own module: Maven target/x.jar or Gradle
-// build/libs/x.jar. Copies of the archive are recognized by either.
+// ownClassKey marks in methodGraph.own that the module with this coordinate builds the class.
+func ownClassKey(coord, class string) string { return coord + "\x00" + class }
+
+// markOwnArchive records the Maven coordinate where it is certain, also with each class, else the file
+// key, of an archive that packages the classes directory of its own module: Maven target/x.jar or
+// Gradle build/libs/x.jar. Copies of the archive are recognized by the coordinate or the file key.
 func markOwnArchive(ctx context.Context, path string, own map[string]bool) error {
 	dir := filepath.Dir(path)
 	parent := filepath.Dir(dir)
@@ -335,7 +346,8 @@ func markOwnArchive(ctx context.Context, path string, own map[string]bool) error
 		return nil
 	}
 	defer func() { _ = zr.Close() }()
-	shared, foreign, descriptors := false, false, 0
+	var shared []string
+	foreign, descriptors := false, 0
 	for i, f := range zr.File {
 		if i >= maxTier2ArchiveEntries {
 			return nil
@@ -346,26 +358,31 @@ func markOwnArchive(ctx context.Context, path string, own map[string]bool) error
 		switch {
 		case strings.HasPrefix(f.Name, "META-INF/maven/") && strings.HasSuffix(f.Name, "/pom.properties"):
 			descriptors++
+		case strings.HasSuffix(f.Name, "module-info.class"): // every modular archive has one
 		case strings.HasSuffix(f.Name, ".class") && filepath.IsLocal(f.Name):
 			if slices.ContainsFunc(outputs, func(output string) bool {
 				_, err := os.Lstat(filepath.Join(output, filepath.FromSlash(f.Name)))
 				return err == nil
 			}) {
-				shared = true
+				shared = append(shared, strings.TrimSuffix(f.Name, ".class"))
 			} else {
 				foreign = true
 			}
 		}
 	}
-	if !shared {
+	if len(shared) == 0 {
 		return nil
 	}
 	coord := coordOfArchive(&zr.Reader)
-	own[archiveFileKey(path, coord)] = true
 	// Gradle writes no descriptor, and an archive with foreign classes or several descriptors bundles
 	// libraries: its coordinate can name one of them.
 	if coord != "" && !gradle && !foreign && descriptors == 1 {
 		own[coord] = true
+		for _, class := range shared {
+			own[ownClassKey(coord, class)] = true
+		}
+	} else {
+		own[archiveFileKey(path, coord)] = true
 	}
 	return nil
 }
@@ -375,7 +392,7 @@ func archiveFileKey(path, coord string) string { return filepath.Base(path) + "\
 
 func osDirFS(root string) fs.FS { return os.DirFS(root) }
 
-func ingestTier2Archive(ctx context.Context, path string, g *methodGraph, own map[string]bool, pointsTo bool) error {
+func ingestTier2Archive(ctx context.Context, path string, g *methodGraph, pointsTo bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -384,13 +401,18 @@ func ingestTier2Archive(ctx context.Context, path string, g *methodGraph, own ma
 		return nil
 	}
 	defer func() { _ = zr.Close() }()
-	return ingestTier2Zip(ctx, &zr.Reader, path, g, own, maxTier2NestedArchiveDepth, pointsTo)
+	return ingestTier2Zip(ctx, &zr.Reader, path, g, maxTier2NestedArchiveDepth, pointsTo)
 }
 
-// ingestTier2Zip reads one archive. own holds the file keys and coordinates from markOwnArchive.
-func ingestTier2Zip(ctx context.Context, zr *zip.Reader, path string, g *methodGraph, own map[string]bool, depth int, pointsTo bool) error {
+// ingestTier2Zip reads one archive.
+func ingestTier2Zip(ctx context.Context, zr *zip.Reader, path string, g *methodGraph, depth int, pointsTo bool) error {
 	coord := coordOfArchive(zr)
-	repackaged := own[coord] || own[archiveFileKey(path, coord)]
+	from := original
+	if g.own[archiveFileKey(path, coord)] {
+		from = ownBundle
+	} else if g.own[coord] {
+		from = ownModule
+	}
 	for i, f := range zr.File {
 		if i >= maxTier2ArchiveEntries || g.classesSeen >= maxTier2Classes {
 			return nil
@@ -402,18 +424,18 @@ func ingestTier2Zip(ctx context.Context, zr *zip.Reader, path string, g *methodG
 		switch {
 		case strings.HasSuffix(name, ".class"):
 			app := strings.HasPrefix(name, "BOOT-INF/classes/") || strings.HasPrefix(name, "WEB-INF/classes/")
-			classCoord := coord
+			classCoord, classFrom := coord, from
 			if app {
-				classCoord = ""
+				classCoord, classFrom = "", original
 			}
-			if err := addTier2Class(ctx, g, readZipEntry(f, maxClassBytes), classCoord, app, repackaged && !app, pointsTo); err != nil {
+			if err := addTier2Class(ctx, g, readZipEntry(f, maxClassBytes), classCoord, app, classFrom, pointsTo); err != nil {
 				return err
 			}
 		case depth > 0 && isArchive(strings.ToLower(name)) &&
 			(strings.HasPrefix(name, "BOOT-INF/lib/") || strings.HasPrefix(name, "WEB-INF/lib/")):
 			if data := readZipEntry(f, maxNestedJARSize); len(data) > 0 {
 				if nested, err := zip.NewReader(bytes.NewReader(data), int64(len(data))); err == nil {
-					if err := ingestTier2Zip(ctx, nested, name, g, own, depth-1, pointsTo); err != nil {
+					if err := ingestTier2Zip(ctx, nested, name, g, depth-1, pointsTo); err != nil {
 						return err
 					}
 				}
@@ -423,9 +445,21 @@ func ingestTier2Zip(ctx context.Context, zr *zip.Reader, path string, g *methodG
 	return nil
 }
 
+// packaging says whether a class was read from an archive that the project built from its own classes.
+// A copy gives way to one with a lower value.
+type packaging int
+
+const (
+	original  packaging = iota // any other source
+	ownModule                  // the coordinate is that of the module
+	ownBundle                  // the coordinate can be that of a bundled library
+)
+
 // addTier2Class keeps the first copy of a class, except that a repackaged copy gives way to the
-// original: the application's own classes directory, or the library archive that was bundled.
-func addTier2Class(ctx context.Context, g *methodGraph, data []byte, coord string, app, repackaged, pointsTo bool) error {
+// original: the application's own classes directory, or the library archive that was bundled. A copy in
+// a bundle also gives way to the one in its module's archive. The classes directory has no coordinate,
+// so its class keeps the one of the archive if a module with that coordinate builds the class.
+func addTier2Class(ctx context.Context, g *methodGraph, data []byte, coord string, app bool, from packaging, pointsTo bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -440,13 +474,16 @@ func addTier2Class(ctx context.Context, g *methodGraph, data []byte, coord strin
 		}
 		return nil
 	}
-	m.repackaged = repackaged
+	m.packaging = from
 	if prev := g.classes[m.name]; prev != nil {
-		if !prev.repackaged || repackaged {
+		if prev.packaging <= from {
 			return nil
 		}
 		for _, method := range prev.methods {
 			delete(g.coordByMethod, fullMethodKey(method.owner, method.name, method.desc))
+		}
+		if app && g.own[ownClassKey(prev.coord, m.name)] {
+			coord = prev.coord
 		}
 	}
 	g.classes[m.name] = m

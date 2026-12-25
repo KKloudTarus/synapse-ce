@@ -44,7 +44,7 @@ type classModel struct {
 	methods    map[string]*methodModel
 	coord      string
 	app        bool
-	repackaged bool // from an archive the scanned project built, not from the original
+	packaging  packaging
 }
 
 type methodModel struct {
