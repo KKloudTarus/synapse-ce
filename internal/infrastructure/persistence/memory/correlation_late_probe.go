@@ -37,6 +37,24 @@ func (p *correlationLateProbe) HasLateCorrelationDetection(ctx context.Context, 
 	defer p.records.mu.Unlock()
 	p.state.mu.Lock()
 	defer p.state.mu.Unlock()
+	cacheKey := expiredKey{tenant, engagementID}
+	cache := p.records.expired[cacheKey]
+	if cache != nil && asOf.Before(cache.asOf) {
+		if p.records.pending[tenant] == nil {
+			p.records.pending[tenant] = map[shared.ID]map[shared.ID]struct{}{}
+		}
+		if p.records.pending[tenant][engagementID] == nil {
+			p.records.pending[tenant][engagementID] = map[shared.ID]struct{}{}
+		}
+		for id := range cache.ids {
+			p.records.pending[tenant][engagementID][id] = struct{}{}
+		}
+		delete(p.records.expired, cacheKey)
+		cache = nil
+	}
+	if cache != nil {
+		cache.asOf = asOf
+	}
 	pending := p.records.pending[tenant][engagementID]
 	for id := range pending {
 		if err := ctx.Err(); err != nil {
@@ -47,7 +65,16 @@ func (p *correlationLateProbe) HasLateCorrelationDetection(ctx context.Context, 
 			continue
 		}
 		record := p.records.byTenant[tenant][recKey{eng: engagementID, id: id}]
-		if !sourceAfter(correlation.SourcePosition{RecordedAt: record.RecordedAt, ID: id}, position) && !record.Expired(asOf) {
+		if record.Expired(asOf) {
+			if cache == nil {
+				cache = &expiredCandidates{asOf: asOf, ids: map[shared.ID]struct{}{}}
+				p.records.expired[cacheKey] = cache
+			}
+			cache.ids[id] = struct{}{}
+			delete(pending, id)
+			continue
+		}
+		if !sourceAfter(correlation.SourcePosition{RecordedAt: record.RecordedAt, ID: id}, position) {
 			return true, nil
 		}
 	}

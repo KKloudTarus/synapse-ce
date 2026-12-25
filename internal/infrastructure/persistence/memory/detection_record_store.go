@@ -19,6 +19,12 @@ import (
 // (tenant_id, engagement_id, id).
 type recKey struct{ eng, id shared.ID }
 
+type expiredKey struct{ tenant, engagement shared.ID }
+type expiredCandidates struct {
+	asOf time.Time
+	ids  map[shared.ID]struct{}
+}
+
 // DetectionRecordStore is the in-memory detection-ledger projection used inline/in dev. Records are
 // bucketed per tenant, so a read under one tenant can never observe another's — the same isolation the
 // Postgres store gets from RLS. Within a tenant, a row is keyed by (engagement, id) to match the Postgres
@@ -27,6 +33,7 @@ type DetectionRecordStore struct {
 	mu       sync.Mutex
 	byTenant map[shared.ID]map[recKey]detection.Record // tenant -> (engagement, record id) -> record
 	pending  map[shared.ID]map[shared.ID]map[shared.ID]struct{}
+	expired  map[expiredKey]*expiredCandidates
 	now      func() time.Time
 }
 
@@ -34,7 +41,7 @@ var _ ports.DetectionRecordStore = (*DetectionRecordStore)(nil)
 
 // NewDetectionRecordStore constructs the store.
 func NewDetectionRecordStore() *DetectionRecordStore {
-	return &DetectionRecordStore{byTenant: map[shared.ID]map[recKey]detection.Record{}, pending: map[shared.ID]map[shared.ID]map[shared.ID]struct{}{}, now: func() time.Time { return time.Now().UTC() }}
+	return &DetectionRecordStore{byTenant: map[shared.ID]map[recKey]detection.Record{}, pending: map[shared.ID]map[shared.ID]map[shared.ID]struct{}{}, expired: map[expiredKey]*expiredCandidates{}, now: func() time.Time { return time.Now().UTC() }}
 }
 
 // SetClock overrides the store's clock (tests only), so expiry-on-read is deterministic.
@@ -217,6 +224,13 @@ func (s *DetectionRecordStore) DeleteDetection(ctx context.Context, engagementID
 	}
 	delete(s.byTenant[tenant], key)
 	delete(s.pending[tenant][engagementID], detectionID)
+	cacheKey := expiredKey{tenant, engagementID}
+	if cache := s.expired[cacheKey]; cache != nil {
+		delete(cache.ids, detectionID)
+		if len(cache.ids) == 0 {
+			delete(s.expired, cacheKey)
+		}
+	}
 	if len(s.pending[tenant][engagementID]) == 0 {
 		delete(s.pending[tenant], engagementID)
 	}

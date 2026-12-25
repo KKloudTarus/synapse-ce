@@ -1,23 +1,59 @@
+-- +goose NO TRANSACTION
 -- +goose Up
--- Reads join detections and use an assignment anti-join because deletion or assignment can race this backfill.
+-- Each checkpoint and its rows commit together. Triggers cover new writes behind the cursor.
+CREATE TABLE IF NOT EXISTS correlation_pending_backfill_progress (
+    singleton BOOLEAN PRIMARY KEY DEFAULT true CHECK (singleton),
+    tenant_id TEXT NOT NULL,
+    engagement_id TEXT NOT NULL DEFAULT '',
+    signal_id TEXT NOT NULL DEFAULT ''
+);
+REVOKE ALL ON correlation_pending_backfill_progress FROM PUBLIC;
+INSERT INTO correlation_pending_backfill_progress (tenant_id)
+SELECT id FROM tenants WHERE id <> '' ORDER BY id LIMIT 1
+ON CONFLICT DO NOTHING;
+
 -- +goose StatementBegin
 DO $$
-DECLARE t TEXT;
+DECLARE
+    current_tenant TEXT;
+    last_engagement TEXT;
+    last_signal TEXT;
+    next_engagement TEXT;
+    next_signal TEXT;
+    next_tenant TEXT;
 BEGIN
-    FOR t IN SELECT id FROM tenants WHERE id <> '' LOOP
-        PERFORM set_config('app.current_tenant', t, true);
-        INSERT INTO correlation_pending_detections (tenant_id, engagement_id, signal_id, recorded_at)
-        SELECT d.tenant_id, d.engagement_id, d.id, d.recorded_at
-        FROM detections d
-        WHERE d.tenant_id = t
-          AND NOT EXISTS (SELECT 1 FROM correlation_assignments a
-              WHERE a.tenant_id = d.tenant_id AND a.engagement_id = d.engagement_id AND a.signal_id = d.id)
-        ON CONFLICT DO NOTHING;
+    LOOP
+        SELECT tenant_id, engagement_id, signal_id INTO current_tenant, last_engagement, last_signal
+        FROM correlation_pending_backfill_progress WHERE singleton;
+        EXIT WHEN NOT FOUND;
+        PERFORM set_config('app.current_tenant', current_tenant, true);
+        WITH batch AS MATERIALIZED (
+            SELECT tenant_id, engagement_id, id, recorded_at FROM detections
+            WHERE tenant_id = current_tenant AND (engagement_id,id) > (last_engagement,last_signal)
+            ORDER BY engagement_id,id LIMIT 1000
+        ), inserted AS (
+            INSERT INTO correlation_pending_detections (tenant_id, engagement_id, signal_id, recorded_at)
+            SELECT b.tenant_id, b.engagement_id, b.id, b.recorded_at FROM batch b
+            WHERE NOT EXISTS (SELECT 1 FROM correlation_assignments a WHERE a.tenant_id=b.tenant_id
+                              AND a.engagement_id=b.engagement_id AND a.signal_id=b.id)
+            ON CONFLICT DO NOTHING RETURNING 1
+        )
+        SELECT engagement_id,id INTO next_engagement,next_signal FROM batch ORDER BY engagement_id DESC,id DESC LIMIT 1;
+        IF FOUND THEN
+            UPDATE correlation_pending_backfill_progress SET engagement_id=next_engagement, signal_id=next_signal WHERE singleton;
+        ELSE
+            SELECT id INTO next_tenant FROM tenants WHERE id > current_tenant ORDER BY id LIMIT 1;
+            IF FOUND THEN
+                UPDATE correlation_pending_backfill_progress SET tenant_id=next_tenant, engagement_id='', signal_id='' WHERE singleton;
+            ELSE
+                DELETE FROM correlation_pending_backfill_progress WHERE singleton;
+            END IF;
+        END IF;
+        COMMIT;
     END LOOP;
-    PERFORM set_config('app.current_tenant', '', true);
 END $$;
 -- +goose StatementEnd
+DROP TABLE correlation_pending_backfill_progress;
 
 -- +goose Down
--- The marker rows remain valid across rollback of the backfill.
 SELECT 1;

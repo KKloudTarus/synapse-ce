@@ -56,6 +56,9 @@ func TestCorrelationLateProbeHonorsAssignmentsAndTenant(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(false)
+	if cache := records.expired[expiredKey{"t1", "e1"}]; cache == nil || len(cache.ids) != 1 {
+		t.Fatal("expired record was not cached")
+	}
 	found, err := probe.HasLateCorrelationDetection(ctx, "e1", upper, upper.RecordedAt.Add(-time.Second))
 	if err != nil || !found {
 		t.Fatalf("earlier retention time: found %v, err %v", found, err)
@@ -74,6 +77,59 @@ func TestCorrelationLateProbeHonorsAssignmentsAndTenant(t *testing.T) {
 		t.Fatal("empty tenant bucket retained")
 	}
 
+}
+
+func BenchmarkCorrelationExpiredProbe(b *testing.B) {
+	records, state := NewDetectionRecordStore(), NewCorrelationStateStore()
+	now := time.Unix(1000, 0).UTC()
+	records.byTenant["t1"] = make(map[recKey]detection.Record, 10000)
+	records.pending["t1"] = map[shared.ID]map[shared.ID]struct{}{"e1": make(map[shared.ID]struct{}, 10000)}
+	for i := 0; i < 10000; i++ {
+		id := shared.ID(fmt.Sprintf("a%05d", i))
+		records.byTenant["t1"][recKey{eng: "e1", id: id}] = detection.Record{ID: id, EngagementID: "e1", RecordedAt: now, ExpiresAt: now}
+		records.pending["t1"]["e1"][id] = struct{}{}
+	}
+	probe := NewCorrelationLateProbe(records, state)
+	ctx := ctxT("t1")
+	upper := correlation.SourcePosition{RecordedAt: now, ID: "z"}
+	if found, err := probe.HasLateCorrelationDetection(ctx, "e1", upper, now); found || err != nil {
+		b.Fatal(found, err)
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		found, err := probe.HasLateCorrelationDetection(ctx, "e1", upper, now)
+		if err != nil || found {
+			b.Fatal(found, err)
+		}
+	}
+}
+
+func TestExpiredProbeDeletionAndReinsertion(t *testing.T) {
+	records, state := NewDetectionRecordStore(), NewCorrelationStateStore()
+	ctx := ctxT("t1")
+	now := time.Unix(1000, 0).UTC()
+	upper := correlation.SourcePosition{RecordedAt: now, ID: "z"}
+	r := drRecord(t, "a", "t1", "e1", "agent:1", 1, now)
+	if err := records.AppendDetection(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	probe := NewCorrelationLateProbe(records, state)
+	if found, err := probe.HasLateCorrelationDetection(ctx, "e1", upper, now); found || err != nil {
+		t.Fatal(found, err)
+	}
+	if _, err := records.DeleteDetection(ctx, "e1", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if len(records.expired) != 0 {
+		t.Fatal("expired cache remains after deletion")
+	}
+	r.ExpiresAt = time.Time{}
+	if err := records.AppendDetection(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	if found, err := probe.HasLateCorrelationDetection(ctx, "e1", upper, now); !found || err != nil {
+		t.Fatal(found, err)
+	}
 }
 
 func BenchmarkCorrelationProbeWithConcurrentWrites(b *testing.B) {

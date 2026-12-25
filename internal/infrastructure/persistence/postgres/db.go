@@ -557,14 +557,6 @@ func GrantRuntimePrivileges(ctx context.Context, adminDSN, runtimeDSN string, ha
 			"GRANT SELECT, INSERT ON response_audit_intents TO "+quotedHaltRole,
 		)
 	}
-	// Only the detection and assignment triggers maintain pending work.
-	var pendingInstalled bool
-	if err := adminDB.QueryRowContext(ctx, "SELECT to_regclass('public.correlation_pending_detections') IS NOT NULL").Scan(&pendingInstalled); err != nil {
-		return fmt.Errorf("inspect pending correlation table: %w", err)
-	}
-	if pendingInstalled {
-		statements = append(statements, "REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public.correlation_pending_detections FROM "+quotedRole)
-	}
 	// This registry intentionally sits outside a tenant session. Its single-row
 	// lookup and row-locked admission use SECURITY DEFINER; never leave direct
 	// DML or unscoped SELECT granted by the generic runtime grant.
@@ -759,9 +751,14 @@ func GrantRuntimePrivileges(ctx context.Context, adminDSN, runtimeDSN string, ha
 			"GRANT EXECUTE ON FUNCTION synapse_identity_admission_source(TEXT,TEXT,TEXT,TIMESTAMPTZ) TO "+quotedRole,
 			"GRANT EXECUTE ON FUNCTION synapse_identity_revoke_admission_source(TEXT,TEXT,TEXT,TIMESTAMPTZ) TO "+quotedRole)
 	}
+	tx, err := adminDB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin runtime privilege grant: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
 	for _, statement := range statements {
 		// #nosec G701 -- SQL is fixed apart from quoteIdentifier-escaped DSN identifiers; PostgreSQL cannot bind identifiers as parameters.
-		if _, err := adminDB.ExecContext(ctx, statement); err != nil {
+		if _, err := tx.ExecContext(ctx, statement); err != nil {
 			// ALTER ROLE and REVOKE on another role need more than schema ownership. PostgreSQL 16 lets a
 			// non-superuser alter a role only when it holds CREATEROLE and ADMIN OPTION on that role, and
 			// following the documented setup (owner role for migrations, separate runtime role, both created
@@ -777,6 +774,30 @@ func GrantRuntimePrivileges(ctx context.Context, adminDSN, runtimeDSN string, ha
 			}
 			return fmt.Errorf("grant runtime privileges: %w", err)
 		}
+	}
+	// Check after the blanket grant, so a concurrently created table cannot retain DML.
+	var pendingInstalled bool
+	if err := tx.QueryRowContext(ctx, "SELECT to_regclass('public.correlation_pending_detections') IS NOT NULL").Scan(&pendingInstalled); err != nil {
+		return fmt.Errorf("inspect pending correlation table: %w", err)
+	}
+	if pendingInstalled {
+		// #nosec G701 -- quoteIdentifier escapes the DSN role identifier.
+		if _, err := tx.ExecContext(ctx, "REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public.correlation_pending_detections FROM "+quotedRole); err != nil {
+			return fmt.Errorf("revoke pending correlation writes: %w", err)
+		}
+	}
+	var progressInstalled bool
+	if err := tx.QueryRowContext(ctx, "SELECT to_regclass('public.correlation_pending_backfill_progress') IS NOT NULL").Scan(&progressInstalled); err != nil {
+		return fmt.Errorf("inspect pending correlation backfill progress: %w", err)
+	}
+	if progressInstalled {
+		// #nosec G701 -- quoteIdentifier escapes the DSN role identifier.
+		if _, err := tx.ExecContext(ctx, "REVOKE ALL ON public.correlation_pending_backfill_progress FROM "+quotedRole); err != nil {
+			return fmt.Errorf("revoke pending correlation backfill access: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit runtime privileges: %w", err)
 	}
 	return nil
 }
