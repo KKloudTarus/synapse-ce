@@ -3,10 +3,12 @@ package misconfig
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -261,6 +263,103 @@ func TestRootChartUnprocessedInputIsDotAndPathFree(t *testing.T) {
 					t.Errorf("root %q: serialized inputs %s carry the host path %q", scanRoot, data, leak)
 				}
 			}
+		}
+	}
+}
+
+// resultRunner answers every render with one fixed result and error.
+type resultRunner struct {
+	res ports.ToolResult
+	err error
+}
+
+func (r resultRunner) Run(context.Context, ports.ToolSpec) (ports.ToolResult, error) {
+	return r.res, r.err
+}
+
+// A renderer the host could not start has its own fixed reason, so a reader is not told that a valid chart or
+// overlay is broken. A timeout, a cancellation and a refusal of the renderer itself keep the render reasons.
+func TestRendererStartFailureHasItsOwnReason(t *testing.T) {
+	const kustomizeFailed = "kustomize build failed, so this overlay's patches were not applied"
+	exit := func(code int, stderr string) resultRunner {
+		return resultRunner{res: ports.ToolResult{ExitCode: code, Stderr: []byte(stderr)}}
+	}
+	for _, tc := range []struct {
+		name       string
+		runner     resultRunner
+		notStarted bool
+	}{
+		{"digest mismatch", resultRunner{err: errors.New(`validation error: binary integrity check failed: "/opt/tools/helm" hash mismatch`)}, true},
+		{"limits refused", resultRunner{err: errors.New("sandbox unavailable: cgroup limits are required: mkdir /sys/fs/cgroup/x: permission denied")}, true},
+		{"binary absent in the sandbox", exit(1, "bwrap: execvp /opt/tools/helm: No such file or directory\n"), true},
+		{"systemd scope refused", exit(1, "Failed to connect to user scope bus via local transport: No such file or directory\n"), true},
+		{"binary for another architecture", exit(2, "/opt/tools/helm: 1: \x7fELF\x02\x01: not found\n"), true},
+		{"wrapper without its target", exit(127, "/opt/tools/helm: 2: exec: /no/helm: not found\n"), true},
+		{"wrapper target not executable", exit(126, ""), true},
+		{"renderer crashed", exit(2, "panic: runtime error\n"), false},
+		{"timeout", resultRunner{res: ports.ToolResult{TimedOut: true}, err: errors.New(`toolrunner: "/usr/bin/bwrap" exceeded its 45s timeout`)}, false},
+		{"cancelled", resultRunner{err: fmt.Errorf("toolrunner: run: %w", context.Canceled)}, false},
+		{"deadline", resultRunner{err: fmt.Errorf("toolrunner: run: %w", context.DeadlineExceeded)}, false},
+		{"renderer refused the input", exit(1, "Error: parse error at (web/templates/bwrap: x.yaml:1)\n"), false},
+		{"renderer killed", exit(137, ""), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeTree(t, root, map[string]string{
+				"chart/Chart.yaml":           "apiVersion: v2\nname: web\nversion: 0.1.0\n",
+				"overlay/kustomization.yaml": "resources: []\n",
+			})
+			rep, err := New().WithHelmRunner(tc.runner).WithKustomizeRunner(tc.runner).ScanConfigsReport(context.Background(), root)
+			if err != nil {
+				t.Fatalf("ScanConfigsReport: %v", err)
+			}
+			helmReason, kustomizeReason := helmUnknownFailure, kustomizeFailed
+			if tc.notStarted {
+				helmReason, kustomizeReason = helmNotStarted, kustomizeNotStarted
+			}
+			want := []ports.MisconfigUnprocessedInput{
+				{Path: "chart", Kind: ports.MisconfigInputHelmChart, Reason: helmReason},
+				{Path: "overlay", Kind: ports.MisconfigInputKustomization, Reason: kustomizeReason},
+			}
+			if !reflect.DeepEqual(rep.UnprocessedInputs, want) {
+				t.Fatalf("unprocessed = %+v, want %+v", rep.UnprocessedInputs, want)
+			}
+		})
+	}
+}
+
+// A direct run whose binary exists but cannot be executed is a start failure too, while one that runs and
+// refuses its input is a failed render.
+func TestDirectRendererStartFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses executable file modes")
+	}
+	root, bin := t.TempDir(), t.TempDir()
+	writeTree(t, root, map[string]string{
+		"chart/Chart.yaml":           "apiVersion: v2\nname: web\nversion: 0.1.0\n",
+		"overlay/kustomization.yaml": "resources: []\n",
+	})
+	for script, want := range map[string][]string{
+		"#!/nonexistent/interpreter\n":              {helmNotStarted, kustomizeNotStarted},
+		"#!/bin/sh\nexec /nonexistent/renderer\n":   {helmNotStarted, kustomizeNotStarted},
+		"#!/bin/sh\necho 'Error: no' >&2\nexit 1\n": {helmUnknownFailure, "kustomize build failed, so this overlay's patches were not applied"},
+	} {
+		tool := filepath.Join(bin, "tool")
+		if err := os.WriteFile(tool, []byte(script), 0o755); err != nil { // #nosec G306 -- the test executes it.
+			t.Fatal(err)
+		}
+		s := New().WithHelmDirect().WithKustomizeDirect()
+		s.helmBin, s.kustomizeBin = tool, tool
+		rep, err := s.ScanConfigsReport(context.Background(), root)
+		if err != nil {
+			t.Fatalf("ScanConfigsReport: %v", err)
+		}
+		var got []string
+		for _, in := range rep.UnprocessedInputs {
+			got = append(got, in.Reason)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("script %q: reasons = %q, want %q", script, got, want)
 		}
 	}
 }

@@ -323,8 +323,8 @@ An input left unrendered is reported, never returned as a clean result:
 
 | Situation | What is reported |
 | --- | --- |
-| Helm rendering disabled, binary absent, or the render failed | an unrendered chart, with the reason |
-| Kustomize rendering disabled, binary absent, the render failed, or the render budget was reached | an unassessed input, with the reason |
+| Helm rendering disabled, binary absent, the renderer could not start, or the render failed | an unrendered chart, with the reason |
+| Kustomize rendering disabled, binary absent, the renderer could not start, the render failed, or the render budget was reached | an unassessed input, with the reason |
 | A Kubernetes `List` holds an item that could not be read | an unassessed input that names the file |
 | The aliases of a Kubernetes object take more work to read than the file size allows | an unassessed input that names the file |
 
