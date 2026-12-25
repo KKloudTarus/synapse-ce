@@ -16,7 +16,7 @@ type sloLateProbe struct {
 }
 
 func (p sloLateProbe) HasLateCorrelationDetection(ctx context.Context, engagement shared.ID, position correlation.SourcePosition, asOf time.Time) (bool, error) {
-	after := correlation.SourcePosition{RecordedAt: position.RecordedAt.Add(-correlation.LateStoreWindow)}
+	after := correlation.SourcePosition{}
 	for {
 		records, more, err := p.source.ListCorrelationSourcePage(ctx, engagement, after, position, asOf, 1000)
 		if err != nil {

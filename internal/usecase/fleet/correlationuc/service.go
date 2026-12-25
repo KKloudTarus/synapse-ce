@@ -150,8 +150,7 @@ func (s *Service) Backlog(ctx context.Context) ([]shared.ID, error) {
 	return lister.ListCorrelationBacklog(ctx)
 }
 
-// storedLate reports whether a detection recorded at most correlation.LateStoreWindow before position has no
-// assignment: it was stored after the snapshot up to position had read past it.
+// storedLate reports whether a retained detection at or before position has no assignment.
 func (s *Service) storedLate(ctx context.Context, engagementID shared.ID, position correlation.SourcePosition) (bool, error) {
 	if position.RecordedAt.IsZero() {
 		return false, nil // no snapshot completed, so none read past a detection

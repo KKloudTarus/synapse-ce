@@ -164,14 +164,13 @@ func TestCorrelationAssignsDetectionsStoredOutOfOrder(t *testing.T) {
 		t.Fatalf("backlog after the resumed run = %v, want none", got)
 	}
 
-	// Beyond the lookback a detection waits until a newer one arrives, as the guide says.
-	storeLate(t, f, "beyond", base.Add(-correlation.LateStoreWindow-time.Second))
-	if got := lateBacklog(t, f); len(got) != 0 {
-		t.Fatalf("backlog with a detection beyond the lookback = %v, want none", got)
+	// A detection stored much later is recovered without another detection.
+	storeLate(t, f, "beyond", base.Add(-24*time.Hour))
+	if got := lateBacklog(t, f); !reflect.DeepEqual(got, []shared.ID{"eng-1"}) {
+		t.Fatalf("backlog with a detection stored late = %v, want eng-1", got)
 	}
-	storeLate(t, f, "n", base.Add(time.Second))
 	runLate(t, fast)
-	assignedOnce(t, f, "a", "b", "beyond", "n", "z")
+	assignedOnce(t, f, "a", "b", "beyond", "z")
 }
 
 // detectionRowsRead runs EXPLAIN ANALYZE of the backlog for tenant-a under the runtime role and returns how
@@ -214,9 +213,8 @@ func detectionRowsRead(t *testing.T, f *identityFixture) (int, float64) {
 }
 
 // A caught-up engagement whose detections all have assignments is not in the backlog, and the listing reads
-// only the detections of the lookback before its completed position. One unassigned detection inside the
-// lookback puts it in the backlog.
-func TestCorrelationBacklogReadsOnlyTheLookbackOfACaughtUpEngagement(t *testing.T) {
+// no detection history when the pending index is empty. A late detection puts it in the backlog.
+func TestCorrelationBacklogDoesNotReadAssignedHistory(t *testing.T) {
 	f := newIdentityFixture(t)
 	const detections = 3000
 	start := time.Now().UTC().Truncate(time.Microsecond).Add(-2 * time.Hour)
@@ -235,9 +233,8 @@ func TestCorrelationBacklogReadsOnlyTheLookbackOfACaughtUpEngagement(t *testing.
 	if _, err := f.admin.Exec(t.Context(), `ANALYZE`); err != nil {
 		t.Fatal(err)
 	}
-	window := float64(correlation.LateStoreWindow / time.Second)
-	if scans, read := detectionRowsRead(t, f); scans == 0 || read > window+2 {
-		t.Fatalf("%d scans of detections read %.0f of %d rows, want at most %.0f", scans, read, detections, window+2)
+	if scans, read := detectionRowsRead(t, f); read > 1 {
+		t.Fatalf("%d scans of detections read %.0f of %d rows, want at most one", scans, read, detections)
 	}
 	if got := lateBacklog(t, f); len(got) != 0 {
 		t.Fatalf("backlog of a caught-up engagement = %v, want none", got)
@@ -245,7 +242,7 @@ func TestCorrelationBacklogReadsOnlyTheLookbackOfACaughtUpEngagement(t *testing.
 
 	if _, err := f.admin.Exec(t.Context(), `INSERT INTO detections(tenant_id,id,engagement_id,asset_id,agent_id,rule_id,rule_version,class,severity,host_id,observed_at,evidence_id,batch_seq,detection,recorded_at)
 		SELECT tenant_id,'late',engagement_id,asset_id,agent_id,rule_id,rule_version,class,severity,host_id,observed_at,evidence_id,batch_seq,detection,$1
-		FROM detections WHERE id='d000'`, last.RecordedAt.Add(-correlation.LateStoreWindow/2)); err != nil {
+		FROM detections WHERE id='d000'`, last.RecordedAt.Add(-24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	if got := lateBacklog(t, f); !reflect.DeepEqual(got, []shared.ID{"eng-1"}) {
@@ -310,7 +307,7 @@ func assignStored(t *testing.T, f *identityFixture, engagement shared.ID, ids ..
 func TestCorrelationLateProbe(t *testing.T) {
 	f := newIdentityFixture(t)
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	seedBacklogEngagement(t, f, "tenant-a", "eng-1", now.Add(-correlation.LateStoreWindow), now)
+	seedBacklogEngagement(t, f, "tenant-a", "eng-1", now.Add(-24*time.Hour), now)
 	seedCheckpoint(t, f, "tenant-a", "eng-1", false, correlation.SourcePosition{RecordedAt: now, ID: "d001"}, now)
 	assignStored(t, f, "eng-1", "d001")
 	repo := NewCorrelationStateRepository(f.runtime)
@@ -332,8 +329,7 @@ func TestCorrelationLateProbe(t *testing.T) {
 	}
 }
 
-// The backlog lists an engagement whose completed snapshot has an unassigned detection at most
-// LateStoreWindow before its position, and no other one.
+// The backlog lists an engagement with any retained unassigned detection behind its completed position.
 func TestCorrelationBacklogListsDetectionsStoredBehindTheCompletedPosition(t *testing.T) {
 	f := newIdentityFixture(t)
 	now := time.Now().UTC().Truncate(time.Microsecond)
@@ -346,10 +342,9 @@ func TestCorrelationBacklogListsDetectionsStoredBehindTheCompletedPosition(t *te
 	}
 	behind("tenant-a", "stored-behind", old, old.Add(-3*time.Second))
 	behind("tenant-a", "same-instant", old, old)
-	behind("tenant-a", "at-the-edge", old, old.Add(-correlation.LateStoreWindow))
-	// None of these waits.
+	behind("tenant-a", "at-the-edge", old, old.Add(-24*time.Hour))
 	behind("tenant-a", "assigned", old, old.Add(-3*time.Second), "d000")
-	behind("tenant-a", "beyond", old, old.Add(-correlation.LateStoreWindow-time.Microsecond))
+	behind("tenant-a", "beyond", old, old.Add(-48*time.Hour))
 	behind("tenant-a", "expired", old, old.Add(-3*time.Second))
 	if _, err := f.admin.Exec(t.Context(), `UPDATE detections SET expires_at=$1 WHERE engagement_id='expired' AND id='d000'`, old); err != nil {
 		t.Fatal(err)
@@ -359,7 +354,7 @@ func TestCorrelationBacklogListsDetectionsStoredBehindTheCompletedPosition(t *te
 
 	repo := NewCorrelationStateRepository(f.runtime)
 	for tenant, want := range map[shared.ID][]shared.ID{
-		"tenant-a": {"at-the-edge", "same-instant", "stored-behind"},
+		"tenant-a": {"at-the-edge", "beyond", "same-instant", "stored-behind"},
 		"tenant-b": {"other-tenant"},
 	} {
 		got, err := repo.ListCorrelationBacklog(shared.WithTenant(t.Context(), tenant))

@@ -37,23 +37,24 @@ func (p *correlationLateProbe) HasLateCorrelationDetection(ctx context.Context, 
 	defer p.records.mu.Unlock()
 	p.state.mu.Lock()
 	defer p.state.mu.Unlock()
-	lower := position.RecordedAt.Add(-correlation.LateStoreWindow)
-	buckets := p.records.positions[tenant][engagementID]
-	for second := lower.Unix(); ; second++ {
-		for id := range buckets[second] {
-			if err := ctx.Err(); err != nil {
-				return false, err
-			}
-			record := p.records.byTenant[tenant][recKey{eng: engagementID, id: id}]
-			if record.RecordedAt.Before(lower) || sourceAfter(correlation.SourcePosition{RecordedAt: record.RecordedAt, ID: id}, position) || record.Expired(asOf) {
-				continue
-			}
-			if _, assigned := p.state.ledger[tenant][engagementID][id]; !assigned {
-				return true, nil
-			}
+	pending := p.records.pending[tenant][engagementID]
+	for id := range pending {
+		if err := ctx.Err(); err != nil {
+			return false, err
 		}
-		if second == position.RecordedAt.Unix() {
-			break
+		if _, assigned := p.state.ledger[tenant][engagementID][id]; assigned {
+			delete(pending, id)
+			continue
+		}
+		record := p.records.byTenant[tenant][recKey{eng: engagementID, id: id}]
+		if !sourceAfter(correlation.SourcePosition{RecordedAt: record.RecordedAt, ID: id}, position) && !record.Expired(asOf) {
+			return true, nil
+		}
+	}
+	if len(pending) == 0 {
+		delete(p.records.pending[tenant], engagementID)
+		if len(p.records.pending[tenant]) == 0 {
+			delete(p.records.pending, tenant)
 		}
 	}
 	return false, nil

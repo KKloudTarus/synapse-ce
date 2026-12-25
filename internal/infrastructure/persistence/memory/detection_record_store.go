@@ -24,17 +24,17 @@ type recKey struct{ eng, id shared.ID }
 // Postgres store gets from RLS. Within a tenant, a row is keyed by (engagement, id) to match the Postgres
 // uniqueness key. It keeps deep copies so a caller mutating a returned record cannot corrupt stored state.
 type DetectionRecordStore struct {
-	mu        sync.Mutex
-	byTenant  map[shared.ID]map[recKey]detection.Record // tenant -> (engagement, record id) -> record
-	positions map[shared.ID]map[shared.ID]map[int64]map[shared.ID]struct{}
-	now       func() time.Time
+	mu       sync.Mutex
+	byTenant map[shared.ID]map[recKey]detection.Record // tenant -> (engagement, record id) -> record
+	pending  map[shared.ID]map[shared.ID]map[shared.ID]struct{}
+	now      func() time.Time
 }
 
 var _ ports.DetectionRecordStore = (*DetectionRecordStore)(nil)
 
 // NewDetectionRecordStore constructs the store.
 func NewDetectionRecordStore() *DetectionRecordStore {
-	return &DetectionRecordStore{byTenant: map[shared.ID]map[recKey]detection.Record{}, positions: map[shared.ID]map[shared.ID]map[int64]map[shared.ID]struct{}{}, now: func() time.Time { return time.Now().UTC() }}
+	return &DetectionRecordStore{byTenant: map[shared.ID]map[recKey]detection.Record{}, pending: map[shared.ID]map[shared.ID]map[shared.ID]struct{}{}, now: func() time.Time { return time.Now().UTC() }}
 }
 
 // SetClock overrides the store's clock (tests only), so expiry-on-read is deterministic.
@@ -59,18 +59,13 @@ func (s *DetectionRecordStore) AppendDetection(ctx context.Context, r detection.
 		return nil
 	}
 	s.byTenant[tenant][k] = cloneRecord(r)
-	if s.positions[tenant] == nil {
-		s.positions[tenant] = map[shared.ID]map[int64]map[shared.ID]struct{}{}
+	if s.pending[tenant] == nil {
+		s.pending[tenant] = map[shared.ID]map[shared.ID]struct{}{}
 	}
-	if s.positions[tenant][r.EngagementID] == nil {
-		s.positions[tenant][r.EngagementID] = map[int64]map[shared.ID]struct{}{}
+	if s.pending[tenant][r.EngagementID] == nil {
+		s.pending[tenant][r.EngagementID] = map[shared.ID]struct{}{}
 	}
-	buckets := s.positions[tenant][r.EngagementID]
-	second := r.RecordedAt.Unix()
-	if buckets[second] == nil {
-		buckets[second] = map[shared.ID]struct{}{}
-	}
-	buckets[second][r.ID] = struct{}{}
+	s.pending[tenant][r.EngagementID][r.ID] = struct{}{}
 	return nil
 }
 
@@ -220,19 +215,13 @@ func (s *DetectionRecordStore) DeleteDetection(ctx context.Context, engagementID
 	if _, exists := s.byTenant[tenant][key]; !exists {
 		return false, nil
 	}
-	record := s.byTenant[tenant][key]
 	delete(s.byTenant[tenant], key)
-	buckets := s.positions[tenant][engagementID]
-	second := record.RecordedAt.Unix()
-	delete(buckets[second], record.ID)
-	if len(buckets[second]) == 0 {
-		delete(buckets, second)
+	delete(s.pending[tenant][engagementID], detectionID)
+	if len(s.pending[tenant][engagementID]) == 0 {
+		delete(s.pending[tenant], engagementID)
 	}
-	if len(buckets) == 0 {
-		delete(s.positions[tenant], engagementID)
-	}
-	if len(s.positions[tenant]) == 0 {
-		delete(s.positions, tenant)
+	if len(s.pending[tenant]) == 0 {
+		delete(s.pending, tenant)
 	}
 	return true, nil
 }

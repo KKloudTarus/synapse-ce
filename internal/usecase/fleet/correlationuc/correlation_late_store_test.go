@@ -136,7 +136,7 @@ func TestADetectionStoredAfterANewerOneIsAssignedWithoutAnother(t *testing.T) {
 	}
 	s.assignedOnce(t, "a", "b", "c")
 
-	// Caught up and quiet: a step begins no snapshot, although a, b and c are inside the lookback.
+	// Caught up and quiet: a step begins no snapshot after all detections are assigned.
 	before := s.revision(t)
 	for range 3 {
 		result, err := svc.CorrelateEngagement(testCtx(), "agent-1", "eng-1")
@@ -149,12 +149,11 @@ func TestADetectionStoredAfterANewerOneIsAssignedWithoutAnother(t *testing.T) {
 	}
 }
 
-// Three API replicas correlate one engagement. Their receipt times differ from the order in which the rows
-// are stored by up to LateStoreWindow, because their clocks differ. A detection that a slower replica
-// received just before b is stored after b was correlated, and the run on that replica assigns it.
-func TestReplicaClocksWithinTheLookbackLoseNoDetection(t *testing.T) {
+// Three API replicas correlate one engagement. A detection received by a slower replica
+// is stored after a newer detection has been correlated and is assigned by the next run.
+func TestReplicaClocksLoseNoDetection(t *testing.T) {
 	s := newLateStore()
-	fast, slow, slowest := s.replica(t, 0, 0), s.replica(t, -1500*time.Millisecond, 0), s.replica(t, -correlation.LateStoreWindow, 0)
+	fast, slow, slowest := s.replica(t, 0, 0), s.replica(t, -1500*time.Millisecond, 0), s.replica(t, -10*time.Second, 0)
 	b := lateBase.Add(time.Minute)
 	s.store(t, "b", b)
 	s.run(t, fast)
@@ -162,7 +161,7 @@ func TestReplicaClocksWithinTheLookbackLoseNoDetection(t *testing.T) {
 	if steps := s.run(t, slow); steps != 3 {
 		t.Fatalf("a1 took %d steps, want 3", steps)
 	}
-	s.store(t, "a2", b.Add(-correlation.LateStoreWindow)) // exactly at the edge of the lookback
+	s.store(t, "a2", b.Add(-10*time.Second))
 	if steps := s.run(t, slowest); steps != 3 {
 		t.Fatalf("a2 took %d steps, want 3", steps)
 	}
@@ -178,21 +177,28 @@ func TestReplicaClocksWithinTheLookbackLoseNoDetection(t *testing.T) {
 	}
 }
 
-// A detection received more than LateStoreWindow before the newest correlated one is beyond the lookback.
-// It waits until a newer detection starts a snapshot, as the guide says.
-func TestADetectionBeyondTheLookbackWaitsForANewerOne(t *testing.T) {
+// A retained detection stored after the completed snapshot is recovered even when its receipt time is much older.
+func TestDetectionStoredOverADayLateIsAssignedWithoutAnother(t *testing.T) {
 	s := newLateStore()
 	svc := s.replica(t, 0, 0)
 	b := lateBase.Add(time.Minute)
 	s.store(t, "b", b)
 	s.run(t, svc)
-	s.store(t, "z", b.Add(-correlation.LateStoreWindow-time.Microsecond))
-	if steps := s.run(t, svc); steps != 1 || len(s.incidents.events) != 1 {
-		t.Fatalf("z: %d steps, %d incident events; want 1 and 1", steps, len(s.incidents.events))
+	s.storeObserved(t, "z", b.Add(-25*time.Hour), b.Add(-time.Second))
+	if steps := s.run(t, svc); steps != 3 {
+		t.Fatalf("late detection took %d steps, want 3", steps)
 	}
-	s.store(t, "c", b.Add(time.Second))
-	s.run(t, svc)
-	s.assignedOnce(t, "b", "c", "z")
+	s.assignedOnce(t, "b", "z")
+	before := s.revision(t)
+	for range 3 {
+		if steps := s.run(t, svc); steps != 1 {
+			t.Fatalf("idle run took %d steps, want 1", steps)
+		}
+	}
+	if after := s.revision(t); after != before {
+		t.Fatalf("idle steps moved the checkpoint from revision %d to %d", before, after)
+	}
+	s.assignedOnce(t, "b", "z")
 }
 
 // A detection stored while a snapshot is open, after the snapshot has read past its receipt time, makes the
@@ -223,9 +229,8 @@ func TestCompletingStepReportsADetectionStoredBehindTheSnapshot(t *testing.T) {
 	s.assignedOnce(t, "a", "d1", "d2")
 }
 
-// The lookback reads every page of the window: with one detection per page, a late detection behind two
-// assigned ones is still found.
-func TestTheLookbackReadsEveryPageOfTheWindow(t *testing.T) {
+// A snapshot with one detection per page finds the late detection and preserves the existing assignments.
+func TestLateDetectionWithSingleRecordPages(t *testing.T) {
 	s := newLateStore()
 	svc := s.replica(t, 0, 1)
 	b := lateBase.Add(time.Minute)
@@ -252,8 +257,8 @@ func TestALateDetectionAtTheSameInstantIsAssigned(t *testing.T) {
 	s.assignedOnce(t, "d-1", "d-2")
 }
 
-// An unassigned detection inside the lookback that has expired is not correlated, so it starts no snapshot.
-func TestAnExpiredDetectionInTheLookbackStartsNoSnapshot(t *testing.T) {
+// An expired, unassigned detection starts no snapshot.
+func TestAnExpiredDetectionStartsNoSnapshot(t *testing.T) {
 	s := newLateStore()
 	svc := s.replica(t, 0, 0) // its clock is lateBase plus an hour
 	s.store(t, "b", lateBase)

@@ -42,13 +42,14 @@ func (r *CorrelationStateRepository) HasLateCorrelationDetection(ctx context.Con
 	var found bool
 	err = WithContextTenant(ctx, r.pool, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `SELECT EXISTS (
-			SELECT 1 FROM detections d
-			WHERE d.tenant_id=$1 AND d.engagement_id=$2
-			  AND d.recorded_at >= $3 AND (d.recorded_at,d.id) <= ($4,$5)
-			  AND (d.expires_at IS NULL OR d.expires_at > $6)
-			  AND NOT EXISTS (SELECT 1 FROM correlation_assignments a
-			    WHERE a.tenant_id=d.tenant_id AND a.engagement_id=d.engagement_id AND a.signal_id=d.id)
-		)`, tenant.String(), engagementID.String(), position.RecordedAt.Add(-correlation.LateStoreWindow), position.RecordedAt, position.ID.String(), asOf).Scan(&found)
+            SELECT 1 FROM correlation_pending_detections p
+            JOIN detections d ON d.tenant_id=p.tenant_id AND d.engagement_id=p.engagement_id AND d.id=p.signal_id
+            WHERE p.tenant_id=$1 AND p.engagement_id=$2
+              AND (p.recorded_at,p.signal_id) <= ($3,$4)
+              AND (d.expires_at IS NULL OR d.expires_at > $5)
+              AND NOT EXISTS (SELECT 1 FROM correlation_assignments a
+                WHERE a.tenant_id=p.tenant_id AND a.engagement_id=p.engagement_id AND a.signal_id=p.signal_id)
+        )`, tenant.String(), engagementID.String(), position.RecordedAt, position.ID.String(), asOf).Scan(&found)
 	})
 	if err != nil {
 		return false, fmt.Errorf("probe late correlation detections: %w", err)
@@ -136,40 +137,25 @@ func (r *CorrelationStateRepository) LoadCorrelationState(ctx context.Context, e
 	return out, nil
 }
 
-// correlationBacklogSQL lists the engagements of $1 with work, leaving out a completed or archived one whose
-// correlation never started. Under row-level security the row comparison can
-// be only a filter, so MATERIALIZED fixes the completed position first and ORDER BY recorded_at LIMIT 1 makes
-// each probe walk the index and stop at the first waiting row instead of reading every detection. The second
-// probe finds a detection stored after the snapshot up to the completed position read past it: it reads only
-// the detections of correlation.LateStoreWindow before that position and stops at the first unassigned one.
-var correlationBacklogSQL = fmt.Sprintf(`
+// correlationBacklogSQL lists stale engagements with active work or retained, unassigned detections.
+// An assignment can race the backfill, so pending rows are checked against the ledger.
+const correlationBacklogSQL = `
 WITH w AS MATERIALIZED (
-  SELECT e.id, c.updated_at, c.phase,
-         COALESCE(c.completed_recorded_at, '-infinity') AS after_at,
-         COALESCE(c.completed_id, '') AS after_id,
-         COALESCE(c.completed_recorded_at, '-infinity') - interval '%d milliseconds' AS lookback_at
+  SELECT e.id, c.updated_at, c.phase
   FROM engagements e
   LEFT JOIN correlation_checkpoints c ON c.tenant_id = e.tenant_id AND c.engagement_id = e.id
   WHERE e.tenant_id = $1 AND (c.updated_at IS NULL OR c.updated_at < now() - interval '30 seconds')
     AND (e.status NOT IN ('completed','archived') OR c.engagement_id IS NOT NULL))
 SELECT w.id FROM w
-WHERE w.phase <> '' OR (
-  SELECT true FROM detections d
-  WHERE d.tenant_id = $1 AND d.engagement_id = w.id
-    AND d.recorded_at < now() - interval '30 seconds'
+WHERE w.phase <> '' OR EXISTS (
+  SELECT 1 FROM correlation_pending_detections p
+  JOIN detections d ON d.tenant_id=p.tenant_id AND d.engagement_id=p.engagement_id AND d.id=p.signal_id
+  WHERE p.tenant_id=$1 AND p.engagement_id=w.id
+    AND p.recorded_at < now() - interval '30 seconds'
     AND (d.expires_at IS NULL OR d.expires_at > now())
-    AND (d.recorded_at, d.id) > (w.after_at, w.after_id)
-  ORDER BY d.recorded_at LIMIT 1) OR (
-  SELECT true FROM detections d
-  WHERE d.tenant_id = $1 AND d.engagement_id = w.id
-    AND d.recorded_at < now() - interval '30 seconds'
-    AND (d.expires_at IS NULL OR d.expires_at > now())
-    AND d.recorded_at >= w.lookback_at
-    AND (d.recorded_at, d.id) < (w.after_at, w.after_id)
     AND NOT EXISTS (SELECT 1 FROM correlation_assignments a
-                    WHERE a.tenant_id = $1 AND a.engagement_id = w.id AND a.signal_id = d.id)
-  ORDER BY d.recorded_at LIMIT 1)
-ORDER BY w.updated_at NULLS FIRST, w.id`, correlation.LateStoreWindow.Milliseconds())
+      WHERE a.tenant_id=p.tenant_id AND a.engagement_id=p.engagement_id AND a.signal_id=p.signal_id))
+ORDER BY w.updated_at NULLS FIRST, w.id`
 
 // ListCorrelationBacklog implements ports.CorrelationBacklogLister. The 30 seconds leave out work that a run
 // in another process is advancing and detections whose own batch is about to correlate them.

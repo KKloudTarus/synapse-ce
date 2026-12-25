@@ -86,13 +86,6 @@ type SourcePosition struct {
 	ID         shared.ID
 }
 
-// LateStoreWindow is how far before a completed snapshot position a detection's receipt time may lie and
-// the detection still be correlated when it is stored only after that snapshot read past it. RecordedAt is
-// the receipt time by the clock of the API process that received the batch, taken before the row is stored,
-// so this is the largest clock difference between API replicas that correlation covers, less the time a
-// replica takes from receiving a batch to storing the detection.
-const LateStoreWindow = 10 * time.Second
-
 // SignalPosition is a deterministic staged-signal event-time cursor.
 type SignalPosition struct {
 	OccurredAt time.Time

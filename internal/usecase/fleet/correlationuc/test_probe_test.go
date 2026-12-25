@@ -17,7 +17,7 @@ type testLateProbe struct {
 }
 
 func (p testLateProbe) HasLateCorrelationDetection(ctx context.Context, engagementID shared.ID, position correlation.SourcePosition, asOf time.Time) (bool, error) {
-	after := correlation.SourcePosition{RecordedAt: position.RecordedAt.Add(-correlation.LateStoreWindow)}
+	after := correlation.SourcePosition{}
 	for {
 		records, more, err := p.source.ListCorrelationSourcePage(ctx, engagementID, after, position, asOf, p.pageSize)
 		if err != nil {

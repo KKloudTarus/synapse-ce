@@ -557,6 +557,14 @@ func GrantRuntimePrivileges(ctx context.Context, adminDSN, runtimeDSN string, ha
 			"GRANT SELECT, INSERT ON response_audit_intents TO "+quotedHaltRole,
 		)
 	}
+	// Only the detection and assignment triggers maintain pending work.
+	var pendingInstalled bool
+	if err := adminDB.QueryRowContext(ctx, "SELECT to_regclass('public.correlation_pending_detections') IS NOT NULL").Scan(&pendingInstalled); err != nil {
+		return fmt.Errorf("inspect pending correlation table: %w", err)
+	}
+	if pendingInstalled {
+		statements = append(statements, "REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public.correlation_pending_detections FROM "+quotedRole)
+	}
 	// This registry intentionally sits outside a tenant session. Its single-row
 	// lookup and row-locked admission use SECURITY DEFINER; never leave direct
 	// DML or unscoped SELECT granted by the generic runtime grant.

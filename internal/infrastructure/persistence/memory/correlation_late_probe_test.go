@@ -11,7 +11,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 )
 
-func TestCorrelationLateProbeHonorsWindowAssignmentsAndTenant(t *testing.T) {
+func TestCorrelationLateProbeHonorsAssignmentsAndTenant(t *testing.T) {
 	records, state := NewDetectionRecordStore(), NewCorrelationStateStore()
 	probe := NewCorrelationLateProbe(records, state)
 	ctx := ctxT("t1")
@@ -33,8 +33,12 @@ func TestCorrelationLateProbeHonorsWindowAssignmentsAndTenant(t *testing.T) {
 		}
 	}
 	check(false)
+	if len(records.pending["t1"]["e1"]) != 0 {
+		t.Fatal("assigned records remain pending after idle probe")
+	}
+	check(false)
 	late := drRecord(t, "late", "t1", "e1", "agent:1", 1, time.Time{})
-	late.RecordedAt = upper.RecordedAt.Add(-correlation.LateStoreWindow)
+	late.RecordedAt = upper.RecordedAt.Add(-25 * time.Hour)
 	if err := records.AppendDetection(ctx, late); err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +48,7 @@ func TestCorrelationLateProbeHonorsWindowAssignmentsAndTenant(t *testing.T) {
 	if err := records.AppendDetection(ctx, late); err != nil {
 		t.Fatal(err)
 	}
-	check(false)
+	check(true)
 	late.RecordedAt = upper.RecordedAt
 	late.ExpiresAt = upper.RecordedAt
 	records.DeleteDetection(ctx, "e1", "late")
@@ -52,6 +56,10 @@ func TestCorrelationLateProbeHonorsWindowAssignmentsAndTenant(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(false)
+	found, err := probe.HasLateCorrelationDetection(ctx, "e1", upper, upper.RecordedAt.Add(-time.Second))
+	if err != nil || !found {
+		t.Fatalf("earlier retention time: found %v, err %v", found, err)
+	}
 	late.ExpiresAt = time.Time{}
 	records.DeleteDetection(ctx, "e1", "late")
 	late.TenantID = "t2"
@@ -62,12 +70,10 @@ func TestCorrelationLateProbeHonorsWindowAssignmentsAndTenant(t *testing.T) {
 	if _, err := records.DeleteDetection(ctxT("t2"), "e1", "late"); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := records.positions["t2"]; ok {
+	if _, ok := records.pending["t2"]; ok {
 		t.Fatal("empty tenant bucket retained")
 	}
-	if _, ok := records.positions["t1"]["e1"][upper.RecordedAt.Add(-correlation.LateStoreWindow).Unix()]; ok {
-		t.Fatal("empty time bucket retained")
-	}
+
 }
 
 func BenchmarkCorrelationProbeWithConcurrentWrites(b *testing.B) {
@@ -122,12 +128,12 @@ func BenchmarkCorrelationLateProbe(b *testing.B) {
 	records, state := NewDetectionRecordStore(), NewCorrelationStateStore()
 	now := time.Unix(1000, 0).UTC()
 	records.byTenant["t1"] = make(map[recKey]detection.Record, 10000)
-	records.positions["t1"] = map[shared.ID]map[int64]map[shared.ID]struct{}{"e1": {now.Unix(): make(map[shared.ID]struct{}, 10000)}}
+	records.pending["t1"] = map[shared.ID]map[shared.ID]struct{}{"e1": make(map[shared.ID]struct{}, 10000)}
 	state.ledger["t1"] = map[shared.ID]map[shared.ID]struct{}{"e1": make(map[shared.ID]struct{}, 10000)}
 	for i := 0; i < 10000; i++ {
 		id := shared.ID(fmt.Sprintf("a%05d", i))
 		records.byTenant["t1"][recKey{eng: "e1", id: id}] = detection.Record{ID: id, EngagementID: "e1", RecordedAt: now}
-		records.positions["t1"]["e1"][now.Unix()][id] = struct{}{}
+		records.pending["t1"]["e1"][id] = struct{}{}
 		state.ledger["t1"]["e1"][id] = struct{}{}
 	}
 	probe := NewCorrelationLateProbe(records, state)

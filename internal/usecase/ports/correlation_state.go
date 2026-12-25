@@ -17,7 +17,7 @@ type CorrelationDetectionSource interface {
 	ListCorrelationSourcePage(ctx context.Context, engagementID shared.ID, after, through correlation.SourcePosition, retentionAsOf time.Time, limit int) ([]detection.Record, bool, error)
 }
 
-// CorrelationLateProbe finds unassigned, retained records in a completed source window.
+// CorrelationLateProbe finds unassigned, retained records at or before the completed source position.
 type CorrelationLateProbe interface {
 	HasLateCorrelationDetection(context.Context, shared.ID, correlation.SourcePosition, time.Time) (bool, error)
 }
@@ -41,7 +41,7 @@ type CorrelationStateStore interface {
 // it; an in-memory store has no work that outlives the process and does not.
 type CorrelationBacklogLister interface {
 	// ListCorrelationBacklog returns the ctx tenant's engagements that have an open snapshot, or a stored
-	// detection after their last completed snapshot or, without an assignment, at most
-	// correlation.LateStoreWindow before it, and that had no progress for a short while.
+	// detection after their last completed snapshot or a retained detection without an assignment
+	// at or before it, and that had no progress for a short while.
 	ListCorrelationBacklog(ctx context.Context) ([]shared.ID, error)
 }

@@ -749,16 +749,14 @@ A blocked engagement does not hold back the others. It logs one warning per pass
 the pass. The warning stops when nothing is left to correlate. `POST /api/v1/fleet/engagements/{id}/correlate`
 still runs one step on demand.
 
-Correlation orders detections by receipt time, which the API process that receives a batch takes from its own
-clock before it stores the detections. A detection can therefore be stored after one with a later receipt
-time was correlated. Correlation also looks 10 seconds back from the last correlated receipt time for
-detections without an assignment and correlates them without waiting for a newer detection; with
-PostgreSQL, the reconciliation pass resumes such an engagement too. This covers API replicas whose clocks
-differ by up to 10 seconds, less the time a replica takes from receiving a batch to storing its last
-detection. A detection received longer before that is correlated only when a newer one arrives, so keep the
-clocks of API replicas synchronized. This check reads the detections of those 10 seconds when a snapshot
-finishes, on every step that finds no newer detection, and on every reconciliation pass for each engagement
-that made no progress for 30 seconds.
+Each API replica records the receipt time before storing a batch. A slow write or a difference between
+replica clocks can put a detection behind the last completed snapshot. Correlation checks for unassigned
+detections when a snapshot finishes and when no newer detection is available. PostgreSQL also tracks
+pending detections so reconciliation can resume a quiet engagement without another batch.
+
+Recovery has no fixed clock-skew limit for retained, unexpired detections. Keep replica clocks synchronized
+because timestamps still affect retention and when a detection becomes eligible for reconciliation.
+Recovery does not restore expired or deleted records.
 
 ### Missing or contradictory timeline events
 

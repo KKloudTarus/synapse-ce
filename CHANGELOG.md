@@ -310,13 +310,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
-- **A detection stored after a newer one is correlated without waiting for another (#2521).** Correlation read
-  only detections received after the last correlated one, and the receipt time is taken before the detection
-  is stored, so a detection stored after a newer one had been correlated was left out until another detection
-  arrived, and an engagement that went quiet kept the gap. Correlation, and with PostgreSQL the reconciliation
-  pass, now also look 10 seconds back for detections without an assignment and correlate them once. This
-  covers API replicas whose clocks differ by up to 10 seconds, less the time from receiving a batch to storing
-  it. A detection received longer before still waits for a newer one.
+- **Correlation picks up late writes even when an engagement goes quiet (#2521).** A detection stored
+  after a newer one could wait indefinitely for another batch. Correlation now checks for unassigned
+  detections that are still within retention. PostgreSQL reconciliation can resume the engagement
+  without waiting for a new detection.
 - **C/C++ references keep their line numbers after a continued string or character literal (#2524).**
   A backslash at the end of a string or character literal joins it to the next line, and the scanner
   blanked the newline with the backslash, moving every later reference, resolved or unresolved, one line up
