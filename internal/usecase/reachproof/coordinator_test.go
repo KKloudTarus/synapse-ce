@@ -3,8 +3,11 @@ package reachproof
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/judgment"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
@@ -129,6 +132,33 @@ func TestRecordReachableMintsConfirmedTier2(t *testing.T) {
 	// proof path is in the rationale (C6), no file contents
 	if rec.verifies[0].rationale == "" || rec.verifies[0].rationale[:6] != "tier-2" {
 		t.Errorf("rationale should carry the proof, got %q", rec.verifies[0].rationale)
+	}
+}
+
+// A path whose text exceeds the rationale limit still gives a valid verdict, and the claim keeps every frame.
+func TestRecordBoundsTheRationaleOfALongPath(t *testing.T) {
+	path := make([]string, 128)
+	for i := range path {
+		path[i] = "app.main" + strings.Repeat("é", 40)
+	}
+	path[127] = "dep.vuln"
+	rec := &fakeRecorder{}
+	c := newCoord(t, fakeAnalyzer{res: []reachability.Result{{Symbol: "dep.vuln", Reachable: true, Path: path}}}, rec)
+	if _, err := c.Record(context.Background(), "eng-1", "/work", []ports.ReachabilitySubject{{FindingID: "f1", Symbols: []string{"dep.vuln"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.verifies) != 1 || len(rec.proposes) != 1 {
+		t.Fatalf("proposed %d, verified %d, want one each", len(rec.proposes), len(rec.verifies))
+	}
+	got := rec.verifies[0]
+	if err := (verdict.Verdict{Verifier: got.verifier, Score: got.score, Rationale: got.rationale}).Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if !utf8.ValidString(got.rationale) || !strings.HasSuffix(got.rationale, "...") || !strings.Contains(got.rationale, "reachable via app.main") {
+		t.Fatalf("rationale = %q", got.rationale)
+	}
+	if !slices.Equal(rec.proposes[0].claim.Path, path) {
+		t.Fatal("the claim lost path frames")
 	}
 }
 
