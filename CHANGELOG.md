@@ -310,10 +310,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
-- **Unresolved C/C++ references keep their line numbers after a continued string or character literal (#2524).**
+- **C/C++ references keep their line numbers after a continued string or character literal (#2524).**
   A backslash at the end of a string or character literal joins it to the next line, and the scanner
-  blanked the newline with the backslash, moving every later unresolved reference one line up per
-  continuation. It now keeps the newline and a CRLF pair in place while still hiding the literal's
+  blanked the newline with the backslash, moving every later reference, resolved or unresolved, one line up
+  per continuation. It now keeps the newline and a CRLF pair in place while still hiding the literal's
   contents, so reported locations match the source.
 - **A source file that is too large for static analysis no longer passes as analyzed.** Static analysis does not
   read a source file over 1 MiB or a notebook over 16 MiB, and used to skip it without a notice. `gate` and

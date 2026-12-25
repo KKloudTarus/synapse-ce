@@ -93,3 +93,28 @@ func TestCppContinuedLiteralKeepsReferencesUnchanged(t *testing.T) {
 		})
 	}
 }
+
+// Since #2544 resolved references carry a location too, a continued literal must not move them either.
+func TestCppResolvedReferenceLineAfterContinuedLiteral(t *testing.T) {
+	for name, body := range map[string]string{
+		"LF":   "const char *s = \"ab\\\ncd\";\n#include <algorithm>\nvoid f(int *a) { std::random_shuffle(a, a); }\n",
+		"CRLF": "const char *s = \"ab\\\r\ncd\";\r\n#include <algorithm>\r\nvoid f(int *a) { std::random_shuffle(a, a); }\r\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := writeCppTree(t, map[string]string{"a.cpp": body})
+			located, _, err := NewCppSymbolScanner().ScanUnresolvedSymbolRefs(context.Background(), dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var lines []int
+			for _, ref := range located {
+				if ref.Symbol == "std::random_shuffle" {
+					lines = append(lines, ref.Line)
+				}
+			}
+			if !reflect.DeepEqual(lines, []int{4}) {
+				t.Fatalf("std::random_shuffle lines = %v, want [4]; located = %+v", lines, located)
+			}
+		})
+	}
+}
