@@ -63,6 +63,9 @@ func scanHelmChart(ctx context.Context, runner ports.ToolRunner, direct bool, he
 			// (--unshare-all, no interface at all) rather than a filtered veth – stronger, and it does not
 			// depend on the egress applier being present. This neutralizes Helm's Sprig getHostByName.
 		})
+		if rendererNotStarted(ctx, res, err) {
+			return failed(helmNotStarted)
+		}
 		if err != nil || res.ExitCode != 0 {
 			return failed(helmFailureReason(res.Stderr))
 		}
@@ -81,6 +84,9 @@ func scanHelmChart(ctx context.Context, runner ports.ToolRunner, direct bool, he
 		stderr.max = maxHelmStderrBytes
 		cmd.Stdout, cmd.Stderr = cw, &stderr
 		if err := cmd.Run(); err != nil {
+			if rendererNotStarted(cctx, ports.ToolResult{}, err) {
+				return failed(helmNotStarted)
+			}
 			return failed(helmFailureReason(stderr.buf.Bytes()))
 		}
 		rendered = cw.buf.Bytes()

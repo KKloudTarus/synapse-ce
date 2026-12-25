@@ -63,7 +63,7 @@ the API could not register its routes, as in this example.
 `unknown` covers `sandbox`, `dast` and `cspm` when their work runs on `synapse-worker` (in
 `SYNAPSE_TOOL_EXECUTION_MODE=dispatch-only` the API constructs no sandbox, and the durable DAST verifier
 probes from the worker). It also covers `agent`, `ai_triage` and `taint` when the API cannot observe
-the model provider or sandboxed helper.
+the model provider or sandboxed helper, and the analysis helpers in dispatch-only mode.
 
 On PostgreSQL, enabled `notifications`, `ticketing` and `docpublish` depend on `synapse-worker`.
 Without a worker observation they report `unknown` with source `none` and omit both `observed_at`
@@ -82,6 +82,16 @@ Treat only `available` as ready. The fixed `reason` never contains a host path o
 - `docpublish` has no dedicated switch. Its `switch` field is empty and
   `enabled` reflects whether the API has PostgreSQL persistence. For schedules,
   see [document publishing requirements](#document-publishing).
+- `synapse_ast`, `helm` and `kustomize` are the analysis helpers. An API that runs scans itself
+  checks each one it uses once, at startup, the way a scan runs it. The result covers that API
+  process only and stays until a restart; `observed_at` says when it was taken. Restart the API after you
+  replace a helper: with the sandbox on, scans also refuse a helper that changed after its first use. `available` means the
+  helper answered. `unavailable` with source `this_process` means it is missing, cannot run or, for
+  `synapse_ast`, was built without its parser; `reason` says which. A dispatch-only API checks
+  nothing and reports an enabled helper as `unknown`: run `synapse-cli doctor` on the worker host.
+  Scans on the server render charts and overlays only in the sandbox, so `helm` and `kustomize` need
+  `SYNAPSE_MISCONFIG_ENABLED` and `SYNAPSE_SANDBOX_ENABLED`. `synapse_ast` has no switch of its own;
+  server scans use it for code quality only with the sandbox on, and for taint analysis also without it.
 - `dast` carries `operations`: `history` (reading recorded DAST outcomes from the evidence ledger),
   `verification` (proposing, approving and running a runtime verifier against an existing judgment)
   and `execution` (proposing and running a new authenticated scan). Each has a `state` of

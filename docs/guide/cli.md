@@ -207,6 +207,11 @@ An inventory truncated before it reached every directory the scanner reads is al
 because it may omit render inputs. Truncation inside build output the scanner skips leaves
 misconfig readiness as reported.
 
+Code-quality readiness runs the [`synapse-ast` helper](#the-synapse-ast-helper) once on an empty temporary
+directory, for about 2 seconds at most. It is partial when the helper is missing, fails the check (for
+example, because it was built for another CPU), does not answer in time, was built without its parser, or
+could not be checked because no temporary directory is writable. The reason says which.
+
 Doctor walks build output (`dist`, `build`, `target`, `coverage`, `.next`, `.gradle`,
 `__pycache__`) after the rest of the tree, for the lockfiles the scan reads there.
 
