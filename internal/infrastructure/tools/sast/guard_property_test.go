@@ -51,6 +51,32 @@ func TestGuardOnContainerPropertyCountsOnlyForThatProperty(t *testing.T) {
 			rule:  ssrf, confidence: "propagated",
 		},
 		{
+			name:  "guard on a sibling property named like an operator",
+			files: js("  const q = req.query\n  if (!validate(q.or)) return res.status(400).end()", "q.url"),
+			rule:  ssrf, confidence: "propagated",
+		},
+		{
+			name:  "guard on a sibling property named like a keyword",
+			files: js("  const q = req.query\n  if (!validate(q?.return)) return res.status(400).end()", "q.url"),
+			rule:  ssrf, confidence: "propagated",
+		},
+		{
+			name:  "guard on a sibling symbol named like an operator",
+			files: ruby("q[:and]"),
+			rule:  sqli, confidence: "propagated",
+		},
+		{
+			name:  "guard on the same property named like an operator",
+			files: js("  const q = req.query\n  if (!validate(q.or)) return res.status(400).end()", "q.or"),
+			rule:  ssrf, confidence: "guarded", want: "guard=line 4: if (!validate(q.or))",
+		},
+		{
+			name: "guard on a sibling property before a path too long to keep",
+			files: js("  const q = req.query\n  if (!validate(q.debug)) return res.status(400).end()\n  const a = q.url\n  const b = a\n"+
+				"  const c = b\n  const d = c\n  const e = d\n  const f = e", "f"),
+			rule: ssrf, confidence: "propagated",
+		},
+		{
 			name:  "guard on the same property",
 			files: js("  const q = req.query\n  if (!validate(q.url)) return res.status(400).end()", "q.url"),
 			rule:  ssrf, confidence: "guarded", want: "guard=line 4: if (!validate(q.url))",

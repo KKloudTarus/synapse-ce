@@ -1313,7 +1313,8 @@ func unguardedVariables(lines []string, firstLine int, text string, tainted map[
 var urlObjectPattern = regexp.MustCompile(`(?i)\b(?:URL|urlparse|urlsplit|url\.parse|URI\.parse)\s*\(`)
 
 // derivationReads returns the members of name that the step after its definition in st reads
-// (target = q.url, const { url: target } = q), or nil when that step uses name whole.
+// (target = q.url, const { url: target } = q): nil when that step uses name whole, and none when the step
+// is not known.
 func derivationReads(lines []string, firstLine int, name string, st taintState) []string {
 	at := slices.IndexFunc(st.Steps, func(step string) bool { return strings.HasPrefix(step, name+"<-") })
 	if at < 0 || at+1 >= len(st.Steps) {
@@ -1328,6 +1329,9 @@ func derivationReads(lines []string, firstLine int, name string, st taintState) 
 	}
 	if urlObjectPattern.MatchString(lineOf(st.Steps[at])) {
 		return nil
+	}
+	if _, source, _ := strings.Cut(st.Steps[at+1], "<-"); codeUsePosition(name, source) < 0 {
+		return []string{} // a long path drops steps in the middle, so the member is unknown
 	}
 	line := lineOf(st.Steps[at+1])
 	if reads := memberReads(name, line); len(reads) > 0 {
@@ -1552,6 +1556,9 @@ func guardOperands(code string) []string {
 	var operands []string
 	start, scanned, depth := 0, 0, 0
 	for _, loc := range append(guardSeparatorPattern.FindAllStringIndex(masked, -1), []int{len(masked), len(masked)}) {
+		if loc[0] > 0 && loc[0] < len(masked) && variableIdentifierByte(masked[loc[0]]) && strings.IndexByte(".:$@", masked[loc[0]-1]) >= 0 {
+			continue // a name, such as q.or or q[:and]
+		}
 		for ; scanned < loc[0]; scanned++ {
 			switch masked[scanned] {
 			case '(', '[':
