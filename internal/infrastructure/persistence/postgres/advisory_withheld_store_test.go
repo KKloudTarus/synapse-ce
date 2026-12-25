@@ -10,6 +10,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/advisory"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/ownadvisory"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
@@ -137,5 +139,52 @@ func TestWithheldAdvisoriesIgnoreImportOrder(t *testing.T) {
 	want := []string{first.ID, second.ID}
 	if !reflect.DeepEqual(results[0], want) || !reflect.DeepEqual(results[1], want) {
 		t.Fatalf("withheld records by import order = %v, want %v for both", results, want)
+	}
+}
+
+// A stored copy of a record does not clear the notice of a withheld update that widens its range. A second
+// source that delivers the withheld record unchanged except for the conflicting alias does.
+func TestWithheldNoticeClearsOnlyForTheSameRanges(t *testing.T) {
+	pool, suffix := withheldTestPool(t)
+	ctx := context.Background()
+	pkg := "widened-" + suffix
+	id, cve, shared := "GHSA-WIDE-"+suffix, "CVE-2099-34001", "SHARED-"+suffix
+	owner := "GHSA-OWNR-" + suffix
+	t.Cleanup(func() {
+		if _, err := pool.Exec(context.Background(), `DELETE FROM advisories WHERE id IN ('CVE-2099-34001','CVE-2099-34002')`); err != nil {
+			t.Logf("cleanup advisories: %v", err)
+		}
+	})
+	write := func(source string, records ...advisory.Advisory) {
+		t.Helper()
+		writer, err := NewMaterializingAdvisoryWriter(ctx, pool, source, "feed", "osv", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range records {
+			if err := writer.Upsert(ctx, a); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	notices := func() []ports.WithheldAdvisoryNotice {
+		t.Helper()
+		got, err := ownadvisory.New(NewAdvisoryRepository(pool)).WithheldAdvisoryNotices(ctx, &sbom.SBOM{Components: []sbom.Component{
+			{Name: pkg, Version: "1.0.0", PURL: "pkg:npm/" + pkg + "@1.0.0"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	write("wide-a-"+suffix,
+		npmAdvisory(owner, []string{"CVE-2099-34002", shared}, pkg, "0.1.0"),
+		npmAdvisory(id, []string{cve}, pkg, "2.0.0"),
+		npmAdvisory(id, []string{cve, shared}, pkg, "3.0.0"))
+	if got := notices(); len(got) != 1 || got[0].RecordID != id || got[0].Relationship != ports.WithheldAffects {
+		t.Fatalf("after the withheld update: notices = %+v, want one includes_version", got)
+	}
+	write("wide-b-"+suffix, npmAdvisory(id, []string{cve}, pkg, "3.0.0"))
+	if got := notices(); len(got) != 0 {
+		t.Fatalf("after another source delivered the same range: notices = %+v, want none", got)
 	}
 }

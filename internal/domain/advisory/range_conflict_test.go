@@ -215,3 +215,59 @@ func TestRangeDisagreementIgnoresOtherEcosystems(t *testing.T) {
 		t.Fatalf("unexpected disagreement outside Go: %+v", got)
 	}
 }
+
+// The scan-facing projection names the records behind each side of a disagreement, in both input orders. The
+// ids stay out of the canonical advisory, so its content hash does not move.
+func TestProjectedGoRangesNameTheirRecords(t *testing.T) {
+	goRecord := cryptoObservation("GO-2026-5023", "0.43.0")
+	ghsa := cryptoObservation("GHSA-X527-X647-Q7GG", "0")
+	mirror := cryptoObservation("GHSA-AAAA-AAAA-AAAA", "0")
+	for _, tc := range []struct {
+		name         string
+		observations []Observation
+		including    string
+	}{
+		{"go first", []Observation{goRecord, ghsa}, ">= 0, < 0.52.0 (GHSA-X527-X647-Q7GG)"},
+		{"ghsa first", []Observation{ghsa, goRecord}, ">= 0, < 0.52.0 (GHSA-X527-X647-Q7GG)"},
+		{"two records share a range", []Observation{ghsa, goRecord, mirror}, ">= 0, < 0.52.0 (GHSA-AAAA-AAAA-AAAA, GHSA-X527-X647-Q7GG)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			merged, err := Merge(tc.observations)
+			if err != nil {
+				t.Fatal(err)
+			}
+			projected := merged.Project()
+			got, conflict := projected.RangeDisagreement("Go", "golang.org/x/crypto", "0.36.0", "")
+			if !conflict || !reflect.DeepEqual(got.Including, []string{tc.including}) ||
+				!reflect.DeepEqual(got.Excluding, []string{">= 0.43.0, < 0.52.0 (GO-2026-5023)"}) {
+				t.Fatalf("conflict=%v including=%v excluding=%v", conflict, got.Including, got.Excluding)
+			}
+			for _, affected := range merged.Advisory.Affected {
+				if affected.Records != nil {
+					t.Fatalf("the canonical advisory carries record ids: %+v", affected)
+				}
+			}
+			want, err := merged.ContentHash()
+			if err != nil {
+				t.Fatal(err)
+			}
+			withRecords := merged
+			withRecords.Advisory.Affected = projected.Affected
+			if hash, err := withRecords.ContentHash(); err != nil || hash != want {
+				t.Fatalf("record ids changed the content hash: %s, want %s (err %v)", hash, want, err)
+			}
+		})
+	}
+}
+
+func TestProjectionKeepsRecordIDsOutOfOtherEcosystems(t *testing.T) {
+	first, second := cryptoObservation("GHSA-AAAA-AAAA-AAAA", "0"), cryptoObservation("GHSA-BBBB-BBBB-BBBB", "0.43.0")
+	first.Advisory.Affected[0].Ecosystem, second.Advisory.Affected[0].Ecosystem = "npm", "npm"
+	merged, err := Merge([]Observation{first, second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if projected := merged.Project(); !reflect.DeepEqual(projected.Affected, merged.Advisory.Affected) {
+		t.Fatalf("projection changed npm blocks: %+v", projected.Affected)
+	}
+}

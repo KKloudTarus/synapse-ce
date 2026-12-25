@@ -7,9 +7,11 @@ import (
 	"testing"
 	"time"
 
+	engdom "github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/importedsbom"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/scanrun"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/sourcepackage"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/vulnerability"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
@@ -65,7 +67,7 @@ func TestScanDisclosesWithheldAdvisoryRecords(t *testing.T) {
 	}{
 		{name: "record includes the version", source: withheldSource{notices: []ports.WithheldAdvisoryNotice{withheldNotice(ports.WithheldAffects)}},
 			wantCoverage: scanrun.CoveragePartial, wantReason: scanrun.ReasonAdvisoryWithheld, wantNotices: 1,
-			wantWarning: "the advisory catalog withheld record GHSA-37CH-88JC-XWX2 from source cli-osv-bulk (reason multiple_cve_identities; identities CVE-2099-1001, CVE-2099-1002) that names npm path-to-regexp 0.1.7: its ranges include this version, so its vulnerability is not reported"},
+			wantWarning: "the advisory catalog withheld record GHSA-37CH-88JC-XWX2 from source cli-osv-bulk (reason multiple_cve_identities; identities CVE-2099-1001, CVE-2099-1002) that names npm path-to-regexp 0.1.7: its ranges include this version, so its vulnerability may be missing"},
 		{name: "record cannot be evaluated", source: withheldSource{notices: []ports.WithheldAdvisoryNotice{withheldNotice(ports.WithheldUndetermined)}},
 			wantCoverage: scanrun.CoveragePartial, wantReason: scanrun.ReasonAdvisoryWithheld, wantNotices: 1,
 			wantWarning: "its ranges cannot be evaluated for this version, so its vulnerability may be missing"},
@@ -144,6 +146,43 @@ func TestSettleVulnerabilityEnginePrecedence(t *testing.T) {
 			outcome, ok := r.engineOutcome("sca")
 			if !ok || outcome.Coverage != tc.wantCoverage || outcome.Reason != tc.wantReason {
 				t.Fatalf("sca outcome %+v, want %s/%q", outcome, tc.wantCoverage, tc.wantReason)
+			}
+		})
+	}
+}
+
+// A withheld record that excludes the scanned version hides no finding, so its notice alone leaves the
+// assessment lane succeeded. Every other notice or warning still makes the lane partial.
+func TestAssessmentLaneWithWithheldAdvisoryNotices(t *testing.T) {
+	now := time.Date(2026, 9, 8, 0, 0, 0, 0, time.UTC)
+	item, err := engdom.New("initial", "tenant", "Native upload", "", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := ports.AcquireRequest{Kind: ports.TargetUpload, Value: sourcepackage.TargetPrefix + strings.Repeat("a", 64)}
+	for _, tc := range []struct {
+		name          string
+		relationships []ports.WithheldRelationship
+		other         []string
+		want          scanrun.TerminalStatus
+	}{
+		{"excluded version", []ports.WithheldRelationship{ports.WithheldExcludes}, nil, scanrun.StatusSucceeded},
+		{"excluded version and another warning", []ports.WithheldRelationship{ports.WithheldExcludes}, []string{"stale database"}, scanrun.StatusPartial},
+		{"excluded and included version", []ports.WithheldRelationship{ports.WithheldExcludes, ports.WithheldAffects}, nil, scanrun.StatusPartial},
+		{"included version", []ports.WithheldRelationship{ports.WithheldAffects}, nil, scanrun.StatusPartial},
+		{"undetermined version", []ports.WithheldRelationship{ports.WithheldUndetermined}, nil, scanrun.StatusPartial},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var notices []ports.WithheldAdvisoryNotice
+			for _, relationship := range tc.relationships {
+				notices = append(notices, withheldNotice(relationship))
+			}
+			result := &ScanResult{Target: request.Value, ReproDigest: strings.Repeat("b", 64), Completeness: ports.Completeness{Confident: true},
+				Manifest: ports.ScanManifest{ToolVersions: map[string]string{"scanner": "1"}}, WithheldAdvisories: notices,
+				SourceWarnings: append(withheldAdvisoryWarnings(notices), tc.other...)}
+			_, status, err := assessmentSCALane(item, "run", now, now.Add(time.Second), request, result, "")
+			if err != nil || status != tc.want {
+				t.Fatalf("lane status = %s (err %v), want %s", status, err, tc.want)
 			}
 		})
 	}

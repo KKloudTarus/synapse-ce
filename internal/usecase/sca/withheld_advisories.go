@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
@@ -52,6 +53,19 @@ func withheldHidesFinding(notices []ports.WithheldAdvisoryNotice) bool {
 	return false
 }
 
+// hasCoverageWarning reports whether any source warning may mean lost coverage. The notice of a withheld record
+// whose ranges exclude the scanned version hides no finding, so it does not count.
+func (r *ScanResult) hasCoverageWarning() bool {
+	var harmless []ports.WithheldAdvisoryNotice
+	for _, notice := range r.WithheldAdvisories {
+		if !notice.HidesFinding() {
+			harmless = append(harmless, notice)
+		}
+	}
+	ignored := withheldAdvisoryWarnings(harmless)
+	return slices.ContainsFunc(r.SourceWarnings, func(warning string) bool { return !slices.Contains(ignored, warning) })
+}
+
 // withheldAdvisoryWarnings renders one source warning per notice. Each names the record by its source
 // identity, the reason the catalog withheld it, the identities involved, the package version and how the
 // record's own ranges relate to that version.
@@ -61,7 +75,7 @@ func withheldAdvisoryWarnings(notices []ports.WithheldAdvisoryNotice) []string {
 		var consequence string
 		switch notice.Relationship {
 		case ports.WithheldAffects:
-			consequence = "its ranges include this version, so its vulnerability is not reported"
+			consequence = "its ranges include this version, so its vulnerability may be missing"
 		case ports.WithheldUndetermined:
 			consequence = "its ranges cannot be evaluated for this version, so its vulnerability may be missing"
 		default:

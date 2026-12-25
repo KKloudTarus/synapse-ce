@@ -8,6 +8,7 @@ import (
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/advisory"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
@@ -163,5 +164,169 @@ func TestPackageLookups(t *testing.T) {
 				t.Fatalf("packageLookups = %+v, want %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+// A commit range beside a version range does not leave the relationship open, and a notice disappears only when
+// the catalog covers every identity and block of the withheld record for the scanned version.
+func TestWithheldAdvisoryNoticesAgainstRangesAndCatalog(t *testing.T) {
+	git := advisory.Range{Type: "GIT", Events: []advisory.Event{{Introduced: "0"}, {Fixed: "0123456789abcdef"}}}
+	below := func(fixed string) advisory.Range {
+		return advisory.Range{Type: "ECOSYSTEM", Events: []advisory.Event{{Introduced: "0"}, {Fixed: fixed}}}
+	}
+	events := func(events ...advisory.Event) advisory.Range {
+		return advisory.Range{Type: "ECOSYSTEM", Events: events}
+	}
+	record := func(id string, aliases []string, ranges ...advisory.Range) advisory.Advisory {
+		return advisory.Advisory{ID: id, Aliases: aliases, Affected: []advisory.AffectedPackage{{Ecosystem: "PyPI", Package: "demo", Ranges: ranges}}}
+	}
+	twoCVEs := []string{"CVE-2099-1001", "CVE-2099-1002"}
+	joined := record("GHSA-AAAA-AAAA-AAAA", twoCVEs, below("36.0.0"))
+	single := record("GHSA-AAAA-AAAA-AAAA", []string{"CVE-2099-1002", "SHARED-1"}, below("36.0.0"))
+	first := record("CVE-2099-1001", []string{"GHSA-AAAA-AAAA-AAAA"}, below("36.0.0"))
+	second := record("CVE-2099-1002", nil, below("36.0.0"))
+	merged := record("CVE-2099-1002", []string{"GHSA-AAAA-AAAA-AAAA"}, below("36.0.0"))
+	severe := single
+	severe.Severity = shared.SeverityCritical
+	scored := func(a advisory.Advisory, score float64) advisory.Advisory {
+		a.CVSSScore = score
+		return a
+	}
+	withdrawn := merged
+	withdrawn.Withdrawn = true
+	doc := &sbom.SBOM{Components: []sbom.Component{{Name: "demo", Version: "35.0.0", PURL: "pkg:pypi/demo@35.0.0"}}}
+	for _, tc := range []struct {
+		name     string
+		withheld advisory.Advisory
+		catalog  []advisory.Advisory
+		want     ports.WithheldRelationship // empty: no notice
+	}{
+		{"commit range first, version past the fix", record("GHSA-A", twoCVEs, git, below("0.30.0")), nil, ports.WithheldExcludes},
+		{"commit range last, version past the fix", record("GHSA-A", twoCVEs, below("0.30.0"), git), nil, ports.WithheldExcludes},
+		{"commit range, version below the fix", record("GHSA-A", twoCVEs, git, below("36.0.0")), nil, ports.WithheldAffects},
+		{"only a commit range", record("GHSA-A", twoCVEs, git), nil, ports.WithheldUndetermined},
+		{"commit range and an unknown type", record("GHSA-A", twoCVEs, git, advisory.Range{Type: "UNKNOWN-SCHEME"}), nil, ports.WithheldUndetermined},
+		{"commit range and a start that cannot be read", record("GHSA-A", twoCVEs, git, events(advisory.Event{Introduced: "release-1"}, advisory.Event{Fixed: "2.0"})), nil, ports.WithheldUndetermined},
+		{"commit range and a fix that cannot be read", record("GHSA-A", twoCVEs, git, events(advisory.Event{Introduced: "99.0"}, advisory.Event{Fixed: "release-1"})), nil, ports.WithheldUndetermined},
+		{"commit range and a range without a start", record("GHSA-A", twoCVEs, git, events(advisory.Event{Fixed: "2.0"})), nil, ports.WithheldUndetermined},
+		{"commit range and an empty range", record("GHSA-A", twoCVEs, events(), git), nil, ports.WithheldUndetermined},
+		{"commit range, one readable range and one that is not", record("GHSA-A", twoCVEs, git, events(), below("0.30.0")), nil, ports.WithheldUndetermined},
+		{"one CVE is not reported", joined, []advisory.Advisory{first}, ports.WithheldAffects},
+		{"every identity is reported", joined, []advisory.Advisory{first, second}, ""},
+		{"a catalog range excludes the version", joined, []advisory.Advisory{record("CVE-2099-1001", first.Aliases, below("3.0")), second}, ports.WithheldAffects},
+		{"the catalog holds a narrower range", joined, []advisory.Advisory{record("CVE-2099-1001", first.Aliases, below("35.1.0")), second}, ports.WithheldAffects},
+		{"the catalog rates the record lower", severe, []advisory.Advisory{merged}, ports.WithheldAffects},
+		{"the catalog scores the record lower in the same band", scored(single, 8.8), []advisory.Advisory{scored(merged, 7.0)}, ports.WithheldAffects},
+		{"the catalog scores the record the same", scored(single, 8.8), []advisory.Advisory{scored(merged, 8.8)}, ""},
+		{"the record merged through another source", single, []advisory.Advisory{merged}, ""},
+		{"the merged advisory is withdrawn", single, []advisory.Advisory{withdrawn}, ports.WithheldAffects},
+		{"only the owner of the shared alias is reported", single, []advisory.Advisory{record("CVE-2099-1001", []string{"SHARED-1"}, below("36.0.0"))}, ports.WithheldAffects},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &withheldStore{
+				memStore: memStore{byKey: map[string][]advisory.Advisory{"PyPI|demo": tc.catalog}},
+				withheld: []ports.WithheldAdvisory{{SourceID: "cli-osv-bulk", RecordID: tc.withheld.ID, Advisory: tc.withheld}},
+			}
+			got, err := New(store).WithheldAdvisoryNotices(context.Background(), doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == "" {
+				if len(got) != 0 {
+					t.Fatalf("notices = %+v, want none", got)
+				}
+				return
+			}
+			if len(got) != 1 || got[0].Relationship != tc.want {
+				t.Fatalf("notices = %+v, want one %s", got, tc.want)
+			}
+		})
+	}
+}
+
+// One package version installed for two architectures gives one notice with the strongest relationship, whatever
+// the order of the components.
+func TestWithheldAdvisoryNoticesCombineArchitectures(t *testing.T) {
+	component := func(arch string) sbom.Component {
+		return sbom.Component{Name: "glibc", Version: "2.28-1.el8", PURL: "pkg:rpm/rocky/glibc@2.28-1.el8?arch=" + arch + "&distro=rocky-8.9"}
+	}
+	lookups := packageLookups(component("x86_64"))
+	if len(lookups) != 1 {
+		t.Fatalf("lookups = %+v, want one", lookups)
+	}
+	ecosystem := lookups[0].ecosystem
+	block := func(rangeType string, architectures ...string) advisory.AffectedPackage {
+		return advisory.AffectedPackage{Ecosystem: ecosystem, Package: "glibc", Architectures: architectures, FixedVersion: "0:2.28-5.el8",
+			Ranges: []advisory.Range{{Type: rangeType, Events: []advisory.Event{{Introduced: "0"}, {Fixed: "0:2.28-5.el8"}}}}}
+	}
+	record := func(id, alias string, blocks ...advisory.AffectedPackage) advisory.Advisory {
+		return advisory.Advisory{ID: id, Aliases: []string{alias}, Affected: blocks}
+	}
+	catalog := []advisory.Advisory{record("CVE-2099-1001", "RLSA-2099:1", block("ECOSYSTEM", "x86_64"))}
+	both := []advisory.Advisory{record("CVE-2099-1001", "RLSA-2099:1", block("ECOSYSTEM", "x86_64"), block("ECOSYSTEM", "i686"))}
+	for _, tc := range []struct {
+		name    string
+		blocks  []advisory.AffectedPackage
+		catalog []advisory.Advisory
+		want    ports.WithheldRelationship // empty: no notice
+	}{
+		{"unlimited record, catalog covers one architecture", []advisory.AffectedPackage{block("ECOSYSTEM")}, catalog, ports.WithheldAffects},
+		{"one block each, catalog covers one architecture", []advisory.AffectedPackage{block("ECOSYSTEM", "x86_64"), block("ECOSYSTEM", "i686")}, catalog, ports.WithheldAffects},
+		{"one block each, catalog covers both", []advisory.AffectedPackage{block("ECOSYSTEM", "x86_64"), block("ECOSYSTEM", "i686")}, both, ""},
+		{"record limited to one architecture", []advisory.AffectedPackage{block("ECOSYSTEM", "i686")}, nil, ports.WithheldAffects},
+		{"undetermined outranks excluded", []advisory.AffectedPackage{block("UNKNOWN-SCHEME", "i686")}, nil, ports.WithheldUndetermined},
+		{"excluded outranks covered", []advisory.AffectedPackage{block("ECOSYSTEM", "x86_64")}, catalog, ports.WithheldExcludes},
+	} {
+		for _, order := range [][]string{{"x86_64", "i686"}, {"i686", "x86_64"}} {
+			withheld := record("RLSA-2099:1", "CVE-2099-1001", tc.blocks...)
+			store := &withheldStore{
+				memStore: memStore{byKey: map[string][]advisory.Advisory{ecosystem + "|glibc": tc.catalog}},
+				withheld: []ports.WithheldAdvisory{{SourceID: "s", RecordID: withheld.ID, Advisory: withheld}},
+			}
+			got, err := New(store).WithheldAdvisoryNotices(context.Background(), &sbom.SBOM{Components: []sbom.Component{component(order[0]), component(order[1])}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == "" && len(got) == 0 {
+				continue
+			}
+			if len(got) != 1 || got[0].Relationship != tc.want {
+				t.Errorf("%s, %v: notices = %+v, want %q", tc.name, order, got, tc.want)
+			}
+		}
+	}
+}
+
+// countingStore counts the catalog reads per package.
+type countingStore struct {
+	withheldStore
+	reads map[string]int
+}
+
+func (c *countingStore) ByPackage(ctx context.Context, ecosystem, name string) ([]advisory.Advisory, error) {
+	c.reads[ecosystem+"|"+name]++
+	return c.withheldStore.ByPackage(ctx, ecosystem, name)
+}
+
+// The catalog is read once per package, however many withheld records and versions name it, also when it holds
+// nothing for the package.
+func TestWithheldAdvisoryNoticesReadEachPackageOnce(t *testing.T) {
+	store := &countingStore{reads: map[string]int{}}
+	store.withheld = []ports.WithheldAdvisory{
+		withheldNPM("GHSA-AAAA-AAAA-AAAA", "path-to-regexp", semverBelow("0.1.10")),
+		withheldNPM("GHSA-BBBB-BBBB-BBBB", "path-to-regexp", semverBelow("0.1.12")),
+		withheldNPM("GHSA-CCCC-CCCC-CCCC", "minimist", semverBelow("1.2.6")),
+	}
+	store.byKey = map[string][]advisory.Advisory{"npm|minimist": {store.withheld[2].Advisory}}
+	doc := &sbom.SBOM{Components: []sbom.Component{
+		npmComponent("path-to-regexp", "0.1.7"), npmComponent("minimist", "1.2.0"), npmComponent("path-to-regexp", "0.1.8"),
+		npmComponent("path-to-regexp", "0.1.9"), npmComponent("minimist", "1.2.5"),
+	}}
+	got, err := New(store).WithheldAdvisoryNotices(context.Background(), doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]int{"npm|path-to-regexp": 1, "npm|minimist": 1}; len(got) != 6 || !reflect.DeepEqual(store.reads, want) {
+		t.Fatalf("%d notices, reads = %v, want 6 and %v", len(got), store.reads, want)
 	}
 }

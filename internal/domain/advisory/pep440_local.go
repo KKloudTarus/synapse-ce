@@ -126,3 +126,28 @@ func pep440BoundRelation(version, bound string) (cmp int, resolved bool) {
 	// An absent candidate local fails sameLocalLineage on length, so it is unresolved too.
 	return compareLocalSegments(pv.local, pb.local), sameLocalLineage(pv.local, pb.local)
 }
+
+// FixListed reports whether an explicit versions list names a fix candidate as affected. For PyPI an entry
+// that names a local build ("1.0+abc.2") does not list a different build of the same lineage ("1.0+abc.10").
+// listed without supported means the only entries that may name the candidate are builds the contract cannot
+// order against it. An entry without a local segment still lists every build of its release. Matching an
+// installed version uses AffectedVersionList, which keeps the public-version rule.
+func FixListed(ecosystem, candidate string, versions []string) (listed, supported bool) {
+	if ecosystem != "PyPI" {
+		listed = AffectedVersionList(ecosystem, candidate, versions)
+		return listed, listed
+	}
+	for _, entry := range versions {
+		if !AffectedVersionList(ecosystem, candidate, []string{entry}) {
+			continue
+		}
+		comparison, comparable, ordered := FixRelation(ecosystem, candidate, entry)
+		if !comparable || (ordered && comparison == 0) {
+			return true, true
+		}
+		if !ordered {
+			listed = true
+		}
+	}
+	return listed, false
+}
