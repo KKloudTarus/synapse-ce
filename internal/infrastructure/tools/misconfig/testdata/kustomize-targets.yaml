@@ -421,6 +421,72 @@ a container that an op replaces the list of: |
             port: 80
         name: s
       hostPID: false
+a container that an op writes a block of: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+        securityContext:
+          privileged: false
+      hostPID: false
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+        securityContext:
+          privileged: false
+      hostPID: false
+a container that an op writes a null in: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        livenessProbe: null
+        name: c
+      hostPID: false
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        livenessProbe: null
+        name: c
+      hostPID: false
 a container that only a merge patch of two resources has: |
     apiVersion: v1
     kind: Pod

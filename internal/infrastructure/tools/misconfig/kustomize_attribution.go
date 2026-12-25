@@ -86,7 +86,7 @@ type k8sPatchList struct {
 // k8sEdits names the parts of a resource that later targets can select on.
 type k8sEdits struct{ labels, annotations, name, namespace bool }
 
-// k8sCut is a pointer that an op replaces, or with inside set, takes away.
+// k8sCut is a pointer that an op writes or takes away. With inside set it may do that to a whole block.
 type k8sCut struct {
 	path   []string
 	inside bool
@@ -601,7 +601,7 @@ func patchFromNode(steps *nodeSteps, node *yaml.Node, file string) (k8sPatchLaye
 				layer.ops = append(layer.ops, op)
 			}
 			if verb != "test" && !(verb == "add" && op.value != nil && op.insertsItem()) {
-				layer.cuts = append(layer.cuts, k8sCut{op.path, !writes || isNullNode(op.value)})
+				layer.cuts = append(layer.cuts, k8sCut{op.path, !writes || op.value == nil || op.value.Kind != yaml.ScalarNode || isNullNode(op.value)})
 			}
 			if verb != "test" && verb != "copy" {
 				for _, path := range from {
@@ -835,6 +835,7 @@ func (a *kustomizeAttribution) resolveField(ctx context.Context, aggRel string) 
 	// Findings of one document arrive together, so the re-run results are kept for the current document only.
 	var runsDoc *yaml.Node
 	var runs map[string]map[string]bool
+	var resets map[string]bool // by block, as many findings of a document are about the same one
 	firedWithBase := func(rootMap *yaml.Node, block []pathSeg, baseBlock *yaml.Node) (map[string]bool, bool) {
 		key := fmt.Sprint(block)
 		if fired, ok := runs[key]; ok {
@@ -847,6 +848,15 @@ func (a *kustomizeAttribution) resolveField(ctx context.Context, aggRel string) 
 		fired, _ := firedWithBlock(steps, rootMap, block, baseBlock)
 		runs[key] = fired // nil when the copy failed, so it is not retried
 		return fired, fired != nil
+	}
+	mayReset := func(r *k8sAttrResource, path []pathSeg) bool {
+		key := fmt.Sprint(path)
+		reset, known := resets[key]
+		if !known {
+			reset = r.mayReset(steps, path)
+			resets[key] = reset
+		}
+		return reset
 	}
 	locate := func(r *k8sAttrResource, docNode *yaml.Node, renderLine int, rule, resourceName string) (string, int, string) {
 		resource := func() (string, int, string) { return r.decl.file, r.decl.kindLine, ports.MisconfigLocationResource }
@@ -887,7 +897,7 @@ func (a *kustomizeAttribution) resolveField(ctx context.Context, aggRel string) 
 		// looked at below. After a change of a kind the document may be another resource, and after a patch that takes a
 		// block away the block may be the one of a later patch.
 		lacksKey := inBase && !a.kindChanged && (len(path) == 1 && path[0].key == "metadata" || len(containerEntry(path)) == len(path) && schemas[r.apiVersion] && !a.ownSchema) &&
-			!r.mayReset(steps, path)
+			!mayReset(r, path)
 		for p := r.unpinned; p != nil; p = p.before {
 			if lacksKey && p.smp != nil {
 				continue
@@ -987,7 +997,7 @@ func (a *kustomizeAttribution) resolveField(ctx context.Context, aggRel string) 
 			return aggRel, 1, ports.MisconfigLocationRender
 		}
 		if runsDoc != docNode {
-			runsDoc, runs = docNode, map[string]map[string]bool{}
+			runsDoc, runs, resets = docNode, map[string]map[string]bool{}, map[string]bool{}
 			steps.start(docNode, true)
 		}
 		file, line, location := locate(r, docNode, renderLine, rule, resourceName)

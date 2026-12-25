@@ -580,6 +580,8 @@ func targetCases() []targetCase {
 		"a null removes":                     {merged, reach("  - target: {kind: Pod}\n    patch: |\n      " + strings.ReplaceAll(renamePatch("x")+"spec: {containers: null}", "\n", "\n      ") + "\n"), nil},
 		"a followed patch deletes":           {merged, reach("  - patch: |\n      " + strings.ReplaceAll(renamePatch("api")+"  namespace: prod\nspec:\n  containers: [{name: c, $patch: delete}, {name: s, image: s:1.0, livenessProbe: {tcpSocket: {port: 80}}}]", "\n", "\n      ") + "\n"), map[string]string{"api container=c": "a.yaml:2 resource", "web container=c": "b.yaml:11 field"}},
 		"the patch removes a missing key of": {container("      livenessProbe: null\n"), reach(""), nil},
+		"an op writes a block of":            {merged, op("- {op: add, path: /spec/containers/0/securityContext, value: {privileged: false}}"), nil},
+		"an op writes a null in":             {merged, op("- {op: add, path: /spec/containers/0/livenessProbe, value: null}"), nil},
 		"an op changes the image of":         {merged, op("- {op: replace, path: /spec/containers/0/image, value: c:3.0}"), declared},
 		"an op adds one beside":              {merged, op("- {op: add, path: /spec/containers/-, value: {name: s, image: s:1.0, livenessProbe: {tcpSocket: {port: 80}}}}"), declared},
 	} {
