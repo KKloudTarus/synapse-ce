@@ -10995,7 +10995,7 @@ components:
         reassessed: {type: integer, minimum: 0, description: How many of the created or updated incidents were tri-scored.}
         reassess_failed: {type: integer, minimum: 0, description: How many scoring attempts failed; the incidents are still recorded.}
         evicted: {type: integer, minimum: 0, description: Active correlation sessions removed by the deterministic state bound; each eviction remains visible on its incident.}
-        phase: {type: string, enum: ["", source, consume], description: Current bounded correlation phase; empty means that no snapshot is open. has_more is then still true while later detections wait.}
+        phase: {type: string, enum: ["", source, consume], description: Current bounded correlation phase; empty means that no snapshot is open. has_more is then still true while detections stored after that snapshot began wait.}
         has_more: {type: boolean, description: Whether another bounded correlate invocation is required.}
 
     EngagementTransitionRequest:

@@ -746,10 +746,17 @@ behind` with the tenant, the engagement and the reason:
 - `step_failed`: `err` names the failure. The next pass tries again.
 
 A blocked engagement does not hold back the others. It logs one warning per pass and per process that runs
-the pass. The warning stops when nothing is left to correlate, with one exception: a detection stored with a
-receipt time at or before the last completed position is picked up only when a newer one arrives, so keep
-the clocks of API replicas synchronized. `POST /api/v1/fleet/engagements/{id}/correlate` still runs one step
-on demand.
+the pass. The warning stops when nothing is left to correlate. `POST /api/v1/fleet/engagements/{id}/correlate`
+still runs one step on demand.
+
+Each API replica records the receipt time before storing a batch. A slow write or a difference between
+replica clocks can put a detection behind the last completed snapshot. Correlation checks for unassigned
+detections when a snapshot finishes and when no newer detection is available. PostgreSQL also tracks
+pending detections so reconciliation can resume a quiet engagement without another batch.
+
+Recovery has no fixed clock-skew limit for retained, unexpired detections. Keep replica clocks synchronized
+because timestamps still affect retention and when a detection becomes eligible for reconciliation.
+Recovery does not restore expired or deleted records.
 
 ### Missing or contradictory timeline events
 
