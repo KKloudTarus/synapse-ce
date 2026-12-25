@@ -106,6 +106,13 @@ describe('ScanPanel queued versus executing scans', () => {
     expect(screen.getByText('92%')).toBeInTheDocument()
   })
 
+  it.each(['claimed', 'reclaimed'] as const)('does not call a %s job queued before its first stage', async (queueState) => {
+    await renderWith(job({ stage: 'queued', queueState }))
+    expect(await screen.findByRole('button', { name: /Scanning…/ })).toBeDisabled()
+    expect(screen.getByText('starting…')).toBeInTheDocument()
+    expect(screen.queryByText('queued…')).not.toBeInTheDocument()
+  })
+
   it('does not read a running job without a recorded stage as execution', async () => {
     await renderWith(job({ stage: '' }))
     expect(await screen.findByRole('button', { name: /Submitted…/ })).toBeDisabled()

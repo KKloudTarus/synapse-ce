@@ -14,7 +14,7 @@ import { ScanConfigModal, detectKind } from './components/ScanConfigModal'
 import { ScanDebugTimeline } from './components/ScanDebugTimeline'
 import { IaCUnprocessedInputs, iacExactCountsShown, iacUnprocessedInputsForDisplay } from './components/IaCUnprocessedInputs'
 import { SourcePackageSummary } from '../../components/synapse/SourcePackageSummary'
-import { scanExecutionOf } from '../../lib/scanExecution'
+import { ADMISSION_STAGE, scanExecutionOf } from '../../lib/scanExecution'
 
 // Re-export shared helpers consumed by sibling modules (ReportBuilderModal).
 export { trapTabFocus } from './components/ScanConfigModal'
@@ -370,7 +370,7 @@ export function ScanPanel({
       {running && execution === 'executing' && (
         <div>
           <div className="mb-1.5 flex items-center justify-between text-xs">
-            <span className="font-semibold capitalize text-primary">{currentJob?.stage}…</span>
+            <span className="font-semibold capitalize text-primary">{currentJob?.stage === ADMISSION_STAGE ? 'starting' : currentJob?.stage}…</span>
             <span className="font-mono font-bold tabular-nums text-tertiary">{currentJob?.progress ?? 0}%</span>
           </div>
           <div
