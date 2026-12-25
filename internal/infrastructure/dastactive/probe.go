@@ -494,8 +494,8 @@ func (p *prober) exchange(o *observed, excerpt, normalized string) ports.DASTAct
 // holds one, only the scheme and host stay.
 func (p *prober) evidenceLocation(o *observed, raw string) string {
 	scrub := func(s string) string { return scrubCrawled(p.opts.Redact(s), o.point.Values) }
-	loc := dastcheck.EvidenceURL(strings.TrimSpace(raw))
-	beforeQuery := strings.TrimSpace(raw)
+	raw = strings.TrimSpace(raw)
+	loc, beforeQuery := dastcheck.EvidenceURL(raw), raw
 	if i := strings.IndexAny(beforeQuery, "?#"); i >= 0 {
 		beforeQuery = beforeQuery[:i]
 	}
@@ -507,12 +507,12 @@ func (p *prober) evidenceLocation(o *observed, raw string) string {
 		if scrub(form) == form {
 			continue
 		}
-		u, err := url.Parse(loc)
+		u, err := url.Parse(raw)
 		if err != nil {
 			return ""
 		}
-		u.Path, u.RawPath, u.RawQuery = "/[REDACTED]", "/[REDACTED]", ""
-		return scrub(u.String())
+		host := url.URL{Scheme: u.Scheme, Host: u.Host, Path: "/[REDACTED]", RawPath: "/[REDACTED]"}
+		return scrub(host.String())
 	}
 	return loc
 }

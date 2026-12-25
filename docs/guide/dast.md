@@ -289,7 +289,9 @@ Each guard below is enforced in code and covered by a test.
   `[ORIGINAL]`, so a payload built from it reads `[ORIGINAL]'`. The workflow refuses to seal a proof
   that still carries URL credentials or a malformed endpoint or parameter name. The session evidence
   record keeps only the active phase's counts; proofs are sealed one by one after those checks. Sealed
-  endpoints carry no path parameter such as `;jsessionid=`. The session record also redacts every query
+  endpoints carry no path parameter such as `;jsessionid=`, so active findings that differ only in one, such
+  as `/orders;view=open` and `/orders;view=closed`, are one finding. A source map named `app;v=2.js.map` is
+  recorded as `app;[REDACTED].map`. The session record also redacts every query
   value and replaces each page excerpt with `[REDACTED]`; the body hash stays. Parameter names, header
   names and plain path segments are kept, so a secret placed there, such as `/reset/<token>` or
   `?<token>`, stays visible in evidence.

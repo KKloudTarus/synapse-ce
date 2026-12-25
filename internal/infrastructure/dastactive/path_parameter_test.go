@@ -78,6 +78,7 @@ func TestActiveProofRedactsEchoedValuesInLocation(t *testing.T) {
 		"/w?crawled+one%5etwo=1":                   "/[REDACTED]",
 		"https://sso.test/w/Inert+Pass%201/x?a=b":  "https://sso.test/[REDACTED]",
 		"/w?Inert%2BPass+1=x":                      "/[REDACTED]",
+		"/; %20/token=AB%26PRIVATE":                "/[REDACTED]",
 		"/w?" + escaped + "=1":                     "/[REDACTED]",
 		"/welcome/" + divided:                      "/[REDACTED]",
 		"/cb/token=AB%26PRIVATE":                   "/[REDACTED]",
