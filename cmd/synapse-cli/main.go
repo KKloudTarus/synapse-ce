@@ -2061,12 +2061,35 @@ func run(path string, failOn shared.Severity, mode, priority, minConfidence, bas
 				strings.Join(selected, ", "))
 		}
 	}
+	// The diff is read before the scan, so static analysis can look at the changed lines separately.
+	var changed gitdiff.ChangedLines
+	if baseRef != "" {
+		var derr error
+		changed, derr = gitdiff.Changed(ctx, target, baseRef)
+		if derr != nil {
+			// An explicit --base that cannot be diffed is a user error and fails the scan. An
+			// auto-derived pull-request base (origin/<target>) is often unfetched on a shallow CI
+			// checkout, so degrade: warn and skip new-code scoping rather than fail the run — the
+			// server re-bases the New Code against the target branch on its own.
+			if baseExplicit {
+				return fmt.Errorf("new-code diff vs %q: %w", baseRef, derr)
+			}
+			changed = nil
+			fmt.Fprintf(os.Stderr, "synapse-cli: new-code base %s is not available (%v); scanning without new-code scoping\n", baseRef, derr)
+		}
+	}
+	var newCode *newCodeSAST
 	if cfg.SASTEnabled && !image {
 		analyzer, err := sastAnalyzer(cfg)
 		if err != nil {
 			return err
 		}
-		sca.SetSASTAnalyzer(analyzer) // deterministic pattern-SAST (CI-friendly)
+		if changed != nil {
+			newCode = &newCodeSAST{Analyzer: analyzer, scope: newCodeSASTScope{changed: changed}}
+			sca.SetSASTAnalyzer(newCode)
+		} else {
+			sca.SetSASTAnalyzer(analyzer) // deterministic pattern-SAST (CI-friendly)
+		}
 	} else if modeMatchesVulnerabilities(mode) && cfg.SASTEnabled && image {
 		// Source SAST over an assembled image rootfs is low-value (compiled artifacts, vendored trees)
 		// and scans the whole filesystem, which times out on large images. Scan SAST at the SOURCE repo.
@@ -2224,8 +2247,10 @@ func run(path string, failOn shared.Severity, mode, priority, minConfidence, bas
 		return fmt.Errorf("scan: %w", err)
 	}
 	scanFindings := len(res.Findings)
+	filters := resultFilters{FindingsBefore: scanFindings, MinConfidence: minConfidence}
 	if minConfidence != "" {
 		res.Findings = filterByConfidence(res.Findings, minConfidence)
+		filters.BelowMinConfidence = scanFindings - len(res.Findings)
 	}
 	// A Project analysis describes the whole Project. A pull-request base the CLI found by itself therefore
 	// scopes only the local report and gates, and the full findings are recorded. An explicit --base limits
@@ -2233,26 +2258,19 @@ func run(path string, failOn shared.Severity, mode, priority, minConfidence, bas
 	var recordedFindings []finding.Finding
 	var recordedChanges []projectanalysis.FileChange
 	changedLinesOnly := false
-	if baseRef != "" {
-		changed, derr := gitdiff.Changed(ctx, target, baseRef)
-		if derr != nil {
-			// An explicit --base that cannot be diffed is a user error and fails the scan. An
-			// auto-derived pull-request base (origin/<target>) is often unfetched on a shallow CI
-			// checkout, so degrade: warn and skip new-code scoping rather than fail the run — the
-			// server re-bases the New Code against the target branch on its own.
-			if baseExplicit {
-				return fmt.Errorf("new-code diff vs %q: %w", baseRef, derr)
-			}
-			fmt.Fprintf(os.Stderr, "synapse-cli: new-code base %s is not available (%v); scanning without new-code scoping\n", baseRef, derr)
+	if changed != nil {
+		before := len(res.Findings)
+		if baseExplicit {
+			changedLinesOnly = true
 		} else {
-			before := len(res.Findings)
-			if baseExplicit {
-				changedLinesOnly = true
-			} else {
-				recordedFindings, recordedChanges = slices.Clone(res.Findings), changed.FileChanges()
-			}
-			res.Findings = scopeToNewCode(res.Findings, changed)
-			fmt.Fprintf(os.Stderr, "synapse-cli: scoped to new code vs %s (%d of %d findings on changed lines; dependency/license findings kept)\n", baseRef, len(res.Findings), before)
+			recordedFindings, recordedChanges = slices.Clone(res.Findings), changed.FileChanges()
+		}
+		res.Findings = scopeToNewCode(res.Findings, changed)
+		filters.Base, filters.OutsideChangedLines = baseRef, before-len(res.Findings)
+		fmt.Fprintf(os.Stderr, "synapse-cli: scoped to new code vs %s (%d of %d findings on changed lines; dependency/license findings kept)\n", baseRef, len(res.Findings), before)
+		if newCode != nil && !newCode.changedLinesChecked && sastRequired(res) {
+			filters.ChangedLinesIncomplete = true
+			fmt.Fprintf(os.Stderr, "synapse-cli: WARNING %s\n", changedLinesIncompleteNote)
 		}
 	}
 	if !image { // .synapseignore lives in the repo; not applicable to an image reference
@@ -2261,20 +2279,20 @@ func run(path string, failOn shared.Severity, mode, priority, minConfidence, bas
 			return ierr
 		}
 		now := time.Now()
-		var suppressed int
 		matchIDs := vulnerability.MatchIDsByDedupKey(res.Vulnerabilities)
-		res.Findings, suppressed = applySuppressions(res.Findings, ignoreRules, matchIDs, now)
+		res.Findings, filters.Synapseignore = applySuppressions(res.Findings, ignoreRules, matchIDs, now)
 		if recordedFindings != nil {
 			recordedFindings, _ = applySuppressions(recordedFindings, ignoreRules, matchIDs, now)
 		}
-		if suppressed > 0 {
-			fmt.Fprintf(os.Stderr, "synapse-cli: .synapseignore suppressed %d finding(s)\n", suppressed)
+		if filters.Synapseignore > 0 {
+			fmt.Fprintf(os.Stderr, "synapse-cli: .synapseignore suppressed %d finding(s)\n", filters.Synapseignore)
 		}
 		for _, e := range ignoreRules.Expired(now) {
 			fmt.Fprintf(os.Stderr, "synapse-cli: WARNING .synapseignore suppression expired %s (rule=%q path=%q) — its findings are NOT suppressed; renew or remove it\n", e.Expires.Format("2006-01-02"), e.RuleKey, e.Path)
 		}
 	}
 
+	filters.FindingsReported = len(res.Findings)
 	markComplianceScope(res, scanFindings)
 
 	// Report advisory opinions separately from the smaller policy-authorized gate-exempt set.
@@ -2348,7 +2366,8 @@ func run(path string, failOn shared.Severity, mode, priority, minConfidence, bas
 		}
 		out, err := exportuc.MarshalSARIF(res.Findings, res.ToolVersions["synapse"], scanSARIFOptions(res, exportuc.SARIFOptions{
 			Manifest: manifestFor, Fix: fixFor, AIGateExemption: exemptionFor, RuleMeta: ruleMeta,
-			RunProperties: findingGateResult.sarifProperties(),
+			RunProperties: scanSARIFProperties(res, findingGateResult, filters),
+			Notifications: sarifNotifications(res, filters),
 		}))
 		if err != nil {
 			return nil, fmt.Errorf("encode sarif: %w", err)
@@ -2394,19 +2413,26 @@ func run(path string, failOn shared.Severity, mode, priority, minConfidence, bas
 		if _, err := os.Stdout.Write(append(out, '\n')); err != nil {
 			return fmt.Errorf("write sarif: %w", err)
 		}
+		defer writeScanCompletionSummary(os.Stderr, res) // deferred like the --json summary below
 	case jsonOut:
 		// Machine-readable full scan result (for CI / tooling / cross-scanner comparison), to stdout so the
 		// human report never mixes in. The --fail-on gate below still sets the exit code.
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
-		if err := enc.Encode(scanJSONDocument{ScanResult: res, Gate: findingGateResult}); err != nil {
+		if err := enc.Encode(scanJSONDocument{ScanResult: res, Gate: findingGateResult, Filters: filters}); err != nil {
 			return fmt.Errorf("encode json result: %w", err)
 		}
 		// Deferred so it is the last thing the scan prints on every path, a failed push included,
 		// ahead of the gate verdict main reports.
 		defer writeScanCompletionSummary(os.Stderr, res)
 	default:
+		if w := scauc.ImageIndexPlatformWarning(res.Image); w != "" {
+			fmt.Fprintf(os.Stderr, "synapse-cli: warning: %s\n", w)
+		}
 		printReport(target, res, pin.Manifest != "")
+		for _, note := range filters.notes() {
+			fmt.Printf("  note: %s\n", note)
+		}
 		if sarifOut && sarifPath != "" {
 			fmt.Printf("  sarif: %s\n", sarifPath)
 		}
@@ -2696,6 +2722,9 @@ func printReport(target string, res *scauc.ScanResult, pinned bool) {
 		}
 		fmt.Printf("  remediation SLA: %d assessed, %d overdue (policy %s)\n",
 			len(res.SLAs), overdue, res.SLAs[0].Assessment.Result.ConfigVersion)
+	}
+	if note := severityFloorNote(res); note != "" {
+		fmt.Printf("  note: %s\n", note)
 	}
 	if res.VulnsBelowThreshold > 0 {
 		fmt.Printf("  ! %d detected vulnerabilities are BELOW the '%s' severity floor and were NOT promoted "+

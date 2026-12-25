@@ -206,6 +206,8 @@ type Component struct {
 	DependencyRef    string          `json:",omitempty"`
 	DeclaredLicenses []LicenseChoice `json:",omitempty"`
 	DeclaredScope    string          `json:",omitempty"`
+	// DeclaredImage names the container image an imported SBOM describes. Only its subject carries it.
+	DeclaredImage *DeclaredImage `json:",omitempty"`
 
 	// License provenance: where the license data came from and, when it
 	// is still unknown, why – so coverage is explainable + audit-ready.
@@ -269,6 +271,14 @@ type Component struct {
 
 	// DeclaredEvidence is supplied by the importing client. It does not establish a local path or verify artifact bytes.
 	DeclaredEvidence *DeclaredEvidence `json:",omitempty"`
+}
+
+// DeclaredImage is the identity of a container image as the importing client states it.
+type DeclaredImage struct {
+	Platform      string `json:",omitempty"`
+	Digest        string `json:",omitempty"`
+	IndexDigest   string `json:",omitempty"`
+	IndexPlatform string `json:",omitempty"`
 }
 
 // GoBinaryOccurrence keeps the Go module sum separate from the digest of the file containing it.
