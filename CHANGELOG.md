@@ -315,6 +315,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   blanked the newline with the backslash, moving every later reference, resolved or unresolved, one line up
   per continuation. It now keeps the newline and a CRLF pair in place while still hiding the literal's
   contents, so reported locations match the source.
+- **Kustomize findings no longer name a patch that did not set the value (#2522).** A JSON 6902 operation
+  names a list item by its index when it runs, and the finding compared that index with the rendered one. When
+  another patch added, removed or moved items, for example a merge patch that adds a container, which kustomize
+  puts first, the finding named an operation that never touched the item. An operation now names a container,
+  volume or other named item by the name of the declared item it went into, or by its index while no other patch
+  changed the list there. Items without a name, such as RBAC rules, are read at an index only while no patch moved
+  them. Otherwise the finding keeps the resource declaration. A finding whose line changes is stored as a new
+  finding on the next scan.
 - **A URL in a block comment no longer hides the code after it (#2523).** C/C++, Rust and .NET
   source stripped line comments before block comments, so `//` inside a `/* ... */` header cut the
   line and lost the closing `*/` and the code that followed. Comment stripping now runs in one pass
