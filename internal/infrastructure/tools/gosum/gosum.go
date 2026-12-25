@@ -19,11 +19,10 @@ const contentAlgorithm = "h1:"
 
 // ContentSums maps "path@version" to the h1: module content checksum that go.sum records for exactly that
 // module version. A "/go.mod" line covers only the module's manifest and is skipped. A malformed line or
-// value, and a path and version declared with two different content checksums, yield no entry. Line order
-// never changes the result.
+// value yields no entry. A path and version declared with two different content checksums maps to "". Line
+// order never changes the result.
 func ContentSums(data []byte) map[string]string {
 	sums := make(map[string]string)
-	conflicting := make(map[string]bool)
 	sc := bufio.NewScanner(bytes.NewReader(data))
 	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
 	for sc.Scan() {
@@ -36,13 +35,8 @@ func ContentSums(data []byte) map[string]string {
 			continue
 		}
 		key := path + "@" + version
-		if conflicting[key] {
-			continue
-		}
 		if prev, ok := sums[key]; ok && prev != sum {
-			delete(sums, key)
-			conflicting[key] = true
-			continue
+			sum = ""
 		}
 		sums[key] = sum
 	}
@@ -184,29 +178,32 @@ func localReplacementPath(path string) bool {
 	return false
 }
 
+// Effective returns the "<path>@<version>" that supplies path at version once the directives apply, or "" for
+// a local or unresolved replacement. An exact-version directive wins over a wildcard one and never falls
+// through to it.
+func (r Replacements) Effective(path, version string) string {
+	replacement, ok := r[path][version]
+	if !ok {
+		replacement, ok = r[path][""]
+	}
+	switch {
+	case !ok:
+		return path + "@" + version
+	case !replacement.Versioned:
+		return ""
+	}
+	return replacement.Path + "@" + replacement.Version
+}
+
 // Lookup returns the recorded content checksum for path at version and, when a versioned replace directive
 // supplied a different module, the effective "<path>@<version>" that checksum covers. A local or
 // unresolved replacement has no demonstrated source, so both stay empty: a sum recorded under the original
-// coordinate says nothing about the content actually used. An exact-version directive wins over a wildcard
-// one and never falls through to it.
+// coordinate says nothing about the content actually used.
 func Lookup(sums map[string]string, replaced Replacements, path, version string) (h1, contentModule string) {
-	versions := replaced[path]
-	replacement, ok := versions[version]
-	if !ok {
-		replacement, ok = versions[""]
-	}
-	if !ok {
-		return sums[path+"@"+version], ""
-	}
-	if !replacement.Versioned {
-		return "", ""
-	}
-	h1 = sums[replacement.Path+"@"+replacement.Version]
-	if h1 == "" {
-		return "", ""
-	}
-	if replacement.Path == path && replacement.Version == version {
+	source := replaced.Effective(path, version)
+	h1 = sums[source]
+	if h1 == "" || source == path+"@"+version {
 		return h1, ""
 	}
-	return h1, replacement.Path + "@" + replacement.Version
+	return h1, source
 }
