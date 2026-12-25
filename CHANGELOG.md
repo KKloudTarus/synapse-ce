@@ -321,7 +321,6 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   after a newer one could wait indefinitely for another batch. Correlation now checks for unassigned
   detections that are still within retention. PostgreSQL reconciliation can resume the engagement
   without waiting for a new detection.
-
 - **C/C++ references keep their line numbers after a continued string or character literal (#2524).**
   A backslash at the end of a string or character literal joins it to the next line, and the scanner
   blanked the newline with the backslash, moving every later reference, resolved or unresolved, one line up
@@ -4285,6 +4284,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 - **Misconfiguration scanning now renders and scans Kustomize overlays, catching a misconfiguration a patch introduces.** A Kustomize overlay patches base manifests, so an insecure setting can be introduced (or removed) by a patch that neither the base nor the patch file shows as a complete resource. Like Helm, a kustomization is now rendered (`kustomize build`) and its output scanned with the Kubernetes rules. Rendering runs only when opted in, sandboxed through the SCA runner on the API path (egress denied, since an overlay can pull remote bases, an SSRF vector) or a direct exec for the trusted-local CLI; with neither, the manifests are scanned raw as before. Double counting is avoided without ever suppressing a finding: only ROOT kustomizations (an overlay no other kustomization references) are rendered, and a manifest is skipped from the raw scan only when it is an explicit resource in the transitive closure of a root whose render succeeded and is not also in a failed or unattempted root's closure. So a render failure, a truncated render, a reference cycle, or a non-referenced file all fall back to the raw scan, and a base shared with a failed overlay is scanned raw (a harmless double) rather than hidden. This completes EPIC #860 D6.5 (the Bicep half shipped earlier).
 - **Finding ownership adds CODEOWNERS-based routing and team triage.** Optional `SYNAPSE_OWNERSHIP_MODE=observe|enforce` enables tenant-scoped teams, memberships and exact owner/asset mappings; immutable trusted CODEOWNERS snapshots and policy versions; source-ready SAST/SCA provenance capture; durable preview, historical reroute, retry/dead-letter recovery and automatic assignment; and a team inbox with SLA filters, claim/transfer/clear/release, partial bulk results and decision evidence. Legacy assignee writes share the assignment/audit transaction and remain manually protected. Ownership changes fan out through the notification framework atomically. The feature defaults off and requires PostgreSQL plus `synapse-worker`; observe mode evaluates without applying automatic assignments. See [the ownership API guide](docs/ownership-api.md) and [operator guide](docs/guide/finding-ownership.md).
 
+
+
 - **Owned-cataloger container image scans now attribute a vulnerability to the layer that introduced it.** Per-layer attribution (the layer diff_id, base-vs-application classification, and the layer's build command on each finding) worked only for the syft producer; an owned-producer image scan left every finding unattributed. The rootfs extractor now records which layer last wrote each materialized file (a path to layer-diff_id map, the squashed view, index-aligned to the image config's diff_ids), and the owned OS-package (dpkg/apk/rpm) and installed-language (`bincat`) catalogers record each component's on-disk evidence path, so the SCA pipeline stamps each owned component with its introducing layer before the existing layer-join runs. It reuses the same `attributeImageLayers` machinery and never overrides a component syft already attributed. Attribution is disabled cleanly (no change to extraction) when the image config's diff_ids are unavailable or their count disagrees with the layer count. OS-package attribution is at the package-DB granularity (all packages from one DB share that DB file's layer), an estimate that is honest metadata and never a suppression; per-package precision is a follow-up. This implements EPIC #860 D7.8.
 - **Misconfiguration scanning now covers raw Azure Bicep source, not only compiled ARM JSON.** Competitors scan `.bicep` directly; Synapse previously covered only the transpiled ARM template. A bounded, text-only Bicep parser now reads each `resource` declaration into the same shape the ARM scanner consumes and runs the identical Azure rule set, so a Bicep storage account, network security group, Key Vault, or AKS cluster produces the same rule ids (`arm-storage-*`, `arm-nsg-*`, `arm-keyvault-*`, `arm-aks-*`, `arm-hardcoded-secret`, ...) as its compiled twin. It keeps the fail-closed discipline of the ARM scanner: a value that is not a plain literal (a parameter or variable reference, a function call, a ternary, an interpolated string) is treated as unknown and never yields an insecure-literal finding, and an unmodeled construct (a resource loop, a child resource, a module) is skipped rather than guessed, so coverage is additive and cannot introduce a false positive. The parser is bounded against malformed input (size, depth, and iteration caps) and never executes or resolves anything. Kustomize overlays are not yet covered. This implements the Bicep half of EPIC #860 D6.5.
 - **`synapse-bench` now reduces detection accuracy, not only throughput.** The detection-accuracy reducer (`benchmark.EvaluateAccuracy`: precision, recall, F1, false-discovery and false-negative rates, overall and per group, schema `synapse-accuracy-input-v1`) was reachable only from the in-process golden-corpus gate. `synapse-bench -mode accuracy` now decodes an accuracy input document and emits the precision/recall report deterministically, so the owned engine's own detection rates can be measured from the command line, distinct from the AI-triage metrics. `-mode throughput` (the default) is unchanged. This completes EPIC #860 D8.2.
@@ -4386,6 +4387,7 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 - **The technical asset relationship graph reaches the dashboard.** The asset-edge routes (`GET`/`POST /assets/edges`) had no UI. A new **Asset Graph** page under Fleet renders the technical asset relationships (host runs workload, workload depends on image, exposure reaches workload) with the source observation on each edge and observed-vs-inferred drawn as solid-vs-dashed. An operator can add an edge from an observation. `POST /assets/edges` now answers `204` instead of a bodyless `201`, so a JSON client no longer fails parsing an empty response.
 - **Fleet agent management and per-host capability surfaces reach the dashboard.** Several fleet routes were wired non-nil in `cmd/synapse-api` but had no UI. A new **Agents** page (`/fleet/agents`) mints single-use enrolment tokens, revokes agents, lists and revokes their signing keys, and drives the staged agent binary rollout per channel (read the plan, set target and canary groups, promote, pause, resume). The host detail view gains two tabs: **Capabilities** declares and reconciles the desired capabilities for a host (`GET`/`PUT`/`DELETE /fleet/assets/{id}/desired-capabilities`, reconciled against the observed gaps), and **Processes** lists the running-process projection that feeds the behavior baseline and resets that baseline (`GET /fleet/assets/{id}/processes`, `POST /fleet/assets/{id}/behavior-baseline/rebaseline`). Write actions are gated to the operator and administrator roles client-side and re-enforced server-side.
 
+
 - **Provider-neutral external CI/CD integrations.** Adds tenant-isolated, write-only encrypted Jenkins
   credentials; bounded SSRF-resistant test, discovery, and polling operations; Project bindings and
   exact-commit correlation; durable scheduled work; normalized run history; and an operator-controlled,
@@ -4412,12 +4414,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   content digest), admits a new policy from a form (with an "admit and activate" shortcut), and rolls
   a policy out from the admission history behind a confirm. The hash salt never crosses this human plane.
 
+
 - **Per-engagement tool credentials in the dashboard.** The vault-sealed credential routes
   (`GET/POST/DELETE /engagements/{id}/credentials`) had no UI. A new **Credentials** tab (under
   Governance) lists the stored placeholders with their timestamps, adds one through a collapsible form
   (the secret is write-only, sealed in the vault, and never shown again), and deletes one behind an
   inline confirm. Referenced from tool config as `{{secret:NAME}}` and resolved server-side only at
   tool-execution time.
+
 
 - **Runtime detections feed the behavior baseline (#822).** The statistical baseline behind a host's
   Behavior risk factor only ever saw its process snapshot, so the network, privilege and file features
@@ -4427,6 +4431,7 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   detection store backs it (memory and Postgres, no schema change). The detection source is optional and
   best-effort: a store error or a deployment without the ledger leaves those features at zero.
 
+
 - **Sequence detection rules (#822).** The detection engine matched single events and, since the rate
   window, bursts; it now also matches an ordered *sequence* of events of one class within a span, grouped
   per host. A new `Sequence` rule type (mutually exclusive with a rate `Window`) carries the ordered step
@@ -4435,6 +4440,7 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   restaged tool is not missed, and fires once with the ordered evidence. The shipped catalogue gains
   `det.tool_staging_sequence`: a downloader (curl/wget/tftp/ftp) followed by a remote-shell tool
   (nc/ncat/socat) on one host within two minutes, which neither process alone reveals.
+
 
 - **Attack paths, SLA policy, offensive policy, and alerting reach the dashboard.** Four capabilities
   were wired non-nil in `cmd/synapse-api` but had no UI, so operators could not reach them. A new
@@ -4446,6 +4452,7 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   (`GET /redteam/policy`) with risk class, blast radius, approval, and legal review; **Alerting** runs the
   sink self-test (`POST /alerts/test`) and shows the per-count outcome, including the no-acknowledgement
   (502) case.
+
 
 - **Chained exploitation is reachable as a governed rehearsal.** The exploitation state machine (per-step
   admission through the offensive policy, sealed per-step evidence, a distinct verifier, cleanup
@@ -4479,6 +4486,7 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   pillar refused until an operator fills them in) with a `risk_ceiling` CHECK. This is the foundation the
   offensive/purple pillar (emulation, purple coverage, exploitation chains) needs to become reachable.
 
+
 - **Governed DAST verification runs execute on the worker (#823).** An approved DAST probe used to run on
   the API request thread. With the Postgres job queue it now runs as a durable, lease-executed job: the
   run route (`POST /engagements/{id}/judgments/{jid}/runtime-verification/proposals/{aid}/run`) enqueues
@@ -4492,6 +4500,7 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   and an interrupted run terminalizes `interrupted` instead. A worker that has no live scoped-egress
   broker still claims the job and fails the run `egress_unavailable` rather than leave it orphaned at
   `queued`, so an enqueued run is always visible to the poller.
+
 
 - **Per-engagement vulnerability posture in the dashboard.** The reconciled advisory occurrences and the
   governed action queue for an engagement (`GET /engagements/{id}/vulnerability/occurrences` and
