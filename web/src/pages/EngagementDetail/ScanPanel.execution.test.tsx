@@ -87,6 +87,25 @@ describe('ScanPanel queued versus executing scans', () => {
     expect(screen.queryByText('Waiting for a worker to start the scan')).not.toBeInTheDocument()
   })
 
+  it('shows a job waiting for a retry as waiting, without the earlier attempt progress', async () => {
+    await renderWith(job({
+      stage: 'deriving findings', progress: 92, queueState: 'retry',
+      debugEvents: [{ step: 'derive', stage: 'deriving findings', status: 'running', durationMs: 0 }] as unknown as ScanJob['debugEvents'],
+    }))
+    expect(await screen.findByRole('button', { name: /Retry queued…/ })).toBeDisabled()
+    expect(screen.getByText('Waiting for a worker to retry the scan')).toBeInTheDocument()
+    expect(screen.queryByText('92%')).not.toBeInTheDocument()
+    expect(screen.queryByText('deriving findings…')).not.toBeInTheDocument()
+    expect(screen.queryByText('in progress')).not.toBeInTheDocument()
+    expect(screen.getByRole('progressbar', { name: 'Scan progress' })).not.toHaveAttribute('aria-valuenow')
+  })
+
+  it('shows a reclaimed job as executing', async () => {
+    await renderWith(job({ stage: 'deriving findings', progress: 92, queueState: 'reclaimed' }))
+    expect(await screen.findByRole('button', { name: /Scanning…/ })).toBeDisabled()
+    expect(screen.getByText('92%')).toBeInTheDocument()
+  })
+
   it('does not read a running job without a recorded stage as execution', async () => {
     await renderWith(job({ stage: '' }))
     expect(await screen.findByRole('button', { name: /Submitted…/ })).toBeDisabled()

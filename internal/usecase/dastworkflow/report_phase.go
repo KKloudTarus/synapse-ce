@@ -130,13 +130,15 @@ func passiveIncompletePhase(item evdom.Evidence) ports.ReportDASTPhase {
 func activePhase(item evdom.Evidence) ports.ReportDASTPhase {
 	row := ports.ReportDASTPhase{EvidenceID: item.ID.String(), Phase: ports.ReportDASTPhaseActive}
 	var stored reportActiveRecord
-	if err := json.Unmarshal(item.Content, &stored); err != nil || stored.Incomplete == nil ||
+	activity, activityErr := StoredActiveActivity(item.Content)
+	if err := json.Unmarshal(item.Content, &stored); err != nil || activityErr != nil || stored.Incomplete == nil ||
 		!measuredCount(stored.Requests) || !measuredCount(stored.InsertionPoints) || !measuredCount(stored.Skipped) ||
 		stored.Proofs == nil || !storedProofs(stored.Proofs) || (!*stored.Incomplete && stored.Reason != "") {
 		row.State, row.Reason = ports.ReportDASTPhaseUnreadable, ports.ReportDASTReasonUnknown
 		return row
 	}
 	row.HasRequestCounts, row.HasInsertionPoints, row.HasProofs = true, true, true
+	row.Activity = activity
 	row.Requests, row.InsertionPoints, row.Skipped, row.Proofs = *stored.Requests, *stored.InsertionPoints, *stored.Skipped, len(stored.Proofs)
 	if !*stored.Incomplete {
 		row.State = ports.ReportDASTPhaseComplete

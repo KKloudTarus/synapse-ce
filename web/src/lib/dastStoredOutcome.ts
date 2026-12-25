@@ -12,10 +12,21 @@ export const MAX_REASON_CHARS = 240
 
 export type DastPhase = 'passive' | 'active'
 
+/** The stored split of an active phase. Names follow dastcheck.ActiveAccounting on the server. */
+export interface StoredAccounting {
+  preparationRequests: number
+  checkRequests: number
+  pointsChecked: number
+  pointsNotApplicable: number
+  pointsAlreadyConfirmed: number
+  pointsNotReached: number
+}
+
 export interface DastPhaseStatus {
   // not_requested comes only from a live result; stored history cannot tell it from unknown.
   state: 'complete' | 'incomplete' | 'unknown' | 'not_requested'
   reason: string
+  noCheckRequests?: true
 }
 
 export type DastPhaseStatuses = Record<DastPhase, DastPhaseStatus>
@@ -40,7 +51,8 @@ export function scanCompletion(phases: DastPhaseStatuses): string {
     const details = incomplete.map((phase) => `${phaseLabel(phase)}: ${phases[phase].reason || 'no reason was recorded'}`)
     return `Scan incomplete. ${details.join('. ')}.${unrecorded}`
   }
-  return unknown.length === 0 ? 'Scan complete.' : `Scan completion unknown.${unrecorded}`
+  if (unknown.length > 0) return `Scan completion unknown.${unrecorded}`
+  return phases.active.noCheckRequests ? 'Scan complete. No check request was sent.' : 'Scan complete.'
 }
 
 export interface StoredDastOutcome {
@@ -55,6 +67,8 @@ export interface StoredDastOutcome {
   // empty list.
   proofs: number | null
   confirmed: number | null
+  // null when an active record has no usable split, and always on a passive record.
+  accounting: StoredAccounting | null
   evidenceId: string
   hash: string
   sealedAt: string | null
@@ -73,6 +87,7 @@ export type StoredDastView =
 export function storedPhaseStatuses(outcome: StoredDastOutcome, linkedPassive?: StoredDastOutcome): DastPhaseStatuses {
   const phases = { passive: UNKNOWN_PHASE, active: UNKNOWN_PHASE }
   phases[outcome.phase] = phaseStatus(outcome.incomplete, outcome.reason)
+  if (outcome.phase === 'active' && outcome.accounting?.checkRequests === 0) phases.active = { ...phases.active, noCheckRequests: true }
   if (linkedPassive) phases.passive = phaseStatus(linkedPassive.incomplete, linkedPassive.reason)
   return phases
 }
@@ -94,6 +109,25 @@ function decodeContent(item: EvidenceItem): unknown {
 // as 1e20 is beyond what the server's integer decoder can represent.
 function measured(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+}
+
+// readAccounting returns the stored split only when it reconciles with the record's totals, the same
+// rules as ActiveAccounting.reconciles on the server. A bad split never makes the record unreadable.
+export function readAccounting(value: unknown, requests: number, insertionPoints: number): StoredAccounting | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  const a = value as Record<string, unknown>
+  const preparationRequests = measured(a.preparation_requests)
+  const checkRequests = measured(a.check_requests)
+  const pointsChecked = measured(a.points_checked)
+  const pointsNotApplicable = measured(a.points_not_applicable)
+  const pointsAlreadyConfirmed = measured(a.points_already_confirmed)
+  const pointsNotReached = measured(a.points_not_reached)
+  if (preparationRequests === undefined || checkRequests === undefined || pointsChecked === undefined) return null
+  if (pointsNotApplicable === undefined || pointsAlreadyConfirmed === undefined || pointsNotReached === undefined) return null
+  if (preparationRequests + checkRequests !== requests) return null
+  if (pointsChecked + pointsNotApplicable + pointsAlreadyConfirmed + pointsNotReached !== insertionPoints) return null
+  if (checkRequests < pointsChecked || (pointsChecked === 0) !== (checkRequests === 0)) return null
+  return { preparationRequests, checkRequests, pointsChecked, pointsNotApplicable, pointsAlreadyConfirmed, pointsNotReached }
 }
 
 // blankField reports whether a stored string field is absent, not a string, empty or only
@@ -147,6 +181,7 @@ function readActive(content: unknown): Omit<StoredDastOutcome, 'evidenceId' | 'h
     insertionPoints,
     skipped,
     proofs,
+    accounting: readAccounting(c.accounting, requests, insertionPoints),
     confirmed: findings ? findings.filter((f) => typeof f === 'object' && f !== null && (f as Record<string, unknown>).confirmed === true).length : null,
   }
 }
@@ -156,7 +191,7 @@ function readPassive(content: unknown): Omit<StoredDastOutcome, 'evidenceId' | '
   if (!Array.isArray(content)) return null
   const proofs = proofCount(content)
   if (proofs === undefined) return null
-  return { phase: 'passive', incomplete: false, reason: '', requests: null, insertionPoints: null, skipped: null, proofs, confirmed: null }
+  return { phase: 'passive', incomplete: false, reason: '', requests: null, insertionPoints: null, skipped: null, proofs, confirmed: null, accounting: null }
 }
 
 function readStopped(content: unknown): Omit<StoredDastOutcome, 'evidenceId' | 'hash' | 'sealedAt'> | null {
@@ -166,7 +201,7 @@ function readStopped(content: unknown): Omit<StoredDastOutcome, 'evidenceId' | '
   const skipped = measured(c.skipped)
   if (c.incomplete !== true || requests === undefined || skipped === undefined) return null
   const reason = typeof c.reason === 'string' ? boundReason(c.reason) : ''
-  return { phase: 'passive', incomplete: true, reason, requests, insertionPoints: null, skipped, proofs: null, confirmed: null }
+  return { phase: 'passive', incomplete: true, reason, requests, insertionPoints: null, skipped, proofs: null, confirmed: null, accounting: null }
 }
 
 function attachEvidence(item: EvidenceItem, outcome: Omit<StoredDastOutcome, 'evidenceId' | 'hash' | 'sealedAt'>): StoredDastOutcome {

@@ -96,8 +96,8 @@ export function ScanPanel({
   const running = currentJob?.status === 'running'
   // Polling and the duplicate-submission block follow `running`; the wording and the progress bar
   // follow what the job records, so a job a worker has not claimed never reads as executing.
-  const execution = scanExecutionOf(currentJob?.status, currentJob?.stage)
-  const runningLabel = execution === 'queued' ? 'Queued…' : execution === 'executing' ? 'Scanning…' : 'Submitted…'
+  const execution = scanExecutionOf(currentJob?.status, currentJob?.stage, currentJob?.queueState)
+  const runningLabel = execution === 'queued' ? 'Queued…' : execution === 'executing' ? 'Scanning…' : execution === 'retry' ? 'Retry queued…' : 'Submitted…'
   const archived = isReadOnly(eng)
   const completed = eng.status === 'completed'
   const authorizationWindowConfigured = Boolean(eng.authorizedFrom && eng.authorizedTo)
@@ -110,7 +110,8 @@ export function ScanPanel({
     : completed
       ? 'Completed Assessments keep their finalized Snapshots. Create a Re-test to run another assessment.'
       : 'Configure the Re-test authorization window and allow SCA tools before running a scan.'
-  const debugEvents = currentJob?.debugEvents?.length ? currentJob.debugEvents : (summary?.debugEvents ?? [])
+  // The earlier attempt can leave a step marked running, so a job waiting for a retry shows none.
+  const debugEvents = execution === 'retry' ? [] : currentJob?.debugEvents?.length ? currentJob.debugEvents : (summary?.debugEvents ?? [])
   // A current job is newer than the cached result, so its absent metadata stays
   // unknown instead of inheriting the prior run's coverage.
   const engineCoverage = engineCoverageForDisplay(currentJob, summary)
@@ -392,7 +393,7 @@ export function ScanPanel({
         <div role="status">
           <div className="mb-1.5 flex items-center justify-between gap-3 text-xs">
             <span className="font-semibold text-primary">
-              {execution === 'queued' ? 'Waiting for a worker to start the scan' : 'Scan submitted; execution status not reported yet'}
+              {execution === 'queued' ? 'Waiting for a worker to start the scan' : execution === 'retry' ? 'Waiting for a worker to retry the scan' : 'Scan submitted; execution status not reported yet'}
             </span>
             {currentJob?.startedAt ? (
               <span className="font-mono text-tertiary" title={currentJob.startedAt}>

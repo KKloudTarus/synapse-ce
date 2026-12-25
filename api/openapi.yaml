@@ -12834,6 +12834,13 @@ components:
             Recorded stage of the latest scan job. A running job whose stage is still queued has been
             admitted but not claimed by a worker. Present with last_scan_date when the job records a stage.
           type: string
+        last_scan_queue_state:
+          description: >-
+            Delivery state of a running scan on a queued deployment. Retry means the job waits for a worker
+            after an earlier attempt, and its stage belongs to that attempt. Absent for finished scans and
+            inline execution.
+          type: string
+          enum: [queued, retry, claimed, reclaimed, unavailable]
         project_id:
           type: string
           description: Present when the engagement is the analysis context of a code-quality Project.
@@ -13261,6 +13268,13 @@ components:
           type: string
           enum: [running, succeeded, failed]
         stage: {type: string}
+        queue_state:
+          description: >-
+            Delivery state of a running scan on a queued deployment. Retry means the job waits for a worker
+            after an earlier attempt, and its stage belongs to that attempt. Absent for finished scans and
+            inline execution. Also absent when a newer scan exists.
+          type: string
+          enum: [queued, retry, claimed, reclaimed, unavailable]
         progress: {type: integer, minimum: 0, maximum: 100}
         error: {type: string}
         started_at: {type: string, format: date-time}
