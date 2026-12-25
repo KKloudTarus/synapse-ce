@@ -123,6 +123,7 @@ func TestKustomizeMergePatchOfAnUnknownName(t *testing.T) {
 		"after an op on a kind before another document": {base: one, resources: "b.yaml", patches: "  - target: {kind: Job}\n    patch: |\n      - {op: replace, path: /kind, value: Pod}\n      ---\n      - {op: test, path: /kind, value: Pod}\n"},
 		"after an op on a kind by a merge key":          {base: one, resources: "b.yaml", patches: "  - target: {kind: Job}\n    patch: |\n      - &r {op: replace, path: /spec, value: {}}\n      - {<<: *r, path: /kind, value: Pod}\n"},
 		"after a change of a kind in a second document": {base: one, resources: "b.yaml, c.yaml", patches: "  - options: {allowKindChange: true}\n    patch: |\n      " + strings.ReplaceAll(relabel("web")+"---\n"+relabel("cache"), "\n", "\n      ") + "\n"},
+		"after a file of replacements that is not read": {base: one, resources: "unread"},
 		"after a test of a kind":                        {base: one, resources: "b.yaml", patches: "  - {path: test.yaml, target: {kind: Pod}}\n", pinned: true},
 		"after an op on a kind":                         {base: one, resources: "b.yaml", patches: "  - {path: kind.yaml, target: {kind: Job}}\n"},
 		"after a change of a kind":                      {base: one, resources: "b.yaml", patches: "  - {path: job.yaml, target: {kind: Pod}, options: {allowKindChange: true}}\n"},
@@ -132,8 +133,9 @@ func TestKustomizeMergePatchOfAnUnknownName(t *testing.T) {
 			"base/a.yaml": tc.base, "base/kustomization.yaml": renamed, "b.yaml": targetPod("web", "prod", ""),
 			"c.yaml": targetPod("cache", "prod", ""), "test.yaml": "- {op: test, path: /kind, value: Pod}\n",
 			"kind.yaml": "- {op: replace, path: /kind, value: Pod}\n", "job.yaml": strings.Replace(relabel("x"), "Pod", "Job", 1),
-			"merge.yaml":         renamePatch("core") + "  namespace: prod\nspec: {hostPID: true}\n",
-			"kustomization.yaml": "resources: [base, " + tc.resources + "]\npatches:\n" + tc.patches + "  - {path: merge.yaml}\n",
+			"merge.yaml":                renamePatch("core") + "  namespace: prod\nspec: {hostPID: true}\n",
+			"unread/kustomization.yaml": "resources: [../job.yaml]\nreplacements: [{path: none.yaml}]\n",
+			"kustomization.yaml":        "resources: [base, " + tc.resources + "]\npatches:\n" + tc.patches + "  - {path: merge.yaml}\n",
 		})
 		r := buildKustomizeAttribution(t.Context(), root, root).byKey["Pod\x00prod\x00api"]
 		if pinned := r.patches != nil && r.patches.file == "merge.yaml"; pinned != tc.pinned {

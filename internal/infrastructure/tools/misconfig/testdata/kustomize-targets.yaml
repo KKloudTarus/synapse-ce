@@ -470,6 +470,33 @@ a merge patch of a cluster role that a replacement renamed: |
       - pods
       verbs:
       - '*'
+a merge patch of a resource whose kind a replacement set: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      labels: {}
+      name: api
+      namespace: dev
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
 a merge patch of a resource whose namespace a replacement set again: |
     apiVersion: v1
     kind: Pod
@@ -591,6 +618,36 @@ a missing key of a container beside a merge patch of two resources: |
       - image: c:2.0
         name: c
       hostPID: false
+a missing key of a container beside a schema that does not merge containers by name: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
 a missing key of a container of a kind without a schema beside a merge patch of two resources: |
     apiVersion: example.com/v1
     kind: Pod
@@ -622,6 +679,36 @@ a missing key of a container of a kind without a schema beside a merge patch of 
         name: c
       hostPID: false
 a missing key of a container that a merge patch of two resources replaces: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+a missing key of a container that an escaped directive of two resources replaces: |
     apiVersion: v1
     kind: Pod
     metadata:

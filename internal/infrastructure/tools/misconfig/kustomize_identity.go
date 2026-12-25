@@ -175,23 +175,26 @@ func markTakenKeys(resources []*k8sAttrResource) {
 }
 
 // markReplaced marks what replacements may change.
-func markReplaced(ctx context.Context, root, dir string, replacements []attrReplacement, resources []*k8sAttrResource) {
+func (a *kustomizeAttribution) markReplaced(ctx context.Context, root, dir string, replacements []attrReplacement, resources []*k8sAttrResource) {
 	for _, replacement := range replacements {
 		if replacement.Path != "" {
 			read, ok := readReplacements(ctx, root, dir, replacement.Path)
 			if !ok || slices.ContainsFunc(read, func(r attrReplacement) bool { return r.Path != "" }) { // a file names no other file
+				a.kindChanged = true
 				for _, r := range resources {
 					r.mark(k8sEdits{true, true, true, true}, false)
 				}
 				continue
 			}
-			markReplaced(ctx, root, dir, read, resources)
+			a.markReplaced(ctx, root, dir, read, resources)
 			continue
 		}
 		for _, target := range replacement.Targets {
 			edits := k8sEdits{name: len(target.FieldPaths) == 0} // without a field path the name is replaced
 			for _, p := range target.FieldPaths {
-				edits.add(strings.Split(p, "."))
+				path := strings.Split(p, ".")
+				edits.add(path)
+				a.kindChanged = a.kindChanged || path[0] == "kind"
 			}
 			selector, ok := newAttrTarget(target.Select)
 			for _, r := range resources {

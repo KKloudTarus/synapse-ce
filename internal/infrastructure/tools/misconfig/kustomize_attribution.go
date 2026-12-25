@@ -113,9 +113,10 @@ type k8sAttrResource struct {
 type kustomizeAttribution struct {
 	byKey   map[string]*k8sAttrResource
 	applied int // patches read so far
-	// kindChanged says that some patch may have changed the kind of a resource, which is not followed.
+	// kindChanged says that a patch or replacement may have changed the kind of a resource, which is not followed.
 	kindChanged bool
-	reRuns      int // documents re-evaluated with a base block, over the whole render; read by tests
+	ownSchema   bool // some kustomization brings a schema, which can change how kustomize merges lists
+	reRuns      int  // documents re-evaluated with a base block, over the whole render; read by tests
 }
 
 // attrKustomization is the subset of a kustomization file attribution reads. It is separate from
@@ -144,6 +145,7 @@ type attrKustomization struct {
 	HelmChartInflationGenerator []yaml.Node `yaml:"helmChartInflationGenerator"`
 	Generators                  []yaml.Node `yaml:"generators"`
 
+	OpenAPI      map[string]string `yaml:"openapi"`
 	Transformers []yaml.Node       `yaml:"transformers"`
 	Replacements []attrReplacement `yaml:"replacements"`
 }
@@ -235,6 +237,7 @@ func (a *kustomizeAttribution) collect(ctx context.Context, root, dir string, de
 		return nil, nil, false
 	}
 	krelSlash := filepath.ToSlash(krel)
+	a.ownSchema = a.ownSchema || kd.OpenAPI["path"] != ""
 
 	refs := slices.Concat(kd.Resources, kd.Bases)
 	for _, ref := range refs {
@@ -397,7 +400,7 @@ func (a *kustomizeAttribution) collect(ctx context.Context, root, dir string, de
 		}
 	}
 	// Replacements come after the patches of a level, and transformers last.
-	markReplaced(ctx, root, dir, kd.Replacements, out)
+	a.markReplaced(ctx, root, dir, kd.Replacements, out)
 	linesKnown = false
 	// kustomize runs the transformers written in the kustomization before those it reads from files.
 	var entries, files []string
@@ -419,7 +422,7 @@ func (a *kustomizeAttribution) collect(ctx context.Context, root, dir string, de
 					unread(t.Target)
 				}
 			case t.Kind == "ReplacementTransformer":
-				markReplaced(ctx, root, dir, t.Replacements, out)
+				a.markReplaced(ctx, root, dir, t.Replacements, out)
 			case !t.markChanged(out):
 				complete = false
 			}
@@ -546,7 +549,7 @@ func patchLayers(ctx context.Context, body []byte, file string) (out []parsedPat
 			continue // kustomize reads JSON 6902 operations from the first document only
 		}
 		if ok {
-			layer.directive = bytes.Contains(body, []byte("$patch"))
+			layer.directive = bytes.Contains(body, []byte("$patch")) || bytes.Contains(body, []byte(`\`)) // an escape can spell it
 			out = append(out, parsedPatch{layer: layer, smpTarget: target})
 		} else if root := node.Content; len(root) != 1 || !isNullNode(root[0]) {
 			complete = false // not a document that holds only comments
@@ -857,7 +860,7 @@ func (a *kustomizeAttribution) resolveField(ctx context.Context, aggRel string) 
 		// A finding on metadata or on a container as a whole is about a key that is missing there. A merge patch repeats
 		// both to name what it changes, so it does not cause the finding when the base lacks the key as well, which is
 		// looked at below. After a change of a kind the document may be another resource.
-		lacksKey := inBase && !a.kindChanged && (len(path) == 1 && path[0].key == "metadata" || len(containerEntry(path)) == len(path) && schemas[r.apiVersion])
+		lacksKey := inBase && !a.kindChanged && (len(path) == 1 && path[0].key == "metadata" || len(containerEntry(path)) == len(path) && schemas[r.apiVersion] && !a.ownSchema)
 		for p := r.unpinned; p != nil; p = p.before {
 			if lacksKey && p.smp != nil && !p.directive {
 				continue

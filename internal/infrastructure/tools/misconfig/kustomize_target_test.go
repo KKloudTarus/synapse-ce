@@ -523,6 +523,23 @@ func targetCases() []targetCase {
 			want:  map[string]string{"api container=c": "a.yaml:2 resource", "web container=c": "b.yaml:2 resource"},
 		},
 		targetCase{
+			name: "a missing key of a container that an escaped directive of two resources replaces", rule: noProbe,
+			files: with(two, "c.yaml", renamePatch("x")+"spec:\n  containers:\n    - {\"\\u0024patch\": replace}\n    - {name: c, image: c:2.0}\n", "kustomization.yaml", "resources: [a.yaml, b.yaml]\npatches:\n  - path: c.yaml\n    target: {kind: Po.*}\n"),
+			want:  map[string]string{"api container=c": "a.yaml:2 resource", "web container=c": "b.yaml:2 resource"},
+		},
+		targetCase{
+			name: "a missing key of a container beside a schema that does not merge containers by name", rule: noProbe,
+			files: with(two, "c.yaml", container("      image: c:2.0\n"), "schema.json", podSchema, "kustomization.yaml", "openapi: {path: schema.json}\nresources: [a.yaml, b.yaml]\npatches:\n  - path: c.yaml\n    target: {kind: Po.*}\n"),
+			want:  map[string]string{"api container=c": "a.yaml:2 resource", "web container=c": "b.yaml:2 resource"},
+		},
+		targetCase{
+			name: "a merge patch of a resource whose kind a replacement set",
+			files: map[string]string{"base/a.yaml": on, "base/task.yaml": strings.Replace(targetPod("api", "dev", ""), "kind: Pod", "kind: Task", 1), "base/kustomization.yaml": "resources: [a.yaml, task.yaml]\nreplacements:\n  - source: {kind: Pod, fieldPath: metadata.namespace}\n    targets:\n      - {select: {kind: Pod}, fieldPaths: [metadata.namespace]}\n" +
+				"  - source: {kind: Pod, fieldPath: kind}\n    targets:\n      - {select: {kind: Task}, fieldPaths: [kind]}\n",
+				"merge.yaml": renamePatch("api") + "  namespace: dev\nspec:\n  hostPID: true\n", "kustomization.yaml": "resources: [base]\npatches:\n  - path: merge.yaml\n"},
+			want: map[string]string{"api": "kustomization.yaml:1 render, base/a.yaml:2 resource"},
+		},
+		targetCase{
 			name: "a missing key of a container of a kind without a schema beside a merge patch of two resources", rule: noProbe,
 			files: with(two, "a.yaml", strings.Replace(one["a.yaml"], "apiVersion: v1", "apiVersion: example.com/v1", 1), "b.yaml", strings.Replace(two["b.yaml"], "apiVersion: v1", "apiVersion: example.com/v1", 1), "c.yaml", container("      image: c:2.0\n"), "kustomization.yaml", "resources: [a.yaml, b.yaml]\npatches:\n  - path: c.yaml\n    target: {kind: Po.*}\n"),
 			want:  map[string]string{"api container=c": "a.yaml:2 resource", "web container=c": "b.yaml:2 resource"},
@@ -565,6 +582,10 @@ func targetCases() []targetCase {
 func replacePodName(field, name string) string {
 	return "replacements:\n  - source: {kind: Pod, name: " + name + ", fieldPath: " + field + "}\n    targets:\n      - select: {kind: Pod, name: " + name + "}\n        fieldPaths: [metadata.name]\n"
 }
+
+// podSchema has no merge key for the containers of a Pod, so kustomize replaces the list.
+const podSchema = `{"definitions": {"Pod": {"type": "object", "x-kubernetes-group-version-kind": [{"group": "", "kind": "Pod", "version": "v1"}],
+  "properties": {"spec": {"type": "object", "properties": {"containers": {"type": "array", "items": {"type": "object"}}}}}}}}`
 
 func clusterRole(namespace, verb string) string {
 	return "apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata:\n  name: reader\n" + namespace + "rules:\n  - {apiGroups: [\"\"], resources: [pods], verbs: [" + verb + "]}\n"
