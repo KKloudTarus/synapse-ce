@@ -243,13 +243,14 @@ func stripCppSource(body string) string {
 	return blankCppLiterals(stripCppComments(body))
 }
 
-// stripCppComments removes C/C++ `//` line and `/* */` block comments (identical grammar to .NET/C#).
+// stripCppComments removes C/C++ `//` line and `/* */` block comments in one pass that knows string and
+// character literals (including raw strings), keeping every newline.
 func stripCppComments(body string) string {
-	return stripRustBlockComments(stripLineComments(body, "//"))
+	return stripComments(body, cppCommentDialect)
 }
 
 // blankCppLiterals replaces the contents of "..." and '...' literals with spaces, keeping the quotes and
-// newlines so offsets and line numbers are unchanged. A raw string R"d(...)d" is blanked up to its own
+// newlines and line-continuation backslashes so offsets and directive state are unchanged. A raw string R"d(...)d" is blanked up to its own
 // delimiter, across lines and embedded quotes; an unterminated raw string runs to the end of the file, as a
 // compiler lexes it. An apostrophe inside a number (C++14 digit separators such as 1'000 or 0xFF'FF) opens
 // no literal, so the code after it on the same line stays visible.
@@ -292,8 +293,18 @@ func blankCppLiterals(body string) string {
 		}
 		for j := i + 1; j < len(b); j++ {
 			if b[j] == '\\' && j+1 < len(b) {
-				b[j], b[j+1] = ' ', ' '
-				j++
+				switch b[j+1] {
+				case '\n':
+					j++
+				case '\r':
+					j++
+					if j+1 < len(b) && b[j+1] == '\n' {
+						j++
+					}
+				default:
+					b[j], b[j+1] = ' ', ' '
+					j++
+				}
 				i = j
 				continue
 			}
