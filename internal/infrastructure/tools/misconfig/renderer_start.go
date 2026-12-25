@@ -26,8 +26,9 @@ func rendererNotStarted(ctx context.Context, res ports.ToolResult, err error) bo
 		var exit *exec.ExitError
 		return !errors.As(err, &exit) || cannotExecute(exit.ExitCode())
 	}
-	// Without a binary format it knows, the sandbox runs the file as a shell script, which quotes the ELF header.
-	if cannotExecute(res.ExitCode) || res.ExitCode != 0 && bytes.Contains(res.Stderr, []byte("\x7fELF")) {
+	// A binary for another architecture is run as a shell script, and the shell then reports a syntax error with exit
+	// code 2. Helm and kustomize exit 1 for a bad chart or overlay, so text from one of those cannot pass for it.
+	if cannotExecute(res.ExitCode) || res.ExitCode == 2 && bytes.Contains(res.Stderr, []byte("yntax error: ")) {
 		return true
 	}
 	// The sandbox wrappers exit 1 themselves when they cannot reach the renderer. Bubblewrap starts its message
