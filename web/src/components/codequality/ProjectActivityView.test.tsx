@@ -84,6 +84,16 @@ describe('ProjectActivityView', () => {
       expect(commits[0] - Number(badges[0].getAttribute('width')) / 2).toBeGreaterThan(tick)
     })
 
+    it('keeps time off the axis when a localized timestamp has no comma', () => {
+      at(290)
+      const timestamp = '2026. 7. 30. 오후 7:00'
+      vi.spyOn(Date.prototype, 'toLocaleString').mockReturnValue(timestamp)
+      render(<ProjectActivityView analyses={history(25)} />)
+      const chart = screen.getByRole('img', { name: /issues trend/ })
+      expect(within(chart).queryByText(timestamp, { selector: 'text' })).toBeNull()
+      expect(within(chart).getByText(new Date(history(1)[0].createdAt).toLocaleDateString(undefined, { dateStyle: 'short' }), { selector: 'text' })).toBeInTheDocument()
+    })
+
     it('widens the badge for a large value', () => {
       at(290)
       render(<ProjectActivityView analyses={[{ ...analysis, issues: { ...analysis.issues, total: 1234567 } }]} />)

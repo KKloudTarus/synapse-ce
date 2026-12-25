@@ -338,7 +338,7 @@ export function ProjectActivityView({
   )
 }
 
-type TrendPoint = { id: string; label: string; commit: string; value: number; display: string }
+type TrendPoint = { id: string; label: string; date: string; commit: string; value: number; display: string }
 
 function pointOf(analysis: ProjectAnalysis | undefined, mode: Mode, metric: MetricKey): TrendPoint | null {
   if (!analysis) return null
@@ -399,6 +399,7 @@ function pointOf(analysis: ProjectAnalysis | undefined, mode: Mode, metric: Metr
   return {
     id: analysis.id,
     label: formatDate(analysis.createdAt),
+    date: new Date(analysis.createdAt).toLocaleDateString(undefined, { dateStyle: 'short' }),
     commit: analysis.sourceCommit.slice(0, 12),
     value,
     display,
@@ -413,7 +414,7 @@ function Trend({ metric, points }: { metric: MetricKey; points: TrendPoint[] }) 
   const [canvasRef, width] = useMeasuredWidth<HTMLDivElement>(760)
   const height = 176
   const padLeft = 48
-  const padRight = 32
+  const padRight = LABEL_WIDTH / 2
   const padTop = 28
   const baselineY = height - 38
   // The first value badge starts right of the axis labels, not over them.
@@ -578,7 +579,7 @@ function Trend({ metric, points }: { metric: MetricKey; points: TrendPoint[] }) 
                 textAnchor="middle"
                 className="fill-current text-primary font-bold font-mono text-[11px]"
               >
-                {shortDate(points[index].label)}
+                {points[index].date}
               </text>
               {points[index].commit && (
                 <text
@@ -787,8 +788,4 @@ function AuditMetric({ label, value, delta }: { label: string; value: number; de
 
 function formatDate(value: string) {
   return new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
-}
-
-function shortDate(formatted: string) {
-  return formatted.split(',')[0]
 }
