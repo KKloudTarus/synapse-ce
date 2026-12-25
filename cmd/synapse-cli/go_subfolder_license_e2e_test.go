@@ -266,3 +266,136 @@ func TestOfflineLicenseScanJudgesGoSubfolderNotices(t *testing.T) {
 		t.Fatalf("findings %+v, want only the denied GPL-3.0-only", report.Findings)
 	}
 }
+
+// Both exports keep every notice beside a vendored module's LICENSE with its original path and identifier. An
+// aggregate third-party notice stays evidence and never adds a license to the module.
+func TestOfflineLicenseScanReportsGoHyphenatedNotices(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the CLI")
+	}
+	const sqlite, memory, tool = "modernc.org/sqlite@v1.63.0", "modernc.org/memory@v1.12.1", "example.org/team/tool@v1.0.0"
+	notices := map[string]map[string]string{
+		sqlite: {"LICENSE": goSubfolderBSD, "LICENSE-SQLITE_VEC": goSubfolderMIT},
+		memory: {"LICENSE": goSubfolderBSD, "LICENSE-GO": goSubfolderBSD, "LICENSE-MMAP-GO": goSubfolderBSD},
+		tool: {"LICENSE": goSubfolderBSD, "LICENSE-3RD-PARTY-LICENSES.md": goSubfolderMIT, "LICENSE-3RD-PARTY.md": goSubfolderMIT,
+			"LICENSE-LOGO": goSubfolderMIT, "LICENSE-THIRD-PARTY-NOTICES.txt": goSubfolderMIT, "LICENSE.docs": goSubfolderMIT},
+	}
+	wantLicenses := map[string][]string{sqlite: {"BSD-3-Clause", "MIT"}, memory: {"BSD-3-Clause"}, tool: {"BSD-3-Clause"}}
+	wantEvidence := map[string][]string{
+		sqlite: {"LICENSE=BSD-3-Clause#", "LICENSE-SQLITE_VEC=MIT#SQLITE_VEC"},
+		memory: {"LICENSE=BSD-3-Clause#", "LICENSE-GO=BSD-3-Clause#GO", "LICENSE-MMAP-GO=BSD-3-Clause#MMAP-GO"},
+		tool: {"LICENSE=BSD-3-Clause#", "LICENSE-3RD-PARTY-LICENSES.md=MIT#", "LICENSE-3RD-PARTY.md=MIT#",
+			"LICENSE-LOGO=MIT#", "LICENSE-THIRD-PARTY-NOTICES.txt=MIT#", "LICENSE.docs=MIT#"},
+	}
+	bin := buildCLI(t)
+	work := t.TempDir()
+	project := filepath.Join(work, "app")
+	gomod, modules := "module example.org/app\n\ngo 1.22\n\nrequire (\n", ""
+	files := map[string]string{}
+	for coordinate, texts := range notices {
+		module, version, _ := strings.Cut(coordinate, "@")
+		gomod += "\t" + module + " " + version + "\n"
+		modules += "# " + module + " " + version + "\n## explicit\n" + module + "\n"
+		files["vendor/"+module+"/x.go"] = "package x\n"
+		for name, text := range texts {
+			files["vendor/"+module+"/"+name] = text
+		}
+	}
+	files["go.mod"], files["vendor/modules.txt"] = gomod+")\n", modules
+	for name, body := range files {
+		p := filepath.Join(project, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	type evidence struct{ Value, Path, Scope string }
+	check := func(format, purl string, licenses []string, found []evidence) {
+		t.Helper()
+		coordinate := strings.TrimPrefix(purl, "pkg:golang/")
+		module, _, _ := strings.Cut(coordinate, "@")
+		var got []string
+		for _, e := range found {
+			got = append(got, strings.TrimPrefix(e.Path, "vendor/"+module+"/")+"="+e.Value+"#"+e.Scope)
+		}
+		slices.Sort(got)
+		want := slices.Sorted(slices.Values(wantEvidence[coordinate]))
+		if !slices.Equal(got, want) {
+			t.Errorf("%s %s evidence\n got %q\nwant %q", format, purl, got, want)
+		}
+		slices.Sort(licenses)
+		if !slices.Equal(licenses, wantLicenses[coordinate]) {
+			t.Errorf("%s %s licenses %q, want %q", format, purl, licenses, wantLicenses[coordinate])
+		}
+	}
+
+	out, stderr, code := runOfflineLicenseScan(t, bin, work, project, "", "--json")
+	if code != 0 {
+		t.Fatalf("--json: exit %d\nstderr: %.2000s", code, stderr)
+	}
+	var report struct {
+		SBOM struct {
+			Components []struct {
+				PURL            string
+				Licenses        []struct{ SPDXID string }
+				LicenseEvidence []evidence
+			}
+		} `json:"sbom"`
+	}
+	if err := json.Unmarshal(out, &report); err != nil {
+		t.Fatalf("decode --json: %v", err)
+	}
+	if len(report.SBOM.Components) != len(notices) {
+		t.Fatalf("native components = %d, want %d", len(report.SBOM.Components), len(notices))
+	}
+	for _, c := range report.SBOM.Components {
+		var licenses []string
+		for _, l := range c.Licenses {
+			licenses = append(licenses, l.SPDXID)
+		}
+		check("native", c.PURL, licenses, c.LicenseEvidence)
+	}
+
+	out, stderr, code = runOfflineLicenseScan(t, bin, work, project, "", "--sbom")
+	if code != 0 {
+		t.Fatalf("--sbom: exit %d\nstderr: %.2000s", code, stderr)
+	}
+	var bom struct {
+		Components []struct {
+			PURL     string `json:"purl"`
+			Licenses []struct {
+				License struct {
+					ID string `json:"id"`
+				} `json:"license"`
+			} `json:"licenses"`
+			Properties []struct{ Name, Value string } `json:"properties"`
+		} `json:"components"`
+	}
+	if err := json.Unmarshal(out, &bom); err != nil {
+		t.Fatalf("decode --sbom: %v", err)
+	}
+	if len(bom.Components) != len(notices) {
+		t.Fatalf("CycloneDX components = %d, want %d", len(bom.Components), len(notices))
+	}
+	for _, c := range bom.Components {
+		var licenses []string
+		for _, l := range c.Licenses {
+			licenses = append(licenses, l.License.ID)
+		}
+		var found []evidence
+		for _, p := range c.Properties {
+			if p.Name != "synapse:license:evidence" {
+				continue
+			}
+			var e evidence
+			if err := json.Unmarshal([]byte(p.Value), &e); err != nil {
+				t.Fatal(err)
+			}
+			found = append(found, e)
+		}
+		check("CycloneDX", c.PURL, licenses, found)
+	}
+}
