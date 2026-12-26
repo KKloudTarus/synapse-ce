@@ -302,6 +302,14 @@ type ProjectIssueProjectionStore interface {
 	SaveWithResultAndProjections(ctx context.Context, analysis projectanalysis.Analysis, result []byte, hotspots []hotspot.Candidate, issues []issue.Candidate) error
 }
 
+// ProjectAnalysisFileStore reads the part of an analysis that describes one file. GetForFile returns the
+// analysis as Get does, except that its snapshot nodes, findings, changes, line coverage and duplicated blocks
+// are only those of path, and that the measures of the whole Project are absent. The manifests stay complete.
+// It is optional: Get returns a superset.
+type ProjectAnalysisFileStore interface {
+	GetForFile(ctx context.Context, tenantID, projectID, analysisID shared.ID, path string) (projectanalysis.Analysis, error)
+}
+
 // ProjectFindingStatusStore resolves current mutable triage by immutable finding key.
 // It is optional for Code reads, which remain available when projections are absent.
 type ProjectFindingStatusStore interface {
@@ -343,6 +351,7 @@ type ProjectHotspotStore interface {
 // ProjectComparisonSource reads immutable Git comparison data while the acquired
 // workspace still exists.
 type ProjectComparisonSource interface {
+	IsCodeFile(path string, data []byte) bool
 	FileChanges(ctx context.Context, dir, base, head string) ([]projectanalysis.FileChange, error)
 	FileAtRevision(ctx context.Context, dir, revision, path string) ([]byte, error)
 }
@@ -1495,6 +1504,7 @@ type AuditReader interface {
 // findings: license coverage, scan completeness, reproducibility, and the
 // evidence-integrity attestation. Assembled from the latest scan + evidence chain.
 type ReportInsight struct {
+	UndecidedReachability   map[string]string
 	DetectionSources        []string // confirmed source IDs from the current execution, independent of finding counts
 	ScanTarget              string
 	HasScan                 bool

@@ -26,7 +26,7 @@ func (s *RustSymbolScanner) ScanSymbols(ctx context.Context, dir string) (ports.
 	qualified := map[string]bool{}
 	walker := newSourceWalker(s.limits, []string{".rs"}, rustSkipDir)
 	_, err := walker.walk(ctx, dir, func(_ string, content []byte, _ *scanAccumulator) {
-		body := stripRustBlockComments(stripLineComments(string(content), "//"))
+		body := stripRustComments(string(content))
 		for _, st := range splitRustStatements(body) {
 			trimmed := strings.TrimPrefix(strings.TrimSpace(st), "pub ")
 			if strings.HasPrefix(trimmed, "use ") {
@@ -138,29 +138,10 @@ func rustQualifiedPaths(body string) []string {
 	return out
 }
 
-// stripRustBlockComments removes /* ... */ block comments (honoring Rust's nesting) so a path or call
-// mentioned only in a comment does not raise a finding. Content is replaced with spaces to preserve offsets.
-func stripRustBlockComments(body string) string {
-	b := []byte(body)
-	depth := 0
-	for i := 0; i < len(b)-1; i++ {
-		if b[i] == '/' && b[i+1] == '*' {
-			depth++
-			b[i], b[i+1] = ' ', ' '
-			i++
-			continue
-		}
-		if depth > 0 && b[i] == '*' && b[i+1] == '/' {
-			depth--
-			b[i], b[i+1] = ' ', ' '
-			i++
-			continue
-		}
-		if depth > 0 && b[i] != '\n' {
-			b[i] = ' '
-		}
-	}
-	return string(b)
+// stripRustComments removes Rust `//` line comments and nested `/* ... */` block comments in one pass that
+// knows string, raw string and character literals (and lifetimes), keeping every newline so offsets stay.
+func stripRustComments(body string) string {
+	return stripComments(body, rustCommentDialect)
 }
 
 // rustCallNames returns the set of bare identifiers immediately followed by '(' (a call), e.g. "from_str"

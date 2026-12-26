@@ -36,6 +36,7 @@ type VEXStatement struct {
 	Products      []VEXProduct `json:"products"`
 	Status        string       `json:"status"`
 	Justification string       `json:"justification,omitempty"`
+	StatusNotes   string       `json:"status_notes,omitempty"`
 	// Timestamp is the per-statement assertion time (when the finding's status was last evaluated). Per the
 	// OpenVEX spec a statement without one inherits the document timestamp; emitting it explicitly lets a
 	// consumer age each assertion independently.
@@ -57,6 +58,7 @@ type vexRecord struct {
 	product       string // component@version
 	status        string // OpenVEX status: affected / not_affected / fixed / under_investigation
 	justification string // set only for not_affected
+	notes         string // why reachability is undecided, for an open status
 	timestamp     time.Time
 }
 
@@ -68,6 +70,7 @@ type vexRecord struct {
 // content-addressed id reproducible regardless of finding read order.
 func collectVEXRecords(in vexInputData, now time.Time) []vexRecord {
 	byKey := map[string]vexRecord{}
+	reasonsByKey := map[string]map[string]struct{}{}
 	for _, f := range in.findings {
 		p := parseDedup(f.DedupKey)
 		// VEX asserts exploitability against a PRODUCT, not licenses; skip non-vuln findings and any vuln
@@ -104,13 +107,32 @@ func collectVEXRecords(in vexInputData, now time.Time) []vexRecord {
 		}
 		rec := vexRecord{advisory: canonicalAdvisory(p.advisory), product: product, status: status, justification: justification, timestamp: ts}
 		key := rec.advisory + "\x00" + rec.product
+		if status == "affected" || status == "under_investigation" {
+			for _, reason := range in.unresolved[f.ID.String()] {
+				if judgment.UnresolvedReasonText(reason) == "" {
+					continue
+				}
+				if reasonsByKey[key] == nil {
+					reasonsByKey[key] = map[string]struct{}{}
+				}
+				reasonsByKey[key][reason] = struct{}{}
+			}
+		}
 		if prev, ok := byKey[key]; ok && !vexMoreAuthoritative(rec, prev) {
 			continue // a same-or-more-authoritative record already stands for this product
 		}
 		byKey[key] = rec
 	}
 	records := make([]vexRecord, 0, len(byKey))
-	for _, r := range byKey {
+	for key, r := range byKey {
+		if len(reasonsByKey[key]) > 0 && (r.status == "affected" || r.status == "under_investigation") {
+			reasons := make([]string, 0, len(reasonsByKey[key]))
+			for reason := range reasonsByKey[key] {
+				reasons = append(reasons, reason)
+			}
+			sort.Strings(reasons)
+			r.notes = judgment.UndecidedReachabilityText(reasons)
+		}
 		records = append(records, r)
 	}
 	sort.Slice(records, func(i, j int) bool {
@@ -175,6 +197,7 @@ func vexContentID(engagementID shared.ID, records []vexRecord) string {
 		h.Write([]byte{0})
 		h.Write([]byte(r.justification))
 		h.Write([]byte{0})
+		h.Write([]byte(r.notes)) // empty for most records, which keeps their earlier ids
 	}
 	return infoURI + "/vex/" + engagementID.String() + "@" + hex.EncodeToString(h.Sum(nil))[:16]
 }
@@ -190,6 +213,7 @@ func buildOpenVEX(engagementID shared.ID, in vexInputData, now time.Time, versio
 			Products:      []VEXProduct{{ID: r.product}},
 			Status:        r.status,
 			Justification: r.justification,
+			StatusNotes:   r.notes,
 			Timestamp:     r.timestamp.UTC().Format(time.RFC3339),
 		})
 	}

@@ -127,6 +127,7 @@ type Analysis struct {
 	// from the analysis's server or CI provenance, and empty for analyses that predate it (local).
 	SourceBackend      string                            `json:"source_backend,omitempty"`
 	Comparison         Comparison                        `json:"comparison,omitempty"`
+	LiteralDiffPaths   bool                              `json:"literal_diff_paths,omitempty"`
 	FileChanges        []FileChange                      `json:"file_changes,omitempty"`
 	Annotations        []Annotation                      `json:"annotations,omitempty"`
 	Measures           qualitygate.Snapshot              `json:"measures"`
