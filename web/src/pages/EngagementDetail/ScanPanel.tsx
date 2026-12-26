@@ -1,9 +1,9 @@
 import { AlertTriangle, Calendar, CheckCircle, Package, Play, Settings01, Target04 } from '@untitledui/icons'
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useEffectEvent, useRef } from 'react'
 import { Link } from 'react-router-dom'
 import { Button, ErrorState } from '../../components/ui'
 import { cn } from '../../components/ui'
-import { useFetch, usePolling } from '../../hooks'
+import { useFetch } from '../../hooks'
 import { api } from '../../lib/api'
 import { StatusPill } from '../Engagements'
 import { fmtWindow } from './VulnsTab'
@@ -81,8 +81,13 @@ export function ScanPanel({
   const [branch, setBranch] = useState('')
   const [error, setError] = useState<string | null>(initialError ?? null)
   const [statusReadError, setStatusReadError] = useState<string | null>(null)
+  const submitting = useRef(false)
+  useEffect(() => () => { submitting.current = false }, [eng.id])
+  const [starting, setStarting] = useState(false)
   const [statusChecking, setStatusChecking] = useState(true)
   const [statusLookupKey, setStatusLookupKey] = useState(0)
+  const lastStatusLookup = useRef('')
+  const sawRunning = useRef(false)
   const [summary, setSummary] = useState<ScanResult | null>(null)
   const [configOpen, setConfigOpen] = useState(false)
   const [sbomBusy, setSBOMBusy] = useState(false)
@@ -97,6 +102,10 @@ export function ScanPanel({
 
   const currentJob = jobForEngagement(job, eng.id)
   const running = currentJob?.status === 'running'
+  const summaryJobId = currentJob?.id
+  const summaryJobStatus = currentJob?.status
+  const statusUnverified = lastStatusLookup.current !== `${eng.id}:${statusLookupKey}`
+  const reportScanned = useEffectEvent(onScanned)
   // Polling and the duplicate-submission block follow `running`; the wording and the progress bar
   // follow what the job records, so a job a worker has not claimed never reads as executing.
   const execution = scanExecutionOf(currentJob?.status, currentJob?.stage, currentJob?.queueState)
@@ -134,81 +143,101 @@ export function ScanPanel({
     if (initialError) setError(initialError)
   }, [initialError])
 
+  useEffect(() => {
+    sawRunning.current = false
+    setSummary(null)
+  }, [eng.id])
+
+  useEffect(() => {
+    if (running) sawRunning.current = true
+  }, [running, eng.id])
+
   const now = Date.now()
   const notYet = eng.authorizedFrom ? now < new Date(eng.authorizedFrom).getTime() : false
   const expired = eng.authorizedTo ? now > new Date(eng.authorizedTo).getTime() : false
   const outsideWindow = notYet || expired
 
-  const { data: polledJob } = usePolling(
-    () => api.scanStatus(eng.id),
-    { interval: 1500, enabled: running, deps: [eng.id] },
-  )
-
   useEffect(() => {
-    if (!polledJob) return
-    if (polledJob.engagementId !== eng.id) return
-    setStatusReadError(null)
+    const lookup = `${eng.id}:${statusLookupKey}`
+    if (!running && lastStatusLookup.current === lookup) return
     let live = true
-    setJob(polledJob)
-    if (polledJob.status === 'succeeded') {
-      api.latestScan(eng.id).then((res) => {
-        if (live && res) {
-          setSummary(res)
-          onScanned(res)
-        }
-      }).catch(() => undefined)
-    } else if (polledJob.status === 'failed') {
-      setError(polledJob.error || 'Scan failed')
-    }
-    return () => { live = false }
-  }, [polledJob, eng.id])
+    let timer: ReturnType<typeof setTimeout> | undefined
+    if (!running) setStatusChecking(true)
 
-  useEffect(() => {
-    let live = true
-    setStatusChecking(true)
-    api
-      .scanStatus(eng.id)
-      .then(async (j) => {
+    async function readStatus() {
+      try {
+        const j = await api.scanStatus(eng.id)
         if (!live) return
-        setStatusReadError(null)
         const own = j && j.engagementId === eng.id ? j : null
-        if (own) {
-          setJob(own)
-          if (own.status === 'failed') setError(own.error || 'Scan failed')
-          if (own.status !== 'succeeded') return
+        if (running && !own) {
+          setStatusReadError('Scan status unavailable')
+        } else {
+          setStatusReadError(null)
+          if (own) {
+            setJob(own)
+            if (own.status === 'failed') setError(own.error || 'Scan failed')
+          }
         }
-        // A succeeded job, or no job record at all (a stored result reopened after the job is gone),
-        // both read the stored result.
-        const res = await api.latestScan(eng.id).catch(() => null)
-        if (live && res) setSummary(res)
-      })
-      .catch((e) => {
-        if (live) setStatusReadError(e instanceof Error ? e.message : 'Scan status unavailable')
-      })
-      .finally(() => { if (live) setStatusChecking(false) })
+      } catch (e) {
+        if (live) setStatusReadError(e instanceof Error && e.message.trim() ? e.message : 'Scan status unavailable')
+      } finally {
+        if (live) {
+          lastStatusLookup.current = lookup
+          setStatusChecking(false)
+          if (running) timer = setTimeout(readStatus, 1500)
+        }
+      }
+    }
+    void readStatus()
     return () => {
       live = false
+      if (timer) clearTimeout(timer)
     }
-  }, [eng.id, statusLookupKey])
+  }, [eng.id, running, setJob, statusLookupKey])
+
+  useEffect(() => {
+    if (lastStatusLookup.current !== `${eng.id}:${statusLookupKey}` || statusChecking || statusReadError || (summaryJobId && summaryJobStatus !== 'succeeded')) return
+    let live = true
+    void api.latestScan(eng.id).then((res) => {
+      if (live && res) {
+        setSummary(res)
+        if (summaryJobId && sawRunning.current) {
+          sawRunning.current = false
+          reportScanned(res)
+        }
+      }
+    }).catch(() => undefined)
+    return () => { live = false }
+  }, [eng.id, summaryJobId, summaryJobStatus, statusChecking, statusReadError, statusLookupKey])
+
+  const runDisabled = Boolean(starting || running || statusUnverified || statusChecking || statusReadError !== null || outsideWindow || scanBlocked)
 
   async function run() {
+    if (submitting.current) return
     if (scanBlocked) {
       setError(scanBlockedReason)
       return
     }
+    if (runDisabled) return
     if (!usingUploadedSource && !usingImportedSBOM && !target.trim()) {
       setError('Enter a target in Scan Settings.')
       setConfigOpen(true)
       return
     }
+    submitting.current = true
+    setStarting(true)
     setError(null)
     setSummary(null)
     try {
       const ref = kind === 'git' ? branch.trim() : ''
       const scanKind = usingUploadedSource ? 'upload' : (usingImportedSBOM ? 'imported-sbom' : kind)
-      setJob(await api.startScan(eng.id, usingUploadedSource || usingImportedSBOM ? '' : target.trim(), scanKind, ref, mode, codeQuality))
+      const started = await api.startScan(eng.id, usingUploadedSource || usingImportedSBOM ? '' : target.trim(), scanKind, ref, mode, codeQuality)
+      if (submitting.current) setJob(started)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to start scan')
+    } finally {
+      submitting.current = false
+      setStarting(false)
     }
   }
 
@@ -295,8 +324,8 @@ export function ScanPanel({
           <span title={scanBlocked ? scanBlockedReason : undefined}>
             <Button
               onClick={run}
-              loading={running}
-              disabled={running || outsideWindow || scanBlocked || statusChecking || statusReadError !== null}
+              loading={running || starting}
+              disabled={runDisabled}
               aria-describedby={completed ? 'engagement-completed-note' : archived ? 'engagement-archived-note' : undefined}
               variant="primary"
               className="h-10 px-6 text-sm font-bold rounded-xl shadow-xs transition-transform active:scale-[0.98]"
@@ -502,6 +531,7 @@ export function ScanPanel({
         sbomBusy={sbomBusy}
         onRun={run}
         running={running}
+        runDisabled={runDisabled}
       />
     </div>
   )

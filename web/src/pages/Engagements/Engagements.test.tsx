@@ -153,10 +153,12 @@ describe('Engagements', () => {
       lastScanStage: queueState === 'retry' ? 'deriving findings' : 'queued',
       lastScanQueueState: queueState,
     }
+    let resolveClaim!: (value: Engagement[]) => void
+    const claim = new Promise<Engagement[]>((resolve) => { resolveClaim = resolve })
     vi.mocked(api.listEngagements)
       .mockResolvedValueOnce([waiting])
       .mockRejectedValueOnce(new Error('Read unavailable'))
-      .mockResolvedValueOnce([{ ...waiting, lastScanQueueState: 'claimed', lastScanStage: 'generating SBOM' }])
+      .mockReturnValueOnce(claim)
       .mockResolvedValueOnce([{ ...waiting, lastScanQueueState: undefined, lastScanStatus: 'succeeded' }])
     vi.useFakeTimers()
     try {
@@ -170,6 +172,11 @@ describe('Engagements', () => {
       expect(screen.getByText(/Could not refresh engagements: Read unavailable/)).toHaveTextContent('may be out of date')
       expect(screen.queryByText('Scanning')).not.toBeInTheDocument()
       await act(() => vi.advanceTimersByTimeAsync(3000))
+      expect(screen.getByText(/Could not refresh engagements: Read unavailable/)).toBeInTheDocument()
+      await act(() => vi.advanceTimersByTimeAsync(6000))
+      expect(api.listEngagements).toHaveBeenCalledTimes(3)
+      await act(async () => { resolveClaim([{ ...waiting, lastScanQueueState: 'claimed', lastScanStage: 'generating SBOM' }]) })
+      expect(screen.queryByText(/Could not refresh engagements/)).not.toBeInTheDocument()
       expect(screen.getByText('Scanning')).toBeInTheDocument()
       expect(screen.queryByText(label)).not.toBeInTheDocument()
       await act(() => vi.advanceTimersByTimeAsync(3000))
@@ -177,6 +184,7 @@ describe('Engagements', () => {
       expect(api.listEngagements).toHaveBeenCalledTimes(4)
       await act(() => vi.advanceTimersByTimeAsync(9000))
       expect(api.listEngagements).toHaveBeenCalledTimes(4)
+      expect(api.listBusinessAssets).toHaveBeenCalledTimes(1)
       view!.unmount()
     } finally {
       vi.useRealTimers()

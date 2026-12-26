@@ -116,6 +116,7 @@ export function ScanConfigModal({
   sbomBusy,
   onRun,
   running,
+  runDisabled,
 }: {
   open: boolean
   onClose: () => void
@@ -137,6 +138,7 @@ export function ScanConfigModal({
   sbomBusy: boolean
   onRun: () => void
   running: boolean
+  runDisabled?: boolean
 }) {
   const panelRef = useRef<HTMLDivElement>(null)
   const sourceLocked = usingUploadedSource || usingImportedSBOM
@@ -332,6 +334,7 @@ export function ScanConfigModal({
           <Button
             variant="primary"
             loading={running}
+            disabled={runDisabled}
             onClick={() => {
               onClose()
               onRun()

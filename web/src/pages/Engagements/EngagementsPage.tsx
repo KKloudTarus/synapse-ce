@@ -22,6 +22,9 @@ import { isTerminalStatus } from '../EngagementDetail/SettingsTab'
 import type { Engagement } from '../../lib/types'
 import type { EngagementStatusFilter, SortDirection, SortField } from './types'
 
+const emptyList: Engagement[] = []
+const emptyNames: Record<string, string> = {}
+
 export const EngagementsPage: FC = () => {
   const [searchParams, setSearchParams] = useSearchParams()
   const navigate = useNavigate()
@@ -52,24 +55,22 @@ export const EngagementsPage: FC = () => {
   const [importErr, setImportErr] = useState<string | null>(null)
   const [refreshKey, setRefreshKey] = useState(0)
 
-  // Fetch engagements + assets
-  const { data, error, loading, refetch } = useFetch<{ list: Engagement[]; assetNames: Record<string, string> }>(
-    async () => {
-      const engagements = await api.listEngagements()
-      let assetNames: Record<string, string> = {}
-      try {
-        const pageResult = await api.listBusinessAssets('limit=200')
-        assetNames = Object.fromEntries(pageResult.items.map((asset) => [asset.id, asset.name]))
-      } catch {
-        /* ignore asset name failures */
-      }
-      return { list: engagements, assetNames }
-    },
+  const { data, error, loading, refetch } = useFetch(
+    () => api.listEngagements(),
     { deps: [refreshKey], keepPreviousData: true },
   )
+  // Scan polling should neither refetch asset metadata nor wait for it.
+  const { data: names } = useFetch(async () => {
+    const assets = await api.listBusinessAssets('limit=200')
+    return Object.fromEntries(assets.items.map((asset) => [asset.id, asset.name]))
+  }, { deps: [refreshKey], keepPreviousData: true })
 
-  const rawList = data?.list ?? []
-  const assetNames = data?.assetNames ?? {}
+  const rawList = data ?? emptyList
+  const assetNames = names ?? emptyNames
+  const [refreshError, setRefreshError] = useState<string | null>(null)
+  useEffect(() => {
+    if (!loading) setRefreshError(data ? error : null)
+  }, [data, loading, error])
   const hasRunningScan = rawList.some((engagement) => engagement.lastScanStatus === 'running')
   useEffect(() => {
     if (!hasRunningScan || loading) return
@@ -81,7 +82,6 @@ export const EngagementsPage: FC = () => {
   // the page must not render zero totals or the empty state for it. A failed refresh keeps the
   // list that last loaded and says it may be out of date.
   const firstLoadFailed = error !== null && data === null
-  const refreshFailed = error !== null && data !== null
 
   // Stat metrics (unfiltered)
   const totalCount = rawList.length
@@ -245,7 +245,7 @@ export const EngagementsPage: FC = () => {
   const handleTransitionStatus = async (id: string, newStatus: string) => {
     if (isTerminalStatus(newStatus)) {
       setTransitionErr(null)
-      const target = data?.list.find((engagement: Engagement) => engagement.id === id)
+      const target = data?.find((engagement: Engagement) => engagement.id === id)
       setPendingTransition({ id, status: newStatus, name: target?.name ?? id })
       return
     }
@@ -329,14 +329,14 @@ export const EngagementsPage: FC = () => {
         <PageError error={`Could not load engagements: ${error}`} onRetry={refetch} />
       ) : (
         <>
-          {refreshFailed && (
+          {refreshError !== null && (
             <div
               role="alert"
               className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-high/30 bg-high/10 px-4 py-3 text-sm text-hightext"
             >
               <span className="min-w-0 flex-1 wrap-anywhere">
                 The list below is from the last successful load and may be out of date. Could not refresh
-                engagements: {error}
+                engagements: {refreshError}
               </span>
               <Button color="secondary" size="sm" onPress={refetch} isDisabled={loading}>
                 Retry
