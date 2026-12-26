@@ -3748,6 +3748,13 @@ func main() {
 			log.Error("symbol reachability coordinator init failed", "purl", lang.purlType, "err", cerr)
 			os.Exit(1)
 		}
+		if lang.language == reachproof.LanguageCPP {
+			lock := reconRunLock
+			if lock == nil {
+				lock = memory.NewRunLock()
+			}
+			coord.WithObservationLock(lock)
+		}
 		scaService.SetSourceSymbolReachability(lang.purlType, coord.WithRaiseOnly())
 		log.Info("Tier-2 affected-symbol reachability ENABLED (raise-only)", "ecosystem", lang.purlType)
 	}

@@ -36,6 +36,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sla"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sourcepackage"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/sourcepolicy"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/vulnerability"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/codequality"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/dastworkflow"
@@ -1392,8 +1393,9 @@ type ScanResult struct {
 	SourceCapture *projectanalysis.SourceCapture `json:"source_capture,omitempty"`
 	// Comparison is persisted scan-time Git metadata and base artifact inventory.
 	// It is empty or unavailable for non-Git/first analyses.
-	Comparison  projectanalysis.Comparison   `json:"comparison,omitempty"`
-	FileChanges []projectanalysis.FileChange `json:"file_changes,omitempty"`
+	Comparison       projectanalysis.Comparison   `json:"comparison,omitempty"`
+	LiteralDiffPaths bool                         `json:"-"`
+	FileChanges      []projectanalysis.FileChange `json:"file_changes,omitempty"`
 }
 
 // SuspectedFPKeys returns advisory model opinions. Consumers MUST NOT use this set to authorize a gate
@@ -5942,17 +5944,33 @@ func (s *Service) captureProjectComparison(ctx context.Context, engagementID sha
 		result.Comparison = projectanalysis.Comparison{Reason: projectanalysis.UnavailableNoComparableBase}
 		return
 	}
+	inventory := map[string]struct{}{}
+	if result.CodeQuality != nil {
+		for _, file := range result.CodeQuality.Inventory.Files {
+			inventory[file.Path] = struct{}{}
+		}
+	}
+	measured := func(path string) bool { _, found := inventory[path]; return found }
 	baseFiles := make(map[string][]byte)
-	for _, change := range changes {
-		if change.OldPath == "" || change.Binary || change.Status == projectanalysis.FileStatusAdded {
+	for i, change := range changes {
+		const submodule = "160000"
+		var data []byte
+		if change.OldPath != "" && sourcepolicy.RetainPath(change.OldPath) && !change.Binary && change.ModeOld != submodule {
+			data, err = s.comparisonSource.FileAtRevision(ctx, sourceDir, result.Comparison.MergeBase, change.OldPath)
+			if err != nil {
+				result.Comparison = projectanalysis.Comparison{Reason: projectanalysis.UnavailableCaptureFailed}
+				return
+			}
+			change.BaseMeasured = s.comparisonSource.IsCodeFile(change.OldPath, data)
+		}
+		if !projectanalysis.ChangeShown(change, measured) {
+			changes[i] = change.WithoutText()
 			continue
 		}
-		data, err := s.comparisonSource.FileAtRevision(ctx, sourceDir, result.Comparison.MergeBase, change.OldPath)
-		if err != nil {
-			result.Comparison = projectanalysis.Comparison{Reason: projectanalysis.UnavailableCaptureFailed}
-			return
+		changes[i] = change
+		if data != nil {
+			baseFiles[change.OldPath] = data
 		}
-		baseFiles[change.OldPath] = data
 	}
 	engagement, err := s.engagements.GetByID(ctx, engagementID)
 	if err != nil || engagement.ProjectID.IsZero() || strings.TrimSpace(analysisID) == "" {
@@ -5966,6 +5984,7 @@ func (s *Service) captureProjectComparison(ctx context.Context, engagementID sha
 		return
 	}
 	result.FileChanges, result.Comparison.BaseManifest = changes, manifest
+	result.LiteralDiffPaths = true
 }
 
 func comparisonFromWorkspace(req ports.AcquireRequest, ws *ports.Workspace) projectanalysis.Comparison {

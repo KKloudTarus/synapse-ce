@@ -55,3 +55,16 @@ func TestIndexRuntimeLibraryLoads(t *testing.T) {
 		t.Fatalf("only f1 has a publishable runtime-library load, got %d: %+v", len(out), out)
 	}
 }
+
+// An undecided judgment proves nothing, so it must not change the input that a proposal is fingerprinted by.
+func TestIndexReachabilitySkipsUndecided(t *testing.T) {
+	undecided := judgment.Judgment{ID: "u", Capability: judgment.CapReachability, SubjectKind: judgment.SubjectFinding, SubjectID: "f", State: judgment.StateConfirmed, EvidenceScore: 100, Claim: judgment.ReachabilityClaim{Reachable: judgment.ReachUnknown, Tier: judgment.Tier2}}
+	reached := undecided
+	reached.ID, reached.Claim = "r", judgment.ReachabilityClaim{Reachable: judgment.Reachable, Tier: judgment.Tier1, Confidence: 90}
+	if got := indexReachability([]judgment.Judgment{undecided}); len(got) != 0 {
+		t.Fatalf("index = %+v, want none", got)
+	}
+	if got := indexReachability([]judgment.Judgment{reached, undecided}); len(got) != 1 || got["f"].judgmentID != "r" {
+		t.Fatalf("index = %+v, want the verdict", got)
+	}
+}

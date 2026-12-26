@@ -282,7 +282,9 @@ type ReachabilityProjection struct {
 	Path       []string                   `json:"path,omitempty"`
 	Status     judgment.State             `json:"status,omitempty"`
 	Source     string                     `json:"source"`
-	History    []ReachabilityEvidence     `json:"history"`
+	// Reasons holds the codes that say why the state is unknown (judgment.UnresolvedReasonText).
+	Reasons []string               `json:"reasons,omitempty"`
+	History []ReachabilityEvidence `json:"history"`
 }
 
 func (s *Service) Findings(ctx context.Context, tenantID, id shared.ID) ([]AggregatedFinding, error) {
@@ -367,19 +369,30 @@ func (s *Service) findingReachability(ctx context.Context, engagementID shared.I
 			Path: append([]string(nil), claim.Path...), Status: row.State, ObservedAt: row.Audit.CreatedAt,
 		}
 		projection.History = append(projection.History, evidence)
-		if selected == nil || claim.Supersedes(selectedClaim) {
+		// The history lists every claim. Only a confirmed one says what the finding's reachability is.
+		if row.Publishable() && (selected == nil || claim.Supersedes(selectedClaim)) {
 			selectedCopy := evidence
+			if claim.Reachable == judgment.NotReachable && !claim.SuppressesFinding() {
+				selectedCopy.State = judgment.ReachUnknown // it does not prove absence
+			}
+			if selectedCopy.State == judgment.ReachUnknown {
+				selectedCopy.Confidence = 0 // no verdict to be confident in, whichever claim came first
+			}
 			selected = &selectedCopy
 			selectedClaim = claim
 		}
 	}
-	if selected != nil {
+	// An undecided judgment does not take back what the finding itself records as reachable.
+	if selected != nil && (selected.State != judgment.ReachUnknown || projection.State != judgment.Reachable) {
 		projection.State = selected.State
 		projection.Tier = selected.Tier
 		projection.Confidence = selected.Confidence
 		projection.Path = append([]string(nil), selected.Path...)
 		projection.Status = selected.Status
 		projection.Source = "judgment"
+	}
+	if projection.State == judgment.ReachUnknown {
+		projection.Reasons = judgment.UnresolvedReachability(rows)[f.ID.String()]
 	}
 	return projection, nil
 }
