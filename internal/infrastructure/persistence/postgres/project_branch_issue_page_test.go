@@ -37,7 +37,7 @@ func (c pagingCatalog) Get(_ context.Context, key rule.Key) (rule.Rule, error) {
 	case "known":
 		return rule.Rule{Type: rule.TypeBug, Language: " Go "}, nil
 	case "hotspot-override":
-		return rule.Rule{Type: rule.TypeSecurityHotspot, Language: "Python"}, nil
+		return rule.Rule{Type: rule.TypeSecurityHotspot, Language: "PythonΣ"}, nil
 	}
 	return rule.Rule{}, shared.ErrNotFound
 }
@@ -106,7 +106,7 @@ func TestBranchIssuePageEquivalence(t *testing.T) {
 				t.Errorf("shared issue metadata = type %s language %q severity %s", item.Type, item.Language, item.Severity)
 			}
 		case g.DedupKey:
-			if item.Type != rule.TypeVulnerability || item.Language != "Python" || item.Severity != shared.SeverityHigh {
+			if item.Type != rule.TypeVulnerability || item.Language != "PythonΣ" || item.Severity != shared.SeverityHigh {
 				t.Errorf("hotspot-override issue metadata = type %s language %q severity %s", item.Type, item.Language, item.Severity)
 			}
 		default:
@@ -135,7 +135,7 @@ func TestBranchIssuePageEquivalence(t *testing.T) {
 	}
 	high, accepted, bug := shared.SeverityHigh, issue.StatusAccepted, rule.TypeBug
 	for _, filter := range []issue.ListFilter{
-		{}, {Limit: 0}, {Limit: -1}, {Status: &accepted}, {Type: &bug}, {Severity: &high}, {RuleKey: " known "}, {Language: " go "}, {Language: "python"},
+		{}, {Limit: 0}, {Limit: -1}, {Status: &accepted}, {Type: &bug}, {Severity: &high}, {RuleKey: " known "}, {Language: " go "}, {Language: "pythonς"},
 		{PathPrefix: "src_%/"}, {Search: `%_\TEST`}, {Search: "library"}, {Search: "sca:pkg"}, {Search: "hotspot-override"}, {Search: "a.go:7"},
 		{Search: "  "}, {Search: "no match"},
 		{BeforeID: shared.ID("zzz")}, {NewCodeOnly: true}, {Lens: issue.LensNewCode, Status: &accepted}, {Status: &accepted, NewCodeOnly: true},

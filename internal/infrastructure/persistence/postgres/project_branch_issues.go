@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/issue"
@@ -22,47 +24,6 @@ import (
 
 var _ projectlist.BranchIssues = (*ProjectAnalysisStore)(nil)
 var _ projectlist.Summaries = (*ProjectAnalysisStore)(nil)
-
-// Older releases only wrote the analysis. Rebuild their branch indexes under
-// the migration lock, one analysis per transaction so an interrupted run resumes.
-func backfillBranchIssues(ctx context.Context, dsn string) error {
-	pool, err := Connect(ctx, dsn)
-	if err != nil {
-		return err
-	}
-	defer pool.Close()
-	tenants, err := listTenantIDs(ctx, pool, "branch issues")
-	if err != nil {
-		return err
-	}
-	for _, tenant := range tenants {
-		for {
-			var done bool
-			err := requireTenant(ctx, pool, tenant, func(tx pgx.Tx) error {
-				var id string
-				err := tx.QueryRow(ctx, `SELECT id FROM project_analyses
-					WHERE tenant_id=$1 AND NOT branch_indexed AND branch<>'' AND result IS NOT NULL
-					LIMIT 1 FOR UPDATE`, tenant).Scan(&id)
-				if errors.Is(err, pgx.ErrNoRows) {
-					done = true
-					return nil
-				}
-				if err != nil {
-					return err
-				}
-				_, err = indexStoredBranch(ctx, tx, tenant, id)
-				return err
-			})
-			if err != nil {
-				return fmt.Errorf("backfill branch issues: %w", err)
-			}
-			if done {
-				break
-			}
-		}
-	}
-	return nil
-}
 
 // Also covers a scan completed by an older binary during a rolling upgrade.
 func indexStoredBranch(ctx context.Context, tx pgx.Tx, tenant shared.ID, id string) ([]string, error) {
@@ -220,6 +181,24 @@ func branchRules(ctx context.Context, ruleKeys []string, catalog ports.RuleCatal
 	return rules, nil
 }
 
+// Match the domain's Unicode folding against the catalog once per rule.
+func branchWhere(tenant, project shared.ID, filter issue.ListFilter, id string, rules map[string][2]string, extra ...any) (string, []any) {
+	language := strings.TrimSpace(filter.Language)
+	filter.Language = ""
+	where, args := issueWhere(tenant, project, filter, false, append([]any{id, rules}, extra...)...)
+	if language != "" {
+		var matches []string
+		for _, metadata := range rules {
+			if strings.EqualFold(metadata[1], language) && !slices.Contains(matches, metadata[1]) {
+				matches = append(matches, metadata[1])
+			}
+		}
+		args = append(args, matches)
+		where += fmt.Sprintf(" AND language = ANY($%d::text[])", len(args))
+	}
+	return where, args
+}
+
 // A later scan can move an issue or change its severity on another branch.
 // Only identity, lifecycle and first-seen metadata follow the live row.
 const branchIssuesSQL = `WITH branch AS (
@@ -233,7 +212,11 @@ const branchIssuesSQL = `WITH branch AS (
 		i.id, i.status, i.version, i.first_seen_analysis_id, i.first_seen_at,
 		i.created_at, i.updated_at, i.last_reviewed_by, i.last_reviewed_at
 	FROM project_branch_issues b
-	LEFT JOIN project_issues i ON i.tenant_id=$1 AND i.project_id=$2 AND i.issue_key=b.issue_key
+	-- Probe the stored issue ID per candidate even when project history dwarfs the branch.
+	LEFT JOIN LATERAL (
+		SELECT * FROM project_issues
+		WHERE id=b.issue_id LIMIT 1
+	) i ON i.tenant_id=b.tenant_id AND i.project_id=b.project_id AND i.issue_key=b.issue_key
 	WHERE b.tenant_id=$1 AND b.project_id=$2 AND b.analysis_id=$3
 ) `
 
@@ -280,154 +263,156 @@ func projectBranchItem(tenantID, projectID shared.ID, a projectanalysis.Analysis
 }
 
 func (r *ProjectAnalysisStore) ListBranchIssues(ctx context.Context, tenantID, projectID shared.ID, branch string, filter issue.ListFilter, catalog ports.RuleCatalog) (issue.Page, error) {
-	page := issue.List(nil, filter)
-	err := requireTenant(ctx, r.pool, tenantID, func(tx pgx.Tx) error {
-		var a projectanalysis.Analysis
-		var indexed, pruned bool
-		var ruleKeys []string
-		err := tx.QueryRow(ctx, `SELECT list_summary, branch_indexed, branch_rule_keys,
+	if tenantID.IsZero() {
+		return issue.Page{}, fmt.Errorf("%w: tenant is required", shared.ErrValidation)
+	}
+	for attempt := 0; ; attempt++ {
+		page := issue.List(nil, filter)
+		err := withTenantOptions(ctx, r.pool, tenantID.String(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
+			var a projectanalysis.Analysis
+			var indexed, pruned bool
+			var ruleKeys []string
+			err := tx.QueryRow(ctx, `SELECT list_summary, branch_indexed, branch_rule_keys,
 			COALESCE(list_summary->'new_code'->>'previous_id','') <> '' AND NOT EXISTS (
 				SELECT 1 FROM project_analyses p WHERE p.tenant_id=$1 AND p.project_id=$2
 				AND p.id=a.list_summary->'new_code'->>'previous_id')
 			FROM project_analyses a WHERE tenant_id=$1 AND project_id=$2 AND branch=$3
 			AND result IS NOT NULL`+wholeSummary+`
 			ORDER BY created_at DESC, id COLLATE "C" DESC LIMIT 1`, tenantID, projectID, branch).Scan(&a, &indexed, &ruleKeys, &pruned)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if !filter.BeforeLastSeenAt.IsZero() && !filter.BeforeLastSeenAt.Equal(a.CreatedAt) {
-			return fmt.Errorf("%w: cursor does not belong to the latest analysis of this branch", shared.ErrValidation)
-		}
-		if !indexed {
-			ruleKeys, err = indexStoredBranch(ctx, tx, tenantID, a.ID)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
 			if err != nil {
 				return err
 			}
-		}
-		a.TenantID, a.ProjectID = tenantID.String(), projectID.String()
-		rules, err := branchRules(ctx, ruleKeys, catalog)
-		if err != nil {
-			return err
-		}
-		// Force a hash/merge join for joined scans so missing or stale table
-		// statistics cannot choose an O(N^2) nested loop over project_issues.
-		if _, err := tx.Exec(ctx, "SET LOCAL enable_nestloop = off"); err != nil {
-			return err
-		}
-		defer func() {
-			_, _ = tx.Exec(ctx, "SET LOCAL enable_nestloop = DEFAULT")
-		}()
-		where, args := issueWhere(tenantID, projectID, filter, false, a.ID, rules, pruned)
-		// Count missing projections before filters. Each tracked status bucket
-		// contributes once to the summary, regardless of the page cursor.
-		rows, err := tx.Query(ctx, branchIssuesSQL+`
+			if !filter.BeforeLastSeenAt.IsZero() && !filter.BeforeLastSeenAt.Equal(a.CreatedAt) {
+				return fmt.Errorf("%w: cursor does not belong to the latest analysis of this branch", shared.ErrValidation)
+			}
+			if !indexed {
+				ruleKeys, err = indexStoredBranch(ctx, tx, tenantID, a.ID)
+				if err != nil {
+					return err
+				}
+			}
+			a.TenantID, a.ProjectID = tenantID.String(), projectID.String()
+			rules, err := branchRules(ctx, ruleKeys, catalog)
+			if err != nil {
+				return err
+			}
+			where, args := branchWhere(tenantID, projectID, filter, a.ID, rules, pruned)
+			// Count missing projections before filters. Each tracked status bucket
+			// contributes once to the summary, regardless of the page cursor.
+			rows, err := tx.Query(ctx, branchIssuesSQL+`
 			SELECT id IS NULL, issue_type, status, severity, rule_key, language, count(*)
 			FROM branch WHERE id IS NULL OR (`+where+`)
 			GROUP BY (id IS NULL), GROUPING SETS ((issue_type),(status),(severity),(rule_key),(language))`, args...)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var missing bool
-			var typ, status, severity, key, language *string
-			var n int
-			if err := rows.Scan(&missing, &typ, &status, &severity, &key, &language, &n); err != nil {
-				return err
-			}
-			switch {
-			case missing:
-				if typ != nil {
-					page.Untracked += n
-				}
-			case typ != nil:
-				page.Facets.Types[*typ] = n
-			case status != nil:
-				page.Facets.Statuses[*status] = n
-				page.Summary.Total += n
-				if issue.Status(*status).Resolved() {
-					page.Summary.Resolved += n
-				} else {
-					page.Summary.Open += n
-				}
-			case severity != nil:
-				page.Facets.Severities[*severity] = n
-			case key != nil:
-				page.Facets.RuleKeys[*key] = n
-			case language != nil && *language != "":
-				page.Facets.Languages[*language] = n
-			}
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		if page.Summary.Total == 0 {
-			return nil
-		}
-
-		limit := filter.Limit
-		if limit <= 0 {
-			limit = 25
-		}
-		if filter.Status == nil && !pruned && page.Untracked == 0 {
-			return readBranchPageDirect(ctx, tx, tenantID, projectID, a, filter, rules, limit, &page)
-		}
-		if !filter.BeforeLastSeenAt.IsZero() {
-			args = append(args, filter.BeforeID)
-			where += fmt.Sprintf(` AND page_id COLLATE "C" < $%d`, len(args))
-		}
-		args = append(args, limit+1)
-		rows, err = tx.Query(ctx, branchIssuesSQL+`
-			SELECT candidate, issue_type, language, is_new, id, status, version, first_seen_analysis_id,
-				first_seen_at, created_at, updated_at, last_reviewed_by, last_reviewed_at
-			FROM branch WHERE id IS NOT NULL AND `+where+` ORDER BY page_id COLLATE "C" DESC LIMIT $`+fmt.Sprint(len(args)), args...)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			if len(page.Items) == limit {
-				page.Next = &issue.Cursor{BeforeLastSeenAt: a.CreatedAt, BeforeID: page.Items[limit-1].ID}
-				break
-			}
-			var (
-				candidate []byte
-				issueType string
-				language  string
-				isNew     bool
-				status    string
-				live      branchTriage
-			)
-			if err := rows.Scan(&candidate, &issueType, &language, &isNew, &live.id, &status, &live.version,
-				&live.firstSeenAnalysisID, &live.firstSeenAt, &live.audit.CreatedAt, &live.audit.UpdatedAt,
-				&live.lastReviewedBy, &live.lastReviewedAt); err != nil {
-				return err
-			}
-			live.status = issue.Status(status)
-			item, err := projectBranchItem(tenantID, projectID, a, candidate, issueType, language, isNew, live)
 			if err != nil {
 				return err
 			}
-			page.Items = append(page.Items, item)
+			defer rows.Close()
+			for rows.Next() {
+				var missing bool
+				var typ, status, severity, key, language *string
+				var n int
+				if err := rows.Scan(&missing, &typ, &status, &severity, &key, &language, &n); err != nil {
+					return err
+				}
+				switch {
+				case missing:
+					if typ != nil {
+						page.Untracked += n
+					}
+				case typ != nil:
+					page.Facets.Types[*typ] = n
+				case status != nil:
+					page.Facets.Statuses[*status] = n
+					page.Summary.Total += n
+					if issue.Status(*status).Resolved() {
+						page.Summary.Resolved += n
+					} else {
+						page.Summary.Open += n
+					}
+				case severity != nil:
+					page.Facets.Severities[*severity] = n
+				case key != nil:
+					page.Facets.RuleKeys[*key] = n
+				case language != nil && *language != "":
+					page.Facets.Languages[*language] = n
+				}
+			}
+			if err := rows.Err(); err != nil {
+				return err
+			}
+			if page.Summary.Total == 0 {
+				return nil
+			}
+
+			limit := filter.Limit
+			if limit <= 0 {
+				limit = 25
+			}
+			if filter.Status == nil && !pruned && page.Untracked == 0 {
+				return readBranchPageDirect(ctx, tx, tenantID, projectID, a, filter, rules, limit, &page)
+			}
+			if !filter.BeforeLastSeenAt.IsZero() {
+				args = append(args, filter.BeforeID)
+				where += fmt.Sprintf(` AND page_id COLLATE "C" < $%d`, len(args))
+			}
+			args = append(args, limit+1)
+			rows, err = tx.Query(ctx, branchIssuesSQL+`
+			SELECT candidate, issue_type, language, is_new, id, status, version, first_seen_analysis_id,
+				first_seen_at, created_at, updated_at, last_reviewed_by, last_reviewed_at
+			FROM branch WHERE id IS NOT NULL AND `+where+` ORDER BY page_id COLLATE "C" DESC LIMIT $`+fmt.Sprint(len(args)), args...)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				if len(page.Items) == limit {
+					page.Next = &issue.Cursor{BeforeLastSeenAt: a.CreatedAt, BeforeID: page.Items[limit-1].ID}
+					break
+				}
+				var (
+					candidate []byte
+					issueType string
+					language  string
+					isNew     bool
+					status    string
+					live      branchTriage
+				)
+				if err := rows.Scan(&candidate, &issueType, &language, &isNew, &live.id, &status, &live.version,
+					&live.firstSeenAnalysisID, &live.firstSeenAt, &live.audit.CreatedAt, &live.audit.UpdatedAt,
+					&live.lastReviewedBy, &live.lastReviewedAt); err != nil {
+					return err
+				}
+				live.status = issue.Status(status)
+				item, err := projectBranchItem(tenantID, projectID, a, candidate, issueType, language, isNew, live)
+				if err != nil {
+					return err
+				}
+				page.Items = append(page.Items, item)
+			}
+			return rows.Err()
+		})
+		var pgErr *pgconn.PgError
+		_, nested := ctx.Value(tenantTransactionKey{}).(tenantTransaction)
+		if err != nil && !nested && !errors.Is(err, ErrTenantCommit) && errors.As(err, &pgErr) && pgErr.Code == "40001" && attempt < 2 && ctx.Err() == nil {
+			continue
 		}
-		return rows.Err()
-	})
-	if err != nil {
-		if errors.Is(err, shared.ErrValidation) {
-			return issue.Page{}, err
+		if err != nil {
+			if errors.Is(err, shared.ErrValidation) {
+				return issue.Page{}, err
+			}
+			return issue.Page{}, fmt.Errorf("list branch issues: %w", err)
 		}
-		return issue.Page{}, fmt.Errorf("list branch issues: %w", err)
+		return page, nil
 	}
-	return page, nil
 }
 
 // readBranchPageDirect walks only the page index on project_branch_issues for the
 // shown rows and then fetches live triage for just those keys via the unique index.
 func readBranchPageDirect(ctx context.Context, tx pgx.Tx, tenantID, projectID shared.ID, a projectanalysis.Analysis, filter issue.ListFilter, rules map[string][2]string, limit int, page *issue.Page) error {
-	where, args := issueWhere(tenantID, projectID, filter, false, a.ID, rules)
+	where, args := branchWhere(tenantID, projectID, filter, a.ID, rules)
 	if !filter.BeforeLastSeenAt.IsZero() {
 		args = append(args, filter.BeforeID)
 		where += fmt.Sprintf(` AND page_id COLLATE "C" < $%d`, len(args))

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/hotspot"
@@ -52,21 +53,45 @@ func (r *ProjectAnalysisStore) SaveWithResultAndProjections(ctx context.Context,
 
 	// One tenant-bound transaction for the analysis and both projections: a projection failure
 	// still rolls the analysis back, and every table it writes is RLS-protected.
-	return requireTenant(ctx, r.pool, shared.ID(analysis.TenantID), func(tx pgx.Tx) error {
-		inserted, err := insertProjectAnalysis(ctx, tx, analysis, payload, result)
-		if err != nil {
+	attempt := func() error {
+		return requireTenant(ctx, r.pool, shared.ID(analysis.TenantID), func(tx pgx.Tx) error {
+			// Serialize projection saves before taking issue and count-bucket locks.
+			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, fmt.Sprintf("project-issue-save:%d:%s:%s", len(analysis.TenantID), analysis.TenantID, analysis.ProjectID)); err != nil {
+				return fmt.Errorf("lock project issue save: %w", err)
+			}
+			inserted, err := insertProjectAnalysis(ctx, tx, analysis, payload, result)
+			if err != nil {
+				return err
+			}
+			if err := upsertHotspotsTx(ctx, tx, analysis, hotspotItems); err != nil {
+				return err
+			}
+			ids, err := upsertIssuesTx(ctx, tx, issueItems)
+			if err != nil || !inserted {
+				return err
+			}
+			_, err = indexBranchIssues(ctx, tx, analysis, result, ids)
+			return err
+		})
+	}
+	// A caller-owned transaction cannot be restarted after PostgreSQL aborts it.
+	if _, nested := ctx.Value(tenantTransactionKey{}).(tenantTransaction); nested {
+		return attempt()
+	}
+	return retryProjectIssueDeadlock(ctx, attempt)
+}
+
+func retryProjectIssueDeadlock(ctx context.Context, attempt func() error) error {
+	for n := 0; ; n++ {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := upsertHotspotsTx(ctx, tx, analysis, hotspotItems); err != nil {
+		err := attempt()
+		var pgErr *pgconn.PgError
+		if err == nil || errors.Is(err, ErrTenantCommit) || !errors.As(err, &pgErr) || pgErr.Code != "40P01" || n == 2 {
 			return err
 		}
-		ids, err := upsertIssuesTx(ctx, tx, issueItems)
-		if err != nil || !inserted {
-			return err
-		}
-		_, err = indexBranchIssues(ctx, tx, analysis, result, ids)
-		return err
-	})
+	}
 }
 
 // upsertIssuesTx projects each issue candidate, preserving the triage lifecycle

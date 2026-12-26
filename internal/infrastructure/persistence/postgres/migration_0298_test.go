@@ -2,7 +2,9 @@ package postgres
 
 import (
 	"context"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/pressly/goose/v3"
@@ -14,8 +16,25 @@ import (
 )
 
 func TestMigration0298BackfillsProjectIssueLists(t *testing.T) {
-	db := newIsolatedMigrationDB(t, 298, 297)
 	ctx := context.Background()
+	admin, err := Connect(ctx, testDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer := fmt.Sprintf("project_writer_%d", time.Now().UnixNano())
+	partial := writer + "_partial"
+	t.Cleanup(admin.Close)
+	for _, role := range []string{writer, partial} {
+		if _, err := admin.Exec(ctx, "CREATE ROLE "+quoteIdentifier(role)+" NOLOGIN NOINHERIT"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if _, err := admin.Exec(context.Background(), "DROP ROLE "+quoteIdentifier(role)); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	db := newIsolatedMigrationDB(t, 298, 297)
 	pool, err := Connect(ctx, db.dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -32,7 +51,66 @@ func TestMigration0298BackfillsProjectIssueLists(t *testing.T) {
 			INSERT INTO project_issues(id,tenant_id,project_id,issue_key,finding_identity,rule_key,issue_type,title,description,severity,
 				finding_kind,status,version,first_seen_analysis_id,last_seen_analysis_id,first_seen_at,last_seen_at,created_at,updated_at)
 			VALUES ('old-id','tenant298','p','x','x','','code_smell','now','','high','quality','open',1,'a','a',
-				'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`)
+				'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z');
+            INSERT INTO project_issues(id,tenant_id,project_id,issue_key,finding_identity,rule_key,issue_type,title,description,severity,
+                finding_kind,status,version,first_seen_analysis_id,last_seen_analysis_id,first_seen_at,last_seen_at,created_at,updated_at)
+            SELECT 'delete-before-backfill',tenant_id,project_id,'y','y',rule_key,issue_type,title,description,severity,
+                finding_kind,status,version,first_seen_analysis_id,last_seen_analysis_id,first_seen_at,last_seen_at,created_at,updated_at
+            FROM project_issues WHERE id='old-id'`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, "GRANT "+quoteIdentifier(writer)+" TO "+quoteIdentifier(pool.Config().ConnConfig.User)); err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{
+		"GRANT SELECT, INSERT, UPDATE, DELETE ON project_issues TO " + quoteIdentifier(writer),
+		"GRANT UPDATE ON project_issues TO " + quoteIdentifier(partial),
+		"GRANT SELECT ON project_issues TO PUBLIC",
+		"ALTER DEFAULT PRIVILEGES GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO " + quoteIdentifier(partial),
+		"ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO PUBLIC",
+	} {
+		if _, err := db.db.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A stopped migrator has applied the DDL, but new readers must wait for data.
+	if err := goose.UpTo(db.db, ".", 299); err != nil {
+		t.Fatal(err)
+	}
+	var allowed bool
+	if err := pool.QueryRow(ctx, `SELECT has_table_privilege($1, 'project_issue_counts', 'SELECT, INSERT, UPDATE, DELETE')`, partial).Scan(&allowed); err != nil {
+		t.Fatal(err)
+	}
+	if allowed {
+		t.Fatal("partial writer received counts privileges")
+	}
+	var publicAllowed bool
+	if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) a WHERE c.oid='project_issue_counts'::regclass AND a.grantee=0)`).Scan(&publicAllowed); err != nil {
+		t.Fatal(err)
+	}
+	if publicAllowed {
+		t.Fatal("PUBLIC retains counts privileges")
+	}
+	if err := WithTenant(ctx, pool, "tenant298", func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SET LOCAL ROLE "+quoteIdentifier(writer)); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `UPDATE project_issues SET title=title WHERE id='old-id'`)
+		if err == nil && tag.RowsAffected() != 1 {
+			return fmt.Errorf("runtime updated %d issues", tag.RowsAffected())
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("old runtime writer after migration: %v", err)
+	}
+	if err := CheckMigrationsReady(ctx, pool); err == nil {
+		t.Fatal("partially backfilled migration was ready")
+	}
+	// Deleting an uncounted pre-upgrade row must not decrement the new aggregate.
+	if err := WithTenant(ctx, pool, "tenant298", func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `DELETE FROM project_issues WHERE id='delete-before-backfill'`)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -40,11 +118,14 @@ func TestMigration0298BackfillsProjectIssueLists(t *testing.T) {
 	if err := Migrate(ctx, db.dsn); err != nil {
 		t.Fatal(err)
 	}
+	if err := CheckMigrationsReady(ctx, pool); err != nil {
+		t.Fatalf("completed backfill was not ready: %v", err)
+	}
 	for _, table := range []string{"project_issue_counts", "project_branch_issues"} {
 		requireMigrationRLS(t, db.db, table)
 		requireMigrationPolicies(t, db.db, table, table+"_tenant_isolation")
 	}
-	requireMigrationIndexes(t, db.db, "project_analyses_pending_branch", "project_branch_issues_page")
+	requireMigrationIndexes(t, db.db, "project_analyses_pending_summary", "project_issues_pending_counts", "project_branch_issues_page")
 	var payloadHas, summaryHas, summaryKept bool
 	const strippedKeys = `ARRAY['internal_issues','annotations','source_manifest','file_changes','snapshot','delta','coverage','duplication','coupling','behavioral_hotspots']`
 	if err := requireTenant(ctx, pool, "tenant298", func(tx pgx.Tx) error {
@@ -70,9 +151,10 @@ func TestMigration0298BackfillsProjectIssueLists(t *testing.T) {
 		if err := tx.QueryRow(ctx, `SELECT branch_indexed, branch_rule_keys FROM project_analyses WHERE id='a'`).Scan(&indexed, &ruleKeys); err != nil {
 			return err
 		}
-		if !indexed || len(ruleKeys) != 1 || ruleKeys[0] != "r1" {
-			t.Errorf("migration left analysis indexed=%t rule_keys=%v, want true [r1]", indexed, ruleKeys)
+		if indexed || len(ruleKeys) != 0 {
+			t.Errorf("migration eagerly indexed analysis indexed=%t rule_keys=%v", indexed, ruleKeys)
 		}
+
 		// Simulate a pre-upgrade writer between migration and rollout.
 		_, err := tx.Exec(ctx, `INSERT INTO project_analyses(id,tenant_id,project_id,branch,created_at,payload,result)
 			SELECT 'b',tenant_id,project_id,'other',created_at,payload || '{"id":"b","source_ref":"other"}',result

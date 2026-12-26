@@ -157,7 +157,7 @@ func TestProjectIssueListCost(t *testing.T) {
 	measureBranchPageReads := func() (int64, int64) {
 		t.Helper()
 		var issueDelta, branchDelta int64
-		if err := requireTenant(ctx, store.pool, tenant, func(tx pgx.Tx) error {
+		if err := withTenantOptions(ctx, store.pool, tenant.String(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
 			beforeIssues, err := xactTableReads(ctx, tx, "project_issues")
 			if err != nil {
 				return err
@@ -185,12 +185,21 @@ func TestProjectIssueListCost(t *testing.T) {
 		}
 		return issueDelta, branchDelta
 	}
-	// Before autovacuum has sampled the tables, the facets hash join and page lookup stay
+	// Before autovacuum has sampled the tables, the facets join and page lookup stay
 	// scoped to this project (never scanning the other project's issues or O(N^2)), and the
 	// branch table itself reads only n (facets) + 26 (page).
 	if issueDelta, branchDelta := measureBranchPageReads(); issueDelta > 2*n || branchDelta > n+30 {
 		t.Errorf("unanalyzed branch page read project_issues=%d project_branch_issues=%d for %d issues (+%d in another project)",
 			issueDelta, branchDelta, n, otherN)
+	}
+
+	// A small branch can share its project with a much larger history.
+	seedCostAnalysis(t, store, tenant, project, "paging-history", at.Add(-time.Hour), 5000)
+	if _, err := store.pool.Exec(ctx, "ANALYZE project_issues, project_branch_issues"); err != nil {
+		t.Fatal(err)
+	}
+	if issueDelta, branchDelta := measureBranchPageReads(); issueDelta > 2*n || branchDelta > n+30 {
+		t.Errorf("small branch read project_issues=%d project_branch_issues=%d for %d issues", issueDelta, branchDelta, n)
 	}
 
 	// The stored payload still has the issue list; only list_summary omits it.

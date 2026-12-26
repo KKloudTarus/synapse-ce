@@ -177,7 +177,7 @@ func TestProjectIssueListTiming(t *testing.T) {
 
 	// Verify at 50k scale that a page reads only n rows for SQL facets/counts plus the 25-26 shown rows.
 	var issueDelta, branchDelta int64
-	if err := requireTenant(ctx, store.pool, tenant, func(tx pgx.Tx) error {
+	if err := withTenantOptions(ctx, store.pool, tenant.String(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
 		beforeIssues, err := xactTableReads(ctx, tx, "project_issues")
 		if err != nil {
 			return err
