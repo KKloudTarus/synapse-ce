@@ -77,7 +77,15 @@ func jsRequestAddress(line string) (address, text string, ok bool) {
 			if !strings.HasPrefix(strings.TrimSpace(object), "{") {
 				continue
 			}
-			options, _ := jsBracketParts(masked, arg[0]+strings.Index(object, "{")+1)
+			options, closeAt := jsBracketParts(masked, arg[0]+strings.Index(object, "{")+1)
+			// A property or other expression after the literal can supply a different configuration.
+			// Only a separate options argument may continue after the line break.
+			if closeAt == len(masked) && i == 0 {
+				return "", "", false
+			}
+			if closeAt < arg[1] && strings.TrimSpace(masked[closeAt+1:arg[1]]) != "" {
+				return "", "", false
+			}
 			for _, option := range options {
 				m, value := jsRequestOptionPattern.FindStringSubmatch(line[option[0]:option[1]]), masked[option[0]:option[1]]
 				switch {
@@ -116,11 +124,15 @@ func jsRequestAddress(line string) (address, text string, ok bool) {
 	return address, string(out), true
 }
 
+// maskJSText replaces a template's opening backtick with a quote. A preceding
+// name or indexed property can invoke a tag even without parentheses.
+var jsTemplateTagPattern = regexp.MustCompile(`[\pL\pM\pN_$\]][\s\p{Zs}]*"`)
+
 // plainJSBody reports whether a body is only data. A call or an assignment in it can send another request
 // or change a variable, and a spread argument also fills the arguments after it.
 func plainJSBody(masked string) bool {
 	return !strings.ContainsAny(strings.ReplaceAll(masked, "JSON.stringify(", ""), "(=") &&
-		!strings.HasPrefix(strings.TrimSpace(masked), "...")
+		!strings.HasPrefix(strings.TrimSpace(masked), "...") && !jsTemplateTagPattern.MatchString(masked)
 }
 
 // jsParameterNames returns the names that a parameter list binds. A pattern inside a pattern is left out.
