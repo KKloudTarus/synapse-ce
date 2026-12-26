@@ -36,7 +36,6 @@ type found struct {
 	name            func(string) string // normalizes a package name
 	locked          map[string]bool     // by name and version
 	depended        map[string]bool
-	own             map[string]bool // the names of the Python packages whose source is in the tree
 	programs        map[string][]string
 	aliases         map[string][]string  // the packages that are installed under another name
 	dir             string               // directory of the current lock or manifest
@@ -117,22 +116,16 @@ func unreadable([]byte, func(string) bool, *found) bool { return false }
 // Dependents reads the lock files of the ecosystem purlType below dir. Dependencies of the project's own packages do not
 // count, because their source is scanned.
 func (Reader) Dependents(ctx context.Context, dir, purlType string, remaining *int64) (ports.DependentPackages, error) {
-	packages, _, err := read(ctx, dir, purlType, remaining)
-	return packages, err
-}
-
-// read returns also the names of the locked packages whose source is in the tree.
-func read(ctx context.Context, dir, purlType string, remaining *int64) (packages ports.DependentPackages, own map[string]bool, err error) {
 	eco, ok := ecosystems[purlType]
 	if !ok || remaining == nil || *remaining < 0 {
-		return ports.DependentPackages{}, nil, nil
+		return ports.DependentPackages{}, nil
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return ports.DependentPackages{}, nil, err
+		return ports.DependentPackages{}, err
 	}
 	defer func() { _ = root.Close() }()
-	out := &found{name: eco.name, locked: map[string]bool{}, depended: map[string]bool{}, own: map[string]bool{}, aliases: map[string][]string{}, programs: map[string][]string{}, crates: map[string][2]string{}}
+	out := &found{name: eco.name, locked: map[string]bool{}, depended: map[string]bool{}, aliases: map[string][]string{}, programs: map[string][]string{}, crates: map[string][2]string{}}
 	complete := true
 	entries, files := 0, 0
 	projects := map[string]bool{}
@@ -187,7 +180,7 @@ func read(ctx context.Context, dir, purlType string, remaining *int64) (packages
 		return nil
 	})
 	if err != nil {
-		return ports.DependentPackages{}, nil, err
+		return ports.DependentPackages{}, err
 	}
 	// An independent project cannot borrow coverage from a sibling with the same versions.
 	for dir, locked := range projects {
@@ -197,24 +190,7 @@ func read(ctx context.Context, dir, purlType string, remaining *int64) (packages
 		}
 	}
 	local := out.finish()
-	return ports.DependentPackages{LocalCrates: local, Normalize: eco.name, Locked: out.locked, Depended: out.depended, Programs: out.programs, Complete: complete}, out.own, nil
-}
-
-// LockedNames returns the normalized names of the packages that the lock files of the ecosystem purlType below dir
-// install, as far as these can be read. The packages of the project itself are not among them.
-func LockedNames(ctx context.Context, dir, purlType string) map[string]bool {
-	remaining := int64(maxTotalBytes)
-	packages, own, err := read(ctx, dir, purlType, &remaining)
-	if err != nil {
-		return nil
-	}
-	names := make(map[string]bool, len(packages.Locked))
-	for key := range packages.Locked {
-		if at := strings.LastIndexByte(key, '@'); at > 0 && !own[key[:at]] {
-			names[key[:at]] = true
-		}
-	}
-	return names
+	return ports.DependentPackages{LocalCrates: local, Normalize: eco.name, Locked: out.locked, Depended: out.depended, Programs: out.programs, Complete: complete}, nil
 }
 
 // localPaths answers whether a path leads to a package whose source the import scans read.

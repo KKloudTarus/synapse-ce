@@ -403,14 +403,21 @@ func (s *Scanner) ScanImports(ctx context.Context, dir string) (ports.PyImportGr
 			}
 		}
 		statements, constants := map[string]bool{}, map[string]bool{}
-		if !tree.scanFile(ctx, path, s.maxFileLen, imported, statements, constants, &dynamicUnknown) {
+		if !tree.scanFile(ctx, path, s.maxFileLen, statements, constants, &dynamicUnknown) {
 			degraded = true // the file was unreadable or byte-truncated: an import past the cut is unseen
 		}
+		for name := range statements {
+			imported[strings.Clone(name)] = true
+		}
 		for name := range constants {
-			dynamicModules[topLevelOfModule(name)] = true
+			dynamicModules[strings.Clone(name)] = true
 			statements[name] = true
 		}
 		modules.add(rel, statements, tree.shared)
+		if modules.remaining < 0 {
+			degraded = true
+			return fs.SkipAll
+		}
 		return ctx.Err()
 	})
 	if err != nil {
@@ -446,9 +453,8 @@ var activationTextRE = regexp.MustCompile(`\A(?:\s*(?:#.*)?\n)*\s*"""[^"\\]*"""|
 // SPLITS compound statements on ";" so `import a, \<newline> b` and `import a; import b` are both fully
 // counted — a MISSED import is the dangerous direction (it can yield a false "not imported"). It returns
 // false when the file could not be FULLY observed (unreadable, or truncated at the per-file byte cap), so the
-// caller can mark the whole scan coverage-degraded and refuse a not-reachable verdict. statements gets the dotted names
-// that code imports, without those that only a string has. dynamicModules gets dotted names too.
-func (t *tree) scanFile(ctx context.Context, path string, maxLen int64, imported, statements, dynamicModules map[string]bool, dynamicUnknown *bool) (fullyRead bool) {
+// caller can mark the whole scan coverage-degraded and refuse a not-reachable verdict.
+func (t *tree) scanFile(ctx context.Context, path string, maxLen int64, imported, dynamicModules map[string]bool, dynamicUnknown *bool) (fullyRead bool) {
 	f, err := t.openRegular(path)
 	if err != nil {
 		return false // unreadable: its imports are unseen
@@ -471,43 +477,18 @@ func (t *tree) scanFile(ctx context.Context, path string, maxLen int64, imported
 	var lexer pythonLexer
 	constants := map[string]string{}
 	dynamicState := newPythonDynamicState()
-	use := func(name string) {
-		if strings.HasPrefix(name, ".") || topLevelOfModule(name) != "" {
-			statements[name] = true
-		}
-	}
-	var list strings.Builder // a from statement whose list of names is still open
-	useStatement := func(stmt string) {
-		if m := fromRE.FindStringSubmatch(stmt); m != nil && strings.HasPrefix(m[2], "(") && !strings.Contains(m[2], ")") {
-			list.Reset()
-			list.WriteString(stmt)
-			return
-		}
-		importedNames(stmt, use)
-	}
 	t.shared = false
 	process := func(logical, code string) {
 		t.shared = t.shared || sharedPackageRE.MatchString(code)
-		if list.Len() > 0 {
-			names, _, closed := strings.Cut(code, ")")
-			list.WriteString(" " + names)
-			if closed {
-				importedNames(list.String()+")", use)
-				list.Reset()
-			}
-		}
 		start := 0
 		for i := 0; i <= len(code); i++ {
 			if i == len(code) || code[i] == ';' {
-				scanStmt(logical[start:i], imported, dynamicModules, dynamicUnknown, constants, dynamicState)
-				useStatement(code[start:i])
+				scanImport(code[start:i], imported)
+				scanStmt(logical[start:i], dynamicModules, dynamicUnknown, constants, dynamicState)
 				start = i + 1
 			}
 		}
-		scanInlineImports(code, func(stmt string) {
-			scanImport(stmt, imported)
-			useStatement(stmt)
-		})
+		scanInlineImports(code, imported)
 	}
 	for lines := 1; sc.Scan(); lines++ {
 		line := sc.Text()
@@ -541,9 +522,6 @@ func (t *tree) scanFile(ctx context.Context, path string, maxLen int64, imported
 	if joined.Len() > 0 {
 		process(joined.String(), joinedCode.String()) // a trailing dangling continuation
 	}
-	if list.Len() > 0 {
-		importedNames(list.String(), use)
-	}
 	if sc.Err() != nil {
 		return false // a line longer than the 1 MiB buffer (or a read error) left the rest of the file unseen
 	}
@@ -555,7 +533,7 @@ func (t *tree) scanFile(ctx context.Context, path string, maxLen int64, imported
 // are explicitly marked unknown. The comment is already removed, so a `# importlib` note does not affect coverage.
 func scanStmt(
 	stmt string,
-	imported, dynamicModules map[string]bool,
+	dynamicModules map[string]bool,
 	dynamicUnknown *bool,
 	constants map[string]string,
 	dynamicState *pythonDynamicState,
@@ -570,12 +548,11 @@ func scanStmt(
 	if pythonDynamicSurfaceRE.MatchString(pythonCodeOnly(trimmed)) && !bindingHandled && !callHandled {
 		*dynamicUnknown = true
 	}
-	scanImport(stmt, imported)
 }
 
-// scanInlineImports calls scan for the imports that follow a colon. It takes the whole line, because the head of
+// scanInlineImports adds the modules of the imports that follow a colon. It takes the whole line, because the head of
 // the statement can hold a ";" in a string, or have begun on an earlier line.
-func scanInlineImports(line string, scan func(stmt string)) {
+func scanInlineImports(line string, imported map[string]bool) {
 	if !inlineImportRE.MatchString(line) {
 		return
 	}
@@ -586,48 +563,24 @@ func scanInlineImports(line string, scan func(stmt string)) {
 			end = matches[i+1][0]
 		}
 		stmt, _, _ := strings.Cut(line[match[0]+1:end], ";")
-		scan(stmt)
+		scanImport(stmt, imported)
 	}
 }
 
-// scanImport adds the top-level modules of one import statement.
+// scanImport only needs the module prefix, even for multiline from-lists.
 func scanImport(stmt string, imported map[string]bool) {
-	importedNames(stmt, func(name string) {
-		if top := topLevelOfModule(name); top != "" {
-			imported[top] = true
-		}
-	})
-}
-
-// importedNames calls add with each dotted name of one import statement: a.b for both `import a.b` and `from a import b`,
-// and a.* when the line does not tell all names. The name of a relative import begins with its dots.
-func importedNames(stmt string, add func(name string)) {
 	if m := fromRE.FindStringSubmatch(stmt); m != nil {
-		module := dotRE.ReplaceAllString(m[1], ".")
-		if strings.ContainsAny(module, " \t\f") {
-			return
-		}
-		names, open := strings.CutPrefix(strings.TrimSpace(m[2]), "(")
-		if open {
-			names, _, open = strings.Cut(names, ")")
-			open = !open
-		}
-		found := false
-		for part := range strings.SplitSeq(names, ",") {
-			if fields := strings.Fields(part); len(fields) > 0 && isIdent(fields[0]) {
-				found = true
-				add(strings.TrimSuffix(module, ".") + "." + fields[0])
-			}
-		}
-		if !found || open {
-			add(strings.TrimSuffix(module, ".") + ".*")
+		if top := topLevelOfModule(dotRE.ReplaceAllString(m[1], ".")); top != "" {
+			imported[top] = true
 		}
 		return
 	}
 	if m := importRE.FindStringSubmatch(stmt); m != nil {
 		for part := range strings.SplitSeq(dotRE.ReplaceAllString(m[1], "."), ",") {
 			if fields := strings.Fields(part); len(fields) == 1 || len(fields) == 3 && fields[1] == "as" {
-				add(fields[0])
+				if top := topLevelOfModule(fields[0]); top != "" {
+					imported[top] = true
+				}
 			}
 		}
 	}
@@ -926,8 +879,8 @@ func observePythonDynamicImport(
 			continue
 		}
 		argument := pythonFirstCallArgument(stmt[match[1]:])
-		if module, ok := pythonDynamicModule(argument, constants); ok {
-			dynamicModules[module] = true
+		if top, ok := pythonDynamicTopLevel(argument, constants); ok {
+			dynamicModules[top] = true
 			continue
 		}
 		*dynamicUnknown = true
@@ -935,11 +888,13 @@ func observePythonDynamicImport(
 	return handled
 }
 
-// pythonDynamicModule returns the dotted name of the module that a loader gets.
-func pythonDynamicModule(argument string, constants map[string]string) (string, bool) {
+func pythonDynamicTopLevel(argument string, constants map[string]string) (string, bool) {
 	argument = strings.TrimSpace(argument)
 	if constant, ok := constants[argument]; ok {
-		return constant, topLevelOfModule(constant) != ""
+		if top := topLevelOfModule(constant); top != "" {
+			return top, true
+		}
+		return "", false
 	}
 	if len(argument) < 3 || (argument[0] != '\'' && argument[0] != '"') || argument[len(argument)-1] != argument[0] {
 		return "", false
@@ -948,7 +903,8 @@ func pythonDynamicModule(argument string, constants map[string]string) (string, 
 	if strings.ContainsAny(value, "\\\r\n") {
 		return "", false
 	}
-	return value, topLevelOfModule(value) != ""
+	top := topLevelOfModule(value)
+	return top, top != ""
 }
 
 // topLevelOfModule returns the top-level package of a (possibly dotted) module name, or "" for a relative

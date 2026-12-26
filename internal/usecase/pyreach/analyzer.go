@@ -37,15 +37,11 @@ type importScanner interface {
 // result or none.
 type DirectDependencyReader func(ctx context.Context, dir string) (map[string]bool, bool)
 
-// LockedPackageReader returns the names of the distributions that the lock files of a project install.
-type LockedPackageReader func(ctx context.Context, dir string) map[string]bool
-
 // Analyzer implements the reachproof analyzer contract (Analyze → *reachability.Analysis) over a Python
 // import scan. Injected into reachproof.NewCoordinatorForTier(..., Tier1) from the composition root.
 type Analyzer struct {
 	scanner    importScanner
 	directDeps DirectDependencyReader
-	locked     LockedPackageReader
 }
 
 // New validates and returns the analyzer. directDeps guards Tier-1 answers to DIRECT dependencies only,
@@ -59,13 +55,6 @@ func New(s importScanner, directDeps DirectDependencyReader) (*Analyzer, error) 
 		return nil, fmt.Errorf("%w: pyreach analyzer needs a direct-dependency reader", shared.ErrValidation)
 	}
 	return &Analyzer{scanner: s, directDeps: directDeps}, nil
-}
-
-// WithLocked makes the analyzer read the locked distributions. They can explain an import that the declared ones do not,
-// and such an import rules out every negative verdict.
-func (a *Analyzer) WithLocked(read LockedPackageReader) *Analyzer {
-	a.locked = read
-	return a
 }
 
 // Analyze scans dir's first-party Python imports once and resolves each queried PyPI DISTRIBUTION name to a
@@ -111,11 +100,7 @@ func (a *Analyzer) Analyze(ctx context.Context, dir string, symbols []string) (*
 	for _, m := range g.DynamicModules {
 		dynamic[strings.ToLower(m)] = true
 	}
-	var locked map[string]bool
-	if a.locked != nil {
-		locked = a.locked(ctx, dir)
-	}
-	owners := ownersOf(g.ExternalModules, direct, locked)
+	owners := ownersOf(g.ExternalModules, direct)
 	out := make([]reachability.Result, 0, len(symbols))
 	seen := map[string]bool{}
 	for _, sym := range symbols { // sym is the PyPI DISTRIBUTION name (from the SCA finding's component)

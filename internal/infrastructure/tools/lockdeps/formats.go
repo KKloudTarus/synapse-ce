@@ -241,9 +241,7 @@ func readCrate(content []byte, _ func(string) bool, out *found) bool {
 func readPDM(content []byte, local func(string) bool, out *found) bool {
 	for _, p := range tomlPackages(content) {
 		out.lock(p.name, p.version)
-		if localPath(p.lines, local, pathKeyRE) {
-			out.own[out.name(p.name)] = true
-		} else {
+		if !localPath(p.lines, local, pathKeyRE) {
 			if !p.listedRequirements(out.depend) {
 				return false
 			}
@@ -275,7 +273,6 @@ func readUV(content []byte, local func(string) bool, out *found) bool {
 	for _, p := range tomlPackages(content) {
 		out.lock(p.name, p.version)
 		if localPath(p.source, local, uvPathKeyRE) {
-			out.own[out.name(p.name)] = true
 			continue
 		}
 		for _, line := range p.lines {
@@ -294,7 +291,6 @@ func readPoetry(content []byte, local func(string) bool, out *found) bool {
 	for _, p := range tomlPackages(content) {
 		out.lock(p.name, p.version)
 		if slices.Contains(p.source, `type = "directory"`) && localPath(p.source, local, urlKeyRE) {
-			out.own[out.name(p.name)] = true
 			continue
 		}
 		inside, extras := false, false

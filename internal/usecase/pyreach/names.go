@@ -123,45 +123,18 @@ var namespaces = map[string]string{
 	"snowflake": "snowflake-", "sphinxcontrib": "sphinxcontrib-", "zope": "zope-",
 }
 
-// sameNamed are modules that projects often import without installing them, such as a fallback for an old Python or the
-// tools of a build. Only one distribution provides each.
-var sameNamed = words(`
-_pytest attr attrs cffi chardet colorama coverage cython docutils exceptiongroup hypothesis importlib_metadata
-	importlib_resources ipython mock mypy nose packaging pip pkg_resources platformdirs pygments pytest requests
-	setuptools simplejson six sphinx toml tomli tomli_w tox tqdm typing_extensions ujson wheel`)
-
-// stdlib are the modules of Python 3.14 and of the versions before it, back to 2.7, in lower case.
+// No interpreter version is known. Only exempt common, case-sensitive names shared across
+// the supported versions. A version-specific or platform-specific import may need a backport.
 var stdlib = words(`
-	__builtin__ __future__ __main__ _thread abc aifc annotationlib antigravity anydbm argparse array ast asynchat
-	asyncio asyncore atexit audioop base64 basehttpserver bdb binascii binhex bisect builtins bz2 calendar cgi
-	cgihttpserver cgitb chunk cmath cmd code codecs codeop collections colorsys commands compileall compression
-	concurrent configparser contextlib contextvars cookie cookielib copy copy_reg copyreg cpickle cprofile crypt
-	cstringio csv ctypes curses dataclasses datetime dbhash dbm decimal difflib dis distutils doctest dumbdbm
-	dummy_thread dummy_threading email encodings ensurepip enum errno faulthandler fcntl filecmp fileinput fnmatch
-	formatter fractions ftplib functools gc gdbm genericpath getopt getpass gettext glob graphlib grp gzip hashlib
-	heapq hmac hotshot html htmlentitydefs htmlparser http httplib idlelib imaplib imghdr imp importlib inspect io
-	ipaddress itertools json keyword lib2to3 linecache locale logging lzma macpath mailbox mailcap marshal math md5
-	mimetools mimetypes mimewriter mmap modulefinder msilib msvcrt multiprocessing netrc new nis nntplib nt ntpath
-	nturl2path numbers opcode operator optparse os ossaudiodev parser pathlib pdb pickle pickletools pipes pkgutil
-	platform plistlib popen2 poplib posix posixpath pprint profile pstats pty pwd py_compile pyclbr pydoc pydoc_data
-	pyexpat queue quopri random re readline reprlib resource rlcompleter robotparser runpy sched secrets select
-	selectors sets sha shelve shlex shutil signal simplehttpserver simplexmlrpcserver site smtpd smtplib sndhdr
-	socket socketserver spwd sqlite3 sre_compile sre_constants sre_parse ssl stat statistics statvfs string stringio
-	stringprep struct subprocess sunau symbol symtable sys sysconfig syslog tabnanny tarfile telnetlib tempfile
-	termios textwrap this thread threading time timeit tkinter tkmessagebox token tokenize tomllib trace traceback
-	tracemalloc tty turtle turtledemo types typing unicodedata unittest urllib urllib2 urlparse user userdict
-	userlist userstring uu uuid venv warnings wave weakref webbrowser whichdb winreg winsound wsgiref xdrlib xml
-	xmlrpc xmlrpclib zipapp zipfile zipimport zlib zoneinfo`)
-
-// stdlibParts are distributions that provide or feed modules of the standard library, for a Python that lacks them.
-var stdlibParts = map[string][]string{
-	"asynchat": {"pyasynchat"}, "asyncore": {"pyasyncore"}, "audioop": {"audioop-lts"}, "builtins": {"future"},
-	"cgi": {"legacy-cgi"}, "cgitb": {"legacy-cgi"}, "concurrent": {"futures"}, "configparser": {"future"},
-	"copyreg": {"future"}, "curses": {"windows-curses"}, "distutils": {"setuptools"}, "enum": {"enum34"},
-	"html": {"future"}, "http": {"future"}, "imp": {"zombie-imp"}, "queue": {"future"},
-	"readline": {"pyreadline", "pyreadline3"}, "reprlib": {"future"}, "smtpd": {"smtpd"}, "socketserver": {"future"},
-	"tkinter": {"future"}, "winreg": {"future"}, "xmlrpc": {"future"}, "zoneinfo": {"tzdata"},
-}
+	__future__ __main__ abc argparse array ast atexit base64 bdb binascii bisect bz2 calendar cmath cmd code codecs
+	codeop collections colorsys compileall contextlib copy csv ctypes datetime decimal difflib dis doctest email
+	encodings errno filecmp fileinput fnmatch fractions ftplib functools gc getopt getpass gettext glob gzip hashlib
+	heapq hmac imaplib importlib inspect io itertools json keyword linecache locale logging mailbox marshal math
+	mimetypes mmap modulefinder multiprocessing netrc numbers opcode operator optparse os pickle pickletools pkgutil
+	platform plistlib pprint profile pstats py_compile pyclbr pydoc random re runpy sched shelve shlex shutil signal
+	site smtplib socket sqlite3 ssl stat string stringprep struct subprocess symtable sys sysconfig tabnanny tarfile
+	tempfile textwrap this threading time timeit token tokenize trace traceback types unicodedata unittest urllib
+	uuid warnings wave weakref webbrowser wsgiref xml zipfile zipimport zlib`)
 
 func words(text string) map[string]bool {
 	set := map[string]bool{}
@@ -179,36 +152,31 @@ type owners struct {
 
 func (o owners) canOwn(dist string) bool { return o.any || o.some[normalizeDistribution(dist)] }
 
-// ownersOf looks for the distribution of each external module among the declared and the other locked ones.
-func ownersOf(external []string, declared, locked map[string]bool) owners {
+// ownersOf looks for the distribution of each external module among the declared packages.
+func ownersOf(external []string, declared map[string]bool) owners {
+	if len(external) == 0 {
+		return owners{}
+	}
 	names, dists := map[string]bool{}, map[string]bool{}
-	for _, installed := range []map[string]bool{declared, locked} {
-		for dist := range installed {
-			dists[normalizeDistribution(dist)] = true
-			for _, name := range ImportCandidates(dist) {
-				names[name] = true
-			}
+	for dist := range declared {
+		dists[normalizeDistribution(dist)] = true
+		for _, name := range ImportCandidates(dist) {
+			names[name] = true
 		}
 	}
 	out := owners{some: map[string]bool{}}
 	for _, module := range external {
-		module = strings.ToLower(module)
 		if stdlib[module] {
-			out.some["standard-"+normalizeDistribution(module)] = true
-			for _, dist := range stdlibParts[module] {
-				out.some[dist] = true
-			}
 			continue
 		}
-		explained := names[module] || sameNamed[module]
-		if !names[module] {
-			// Without what tells that a distribution is for Python, its name is often the one of the module.
-			name := normalizeDistribution(module)
-			for _, dist := range []string{"python-" + name, "py-" + name, "py" + name, name + "-python", name + "-py"} {
-				if dists[dist] {
-					out.some[dist] = true
-					explained = true
-				}
+		module = strings.ToLower(module)
+		explained := names[module]
+		// A matching distribution does not rule out another package sharing the same module.
+		name := normalizeDistribution(module)
+		for _, dist := range []string{"python-" + name, "py-" + name, "py" + name, name + "-python", name + "-py"} {
+			if dists[dist] {
+				out.some[dist] = true
+				explained = true
 			}
 		}
 		if prefix, shared := namespaces[module]; shared {
