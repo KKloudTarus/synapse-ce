@@ -1,10 +1,12 @@
 package srcimports
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -165,6 +167,219 @@ func TestReadDotNetBuild(t *testing.T) {
 	}
 }
 
+func TestReadDotNetBuildVersions(t *testing.T) {
+	manyFrameworks := ""
+	for i := range 65 {
+		manyFrameworks += fmt.Sprintf("net%d.0;", 10+i)
+	}
+	const net8 = `<PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>`
+	const two = `<PropertyGroup><TargetFrameworks>net6.0;net8.0</TargetFrameworks></PropertyGroup>`
+	const pins = `<PropertyGroup><CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled></PropertyGroup>`
+	reference := func(rest string) string { return `<ItemGroup><PackageReference Include="A"` + rest + `</ItemGroup>` }
+	central := func(items string) string { return `<ItemGroup>` + items + `</ItemGroup>` }
+	for name, tc := range map[string]struct {
+		project string
+		shared  string // Directory.Packages.props
+		want    string // a question mark is a version that is not certain, and a tilde stands before what can be left out
+	}{
+		"attribute":        {`<ItemGroup><PackageReference Include="A;B" Version="1.0" /></ItemGroup>`, "", ":a=1.0 :b=1.0"},
+		"element":          {reference(`><Version> 1.0-beta.1 </Version><PrivateAssets>all</PrivateAssets></PackageReference>`), "", ":a=1.0-beta.1"},
+		"none":             {reference(` />`), "", ":a=?"},
+		"range":            {reference(` Version="[1.0,2.0)" />`), "", ":a=[1.0,2.0)"},
+		"for all projects": {``, central(`<GlobalPackageReference Include="A" Version="1.0" />`), ":a=1.0"},
+		"in a target":      {`<Target Name="x">` + reference(` Version="1.0" />`) + `</Target>`, "", ":a=?"},
+		"unused":           {reference(` Version="1.0" />`), central(`<PackageVersion Include="B" Version="1.0" />`), ":a=1.0"},
+
+		"property":                {`<PropertyGroup><V>1.0</V></PropertyGroup>` + reference(` Version="$(V)" />`), "", ":a=1.0"},
+		"property in a version":   {`<PropertyGroup><V>1.2</V></PropertyGroup>` + reference(` Version="$(V).3" />`), "", ":a=1.2.3"},
+		"property set twice":      {`<PropertyGroup><V>1.0</V><V>2.0</V></PropertyGroup>` + reference(` Version="$(V)" />`), "", ":a=?"},
+		"property at times":       {`<PropertyGroup><V Condition="'$(CI)' == 'true'">1.0</V></PropertyGroup>` + reference(` Version="$(V)" />`), "", ":a=?"},
+		"property with a default": {`<PropertyGroup><V Condition="'$(V)' == ''">1.0</V></PropertyGroup>` + reference(` Version="$(V)" />`), "", ":a=1.0"},
+		"unset property":          {reference(` Version="$(V)" />`), "", ":a=?"},
+		"property of itself":      {`<PropertyGroup><V>$(V)$(V)</V></PropertyGroup>` + reference(` Version="$(V)" />`), "", ":a=?"},
+		"function":                {reference(` Version="$([System.String]::Copy('1.0'))" />`), "", ":a=?"},
+
+		"central":                       {reference(` />`), central(`<PackageVersion Include="A"><Version>1.0</Version></PackageVersion>`), ":a=1.0"},
+		"central, with an override":     {reference(` VersionOverride="2.0" />`), central(`<PackageVersion Include="A" Version="1.0" />`), ":a=2.0"},
+		"override as an element":        {reference(`><VersionOverride>2.0</VersionOverride></PackageReference>`), central(`<PackageVersion Include="A" Version="1.0" />`), ":a=2.0"},
+		"override from a property":      {`<PropertyGroup><V>2.0</V></PropertyGroup>` + reference(` VersionOverride="$(V)" />`), central(`<PackageVersion Include="A" Version="1.0" />`), ":a=?"},
+		"override at times":             {reference(`><VersionOverride Condition="'$(CI)' == 'true'">2.0</VersionOverride></PackageReference>`), central(`<PackageVersion Include="A" Version="1.0" />`), ":a=?"},
+		"override by an update":         {reference(` />`) + `<ItemGroup><PackageReference Update="A" VersionOverride="2.0" /></ItemGroup>`, central(`<PackageVersion Include="A" Version="1.0" />`), ":a=?"},
+		"version and override":          {reference(` Version="1.0" VersionOverride="2.0" />`), "", ":a=?"},
+		"empty version":                 {reference(` Version=""><Version></Version></PackageReference>`), central(`<PackageVersion Include="A" Version="1.0" />`), ":a=1.0"},
+		"central update":                {reference(` />`), central(`<PackageVersion Include="A" Version="1.0" /><PackageVersion Update="A" Version="3.0" />`), ":a=?"},
+		"central update to the same":    {reference(` />`), central(`<PackageVersion Include="A" Version="1.0" /><PackageVersion Update="A" Version="1.0" />`), ":a=1.0"},
+		"central version of an unknown": {reference(` />`), central(`<PackageVersion Include="A" Version="1.0" /><PackageVersion Include="$(N)" Version="3.0" />`), ":a=?"},
+		"update of all":                 {reference(` Version="1.0" /><PackageReference Update="@(PackageReference)" Version="3.0" />`), "", ":a=?"},
+		"update":                        {reference(` Version="1.0" /><PackageReference Update="A" Version="2.0" />`), "", ":a=?"},
+		"update of another":             {`<ItemGroup><PackageReference Update="A" Version="2.0" /></ItemGroup>`, "", ""},
+		"replaced reference":            {`<ItemGroup><PackageReference Remove="A" /><PackageReference Include="A" Version="2.0" /></ItemGroup>`, central(`<PackageReference Include="A" Version="1.0" />`), ":a=?"},
+		"other kind of reference":       {reference(` /><LatestPackageReference Include="A" Version="1.0" />`), central(`<PackageVersion Include="A" Version="3.0" />`), ":a=?"},
+
+		"reference at times":         {reference(` Version="1.0" Condition="'$(CI)' == 'true'" />`), "", ":a=~1.0"},
+		"also at other times":        {reference(` Version="1.0" Condition="'$(CI)' == 'true'" /><PackageReference Include="A" Version="1.0" />`), "", ":a=1.0"},
+		"function of the framework":  {two + reference(` Version="1.0" Condition="!$(TargetFramework.StartsWith('net4'))" />`), "", "net6.0:a=~1.0 net8.0:a=~1.0"},
+		"choice":                     {net8 + `<Choose><When Condition="'$(TargetFramework)' == 'net8.0'">` + reference(` Version="1.0" />`) + `</When></Choose>`, "", "net8.0:a=~1.0"},
+		"condition in parentheses":   {two + reference(` Version="1.0" Condition="('$(TargetFramework)' == 'net8.0' or false) and true" />`), "", "net8.0:a=1.0"},
+		"only added by a target":     {`<Target Name="x">` + reference(` Version="1.0" />`) + `</Target>`, "", ":a=?"},
+		"version of the own package": {reference(` />`) + `<Target Name="x"><PropertyGroup><PackageVersion>$(V)</PackageVersion></PropertyGroup></Target>`, central(`<PackageVersion Include="A" Version="1.0" />`), ":a=1.0"},
+
+		"framework of a property":   {`<PropertyGroup><T>net6.0;net8.0</T><TargetFrameworks>$(T);net9.0</TargetFrameworks></PropertyGroup>` + reference(` Version="1.0" />`), "", "net6.0:a=1.0 net8.0:a=1.0 net9.0:a=1.0"},
+		"framework not certain":     {`<PropertyGroup><T Condition="'$(CI)' == 'true'">net6.0</T><TargetFrameworks>$(T);net9.0</TargetFrameworks></PropertyGroup>` + reference(` Version="1.0" Condition="'$(TargetFramework)' == 'net6.0'" />`), "", ":a=~?"},
+		"framework over a property": {net8 + reference(` Version="1.0" />`), `<PropertyGroup><TargetFramework>$(T)</TargetFramework></PropertyGroup>`, "net8.0:a=1.0"},
+		"framework by default":      {`<PropertyGroup><TargetFramework Condition="'$(TargetFramework)' == ''">net8.0</TargetFramework></PropertyGroup>` + reference(` Version="1.0" />`), "", "net8.0:a=1.0"},
+		"framework at times":        {`<PropertyGroup><TargetFrameworks>net8.0</TargetFrameworks><TargetFrameworks Condition="'$(OS)' == 'Windows_NT'">$(TargetFrameworks);net8.0-windows</TargetFrameworks></PropertyGroup>` + reference(` Version="1.0" />`), "", "net8.0:a=1.0 ~net8.0-windows:a=1.0"},
+		"framework without an SDK":  {`<PropertyGroup><TargetFrameworkVersion>v4.7.2</TargetFrameworkVersion></PropertyGroup>` + reference(` Version="1.0" />`), "", "net472:a=1.0"},
+		"other version of the kind": {`<PropertyGroup><TargetFrameworkVersion>v8.0</TargetFrameworkVersion></PropertyGroup>` + reference(` Version="1.0" />`), "", ":a=?"},
+		"no framework anywhere":     {`<!-- TargetFramework -->` + reference(` Version="1.0" />`), "", ":a=?"},
+		"too many frameworks":       {`<PropertyGroup><TargetFrameworks>` + manyFrameworks + `</TargetFrameworks></PropertyGroup>` + reference(` Version="1.0" />`), "", ":a=?"},
+
+		"condition in a target":       {`<Target Name="x" Condition="'$(CI)' == 'true'">` + reference(` Version="1.0" />`) + `</Target>`, "", ":a=?"},
+		"condition around another":    {`<ItemGroup Condition="'$(CI)' == 'true'"><PackageReference Include="A" Version="1.0" Condition="true" /></ItemGroup>`, "", ":a=~1.0"},
+		"no framework in an old file": {`<PropertyGroup><TargetFrameworkVersion>v4.7.2</TargetFrameworkVersion></PropertyGroup>` + reference(` Version="1.0" Condition="'$(TargetFramework)' != 'net472'" />`), "", "net472:a=~1.0"},
+		"long framework":              {`<PropertyGroup><TargetFramework>` + strings.Repeat("a", 5_000) + `</TargetFramework></PropertyGroup>` + reference(` Version="1.0" />`), "", ":a=?"},
+
+		"for one framework":         {net8 + reference(` Version="1.0" Condition="'$(TargetFramework)' == 'net48'" /><PackageReference Include="A" Version="2.0" Condition="'$(TargetFramework)' == 'net8.0'" />`), "", "net8.0:a=2.0"},
+		"for each framework":        {two + reference(` />`), central(`<PackageVersion Include="A" Version="1.0" Condition="'$(TargetFramework)' == 'net6.0'" /><PackageVersion Include="A" Version="2.0" Condition="'$(TargetFramework)' != 'net6.0'" />`), "net6.0:a=1.0 net8.0:a=2.0"},
+		"only in one framework":     {two + reference(` Version="1.0" Condition="'$(TargetFramework)' == 'net6.0'" />`), "", "net6.0:a=1.0"},
+		"under an unread condition": {net8 + reference(` Version="1.0" /><PackageReference Update="A" Version="2.0" Condition="'$(CI)' == 'true'" />`), "", "net8.0:a=?"},
+
+		"framework replaced":            {net8 + reference(` Version="1.0" />`), `<PropertyGroup><TargetFramework>net6.0</TargetFramework></PropertyGroup>`, "net8.0:a=1.0"},
+		"frameworks replaced":           {two + reference(` Version="1.0" />`), `<PropertyGroup><TargetFramework>net5.0</TargetFramework></PropertyGroup>`, "net6.0:a=1.0 net8.0:a=1.0"},
+		"frameworks before a framework": {net8 + reference(` Version="1.0" />`), `<PropertyGroup><TargetFrameworks>net6.0</TargetFrameworks></PropertyGroup>`, "net6.0:a=1.0 net8.0:a=1.0"},
+		"framework set at times":        {`<PropertyGroup><TargetFramework Condition="'$(CI)' == 'true'">net8.0</TargetFramework></PropertyGroup>` + reference(` Version="1.0" />`), `<PropertyGroup><TargetFramework>net6.0</TargetFramework></PropertyGroup>`, "net6.0:a=1.0 ~net8.0:a=1.0"},
+		"framework added":               {`<PropertyGroup><TargetFrameworks>$(TargetFrameworks);net8.0</TargetFrameworks></PropertyGroup>` + reference(` Version="1.0" />`), `<PropertyGroup><TargetFrameworks>net6.0</TargetFrameworks></PropertyGroup>`, "net6.0:a=1.0 net8.0:a=1.0"},
+
+		"no central versions": {`<PropertyGroup><ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally></PropertyGroup>` + reference(` /><PackageReference Include="B" Version="2.0" />`), central(`<PackageVersion Include="A" Version="1.0" /><PackageVersion Include="B" Version="1.0" />`), ":a=? :b=2.0"},
+		"pinned":              {reference(` Version="1.0" />`), pins, ":a=?"},
+		"not pinned":          {reference(` Version="1.0" />`), strings.Replace(pins, "true", "false", 1), ":a=1.0"},
+
+		"removed":                   {reference(` Version="1.0" /><PackageReference Remove="A" Condition="'$(CI)' == 'true'" />`), "", ":a=?"},
+		"changed by a target":       {reference(` Version="1.0" />`) + `<Target Name="x"><ItemGroup><PackageReference Update="A" Version="2.0" /></ItemGroup></Target>`, "", ":a=?"},
+		"only changed by a target":  {reference(` />`) + `<Target Name="x"><ItemGroup><PackageReference Update="A" Version="2.0" /></ItemGroup></Target>`, "", ":a=?"},
+		"framework of a target":     {`<Target Name="x"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Target>` + reference(` Version="1.0" />`), `<PropertyGroup><TargetFramework>net6.0</TargetFramework></PropertyGroup>`, "net6.0:a=1.0 ~net8.0:a=1.0"},
+		"only of an unknown":        {reference(` />`), central(`<PackageVersion Include="$(N)" Version="3.0" />`), ":a=?"},
+		"removed by a target":       {reference(` Version="1.0" />`) + `<Target Name="x"><ItemGroup><PackageReference Remove="A" /></ItemGroup></Target>`, "", ":a=?"},
+		"property set by a target":  {reference(` Version="$(V)" />`) + `<Target Name="x"><PropertyGroup><V>1.0</V></PropertyGroup></Target>`, "", ":a=?"},
+		"property set later":        {`<PropertyGroup><W>-beta</W></PropertyGroup>` + reference(` Version="$(V)" />`), `<PropertyGroup><V>1.0$(W)</V></PropertyGroup>`, ":a=?"},
+		"properties side by side":   {`<PropertyGroup><V>1.0</V><W>-beta</W></PropertyGroup>` + reference(` Version="$(V)$(W)" />`), "", ":a=1.0-beta"},
+		"default of another one":    {`<PropertyGroup><V Condition="'$(W)' == ''">1.0</V></PropertyGroup>` + reference(` Version="$(V)" />`), "", ":a=?"},
+		"default under a condition": {`<PropertyGroup Condition="'$(CI)' == 'true'"><V Condition="'$(V)' == ''">1.0</V></PropertyGroup>` + reference(` Version="$(V)" />`), "", ":a=?"},
+		"version at times":          {reference(`><Version Condition="'$(CI)' == 'true'">1.0</Version></PackageReference>`), "", ":a=?"},
+		"only an update at times":   {reference(` /><PackageReference Update="A" Version="1.0" Condition="'$(CI)' == 'true'" />`), "", ":a=?"},
+		"only an update":            {reference(` />`), `<ItemGroup><PackageReference Update="A" Version="1.0" /></ItemGroup>`, ":a=1.0"},
+		"default for all items":     {reference(` Version="1.0" />`) + `<ItemDefinitionGroup><PackageReference><VersionOverride>2.0</VersionOverride></PackageReference></ItemDefinitionGroup>`, "", ":a=?"},
+		"other default for all":     {reference(` Version="1.0" />`) + `<ItemDefinitionGroup><PackageReference><PrivateAssets>all</PrivateAssets></PackageReference></ItemDefinitionGroup>`, "", ":a=1.0"},
+		"escaped id":                {reference(` Version="1.0" /><PackageReference Update="%41" Version="2.0" />`), "", ":a=?"},
+		"pattern":                   {reference(` Version="1.0" /><PackageReference Update="A*" Version="2.0" />`), "", ":a=?"},
+		"long version":              {reference(` Version="1.0-` + strings.Repeat("a", 300) + `" />`), "", ":a=?"},
+		"long property":             {`<PropertyGroup><V>1.0-` + strings.Repeat("a", 300) + `</V></PropertyGroup>` + reference(` Version="$(V)" />`), "", ":a=?"},
+		"five versions":             {reference(`><Version>1</Version><Version>2</Version><Version>3</Version><Version>4</Version><Version>5</Version></PackageReference>`), "", ":a=?"},
+
+		"no framework in the project":  {`<PropertyGroup><TargetFrameworks>;</TargetFrameworks></PropertyGroup>` + reference(` Version="1.0" />`), `<PropertyGroup><TargetFramework>net6.0</TargetFramework></PropertyGroup>`, "net6.0:a=1.0"},
+		"both framework properties":    {net8 + `<PropertyGroup><TargetFrameworks>net9.0</TargetFrameworks></PropertyGroup>` + reference(` Version="1.0" />`), `<PropertyGroup><TargetFramework>net6.0</TargetFramework></PropertyGroup>`, "net6.0:a=1.0 net8.0:a=1.0 net9.0:a=1.0"},
+		"choice before the framework":  {net8 + reference(` />`), `<PropertyGroup><TargetFramework>net6.0</TargetFramework></PropertyGroup><Choose><When Condition="'$(TargetFramework)' == 'net6.0'">` + central(`<PackageVersion Include="A" Version="1.0" />`) + `</When><Otherwise>` + central(`<PackageVersion Include="A" Version="3.0" />`) + `</Otherwise></Choose>`, "net8.0:a=?"},
+		"desktop framework with a dot": {strings.Replace(net8, "net8.0", "net4.8", 1) + reference(` Version="3.0" Condition="'$(TargetFrameworkIdentifier)' == '.NETFramework'" /><PackageReference Include="A" Version="2.0" Condition="'$(TargetFrameworkIdentifier)' != '.NETFramework'" />`), "", "net4.8:a=?"},
+	} {
+		if !strings.Contains(tc.project+tc.shared, "TargetFramework") {
+			tc.project = net8 + tc.project
+			tc.want = strings.TrimSpace(strings.ReplaceAll(" "+tc.want, " :", " net8.0:"))
+		}
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "app.csproj"), "<Project>"+tc.project+"</Project>")
+		writeFile(t, filepath.Join(dir, "Directory.Packages.props"), "<Project>"+tc.shared+"</Project>")
+		build := ReadDotNetBuild(t.Context(), dir)
+		var got []string
+		mark := map[bool]string{true: "~"}
+		for framework, asked := range build.Projects[0].Asked {
+			for id, version := range asked.Packages {
+				got = append(got, mark[asked.Optional]+framework+":"+id+"="+mark[version.Optional]+cmp.Or(version.Version, "?"))
+			}
+		}
+		slices.Sort(got)
+		if strings.Join(got, " ") != tc.want || build.OtherCode {
+			t.Errorf("%s: %q (other code: %v), want %q", name, got, build.OtherCode, tc.want)
+		}
+	}
+}
+
+// An import that can stay out, or be another file, cannot decide a version alone.
+func TestReadDotNetBuildVersionsOfUncertainImports(t *testing.T) {
+	const reference = `<ItemGroup><PackageReference Include="A" /></ItemGroup>`
+	version := func(kind, version string) string {
+		return `<Project><ItemGroup><PackageVersion ` + kind + `="A" Version="` + version + `" /></ItemGroup></Project>`
+	}
+	for name, files := range map[string]map[string]string{
+		"condition": {"app.csproj": reference, "legacy.props": version("Update", "1.0"),
+			"Directory.Packages.props": `<Project><ItemGroup><PackageVersion Include="A" Version="3.0" /></ItemGroup><Import Project="legacy.props" Condition="'$(Legacy)' == 'true'" /></Project>`},
+		"guessed path": {"app.csproj": reference + `<Import Project="$(Eng)versions.props" />`, "eng/versions.props": version("Include", "3.0"), "old/versions.props": version("Include", "1.0")},
+		"update that comes first": {"app.csproj": `<ItemGroup><PackageReference Include="A" Version="3.0" /></ItemGroup>`,
+			"Directory.Build.props": `<Project><ItemGroup><PackageReference Update="A" Version="1.0" /></ItemGroup></Project>`},
+		"property of an import with a condition": {"app.csproj": `<Import Project="ci.props" Condition="'$(CI)' == 'true'" /><ItemGroup><PackageReference Include="A" Version="1.0$(Suffix)" /></ItemGroup>`,
+			"ci.props": `<Project><PropertyGroup><Suffix>-ci</Suffix></PropertyGroup></Project>`},
+		"property of an import below it": {"app.csproj": `<Import Project="ci.props" Condition="'$(CI)' == 'true'" /><ItemGroup><PackageReference Include="A" Version="1.0$(Suffix)" /></ItemGroup>`,
+			"ci.props": `<Project><Import Project="more.props" /></Project>`, "more.props": `<Project><PropertyGroup><Suffix>-ci</Suffix></PropertyGroup></Project>`},
+		"property of a guessed path": {"app.csproj": `<Import Project="$(Eng)/versions.props" /><ItemGroup><PackageReference Include="A" Version="$(V)" /></ItemGroup>`,
+			"eng/versions.props": `<Project><PropertyGroup><V>1.0</V></PropertyGroup></Project>`},
+		"update of an import with a condition": {"app.csproj": `<Import Project="ci.props" Condition="'$(CI)' == 'true'" />` + reference, "ci.props": `<Project><ItemGroup><PackageReference Update="A" Version="1.0" /></ItemGroup></Project>`},
+		"named by a property": {"app.csproj": `<PropertyGroup><DirectoryBuildTargetsPath>after.targets</DirectoryBuildTargetsPath></PropertyGroup><ItemGroup><PackageReference Remove="A" /><PackageReference Include="A" Version="1.0" /></ItemGroup>`,
+			"after.targets": `<Project><ItemGroup><PackageReference Remove="A" /><PackageReference Include="A" Version="3.0" /></ItemGroup></Project>`},
+	} {
+		dir := t.TempDir()
+		for file, content := range files {
+			if file == "app.csproj" {
+				content = "<Project><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>" + content + "</Project>"
+			}
+			writeFile(t, filepath.Join(dir, file), content)
+		}
+		build := ReadDotNetBuild(t.Context(), dir)
+		if version, asked := build.Projects[0].Asked["net8.0"].Packages["a"]; !asked || version.Version != "" || build.OtherCode {
+			t.Errorf("%s: version %v, asked: %v, other code: %v; want an uncertain version", name, version, asked, build.OtherCode)
+		}
+	}
+}
+
+// A property counts when MSBuild surely imports the file that sets it.
+func TestReadDotNetBuildVersionsOfSureImports(t *testing.T) {
+	const versions = `<Project><PropertyGroup><V>1.0</V></PropertyGroup></Project>`
+	for name, tc := range map[string]struct{ shared, imports string }{
+		"relative":                   {"", `<Import Project="..\eng\versions.props" />`},
+		"from this file":             {"", `<Import Project="$(MSBuildThisFileDirectory)..\eng\versions.props" />`},
+		"from a property":            {`<PropertyGroup><Root>$(MSBuildThisFileDirectory)</Root></PropertyGroup>`, `<Import Project="$(Root)eng/versions.props" />`},
+		"through the file above":     {`<Import Project="eng/versions.props" />`, ``},
+		"twice, once with condition": {"", `<Import Project="../eng/versions.props" /><Import Project="../eng/versions.props" Condition="'$(CI)' == 'true'" />`},
+	} {
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "eng", "versions.props"), versions)
+		writeFile(t, filepath.Join(dir, "Directory.Build.props"), "<Project>"+tc.shared+"</Project>")
+		writeFile(t, filepath.Join(dir, "app", "app.csproj"), "<Project><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>"+tc.imports+`<ItemGroup><PackageReference Include="A" Version="$(V)" /></ItemGroup></Project>`)
+		if got := ReadDotNetBuild(t.Context(), dir).Projects[0].Asked["net8.0"].Packages["a"].Version; got != "1.0" {
+			t.Errorf("%s: version %q, want 1.0", name, got)
+		}
+	}
+}
+
+// What stands in a file that MSBuild may leave out can be left out as well.
+func TestReadDotNetBuildAskedOfUncertainImports(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "empty.props"), "<Project />")
+	writeFile(t, filepath.Join(dir, "Directory.Build.props"), `<Project><Import Project="empty.props" /><PropertyGroup><TargetFramework>net5.0</TargetFramework></PropertyGroup></Project>`)
+	writeFile(t, filepath.Join(dir, "ci.props"), `<Project><PropertyGroup><TargetFrameworks>net6.0</TargetFrameworks></PropertyGroup><ItemGroup><PackageReference Include="A" Version="1.0" /></ItemGroup></Project>`)
+	writeFile(t, filepath.Join(dir, "app.csproj"), `<Project><PropertyGroup><TargetFrameworks>net8.0</TargetFrameworks></PropertyGroup><Import Project="ci.props" Condition="'$(CI)' == 'true'" /></Project>`)
+	writeFile(t, filepath.Join(dir, "sure.csproj"), `<Project><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>`)
+	for _, project := range ReadDotNetBuild(t.Context(), dir).Projects {
+		packages := map[string]AskedVersion{}
+		want := map[string]AskedPackages{"net8.0": {Packages: packages}}
+		if project.Path == "app.csproj" {
+			packages["a"] = AskedVersion{Version: "1.0", Optional: true}
+			want["net5.0"], want["net6.0"] = AskedPackages{Packages: packages}, AskedPackages{Optional: true, Packages: packages}
+		}
+		if !reflect.DeepEqual(project.Asked, want) {
+			t.Errorf("%s: %v, want %v", project.Path, project.Asked, want)
+		}
+	}
+}
+
 // MSBuild reads some files without an import, and only for the projects below them.
 func TestReadDotNetBuildOfFilesWithoutAnImport(t *testing.T) {
 	const reference = `<Project><ItemGroup><PackageReference Include="A" /></ItemGroup></Project>`
@@ -219,6 +434,10 @@ func TestReadDotNetBuildIsBounded(t *testing.T) {
 		"directories above":             {"a.csproj": "<Project>" + strings.Repeat(`<Import Project="$([MSBuild]::GetDirectoryNameOfFileAbove('`+strings.Repeat("a/", 1_950)+`', 'x.props'))/y.props" Condition="Exists('x')" />`, 400) + "</Project>", "x.props": "<Project />"},
 		"many directories in a pattern": manyDirectories,
 		"missing imports":               {"a.csproj": `<Project><ImportGroup Condition="'` + strings.Repeat("a", 1_000_000) + `' == Exists('x')">` + strings.Repeat(`<Import Project="x.props" />`, 30_000) + `</ImportGroup></Project>`},
+		"condition of many properties":  {"a.csproj": `<Project><PropertyGroup Condition="'$(x)'` + strings.Repeat(" ", 200_000) + `== ''">` + strings.Repeat("<a/>", 50_000) + `</PropertyGroup></Project>`},
+		"property many times":           {"a.csproj": `<Project><PropertyGroup><a>` + strings.Repeat("a", 4_096) + `</a></PropertyGroup><ItemGroup><PackageReference Include="A" Version="` + strings.Repeat("$(a)", 250_000) + `" /></ItemGroup></Project>`},
+		"packages times versions":       {"a.csproj": `<Project><ItemGroup><PackageReference Include="` + strings.Repeat("a;", 20_000) + `">` + strings.Repeat("<Version>1</Version><Version>2</Version>", 20_000) + `</PackageReference></ItemGroup></Project>`},
+		"long version of many":          {"a.csproj": `<Project><ItemGroup><PackageReference Include="` + strings.Repeat("a;", 20_000) + `" Version="1+` + strings.Repeat("A", 1_000_000) + `" /></ItemGroup></Project>`},
 		"many imports":                  {"a.csproj": "<Project>" + strings.Repeat(`<Import Project="*.props" />`, 60_000) + "</Project>", "b.props": "<Project />"},
 	} {
 		dir := t.TempDir()

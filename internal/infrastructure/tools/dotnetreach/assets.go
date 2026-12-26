@@ -7,6 +7,7 @@
 package dotnetreach
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/srcimports"
 )
 
 // maxAssetsBytes bounds the project.assets.json we will parse (a hostile or generated file can be enormous).
@@ -48,9 +50,12 @@ type assetsFile struct {
 	Project        struct {
 		Restore struct {
 			ProjectPath string `json:"projectPath"` // absolute, on the machine that ran the restore
+			Pins        bool   `json:"CentralPackageTransitivePinningEnabled"`
 		} `json:"restore"`
 		Frameworks map[string]struct {
+			TargetAlias     string                     `json:"targetAlias"` // as the project names the framework
 			PackagesToPrune map[string]json.RawMessage `json:"packagesToPrune"`
+			Dependencies    map[string]askedPackage    `json:"dependencies"` // what the project asked for
 		} `json:"frameworks"`
 	} `json:"project"`
 }
@@ -145,6 +150,128 @@ func (assets assetsFile) addDependents(ids map[string]bool, dir string, scanned 
 		}
 	}
 	return unscanned
+}
+
+// askedPackage is a package that the project asked for when it was restored.
+type askedPackage struct {
+	Version        string `json:"version"`         // or a range, such as [1.0.0, )
+	Override       string `json:"versionOverride"` // goes before Version
+	AutoReferenced bool   `json:"autoReferenced"`  // by the SDK
+}
+
+// UnmarshalJSON also reads a version alone. An unusual value matches no version.
+func (a *askedPackage) UnmarshalJSON(data []byte) error {
+	type plain askedPackage
+	if json.Unmarshal(data, (*plain)(a)) != nil {
+		*a = askedPackage{}
+		_ = json.Unmarshal(data, &a.Version)
+	}
+	return nil
+}
+
+// restored reports whether the project was restored with exactly what it asks for, by framework.
+func (assets assetsFile) restored(asked map[string]srcimports.AskedPackages) bool {
+	if len(asked) == 0 {
+		return true // no project has this graph
+	}
+	if assets.Project.Restore.Pins {
+		return false // a central version that nothing here compares can have changed
+	}
+	recorded := make(map[string]bool, len(assets.Project.Frameworks))
+	unknown, unclear := asked[""]
+	for name, framework := range assets.Project.Frameworks {
+		name = strings.ToLower(cmp.Or(framework.TargetAlias, name))
+		now, known := asked[name]
+		if unclear {
+			now, known = unknown, true
+		}
+		if recorded[name] || !known || !samePackages(now.Packages, framework.Dependencies) {
+			return false
+		}
+		recorded[name] = true
+	}
+	for name, framework := range asked {
+		if !recorded[name] && !framework.Optional && len(framework.Packages) > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func samePackages(asked map[string]srcimports.AskedVersion, recorded map[string]askedPackage) bool {
+	missing := 0
+	for _, version := range asked {
+		if !version.Optional {
+			missing++
+		}
+	}
+	for id, dependency := range recorded {
+		version, known := asked[strings.ToLower(id)]
+		if !known && dependency.AutoReferenced {
+			continue
+		}
+		if want := normalRange(version.Version); want == "" || want != normalRange(cmp.Or(dependency.Override, dependency.Version)) {
+			return false
+		}
+		if !version.Optional {
+			missing--
+		}
+	}
+	return missing == 0
+}
+
+const maxVersionLength = 256
+
+// normalRange returns the range in one form, or "" when it is none. A version alone is the lowest one of an open range.
+func normalRange(text string) string {
+	if len(text) > maxVersionLength {
+		return ""
+	}
+	text = strings.TrimSpace(text)
+	inner := strings.Trim(text, "[]() ")
+	lowest, highest, isRange := strings.Cut(inner, ",")
+	switch {
+	case inner == "" || strings.Contains(highest, ","):
+		return ""
+	case inner == text && !isRange:
+		return "[" + normalVersion(lowest) + ","
+	case !isRange:
+		highest = lowest
+	}
+	from, to := text[:1], text[len(text)-1:]
+	if lowest = strings.TrimSpace(lowest); lowest == "" {
+		from = ""
+	} else {
+		lowest = normalVersion(lowest)
+	}
+	if highest = strings.TrimSpace(highest); highest == "" {
+		to = ""
+	} else {
+		highest = normalVersion(highest)
+	}
+	return from + lowest + "," + highest + to
+}
+
+// normalVersion returns version as NuGet compares it: 1.0 is 1.0.0, and what follows a plus sign does not count.
+func normalVersion(version string) string {
+	version, _, _ = strings.Cut(strings.ToLower(strings.TrimSpace(version)), "+")
+	numbers, label, labelled := strings.Cut(version, "-")
+	parts := strings.Split(numbers, ".")
+	for i, part := range parts {
+		if strings.Trim(part, "0123456789") == "" {
+			parts[i] = cmp.Or(strings.TrimLeft(part, "0"), "0")
+		}
+	}
+	for len(parts) < 3 {
+		parts = append(parts, "0")
+	}
+	if len(parts) == 4 && parts[3] == "0" {
+		parts = parts[:3]
+	}
+	if version = strings.Join(parts, "."); labelled {
+		version += "-" + label
+	}
+	return version
 }
 
 // projectIn returns the lowercased path in projects of the project that was restored, or "" when it is not there. file

@@ -604,6 +604,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   the strongest claim, even when nobody had confirmed it or a reviewer had refuted it, so a proposal could replace
   a proven result. The API still lists unconfirmed claims in the history with their status.
 
+- **A NuGet version that changed after the restore no longer hides the use of a package.** The .NET scan compares the
+  packages and versions that a project asks for with what its restore graph recorded, for each target framework. When
+  they differ, or a version or framework is not certain, no package gets a `not_reachable` verdict. The same holds when central
+  transitive pinning is on.
+
 - **A checksum that lockfiles disagree on stays out of the inventory for every lockfile type (#2481).**
   When two folders pinned one package version with different digests, the owned producer dropped the digest,
   and the step that fills in missing digests then took it from the first `package-lock.json`,
