@@ -838,7 +838,7 @@ func nugetDirectDependencies(ctx context.Context, dir string, limits scanLimits)
 			return fs.SkipAll
 		}
 		if d != nil && d.IsDir() {
-			if p != "." && (dotnetSkip.dirs[d.Name()] || output.isOutput(p)) {
+			if p != "." && (dotnetSkip.dirs[d.Name()] || strings.HasPrefix(d.Name(), ".") || output.isOutput(p)) {
 				return fs.SkipDir
 			}
 			return nil

@@ -108,7 +108,7 @@ func (t *tree) isPythonScript(path string) bool {
 	parent := filepath.Dir(path)
 	if parent != t.scripts.dir {
 		t.scripts.dir = parent
-		t.scripts.installed = exists(parent, "activate") || exists(filepath.Dir(parent), "conda-meta")
+		t.scripts.installed = exists(parent, "activate") || (filepath.Base(parent) == "bin" || filepath.Base(parent) == "Scripts") && exists(filepath.Dir(parent), "conda-meta")
 	}
 	if t.scripts.installed {
 		return false
@@ -133,8 +133,8 @@ func hasPythonShebang(path string) bool {
 // hidesSource reports whether the symlink at path, which the walk does not follow, can lead to Python source that
 // the walk does not read under its own path. That is any target that is missing, outside the tree or reached through
 // another link, because it is not examined, except where only an interpreter or installed packages belong. The
-// target is compared by name and never opened, so a link costs the same however deep it points.
-func (t *tree) hidesSource(path string) bool {
+// only content probe is a bounded shebang read of a regular file inside the tree.
+func (t *tree) hidesSource(path string, maxFiles int) bool {
 	if exemptLink(path) {
 		return false
 	}
@@ -160,8 +160,14 @@ func (t *tree) hidesSource(path string) bool {
 	case info.IsDir():
 		state := t.state(rel)
 		return state == dirAbsent || state == dirSkipped && !isInterpreterLib(target) // lib/python3.1 -> python3.11
+	case ext == "" && (parent == dirSkipped || !isPython(target)):
+		if !info.Mode().IsRegular() || t.probed >= maxFiles {
+			return true
+		}
+		t.probed++
+		return hasPythonShebang(target)
 	case parent == dirSkipped:
-		return isPython(name) || unreadSource[ext] || !info.Mode().IsRegular() || ext == "" && hasPythonShebang(target)
+		return isPython(name) || unreadSource[ext] || !info.Mode().IsRegular()
 	case info.Mode()&fs.ModeSymlink != 0 && exemptLink(target):
 		return true // the walk judges any other link itself
 	default:
@@ -284,7 +290,7 @@ func (s *Scanner) ScanImports(ctx context.Context, dir string) (ports.PyImportGr
 			return nil
 		}
 		if d.Type()&fs.ModeSymlink != 0 {
-			if !degraded && tree.hidesSource(path) {
+			if !degraded && tree.hidesSource(path, s.maxFiles) {
 				degraded = true // not followed (escape guard), so what it leads to is unseen
 			}
 			return nil
@@ -321,11 +327,7 @@ func (s *Scanner) ScanImports(ctx context.Context, dir string) (ports.PyImportGr
 				firstParty[top] = true
 			}
 		}
-		dynamic := &dynamicUnknown
-		if d.Name() == "activate_this.py" && exists(filepath.Dir(path), "activate") {
-			dynamic = new(bool) // virtualenv writes it, and names runpy only to explain how to run the file
-		}
-		if !scanFile(path, s.maxFileLen, imported, dynamicModules, dynamic) {
+		if !scanFile(path, s.maxFileLen, imported, dynamicModules, &dynamicUnknown) {
 			degraded = true // the file was unreadable or byte-truncated: an import past the cut is unseen
 		}
 		return nil

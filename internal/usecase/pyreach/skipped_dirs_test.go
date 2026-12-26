@@ -41,7 +41,7 @@ func TestSkippedDirectoriesHideNoImport(t *testing.T) {
 		"own os.py":                  {map[string]string{"compat/os.py": "", "compat/x.py": use}, true},
 		"own activate_this.py":       {map[string]string{"app/activate_this.py": use}, true},
 		"venv":                       {map[string]string{".venv/pyvenv.cfg": "", ".venv/lib/python3.12/site-packages/x.py": use}, false},
-		"virtualenv":                 {map[string]string{"env/bin/activate": "", "env/bin/activate_this.py": "import runpy\nrunpy.run_path(this)\n"}, false},
+		"virtualenv":                 {map[string]string{"env/bin/activate": "", "env/bin/activate_this.py": "import os\nenv_dir = os.path.dirname(__file__)\n"}, false},
 		"import in activate_this.py": {map[string]string{"env/bin/activate": "", "env/bin/activate_this.py": use}, true},
 		"interpreter library":        {map[string]string{"env/lib/python3.12/os.py": "", "env/lib/python3.12/site.py": "", "env/lib/python3.12/x.py": use}, false},
 		"own os.py and site.py":      {map[string]string{"rt/os.py": "", "rt/site.py": "", "rt/app/x.py": use}, true},
@@ -146,4 +146,16 @@ func analyzeRequests(t *testing.T, root string) (reachable, verdict bool) {
 		return false, false
 	}
 	return got.Results[0].Reachable, true
+}
+
+func TestActivationScriptDynamicImportAllowsNoVerdict(t *testing.T) {
+	root := writePy(t, map[string]string{
+		"pyproject.toml":           "[project]\ndependencies = [\"requests\"]\n",
+		"app/main.py":              "import os\n",
+		"env/bin/activate":         "",
+		"env/bin/activate_this.py": "import importlib\nimportlib.import_module(module_name)\n",
+	})
+	if reachable, verdict := analyzeRequests(t, root); reachable || verdict {
+		t.Fatalf("reachable = %t, verdict = %t, want no verdict", reachable, verdict)
+	}
 }

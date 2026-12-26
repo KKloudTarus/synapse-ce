@@ -764,6 +764,9 @@ func (sc *scanState) directoryHasSource(dir string) bool {
 			return fs.SkipAll
 		}
 		if d != nil && d.IsDir() {
+			if p != dir && exemptFromCoverage[d.Name()] {
+				return fs.SkipDir
+			}
 			return nil
 		}
 		// The same files and links that the walk reads or reports.

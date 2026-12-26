@@ -175,6 +175,9 @@ func TestExcludedDirectoriesHideNoSource(t *testing.T) {
 		{".cache/data.json", "{}", true},
 		{"dist/logo.svg", "<svg/>", true},
 		{"node_modules/other/index.js", "require('left-pad')", true},
+		{".cache/node_modules/other/readme.md", "ignored dependency", true},
+		{".cache/node_modules/other/index.js", "require('left-pad')", true},
+		{".cache/first-party/index.js", "require('left-pad')", false},
 	} {
 		t.Run(tc.file, func(t *testing.T) {
 			root := t.TempDir()

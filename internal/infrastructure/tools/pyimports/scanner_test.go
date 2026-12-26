@@ -261,3 +261,55 @@ func TestScriptProbesAreBounded(t *testing.T) {
 		}
 	}
 }
+
+func TestCondaMetadataDoesNotHideApplicationScripts(t *testing.T) {
+	dir := writeTree(t, map[string]string{"conda-meta/history": "", "main.py": "import os\n", "app/tool": "#!/usr/bin/env python3\nimport requests\n"})
+	g, err := New().ScanImports(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !has(g.ImportedModules, "requests") {
+		t.Fatalf("application script was not scanned: %v", g.ImportedModules)
+	}
+}
+
+func TestActivationFilenameDoesNotSuppressDynamicImports(t *testing.T) {
+	dir := writeTree(t, map[string]string{"tools/activate": "", "tools/activate_this.py": "import importlib\nimportlib.import_module(module_name)\n"})
+	g, err := New().ScanImports(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !g.DynamicImports {
+		t.Fatal("dynamic import hidden by activation filename")
+	}
+}
+
+func TestExtensionlessLinkToUnscannedPythonScriptDegradesCoverage(t *testing.T) {
+	dir := writeTree(t, map[string]string{"main.py": "import os\n", "data/tool.txt": "#!/usr/bin/env python3\nimport requests\n"})
+	if err := os.MkdirAll(filepath.Join(dir, "bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../data/tool.txt", filepath.Join(dir, "bin", "tool")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	g, err := New().ScanImports(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !g.CoverageDegraded {
+		t.Fatal("link hides a Python script")
+	}
+}
+
+func TestExtensionlessLinkDoesNotFollowAnotherLink(t *testing.T) {
+	dir := writeTree(t, map[string]string{"data.txt": "plain text"})
+	for name, target := range map[string]string{"alias.txt": "data.txt", "tool": "alias.txt"} {
+		if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+	}
+	tree := &tree{dir: dir, dirs: map[string]dirState{}}
+	if !tree.hidesSource(filepath.Join(dir, "tool"), 1) || tree.probed != 0 {
+		t.Fatal("indirect link must degrade coverage without reading the target")
+	}
+}

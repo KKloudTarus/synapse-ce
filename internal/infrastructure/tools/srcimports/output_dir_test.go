@@ -270,3 +270,26 @@ func TestTheProjectDirectoryIsListedOnce(t *testing.T) {
 		t.Fatalf("listed %v, want each parent once", fsys.listed)
 	}
 }
+
+func TestHiddenProjectDoesNotSupplyDependencies(t *testing.T) {
+	for _, dir := range []string{".vs", ".idea", ".tools"} {
+		t.Run(dir, func(t *testing.T) {
+			root := t.TempDir()
+			writeFile(t, filepath.Join(root, "main.cs"), "using Dapper;\n")
+			writeFile(t, filepath.Join(root, dir, "hidden.csproj"), `<Project><ItemGroup><PackageReference Include="Dapper" /></ItemGroup></Project>`)
+			deps, found := DirectDependencies(t.Context(), root, "nuget")
+			if found || len(deps) != 0 {
+				t.Fatalf("hidden project supplied dependencies %v, found %t", deps, found)
+			}
+			analyzer, err := srcreach.New(NewDotNetScanner(), DotNetCandidates, func(ctx context.Context, dir string) (map[string]bool, bool) {
+				return DirectDependencies(ctx, dir, "nuget")
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result, err := analyzer.Analyze(t.Context(), root, []string{"Dapper"}); err == nil || result != nil {
+				t.Fatalf("analysis = %+v, err %v, want no coverage", result, err)
+			}
+		})
+	}
+}
