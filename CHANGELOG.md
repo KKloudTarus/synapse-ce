@@ -626,6 +626,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   by its own rule. The new findings have high severity, so they can fail a `--fail-on` gate, and a
   suppression of `generic-high-entropy` no longer covers these values.
 
+- **A README, a page or a style sheet no longer removes the reachability of npm packages.** One `.md` or `.html` file
+  anywhere in a project, or one import such as `import './app.css'`, left every npm finding without a Tier-1 or Tier-2
+  verdict. Now only the packages that such a file names have none. Some findings can become `not_reachable` on the
+  next scan.
+
 - **Assigned keys that contain symbols are detected.** `generic-secret` accepted only letters, digits and
   base64 punctuation, so it missed a Django `SECRET_KEY`, the WordPress keys and salts, and generated
   passwords with symbols. It now reports such a value when it looks generated, in quotes or, in

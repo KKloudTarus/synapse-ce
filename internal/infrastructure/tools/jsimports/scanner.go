@@ -27,6 +27,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/jsresolution"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/modulegraph"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/pkgmentions"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
@@ -71,13 +72,19 @@ func (l scannerLimits) validate() error {
 
 // Scanner builds a first-party JavaScript and TypeScript module graph for a repository root.
 type Scanner struct {
-	limits scannerLimits
+	limits          scannerLimits
+	packageMentions bool
 }
 
 var _ ports.JSImportScanner = (*Scanner)(nil)
 
 // New returns a Scanner with production bounds.
 func New() *Scanner { return &Scanner{limits: defaultLimits()} }
+
+// NewWithPackageMentions requires the caller to search documents for package names.
+func NewWithPackageMentions() *Scanner {
+	return &Scanner{limits: defaultLimits(), packageMentions: true}
+}
 
 // SourceImport is one literal module load observed without filesystem resolution.
 type SourceImport struct {
@@ -143,8 +150,8 @@ var exemptFromCoverage = map[string]bool{
 	".git": true, ".hg": true, ".svn": true,
 }
 
-// assetExtensions are non-executable imports (data and styling). A relative import of one of these
-// cannot hide a JavaScript package import, so it resolves to "not a module" without degrading coverage.
+// assetExtensions are data, styling and documents. A relative import of one of these resolves to "not a module"
+// without degrading coverage. Some of them can load a package too, see loadingExtensions.
 var assetExtensions = map[string]bool{
 	".css": true, ".scss": true, ".sass": true, ".less": true, ".styl": true,
 	".json": true, ".json5": true, ".jsonc": true, ".yaml": true, ".yml": true, ".toml": true,
@@ -154,6 +161,14 @@ var assetExtensions = map[string]bool{
 	".txt":  true,
 	".wasm": true, ".graphql": true, ".gql": true, ".proto": true, ".csv": true, ".xml": true,
 	".sql": true, ".sh": true, ".pdf": true, ".zip": true,
+	".md": true, ".html": true, ".htm": true,
+}
+
+// loadingExtensions are assets that can load a package, but only by its name. The search of pkgmentions reads them for
+// that, so one that it does not read degrades coverage.
+var loadingExtensions = map[string]bool{
+	".css": true, ".scss": true, ".sass": true, ".less": true, ".styl": true, ".svg": true,
+	".md": true, ".html": true, ".htm": true, ".wasm": true,
 }
 
 // codeCarryingExtensions are single-file component formats whose bodies contain JavaScript or TypeScript
@@ -161,10 +176,8 @@ var assetExtensions = map[string]bool{
 var codeCarryingExtensions = map[string]bool{
 	".vue": true, ".svelte": true, ".astro": true, ".marko": true, ".riot": true,
 	".coffee": true, ".litcoffee": true, ".res": true, ".re": true, ".elm": true,
-	// MDX compiles to JavaScript and routinely carries real ESM imports; HTML carries
-	// <script type="module">. Treating either as an inert asset would let a package imported only
-	// from documentation or a Storybook page look unused.
-	".mdx": true, ".md": true, ".html": true, ".htm": true,
+	// MDX compiles to JavaScript and routinely carries real ESM imports.
+	".mdx": true,
 }
 
 // Scan walks root and returns the normalized first-party module graph.
@@ -209,9 +222,10 @@ func (s *Scanner) Scan(ctx context.Context, root string) (modulegraph.Graph, err
 	defer func() { _ = rootDir.Close() }()
 
 	sc := &scanState{
-		limits:   s.limits,
-		rootDir:  rootDir,
-		coverage: newCoverageSink(s.limits.maxCoverage),
+		limits:          s.limits,
+		packageMentions: s.packageMentions,
+		rootDir:         rootDir,
+		coverage:        newCoverageSink(s.limits.maxCoverage),
 	}
 	if err := sc.walk(ctx); err != nil {
 		return modulegraph.Graph{}, err
@@ -253,8 +267,9 @@ type sourceFile struct {
 
 // scanState carries one scan's mutable state.
 type scanState struct {
-	limits  scannerLimits
-	rootDir *os.Root
+	packageMentions bool
+	limits          scannerLimits
+	rootDir         *os.Root
 
 	sources []sourceFile
 	// moduleSet indexes discovered modules by repository-relative path for relative resolution.
@@ -356,8 +371,19 @@ func (sc *scanState) walk(ctx context.Context) error {
 
 		ext := strings.ToLower(path.Ext(p))
 		switch {
+		case !sc.packageMentions && isDocument(ext):
+			sc.codeCarryingSet[p] = true
+			sc.coverage.add(modulegraph.CoverageIssue{Kind: modulegraph.CoverageUnsupportedSyntax, Path: normalizeOrEmpty(p), Detail: "document may contain unparsed imports"})
+			return nil
 		case assetExtensions[ext]:
 			sc.assetSet[p] = true
+			if isPageOrStyle(ext) && !sc.searchedPath(p) {
+				sc.coverage.add(modulegraph.CoverageIssue{
+					Kind:   modulegraph.CoverageUnsupportedSyntax,
+					Path:   normalizeOrEmpty(p),
+					Detail: "asset in an excluded directory is not read",
+				})
+			}
 			return nil
 		case codeCarryingExtensions[ext]:
 			// A single-file component carries JavaScript this scanner cannot parse. Recording it only
@@ -625,8 +651,17 @@ func (sc *scanState) recordImport(from string, imp rawImport) {
 		case relativeResolved:
 			edge.To = target
 		case relativeAsset:
-			// A data or styling import carries no JavaScript, so it cannot hide a package import.
-			// The edge is kept for provenance with no target and no coverage penalty.
+			if loadingExtensions[strings.ToLower(path.Ext(target))] && !sc.searched(target) {
+				sc.coverage.add(modulegraph.CoverageIssue{
+					Kind:   modulegraph.CoverageUnresolvedRelativeImport,
+					Path:   from,
+					Line:   imp.position.Line,
+					Detail: "imported asset can load a package and is not read",
+				})
+			}
+			// The import is no edge between modules, and the resolver refuses a graph with a relative edge that leads
+			// nowhere.
+			return
 		case relativeCodeCarrying:
 			sc.coverage.add(modulegraph.CoverageIssue{
 				Kind:   modulegraph.CoverageUnsupportedSyntax,
@@ -699,7 +734,7 @@ func (sc *scanState) resolveRelative(from, specifier string) (string, relativeOu
 	// missing stylesheet does not look like a missing module.
 	ext := strings.ToLower(path.Ext(base))
 	if assetExtensions[ext] {
-		return "", relativeAsset
+		return base, relativeAsset
 	}
 	if codeCarryingExtensions[ext] {
 		return "", relativeCodeCarrying
@@ -730,6 +765,28 @@ func (sc *scanState) resolveRelative(from, specifier string) (string, relativeOu
 		return "", relativeCodeCarrying
 	}
 	return "", relativeUnresolved
+}
+
+// searched reports whether the search of pkgmentions reads the asset at p.
+func (sc *scanState) searched(p string) bool {
+	info, err := sc.rootDir.Lstat(p)
+	return err == nil && info.Mode().IsRegular() && sc.searchedPath(p) && pkgmentions.Reads(p)
+}
+
+// searchedPath reports whether the search of pkgmentions enters the directories above p.
+func (sc *scanState) searchedPath(p string) bool {
+	for dir := path.Dir(p); dir != "."; dir = path.Dir(dir) {
+		if path.Dir(dir) == dir || pkgmentions.SkipsDir(sc.rootDir, dir) {
+			return false
+		}
+	}
+	return true
+}
+
+func isDocument(ext string) bool { return ext == ".md" || ext == ".html" || ext == ".htm" }
+
+func isPageOrStyle(ext string) bool {
+	return loadingExtensions[ext] && ext != ".md" && ext != ".wasm"
 }
 
 // hasShebang reports whether a file begins with "#!", read through the confined root handle. It is a
@@ -778,7 +835,8 @@ func (sc *scanState) directoryHasSource(dir string) bool {
 			return fs.SkipAll
 		}
 		ext := strings.ToLower(path.Ext(p))
-		if _, module := modulegraph.DialectForPath(p); module || codeCarryingExtensions[ext] || ext == "" && sc.hasShebang(p) {
+		if _, module := modulegraph.DialectForPath(p); module || codeCarryingExtensions[ext] || !sc.packageMentions && isDocument(ext) || isPageOrStyle(ext) && !sc.searchedPath(p) ||
+			ext == "" && sc.hasShebang(p) {
 			found = true
 			return fs.SkipAll
 		}

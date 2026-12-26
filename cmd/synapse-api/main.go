@@ -3609,7 +3609,7 @@ func main() {
 	if cfg.JSReachabilityEnabled && requireJudgmentsOrSkip(log, judgmentSvc != nil, "SYNAPSE_JSREACH_ENABLED", "javascript reachability") {
 		// One scanner and one resolver serve both tiers: they are stateless, and a second pair would
 		// mean a second full lex of the source tree per scan.
-		jsScanner, jsResolver := jsimports.New(), jsresolve.NewResolver()
+		jsScanner, jsResolver := jsimports.NewWithPackageMentions(), jsresolve.NewResolver()
 		jsRecorder, jerr := jsreach.NewRecorder(jsScanner, jsResolver, judgmentSvc, auditLog, clock)
 		if jerr != nil {
 			log.Error("javascript reachability recorder init failed", "err", jerr)

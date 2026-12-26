@@ -44,6 +44,15 @@ var caches = map[string]bool{
 	".mypy_cache": true, ".pytest_cache": true, ".ruff_cache": true, ".bundle": true, ".yarn": true, ".pnpm-store": true,
 }
 
+// SkipsDir reports whether the search leaves out the directory dir of the tree at root.
+func SkipsDir(root *os.Root, dir string) bool {
+	name := path.Base(dir)
+	return installed[name] || caches[name] || environments[name] && isEnvironment(root, dir)
+}
+
+// Reads reports whether the search reads a file called p in a directory that it enters.
+func Reads(p string) bool { return kindOf(p) != skipped }
+
 // Mentioned returns the keys of names of which the tree at dir mentions a name. complete is false when a part of the
 // tree was not read.
 func (r Reader) Mentioned(ctx context.Context, dir string, names map[string][]string) (mentioned map[string]bool, complete bool, err error) {
@@ -72,9 +81,8 @@ func (r Reader) Mentioned(ctx context.Context, dir string, names map[string][]st
 			complete = false
 			return fs.SkipAll
 		}
-		name := d.Name()
 		if d.IsDir() {
-			if p != "." && (installed[name] || caches[name] || environments[name] && isEnvironment(root, p)) {
+			if p != "." && SkipsDir(root, p) {
 				return fs.SkipDir
 			}
 			return nil
@@ -179,7 +187,23 @@ func (s *search) readFile(ctx context.Context, root *os.Root, p string, kind kin
 		if err != nil || len(content) > maxSpecialBytes {
 			return errors.Join(err, errors.New("the manifest is too large"))
 		}
+		if err := checkText(content); err != nil {
+			return err
+		}
 		return s.read(ctx, strings.NewReader(filter(content)), config)
+	}
+	if kind == record {
+		content, err := io.ReadAll(io.LimitReader(input, maxSpecialBytes+1))
+		if err != nil || len(content) > maxSpecialBytes {
+			return errors.Join(err, errors.New("the record is too large"))
+		}
+		if err := checkText(content); err != nil {
+			return err
+		}
+		if !hasScript(content) {
+			return nil
+		}
+		return s.readDocument(bytes.NewReader(content), config)
 	}
 	reader := bufio.NewReaderSize(input, 64<<10)
 	head, err := reader.Peek(8 << 10)
@@ -189,8 +213,8 @@ func (s *search) readFile(ctx context.Context, root *os.Root, p string, kind kin
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if bytes.HasPrefix(head, []byte{0xff, 0xfe}) || bytes.HasPrefix(head, []byte{0xfe, 0xff}) {
-		return errors.New("the text is in UTF-16")
+	if isUTF16(head) {
+		return errUTF16
 	}
 	if zeros := bytes.Count(head, []byte{0}); zeros > 0 {
 		// Every second byte is 0 in UTF-16 text, and nearly none of the others is.
@@ -201,9 +225,52 @@ func (s *search) readFile(ctx context.Context, root *os.Root, p string, kind kin
 			}
 		}
 		if zeros > len(head)/3 && (odd < zeros/20 || odd > zeros-zeros/20-1) {
-			return errors.New("the text is in UTF-16")
+			return errUTF16
+		}
+		if isText(p) {
+			return errNull
 		}
 		return nil // no text
 	}
+	switch strings.ToLower(path.Ext(p)) {
+	case ".html", ".htm", ".md", ".svg":
+		return s.readDocument(reader, config)
+	}
+	if kind == style {
+		return s.readDocument(reader, style)
+	}
+	if isText(p) {
+		return s.read(ctx, textReader{reader}, kind)
+	}
 	return s.read(ctx, reader, kind)
+}
+
+var (
+	errUTF16 = errors.New("the text is in UTF-16")
+	errNull  = errors.New("the text has a null character")
+)
+
+func isUTF16(head []byte) bool {
+	return bytes.HasPrefix(head, []byte{0xff, 0xfe}) || bytes.HasPrefix(head, []byte{0xfe, 0xff})
+}
+
+func checkText(content []byte) error {
+	if isUTF16(content) {
+		return errUTF16
+	}
+	if bytes.IndexByte(content, 0) >= 0 {
+		return errNull
+	}
+	return nil
+}
+
+// textReader fails at a null character, wherever it is.
+type textReader struct{ reader io.Reader }
+
+func (r textReader) Read(p []byte) (int, error) {
+	n, err := r.reader.Read(p)
+	if bytes.IndexByte(p[:n], 0) >= 0 {
+		return 0, errNull
+	}
+	return n, err
 }

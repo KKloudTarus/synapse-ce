@@ -167,7 +167,6 @@ func TestExcludedDirectoriesHideNoSource(t *testing.T) {
 	}{
 		{".vitepress/theme/Layout.vue", "<script setup>import x from 'left-pad'</script>", false},
 		{".storybook/preview.mdx", "import x from 'left-pad'", false},
-		{"dist/index.html", "<script type=module>import x from 'left-pad'</script>", false},
 		{".bin/cli", "#!/usr/bin/env node\nrequire('left-pad')", false},
 		{".tools/x.ts", "import x from 'left-pad'", false},
 		{"dist/shared", "->../src", false},
@@ -175,6 +174,7 @@ func TestExcludedDirectoriesHideNoSource(t *testing.T) {
 		{".cache/data.json", "{}", true},
 		{".cache/node_modules/pkg/README.md", "# pkg", true},
 		{"dist/logo.svg", "<svg/>", true},
+		{"dist/index.html", "<p>the scan searches a page for package names elsewhere</p>", true},
 		{"node_modules/other/index.js", "require('left-pad')", true},
 		{".cache/node_modules/other/readme.md", "ignored dependency", true},
 		{".cache/node_modules/other/index.js", "require('left-pad')", true},
@@ -192,7 +192,7 @@ func TestExcludedDirectoriesHideNoSource(t *testing.T) {
 			} else {
 				write(t, file, tc.body)
 			}
-			analyzer, err := jsreach.New(jsimports.New(), jsresolve.NewResolver(), fixedSBOM{{Name: "left-pad", Version: "1.3.0", PURL: "pkg:npm/left-pad@1.3.0"}})
+			analyzer, err := jsreach.New(jsimports.NewWithPackageMentions(), jsresolve.NewResolver(), fixedSBOM{{Name: "left-pad", Version: "1.3.0", PURL: "pkg:npm/left-pad@1.3.0"}})
 			if err != nil {
 				t.Fatal(err)
 			}

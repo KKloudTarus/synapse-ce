@@ -114,7 +114,12 @@ func (s *search) read(ctx context.Context, r io.Reader, kind kind) error {
 // sourceText decides which words of source are in strings. The code itself is read for imports elsewhere. From the
 // first quote of a line, all words count, also on the next line when a backslash continues it. After the start of a
 // triple-quoted string, a template literal or a here document, the whole rest of the file does.
-type sourceText struct{ all, style, imports bool }
+//
+// In a style sheet, words count after an open parenthesis, also on later lines.
+type sourceText struct {
+	all, style, imports bool
+	open                int // parentheses of a style sheet
+}
 
 func (s *search) next(c byte, text *sourceText) {
 	if c == '\r' {
@@ -145,13 +150,20 @@ func (s *search) next(c byte, text *sourceText) {
 		s.endRun()
 	}
 	switch c {
-	case '@', '(':
+	case '@':
 		s.counts = s.counts || text.style
+	case '(':
+		if text.style {
+			s.counts = true
+			text.open++
+		}
+	case ')':
+		text.open = max(text.open-1, 0)
 	case '\n':
 		if s.ticks%2 == 1 {
 			text.all = true
 		}
-		s.counts, s.ticks, s.words = text.all || s.counts && s.last[1] == '\\', 0, 0
+		s.counts, s.ticks, s.words = text.all || text.style && text.open > 0 || s.counts && s.last[1] == '\\', 0, 0
 	case '"', '\'':
 		s.counts = true
 		if s.last == [2]byte{c, c} {
