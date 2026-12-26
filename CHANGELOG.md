@@ -331,6 +331,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   ConfigMap was skipped without a word. Any repeated value that names a built-in kind the rules cover, on an
   object or an item of a `List`, now counts as an unassessed input and makes IaC coverage partial. A manifest
   without a repeated identity key is unchanged.
+- **Container images that carry `synapse-ast` now ship `LICENSE` and `NOTICE` (#2555).** The `full` and
+  `production` targets of `deploy/Dockerfile` copied `synapse-ast` and the Liberation Sans font license but
+  left out `LICENSE` and `NOTICE`, and `Dockerfile.cli` copied `NOTICE` without `LICENSE`. Both `deploy/Dockerfile`
+  stages and `Dockerfile.cli` now install `LICENSE` and `NOTICE` in `/usr/share/licenses/synapse-ce/` next to
+  `LiberationSans-LICENSE.txt`, and `NOTICE` names all seventeen tree-sitter grammars linked into `synapse-ast`,
+  including `TSX` alongside `TypeScript`. The `api` and `control` targets do not carry `synapse-ast` and are
+  unchanged.
 - **The Detections tab says that correlation runs by itself.** It said that correlation never runs without a
   click, although every batch that seals new detections starts it when `SYNAPSE_FLEET_CORRELATION_ENABLED` is
   set. The note now says when correlation runs and what the button adds. The audit entry of a run that failed
