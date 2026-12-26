@@ -39,7 +39,7 @@ swift/parser.h, and the grammar's scanner state allocation is replaced there.
 
 The synapse-ast program contains that module, the tree-sitter library and the
 C, C#, C++, CSS, Go, HTML, Java, JavaScript, Kotlin, PHP, Python, Ruby, Rust,
-Scala, Swift and TypeScript grammars bundled with it.
+Scala, Swift, TSX and TypeScript grammars bundled with it.
 
 MIT License
 
@@ -57,7 +57,7 @@ Copyright (c) 2016 Rob Rix (Ruby)
 Copyright (c) 2017 Maxim Sokolov (Rust)
 Copyright (c) 2018 Max Brunsfeld and GitHub (Scala)
 Copyright (c) 2021 alex-pinkus (Swift)
-Copyright (c) 2017 Max Brunsfeld (TypeScript)
+Copyright (c) 2017 Max Brunsfeld (TypeScript, TSX)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
