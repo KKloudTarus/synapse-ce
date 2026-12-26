@@ -101,3 +101,28 @@ func (ids *tier2IDs) NewID() shared.ID {
 	ids.next++
 	return shared.ID(fmt.Sprintf("tier2-%d", ids.next))
 }
+
+func TestTier2RecorderGivesNoNegativeForAPackageThatOthersUse(t *testing.T) {
+	store := memory.NewJudgmentStore()
+	service, err := analysis.NewService(store, tier2Sealer{}, tier2Auditor{}, tier2Clock{}, &tier2IDs{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder, err := NewTier2Recorder(&fakePythonFactsProvider{document: pythonTier2Fixture(false), available: true}, service, tier2Auditor{}, tier2Clock{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := recorder.Record(context.Background(), "eng", "/workspace", []ports.ReachabilitySubject{
+		{FindingID: "positive", Symbols: []string{mustPythonSubject(t, "requests.sessions.Session.request")}, UsedByPackages: true},
+		{FindingID: "negative", Symbols: []string{mustPythonSubject(t, "requests.sessions.safe")}, UsedByPackages: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	judgments, err := store.ListByEngagement(context.Background(), "eng")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(judgments) != 1 || judgments[0].SubjectID != "positive" {
+		t.Fatalf("judgments = %+v", judgments)
+	}
+}

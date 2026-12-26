@@ -1947,6 +1947,22 @@ type ReachabilitySubject struct {
 	// package-exact attribution (notably JVM/Maven) use it to prevent a same-named symbol in another
 	// dependency from raising the wrong finding; analyzers that do not need it may ignore it.
 	PackagePURL string
+	// UsedByPackages reports that another package depends on this one, or may. The package can then run although
+	// first-party source never names it, so a recorder gives no not-reachable verdict.
+	UsedByPackages bool
+}
+
+// PackageDependents reads which packages of an ecosystem, a package-URL type, other packages depend on.
+type PackageDependents interface {
+	Dependents(ctx context.Context, dir, purlType string) (DependentPackages, error)
+}
+
+// DependentPackages is what the lock files of a project say about one ecosystem.
+type DependentPackages struct {
+	Normalize func(name string) string // gives the form of a name that the sets use
+	Locked    map[string]bool          // every package of a lock file
+	Depended  map[string]bool          // the packages that another package depends on
+	Complete  bool                     // false when a lock file could not be read
 }
 
 // ReachabilityRecorder runs deterministic reachability over a target and records the resulting Tier-2

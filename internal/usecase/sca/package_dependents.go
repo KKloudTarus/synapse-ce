@@ -1,0 +1,107 @@
+package sca
+
+import (
+	"context"
+	"strings"
+
+	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/vulnerability"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
+)
+
+// importReachabilityEcosystems are the ecosystems whose verdict rests on first-party imports, and whose lock files say
+// which packages depend on each other. NuGet reads its own restore graph.
+var importReachabilityEcosystems = map[string]bool{"pypi": true, "npm": true, "cargo": true, "composer": true, "gem": true}
+
+// SetPackageDependents configures the reader of lock files. Without one, no package gets a not-reachable verdict from
+// the absence of an import, because another package can use it.
+func (s *Service) SetPackageDependents(r ports.PackageDependents) { s.packageDependents = r }
+
+// recordsImportReachability reports whether a recorder is configured that reads UsedByPackages.
+func (s *Service) recordsImportReachability() bool {
+	return s.reachability != nil || s.pyReachability != nil || s.pySymbolReachability != nil || s.jsReachability != nil ||
+		s.jsSymbolReachability != nil || len(s.srcReachability) > 0
+}
+
+// packageUse answers for one scan whether another package can use the package of a finding.
+type packageUse struct {
+	purls map[shared.ID]string // by finding
+	used  map[string]bool      // by package URL
+}
+
+func (s *Service) packageUseIn(ctx context.Context, dir string, findings []finding.Finding, vulns []vulnerability.Vulnerability, doc *sbom.SBOM) packageUse {
+	use := packageUse{purls: map[shared.ID]string{}, used: map[string]bool{}}
+	if doc == nil {
+		return use
+	}
+	type identity struct{ name, version string }
+	purls := map[identity][]string{}
+	for _, c := range doc.Components {
+		if importReachabilityEcosystems[importEcosystem(c.PURL)] {
+			key := identity{strings.ToLower(c.Name), c.Version}
+			purls[key] = append(purls[key], c.PURL)
+		}
+	}
+	byDedup := make(map[string]vulnerability.Vulnerability, len(vulns))
+	for _, v := range vulns {
+		byDedup[vulnDedupKey(v)] = v
+	}
+	read := map[string]ports.DependentPackages{}
+	for _, f := range findings {
+		v, ok := byDedup[f.DedupKey]
+		if !ok {
+			continue
+		}
+		candidates := purls[identity{strings.ToLower(v.Component), v.Version}]
+		if v.PackagePURL != "" {
+			candidates = append([]string{v.PackagePURL}, candidates...)
+		}
+		for _, purl := range candidates {
+			ecosystem := importEcosystem(purl)
+			if !importReachabilityEcosystems[ecosystem] {
+				continue
+			}
+			if _, done := read[ecosystem]; !done {
+				read[ecosystem] = s.readDependents(ctx, dir, ecosystem, doc)
+			}
+			use.purls[f.ID] = purl
+			packages := read[ecosystem]
+			if !packages.Complete || packages.Depended[packages.Normalize(v.Component)] {
+				use.used[purl] = true
+				break
+			}
+		}
+	}
+	return use
+}
+
+// readDependents returns an incomplete answer when a component of the document is in no lock file, because its
+// dependencies are not known then.
+func (s *Service) readDependents(ctx context.Context, dir, ecosystem string, doc *sbom.SBOM) ports.DependentPackages {
+	if s.packageDependents == nil {
+		return ports.DependentPackages{}
+	}
+	packages, err := s.packageDependents.Dependents(ctx, dir, ecosystem)
+	if err != nil || packages.Normalize == nil {
+		return ports.DependentPackages{}
+	}
+	for _, c := range doc.Components {
+		if importEcosystem(c.PURL) == ecosystem && !c.FirstParty && !packages.Locked[packages.Normalize(c.Name)] {
+			packages.Complete = false
+			break
+		}
+	}
+	return packages
+}
+
+// mark returns the subjects with UsedByPackages set where it applies.
+func (u packageUse) mark(subjects []ports.ReachabilitySubject) []ports.ReachabilitySubject {
+	for i := range subjects {
+		subjects[i].UsedByPackages = u.used[u.purls[subjects[i].FindingID]]
+	}
+	return subjects
+}
+
+func importEcosystem(purl string) string { return purlType(strings.ToLower(strings.TrimSpace(purl))) }

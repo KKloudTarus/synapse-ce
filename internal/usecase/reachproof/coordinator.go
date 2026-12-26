@@ -438,6 +438,9 @@ func (c *Coordinator) Record(ctx context.Context, engagementID shared.ID, target
 				minted++
 				continue
 			}
+			if sub.UsedByPackages {
+				continue // the package can run without a first-party reference
+			}
 			if c.tier == judgment.Tier2 && !entrypointsPresent {
 				// A Tier-2 call-graph "not reachable" with NO entry points is soft no-coverage, not a proof
 				// of absence: fail open and leave the prior tier standing (EPIC #1042, 0.5, closes the

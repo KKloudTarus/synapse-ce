@@ -579,6 +579,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   share, where a file that only one of them lists could remove it before. The producer version is now
   `ownsbom/0.39.0`, so SBOMs cached under an earlier version are regenerated.
 
+- **A declared package that another package uses is no longer reported as not reachable.** The import analysis for
+  PyPI, npm, Cargo, Composer and RubyGems looked only at first-party source. A pinned `urllib3` beside `requests` could
+  become `not_reachable`, and OpenVEX `not_affected`. The lock files now decide: a package that another one depends on
+  gets no such verdict. Neither does any package of an ecosystem when a lock file is missing, cannot be read or does
+  not name every package that the scan found. Projects with only a `requirements.txt` lose their negative verdicts.
+
 - **A signal at the wrong moment no longer fails a sandbox run or a response action.** Very rarely, the
   egress broker refused an approved, in-scope run although its sandbox was fine, and the host agent recorded
   a process stop or restart as unknown. Both read an interrupted `poll` call as a failed check of the process.

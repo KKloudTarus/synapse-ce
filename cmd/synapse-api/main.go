@@ -115,6 +115,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/jsresolve"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/license"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/licensemeta"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/lockdeps"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/ownsbom"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/pyimports"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/risk"
@@ -3545,6 +3546,10 @@ func main() {
 		scaService.SetJVMReachabilityRecorder(jvmCoord)
 		log.Info("JVM class-reachability judgments ENABLED (Tier-1.5, deprioritize-only)")
 	}
+
+	// The import provers below see only first-party source. A package that another package depends on can run without
+	// an import there, so they give no not-reachable verdict for it.
+	scaService.SetPackageDependents(lockdeps.Reader{})
 
 	// Deterministic Tier-1 Python import-reachability, opt-in. A SOURCE-ONLY scanner (no compile/execute, so
 	// in-process like the lockfile parsers) determines which declared PyPI packages first-party code imports;
