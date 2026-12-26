@@ -693,6 +693,7 @@ These files do not make the analysis incomplete:
 - A vendored file, or a minified or generated file that is not a notebook. SAST looks at the path and the start of the file, for example for
   `Code generated ... DO NOT EDIT`, `@generated` or "This file is auto-generated". A path with a directory such as
   `deps` or `Pods` counts as vendored; `external` or `cache` does not. The warning about skipped files counts the file.
+  `gate` and `rating` print the same warning on stderr without changing their exit code.
 - With `scan --base` or `gate --new-code-only`, a file that the change does not touch. `scan` still shows it as a
   missing file in the language coverage, except for a notebook.
 
