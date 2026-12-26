@@ -27,16 +27,26 @@ func (r *AdvisoryMaterializer) RecordWithheldAdvisory(ctx context.Context, withh
 	if err != nil {
 		return err
 	}
-	payload, err := json.Marshal(normalized.Advisory)
-	if err != nil {
-		return fmt.Errorf("marshal withheld advisory %s: %w", normalized.RecordID, err)
-	}
-	ecosystems, packages := withheldPackageKeys(normalized.Advisory)
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return fmt.Errorf("begin withheld advisory write: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := recordWithheldAdvisoryTx(ctx, tx, normalized); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit withheld advisory %s: %w", normalized.RecordID, err)
+	}
+	return nil
+}
+
+func recordWithheldAdvisoryTx(ctx context.Context, tx pgx.Tx, normalized ports.WithheldAdvisory) error {
+	payload, err := json.Marshal(normalized.Advisory)
+	if err != nil {
+		return fmt.Errorf("marshal withheld advisory %s: %w", normalized.RecordID, err)
+	}
+	ecosystems, packages := withheldPackageKeys(normalized.Advisory)
 	if _, err := tx.Exec(ctx, `DELETE FROM advisory_withheld_records WHERE source_id=$1 AND record_id=$2`, normalized.SourceID, normalized.RecordID); err != nil {
 		return fmt.Errorf("replace withheld advisory %s: %w", normalized.RecordID, err)
 	}
@@ -50,9 +60,6 @@ func (r *AdvisoryMaterializer) RecordWithheldAdvisory(ctx context.Context, withh
 			normalized.SourceID, normalized.RecordID, ecosystems, packages); err != nil {
 			return fmt.Errorf("index withheld advisory %s: %w", normalized.RecordID, err)
 		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit withheld advisory %s: %w", normalized.RecordID, err)
 	}
 	return nil
 }

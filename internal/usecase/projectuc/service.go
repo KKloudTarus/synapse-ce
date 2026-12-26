@@ -824,6 +824,10 @@ func (s *Service) ImportAnalysis(ctx context.Context, tenantID shared.ID, key st
 	if s.analyses == nil {
 		return projectanalysis.Analysis{}, fmt.Errorf("%w: project analysis is not configured", shared.ErrValidation)
 	}
+	// Match the engine-outcome limit enforced when scan results are sealed.
+	if len(in.Result.EngineOutcomes) > 64 {
+		return projectanalysis.Analysis{}, fmt.Errorf("%w: too many engine outcomes", shared.ErrValidation)
+	}
 	ci, err := in.CI.Normalize()
 	if err != nil {
 		return projectanalysis.Analysis{}, fmt.Errorf("%w: %v", shared.ErrValidation, err)

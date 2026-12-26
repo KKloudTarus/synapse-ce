@@ -46,6 +46,19 @@ func Supersede(previous Canonical, successorID string) Canonical {
 	}
 }
 
+// Displace returns the retirement revision for a canonical that lost a shared-alias conflict to a
+// stable winner. It has no successor and gives up its aliases and packages, so scans disclose the
+// withheld record instead of matching the loser. Its id remains queryable as a withdrawn canonical.
+func Displace(previous Canonical) Canonical {
+	return Canonical{
+		Advisory:    Advisory{ID: normalizeID(previous.Advisory.ID), Aliases: []string{}, Summary: previous.Advisory.Summary},
+		Status:      StatusWithdrawn,
+		PublishedAt: previous.PublishedAt,
+		ModifiedAt:  previous.ModifiedAt,
+		Sources:     uniqueSorted(previous.Sources),
+	}
+}
+
 // ConflictReason classifies why a set of observations cannot be merged into one canonical.
 type ConflictReason string
 
