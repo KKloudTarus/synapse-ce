@@ -32,6 +32,8 @@ func TestExternalModules(t *testing.T) {
 		"package with a version": {map[string]string{"x/__init__.py": "import pkg_resources\n__version__ = pkg_resources.get_distribution('x').version", "a.py": "from x import b"}, []string{"pkg_resources"}},
 		"all of its package":     {map[string]string{"x/__init__.py": "from . import *", "a.py": "from x.y import z", "x/y.py": ""}, nil},
 		"all of the one above":   {map[string]string{"x/y/z.py": "from .. import *\nimport a", "x/a.py": ""}, []string{"a"}},
+		"beside a stray file":    {map[string]string{"packages/svc/main.py": "from acme.clients import sync", "packages/acme/__init__.py": "", "packages/acme/src/acme/clients/github.py": "", "packages/acme/src/acme/clients/sync.py": "from github import Github"}, []string{"github"}},
+		"beside another package": {map[string]string{"acme/__init__.py": "", "services/main.py": "from acme.clients import sync", "packages/acme/src/acme/clients/github.py": "", "packages/acme/src/acme/clients/sync.py": "from github import Github"}, []string{"github"}},
 		"in another project":     {map[string]string{"services/main.py": "from acme.clients import sync", "packages/acme/src/acme/clients/github.py": "", "packages/acme/src/acme/clients/sync.py": "from github import Github"}, []string{"acme", "github"}},
 		"extended package":       {map[string]string{"x/__init__.py": "from pkgutil import extend_path\n__path__ = extend_path(__path__, __name__)", "a.py": "from x import b", "x/b.py": ""}, []string{"pkgutil"}},
 		"one part is missing":    {map[string]string{"a.py": "from git import b, Repo", "git/b.py": ""}, []string{"git"}},
@@ -110,6 +112,20 @@ func TestExternalModulesInADeepTree(t *testing.T) {
 	}
 	if d := time.Since(start); d > 20*time.Second {
 		t.Errorf("many directories took %v", d)
+	}
+	// Each import goes through many directories of one name.
+	modules = newLocalModules()
+	imports = map[string]bool{}
+	for i := range 2_000 {
+		imports[strings.Repeat("a.", 500)+fmt.Sprintf("x%d", i)] = true
+	}
+	modules.add(strings.Repeat("a/", 1000)+"b.py", imports, false)
+	start = time.Now()
+	if out, err := modules.external(t.Context()); err != nil || !out["a"] {
+		t.Errorf("external = %v, %v", out, err)
+	}
+	if d := time.Since(start); d > 20*time.Second {
+		t.Errorf("long imports took %v", d)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()

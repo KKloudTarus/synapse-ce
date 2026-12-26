@@ -12,11 +12,11 @@ type localModules struct {
 	root  *moduleNode
 	users []importingFile
 	names map[string]string // one copy of each module name, so that no source line stays in memory
-	steps int               // of the search in the whole tree
+	steps int               // of all searches
 }
 
-// maxModuleSteps bounds the search in the whole tree, which compares each import with the directories of its name.
-const maxModuleSteps = 20_000_000
+// maxModuleSteps bounds the searches. Without them no module counts as one of the tree.
+const maxModuleSteps = 100_000_000
 
 func newLocalModules() *localModules {
 	return &localModules{root: &moduleNode{}, names: map[string]string{}}
@@ -24,6 +24,7 @@ func newLocalModules() *localModules {
 
 // moduleNode is a directory, a module, or both when a directory and a file beside it share the name.
 type moduleNode struct {
+	name     string
 	parent   *moduleNode
 	children map[string]*moduleNode
 	regular  bool // a file, or a directory with an __init__.py that does not share its name with other packages
@@ -34,11 +35,11 @@ type moduleNode struct {
 func (n *moduleNode) child(name string) *moduleNode {
 	next := n.children[name]
 	if next == nil {
-		next = &moduleNode{parent: n}
+		next = &moduleNode{name: strings.Clone(name), parent: n}
 		if n.children == nil {
 			n.children = map[string]*moduleNode{}
 		}
-		n.children[strings.Clone(name)] = next
+		n.children[next.name] = next
 	}
 	return next
 }
@@ -101,32 +102,48 @@ func (m *localModules) add(rel string, imports map[string]bool, shared bool) {
 func (m *localModules) external(ctx context.Context) (map[string]bool, error) {
 	byName := map[string][]*moduleNode{}
 	m.root.index(byName)
+	checked := 0 // the steps at the last look at ctx
+	cancelled := func(i int) bool {
+		if i%1024 != 0 && m.steps-checked < 1_000_000 {
+			return false
+		}
+		checked = m.steps
+		return ctx.Err() != nil
+	}
 	// What is a package has to be known before the first search.
 	for _, file := range m.users {
 		tops := map[string][]*moduleNode{}
 		for i, name := range file.imports {
-			if i%1024 == 0 && ctx.Err() != nil {
+			if cancelled(i) {
 				return nil, ctx.Err()
 			}
+			if m.steps > maxModuleSteps {
+				break
+			}
 			if strings.HasPrefix(name, ".") {
-				file.markRelative(name)
+				m.markRelative(file, name)
 				continue
 			}
 			top, rest, _ := strings.Cut(name, ".")
-			if len(byName[top]) == 0 {
-				continue
+			part, _, _ := strings.Cut(rest, ".")
+			if len(byName[part]) == 0 {
+				continue // a function, or a module from elsewhere
 			}
 			found := false
-			for _, module := range file.find(tops, top, false) {
-				found = module.follow(rest, true) || found
+			for _, module := range m.find(file, tops, top, false) {
+				if module.children[part] != nil && m.follow(module, rest, true) {
+					found = true
+				}
 			}
-			if found || rest == "" || m.steps > maxModuleSteps {
+			if found {
 				continue
 			}
 			// It can be a package of another project in the tree.
-			m.steps += len(byName[top])
-			for _, module := range byName[top] {
-				module.follow(rest, true)
+			m.steps += len(byName[part])
+			for _, module := range byName[part] {
+				if module.parent.name == top {
+					m.follow(module.parent, rest, true)
+				}
 			}
 		}
 	}
@@ -134,7 +151,7 @@ func (m *localModules) external(ctx context.Context) (map[string]bool, error) {
 	for _, file := range m.users {
 		tops := map[string][]*moduleNode{}
 		for i, name := range file.imports {
-			if i%1024 == 0 && ctx.Err() != nil {
+			if cancelled(i) {
 				return nil, ctx.Err()
 			}
 			top, rest, _ := strings.Cut(name, ".")
@@ -146,8 +163,8 @@ func (m *localModules) external(ctx context.Context) (map[string]bool, error) {
 				out[top] = true
 				continue
 			}
-			for _, module := range file.find(tops, top, true) {
-				provided = provided || module.follow(rest, false)
+			for _, module := range m.find(file, tops, top, true) {
+				provided = provided || m.follow(module, rest, false)
 			}
 			if !provided {
 				out[top] = true
@@ -161,12 +178,13 @@ func (m *localModules) external(ctx context.Context) (map[string]bool, error) {
 // in the src or lib of one. It does not search the directory of a package, so in app/redis.py of the package app, redis is
 // another module. marked tells whether the directories without __init__.py are marked already. known keeps the answers for
 // the file.
-func (f importingFile) find(known map[string][]*moduleNode, top string, marked bool) []*moduleNode {
+func (m *localModules) find(f importingFile, known map[string][]*moduleNode, top string, marked bool) []*moduleNode {
 	modules, ok := known[top]
 	if ok {
 		return modules
 	}
 	for dir := f.dir; dir != nil; dir = dir.parent {
+		m.steps++
 		for _, root := range []*moduleNode{dir, dir.children["src"], dir.children["lib"]} {
 			if root != nil && !root.pkg && !(marked && root.imported) {
 				if module := root.children[top]; module != nil && module != f.module {
@@ -180,7 +198,7 @@ func (f importingFile) find(known map[string][]*moduleNode, top string, marked b
 }
 
 // markRelative marks the directories that a relative import goes through.
-func (f importingFile) markRelative(name string) {
+func (m *localModules) markRelative(f importingFile, name string) {
 	rest := strings.TrimLeft(name, ".")
 	dir := f.dir
 	for range len(name) - len(rest) - 1 {
@@ -190,14 +208,16 @@ func (f importingFile) markRelative(name string) {
 		}
 	}
 	dir.imported = true
-	dir.follow(rest, true)
+	m.follow(dir, rest, true)
 }
 
 // follow reports whether n has what an import names after it. An installed package goes before a directory without
 // __init__.py, so such a directory must have each part of the name, up to a module that is a file or a package. mark
 // marks the directories on the way, which the code imports as packages.
-func (n *moduleNode) follow(rest string, mark bool) bool {
+func (m *localModules) follow(n *moduleNode, rest string, mark bool) bool {
+	m.steps++
 	for rest != "" && rest != "*" {
+		m.steps++
 		if n.regular && !mark {
 			return true
 		}
