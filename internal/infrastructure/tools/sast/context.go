@@ -72,11 +72,19 @@ type frameworkSourceParam struct {
 var sourceAssignmentPattern = regexp.MustCompile(`(?i)\b(?:const|let|var)?\s*([A-Za-z_$][\w$]*)\s*(?::=|=)\s*.*(req\.(body|query|params)|request\.(args|form|data|GET|POST)|r\.URL\.Query|FormValue|PostFormValue|c\.(Query|Param|PostForm)|\$_(GET|POST|REQUEST)|params\[|args\.|input\.|context\.(args|params)|ctx\.(args|params)|url\b|filename\b|originalname\b)`)
 
 var assignmentPattern = regexp.MustCompile(`(?i)\b(?:const|let|var)?\s*([A-Za-z_$][\w$]*)\s*(?::=|=)\s*(.+)$`)
+var arrowBodyPattern = regexp.MustCompile(`=>\s*\{`)
 
 // assignmentMatch returns the assignmentPattern match for line, or nil when the matched name is a
 // keyword argument inside a call (validate(name=debug)) or a default parameter: those bind nothing in
 // the enclosing scope. An assignment expression (check(name := value)) still binds the name.
 func assignmentMatch(line string) []string {
+	// In router.get(..., (req, res) => { const q = req.query, the call's open parenthesis
+	// belongs outside the handler. A callback closed on this line keeps its locals to itself.
+	if strings.Contains(line, "=>") {
+		if body := arrowBodyPattern.FindStringIndex(maskQuotedText(line)); body != nil && braceDelta(line[body[0]:]) > 0 {
+			line = line[body[1]:]
+		}
+	}
 	loc := assignmentPattern.FindStringSubmatchIndex(line)
 	if loc == nil {
 		return nil
