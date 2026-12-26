@@ -38,6 +38,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/adapter/observability"
 	"github.com/KKloudTarus/synapse-ce/internal/composition/detectioncompose"
 	"github.com/KKloudTarus/synapse-ce/internal/composition/identitycompose"
+	"github.com/KKloudTarus/synapse-ce/internal/composition/packagenames"
 	"github.com/KKloudTarus/synapse-ce/internal/composition/projectcompose"
 	"github.com/KKloudTarus/synapse-ce/internal/composition/promotioncompose"
 	"github.com/KKloudTarus/synapse-ce/internal/composition/responsecompose"
@@ -117,6 +118,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/licensemeta"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/lockdeps"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/ownsbom"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/pkgmentions"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/pyimports"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/risk"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/srcimports"
@@ -3550,6 +3552,8 @@ func main() {
 	// The import provers below see only first-party source. A package that another package depends on can run without
 	// an import there, so they give no not-reachable verdict for it.
 	scaService.SetPackageDependents(lockdeps.Reader{})
+	// Nor does a package that a container command, a script or a setting names.
+	scaService.SetPackageMentions(pkgmentions.New(), packagenames.Other)
 
 	// Deterministic Tier-1 Python import-reachability, opt-in. A SOURCE-ONLY scanner (no compile/execute, so
 	// in-process like the lockfile parsers) determines which declared PyPI packages first-party code imports;

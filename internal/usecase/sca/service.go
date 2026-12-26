@@ -94,31 +94,33 @@ type Service struct {
 	secretVerifier                   ports.SecretVerifier   // optional opt-in active secret verification (D6.3); nil = off
 	misconfig                        ports.MisconfigScanner // optional deterministic IaC/config misconfig scan over the live workspace
 	misconfigSelected                bool
-	imageConfig                      ports.ImageConfigChecker              // optional owned image config + build-history hardening checks (D7.10)
-	fpTriager                        ports.FPTriager                       // optional LLM false-positive critique of production-scope source findings
-	fpTriageMaxFindings              int                                   // hard per-scan candidate cap; untriaged findings remain gating
-	fpTriageMode                     aiTriageMode                          // shadow by default; enforce must be selected explicitly
-	aiReviews                        ports.AITriageReviewRecorder          // optional durable human-review queue sink
-	fpTriageIndependence             ports.AIIndependencePolicy            // deterministic verifier separation-of-duties requirement
-	fpTriageAlerts                   aiTriageAlertPolicy                   // scan-local safety metric baselines
-	osPkgCataloger                   ports.OSPackageCataloger              // optional owned OS-package cataloging from an image rootfs
-	instCataloger                    ports.InstalledPackageCataloger       // optional owned installed-package cataloging (Go binaries, Python dist-info, Java jars, Node.js, Ruby gems) from an image rootfs
-	artifactCataloger                ports.ArtifactCataloger               // optional owned standalone-artifact cataloging (.msi product identity) from the workspace dir
-	suppression                      ports.SuppressionLoader               // optional repo-committed .synapseignore accepted-risk policy
-	vexLoader                        ports.VEXLoader                       // optional in-repo OpenVEX (.synapse.vex.json) accepted-risk assertions
-	vexReapplier                     ports.VEXReapplier                    // optional re-apply of persisted imported VEX statements after a rescan (#1064)
-	complianceOn                     bool                                  // when set, attach the AppSec-baseline compliance report to a scan
-	dbMaxAgeDays                     int                                   // when > 0, warn if a reference DB (KEV/EPSS/vuln-DB) is older than this
-	strictSources                    bool                                  // when true, any detection-source error aborts the scan; default degrades (skip + warn)
-	detectionPriority                string                                // server default detection priority (comprehensive|precise); empty = comprehensive
-	reachability                     ports.ReachabilityRecorder            // optional deterministic Tier-2 reachability proof (Go call-graph)
-	goBinaryReachability             ports.ReachabilityRecorder            // optional raise-only Go binary reachability
-	pyReachability                   ports.ReachabilityRecorder            // optional deterministic Tier-1 Python import-reachability proof
-	pySymbolReachability             ports.ReachabilityRecorder            // optional deterministic Tier-2 Python semantic call-graph proof
-	rustSymbolReachability           ports.ReachabilityRecorder            // optional deterministic Tier-2 Rust affected-symbol reachability (raise-only)
-	jsReachability                   jsSBOMReachabilityRecorder            // optional deterministic Tier-1 JavaScript import-reachability proof
-	jsSymbolReachability             jsSBOMReachabilityRecorder            // optional deterministic Tier-2 JavaScript affected-export proof
-	packageDependents                ports.PackageDependents               // reads which packages other packages use; nil allows no import-based negative
+	imageConfig                      ports.ImageConfigChecker        // optional owned image config + build-history hardening checks (D7.10)
+	fpTriager                        ports.FPTriager                 // optional LLM false-positive critique of production-scope source findings
+	fpTriageMaxFindings              int                             // hard per-scan candidate cap; untriaged findings remain gating
+	fpTriageMode                     aiTriageMode                    // shadow by default; enforce must be selected explicitly
+	aiReviews                        ports.AITriageReviewRecorder    // optional durable human-review queue sink
+	fpTriageIndependence             ports.AIIndependencePolicy      // deterministic verifier separation-of-duties requirement
+	fpTriageAlerts                   aiTriageAlertPolicy             // scan-local safety metric baselines
+	osPkgCataloger                   ports.OSPackageCataloger        // optional owned OS-package cataloging from an image rootfs
+	instCataloger                    ports.InstalledPackageCataloger // optional owned installed-package cataloging (Go binaries, Python dist-info, Java jars, Node.js, Ruby gems) from an image rootfs
+	artifactCataloger                ports.ArtifactCataloger         // optional owned standalone-artifact cataloging (.msi product identity) from the workspace dir
+	suppression                      ports.SuppressionLoader         // optional repo-committed .synapseignore accepted-risk policy
+	vexLoader                        ports.VEXLoader                 // optional in-repo OpenVEX (.synapse.vex.json) accepted-risk assertions
+	vexReapplier                     ports.VEXReapplier              // optional re-apply of persisted imported VEX statements after a rescan (#1064)
+	complianceOn                     bool                            // when set, attach the AppSec-baseline compliance report to a scan
+	dbMaxAgeDays                     int                             // when > 0, warn if a reference DB (KEV/EPSS/vuln-DB) is older than this
+	strictSources                    bool                            // when true, any detection-source error aborts the scan; default degrades (skip + warn)
+	detectionPriority                string                          // server default detection priority (comprehensive|precise); empty = comprehensive
+	reachability                     ports.ReachabilityRecorder      // optional deterministic Tier-2 reachability proof (Go call-graph)
+	goBinaryReachability             ports.ReachabilityRecorder      // optional raise-only Go binary reachability
+	pyReachability                   ports.ReachabilityRecorder      // optional deterministic Tier-1 Python import-reachability proof
+	pySymbolReachability             ports.ReachabilityRecorder      // optional deterministic Tier-2 Python semantic call-graph proof
+	rustSymbolReachability           ports.ReachabilityRecorder      // optional deterministic Tier-2 Rust affected-symbol reachability (raise-only)
+	jsReachability                   jsSBOMReachabilityRecorder      // optional deterministic Tier-1 JavaScript import-reachability proof
+	jsSymbolReachability             jsSBOMReachabilityRecorder      // optional deterministic Tier-2 JavaScript affected-export proof
+	packageDependents                ports.PackageDependents         // reads which packages other packages use; nil allows no import-based negative
+	packageMentions                  ports.PackageMentions
+	packageNames                     func(purlType, pkg string) []string
 	srcReachability                  map[string]ports.ReachabilityRecorder // optional Tier-1 provers keyed by package-URL type
 	srcSymbolReachability            map[string]ports.ReachabilityRecorder // optional Tier-2 raise-only symbol provers keyed by package-URL type (php/ruby/dotnet)
 	correlation                      ports.CorrelationRecorder             // optional cross-check disagreement → judgment minter

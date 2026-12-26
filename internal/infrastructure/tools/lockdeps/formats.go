@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"iter"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -292,13 +293,20 @@ func readPoetry(content []byte, local func(string) bool, out *found) bool {
 		if slices.Contains(p.source, `type = "directory"`) && localPath(p.source, local, urlKeyRE) {
 			continue
 		}
-		inside := false
+		inside, extras := false, false
 		for _, line := range p.lines {
 			if strings.HasPrefix(line, "[") {
 				table := strings.Trim(line, "[] ")
 				inside = table == "package.dependencies"
 				if name, ok := strings.CutPrefix(table, "package.dependencies."); ok { // Poetry before 1.1
 					out.depend(strings.Trim(name, `"'`))
+				}
+				extras = table == "package.extras"
+			} else if extras { // the package can load them when they are installed
+				for text := range tomlStrings(line) {
+					if name := requirementRE.FindStringSubmatch(text); name != nil {
+						out.depend(name[1])
+					}
 				}
 			} else if m := tomlKeyRE.FindStringSubmatch(line); inside && m != nil {
 				out.depend(m[1])
@@ -336,12 +344,17 @@ func readGemfile(content []byte, local func(string) bool, out *found) bool {
 // readComposer counts a package also when another one requires a name that it provides or replaces.
 func readComposer(content []byte, local func(string) bool, out *found) bool {
 	type pkg struct {
-		Name    string
-		Version string
-		Require composerMap
-		Provide composerMap
-		Replace composerMap
-		Dist    struct{ Type, URL string }
+		Name     string
+		Version  string
+		Require  composerMap
+		Provide  composerMap
+		Replace  composerMap
+		Dist     struct{ Type, URL string }
+		Bin      []string
+		Suggest  composerMap
+		Type     string
+		Extra    looseMap
+		Autoload looseMap
 	}
 	var lock struct {
 		Packages    []pkg `json:"packages"`
@@ -354,11 +367,20 @@ func readComposer(content []byte, local func(string) bool, out *found) bool {
 	required := map[string]bool{}
 	for _, p := range packages {
 		out.lock(p.Name, p.Version)
+		for _, file := range p.Bin {
+			out.program(p.Name, path.Base(file))
+		}
+		if p.Type == "composer-plugin" || p.Extra["laravel"] != nil || p.Autoload["files"] != nil {
+			out.program(p.Name, "") // it is loaded without being named
+		}
 		if p.Dist.Type == "path" && local(p.Dist.URL) {
 			continue
 		}
 		for name := range p.Require {
 			required[strings.ToLower(name)] = true
+			out.depend(name)
+		}
+		for name := range p.Suggest { // the package can load it when it is installed
 			out.depend(name)
 		}
 	}
@@ -389,6 +411,16 @@ type dependencyMap map[string]any
 func (m *dependencyMap) UnmarshalJSON(data []byte) error {
 	if data[0] != '{' {
 		return errors.New("invalid dependency map")
+	}
+	return json.Unmarshal(data, (*map[string]any)(m))
+}
+
+// looseMap is empty for a value that is no map, as PHP writes an empty one.
+type looseMap map[string]any
+
+func (m *looseMap) UnmarshalJSON(data []byte) error {
+	if data[0] != '{' {
+		return nil
 	}
 	return json.Unmarshal(data, (*map[string]any)(m))
 }
@@ -446,6 +478,7 @@ func readNPM(content []byte, local func(string) bool, out *found) bool {
 			Dependencies         dependencyMap
 			OptionalDependencies dependencyMap
 			PeerDependencies     dependencyMap
+			Bin                  json.RawMessage
 		}
 		Dependencies map[string]npmV1
 	}
@@ -459,7 +492,9 @@ func readNPM(content []byte, local func(string) bool, out *found) bool {
 			if p.Name != "" {
 				out.lock(p.Name, p.Version)
 				out.alias(name, p.Name)
+				name = p.Name
 			}
+			out.commands(name, p.Bin)
 		} else if slot == "" || local(slot) {
 			continue // the project and its workspaces
 		} else {
@@ -530,6 +565,12 @@ func readYarn(content []byte, local func(string) bool, out *found) bool {
 			if m := yarnEntryRE.FindStringSubmatch(text); m != nil {
 				out.dependNPM(m[1], m[2])
 			}
+		case !own && section == "bin":
+			if m := yarnEntryRE.FindStringSubmatch(text); m != nil {
+				for _, name := range names {
+					out.program(name, m[1])
+				}
+			}
 		}
 	}
 	return peers
@@ -568,6 +609,9 @@ func readPnpm(content []byte, local func(string) bool, out *found) bool {
 				}
 				if name != "" {
 					out.lock(name, version)
+					if yamlField(p, "hasBin") != nil {
+						out.program(name, "")
+					}
 				}
 				pnpmDepends(p, out)
 			}
@@ -671,13 +715,30 @@ func bunName(slot string) string {
 	return parts[len(parts)-1]
 }
 
+// commands records the value of the field bin. It maps commands to files, or is the file of one command without a name
+// here.
+func (f *found) commands(name string, bin json.RawMessage) {
+	if len(bin) == 0 {
+		return
+	}
+	var files map[string]any
+	if json.Unmarshal(bin, &files) != nil {
+		f.program(name, "")
+	}
+	for command := range files {
+		f.program(name, command)
+	}
+}
+
 func readBun(content []byte, local func(string) bool, out *found) bool {
 	content = withoutTrailingCommas(content)
 	type deps struct {
-		Dependencies         dependencyMap `json:"dependencies"`
-		DevDependencies      dependencyMap `json:"devDependencies"`
-		OptionalDependencies dependencyMap `json:"optionalDependencies"`
-		PeerDependencies     dependencyMap `json:"peerDependencies"`
+		Dependencies         dependencyMap   `json:"dependencies"`
+		DevDependencies      dependencyMap   `json:"devDependencies"`
+		OptionalDependencies dependencyMap   `json:"optionalDependencies"`
+		PeerDependencies     dependencyMap   `json:"peerDependencies"`
+		Bin                  json.RawMessage `json:"bin"`
+		BinDir               json.RawMessage `json:"binDir"`
 	}
 	var lock struct {
 		Packages   map[string][]json.RawMessage `json:"packages"`
@@ -703,9 +764,11 @@ func readBun(content []byte, local func(string) bool, out *found) bool {
 		if len(p) == 0 || json.Unmarshal(p[0], &id) != nil {
 			return false
 		}
+		name := ""
 		if i := strings.Index(id[min(1, len(id)):], "@"); i >= 0 {
-			out.lock(id[:i+1], id[i+2:])
-			out.alias(bunName(slot), id[:i+1])
+			name = id[:i+1]
+			out.lock(name, id[i+2:])
+			out.alias(bunName(slot), name)
 		}
 		if _, workspace, ok := strings.Cut(id, "@workspace:"); ok && local(workspace) {
 			continue
@@ -717,6 +780,10 @@ func readBun(content []byte, local func(string) bool, out *found) bool {
 					return false
 				}
 				out.dependNPMSets(dependencies.Dependencies, dependencies.DevDependencies, dependencies.OptionalDependencies, dependencies.PeerDependencies)
+				out.commands(name, dependencies.Bin)
+				if len(dependencies.BinDir) > 0 {
+					out.program(name, "")
+				}
 			}
 		}
 	}

@@ -126,7 +126,7 @@ url = "own"
 
 [metadata]
 lock-version = "2.0"
-`}, []string{"colorama", "importlib-metadata", "werkzeug"}, []string{"flask@3.0.0", "own@1"}},
+`}, []string{"asgiref", "colorama", "importlib-metadata", "werkzeug"}, []string{"flask@3.0.0", "own@1"}},
 		"uv": {"pypi", map[string]string{"pyproject.toml": "", "uv.lock": `version = 1
 
 [[package]]
@@ -247,7 +247,7 @@ version = "*"
 
 [package.extras]
 x = ["y"]
-`}, []string{"child", "plain", "ruamel-yaml", "several"}, []string{"parent@1.0"}},
+`}, []string{"child", "plain", "ruamel-yaml", "several", "y"}, []string{"parent@1.0"}},
 		"cargo same name other version": {"cargo", map[string]string{
 			"Cargo.toml": "[package]\nname = \"parent\"\nversion = \"1.0.0\"\n",
 			"Cargo.lock": "[[package]]\nname = \"parent\"\nversion = \"2.0.0\"\ndependencies = [\"child\"]\n",
@@ -688,6 +688,89 @@ func TestWorkspaceInExcludedJavaScriptDirectory(t *testing.T) {
 		got, err := (Reader{}).Dependents(t.Context(), root, "npm", newDependencyBudget())
 		if err != nil || !got.Depended["child"] {
 			t.Errorf("%s: skipped workspace dependencies = %v, err = %v", dir, got.Depended, err)
+		}
+	}
+}
+
+func TestDependentsReadsPrograms(t *testing.T) {
+	for name, tc := range map[string]struct {
+		ecosystem, file, content string
+		want                     map[string][]string
+	}{
+		"npm": {"npm", "package-lock.json", `{"lockfileVersion": 3, "packages": {"": {"bin": {"own": "x"}},
+"node_modules/typescript": {"version": "5.0.0", "bin": {"tsc": "bin/tsc", "tsserver": "bin/tsserver"}},
+"node_modules/alias": {"name": "@angular/cli", "version": "1.0.0", "bin": {"ng": "bin/ng.js"}},
+"node_modules/plain": {"version": "1.0.0"}}}`,
+			map[string][]string{"typescript": {"tsc", "tsserver"}, "@angular/cli": {"alias", "ng"}}},
+		"yarn": {"npm", "yarn.lock", `__metadata:
+  version: 8
+
+"typescript@npm:^5.0.0":
+  version: 5.0.0
+  resolution: "typescript@npm:5.0.0"
+  bin:
+    tsc: bin/tsc
+  languageName: node
+  linkType: hard
+`, map[string][]string{"typescript": {"tsc"}}},
+		"pnpm": {"npm", "pnpm-lock.yaml", `lockfileVersion: '9.0'
+
+packages:
+
+  typescript@5.0.0:
+    resolution: {integrity: sha512-x}
+    hasBin: true
+
+  plain@1.0.0:
+    resolution: {integrity: sha512-x}
+
+snapshots:
+
+  typescript@5.0.0: {}
+
+  plain@1.0.0: {}
+`, map[string][]string{"typescript": {""}}},
+		"bun": {"npm", "bun.lock", `{"lockfileVersion": 1, "workspaces": {"": {"name": "app"}}, "packages": {
+"typescript": ["typescript@5.0.0", "", {"bin": {"tsc": "bin/tsc"}}, "sha512-x"],
+"@scope/one": ["@scope/one@1.0.0", "", {"bin": "cli.js"}, "sha512-x"],
+"dir": ["dir@1.0.0", "", {"binDir": "bin"}, "sha512-x"],
+"plain": ["plain@1.0.0", "", {}, "sha512-x"]}}`, map[string][]string{"typescript": {"tsc"}, "@scope/one": {""}, "dir": {""}}},
+		"composer": {"composer", "composer.lock", `{"packages": [
+{"name": "squizlabs/php_codesniffer", "version": "3.0.0", "bin": ["bin/phpcs", "bin/phpcbf"]},
+{"name": "vendor/provider", "extra": {"laravel": {"providers": ["X"]}}}, {"name": "vendor/files", "autoload": {"files": ["x.php"]}},
+{"name": "vendor/plugin", "type": "composer-plugin"},
+{"name": "vendor/plain", "version": "1.0.0", "extra": [], "autoload": {"psr-4": {"X\\": "src/"}}}], "packages-dev": []}`,
+			map[string][]string{"vendor/provider": {""}, "vendor/files": {""}, "vendor/plugin": {""}, "squizlabs/php_codesniffer": {"phpcbf", "phpcs"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			write(t, dir, map[string]string{tc.file: tc.content})
+			got, err := Reader{}.Dependents(context.Background(), dir, tc.ecosystem, newDependencyBudget())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, programs := range got.Programs {
+				slices.Sort(programs)
+			}
+			if !maps.EqualFunc(got.Programs, tc.want, slices.Equal[[]string]) {
+				t.Errorf("programs = %q, want %q", got.Programs, tc.want)
+			}
+		})
+	}
+}
+
+// A package can load what its extras or suggestions name, when the project installs it.
+func TestOptionalDependenciesCount(t *testing.T) {
+	for _, tc := range []struct{ ecosystem, file, content string }{
+		{"pypi", "poetry.lock", "[[package]]\nname = \"fastapi\"\nversion = \"1\"\n\n[package.dependencies]\nother = \"*\"\n\n[package.extras]\nall = [\"child[x] (>=0.0.5)\"]\n"},
+		{"pypi", "uv.lock", "[[package]]\nname = \"fastapi\"\nversion = \"1\"\n\n[package.optional-dependencies]\nall = [\n    { name = \"child\" },\n]\n"},
+		{"composer", "composer.lock", `{"packages": [{"name": "a/b", "suggest": {"child": "for more"}}]}`},
+	} {
+		dir := t.TempDir()
+		write(t, dir, map[string]string{tc.file: tc.content})
+		got, err := Reader{}.Dependents(context.Background(), dir, tc.ecosystem, newDependencyBudget())
+		if err != nil || !got.Complete || !got.Depended["child"] {
+			t.Errorf("%s: %+v, %v, want child as a dependency", tc.file, got, err)
 		}
 	}
 }

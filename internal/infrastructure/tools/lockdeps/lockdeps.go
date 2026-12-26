@@ -36,6 +36,7 @@ type found struct {
 	name            func(string) string // normalizes a package name
 	locked          map[string]bool     // by name and version
 	depended        map[string]bool
+	programs        map[string][]string
 	aliases         map[string][]string  // the packages that are installed under another name
 	dir             string               // directory of the current lock or manifest
 	crates          map[string][2]string // crate identity by manifest directory
@@ -47,12 +48,21 @@ func (f *found) lock(name, version string) {
 	f.locked[ports.LockedPackage(f.name(name), version)] = true
 }
 
+// program records a command that the package name installs. An empty command has an unknown name.
+func (f *found) program(name, command string) {
+	key := f.name(name)
+	if !slices.Contains(f.programs[key], command) {
+		f.programs[key] = append(f.programs[key], command)
+	}
+}
+
 func (f *found) depend(name string) { f.depended[f.name(name)] = true }
 
-// alias records that the package target is installed as name.
+// alias records that the package target is installed as name. A setting can name it that way.
 func (f *found) alias(name, target string) {
 	if name, target = f.name(name), f.name(target); name != target && target != "" {
 		f.aliases[name] = append(f.aliases[name], target)
+		f.program(target, name)
 	}
 }
 
@@ -115,7 +125,7 @@ func (Reader) Dependents(ctx context.Context, dir, purlType string, remaining *i
 		return ports.DependentPackages{}, err
 	}
 	defer func() { _ = root.Close() }()
-	out := &found{name: eco.name, locked: map[string]bool{}, depended: map[string]bool{}, aliases: map[string][]string{}, crates: map[string][2]string{}}
+	out := &found{name: eco.name, locked: map[string]bool{}, depended: map[string]bool{}, aliases: map[string][]string{}, programs: map[string][]string{}, crates: map[string][2]string{}}
 	complete := true
 	entries, files := 0, 0
 	projects := map[string]bool{}
@@ -180,7 +190,7 @@ func (Reader) Dependents(ctx context.Context, dir, purlType string, remaining *i
 		}
 	}
 	local := out.finish()
-	return ports.DependentPackages{LocalCrates: local, Normalize: eco.name, Locked: out.locked, Depended: out.depended, Complete: complete}, nil
+	return ports.DependentPackages{LocalCrates: local, Normalize: eco.name, Locked: out.locked, Depended: out.depended, Programs: out.programs, Complete: complete}, nil
 }
 
 // localPaths answers whether a path leads to a package whose source the import scans read.
