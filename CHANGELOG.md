@@ -344,6 +344,20 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   patches that set or remove `/metadata/namespace` own `kubernetes-default-namespace` findings, and unpinned
   merge patches into container `resources` keep base `resources:` lines when the base already lacked the key.
 
+- **A sink in an arrow handler sees a declaration on its opening line (#2363).** Static analysis ignored
+  an assignment such as `const q = req.query` when it sat on the same line as the opening
+  `router.get("/p", async (req, res) => {`, because the call's opening parenthesis was still unclosed.
+  It now treats the start of the handler body as a new statement, so a guard on the same property or on
+  the whole container still marks the finding `guarded`, while a guard on a sibling property or another
+  variable leaves it `propagated`. The findings and split-line handlers are unchanged.
+
+- **Static-analysis guard evidence now recognizes a check behind a Ruby namespace or a parenthesized condition (#2561).**
+  Guards such as `unless UrlSafety::Checker.validate(target)`, `unless (debug || admin) && validate(target)`,
+  `if (not debug) or not validate(name):` and `if (debug != "") || !validate(target)` now mark the finding
+  `guarded` and quote the whole check. Conditions that let an unchecked value through, like a Go `&&` guard,
+  and checks on an unrelated variable stay `propagated`. A named argument or the trailing `:` of a Python
+  condition no longer cuts the condition short, and no finding is added or removed.
+
 - **Sanitized DAST response records keep HSTS and cookie policy uncertainty (#2020).** Two valid
   `Strict-Transport-Security` headers that disagree on `max-age` or a directive, and the same cookie
   set twice with different `Secure`, `HttpOnly` or `SameSite` flags, are now recorded as `conflicting`
@@ -561,6 +575,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `.rs` files below the scanned directory. With `#[path = "tls.rs.in"] mod tls;`, or a path that leads out of the
   directory, a crate that only this file uses could become `not_reachable`. Such a module now makes the scan partial,
   and the scan gives no negative verdict.
+
+- **A checked request address keeps its guard when the call also sends a request value.** After a check on
+  `target`, `axios.post(target, data)`, `fetch(target, { body: data })` and
+  `fetch(target).then(data => res.json(data))` lost their `guarded` mark, and the evidence named `data`, which
+  does not decide where the request goes. For `fetch` and the `get`, `post`, `put` and `request` methods of
+  `axios` in JavaScript and TypeScript, the body and the parameters of later callbacks no longer count as part of
+  the address. A value in the address still needs its own check, as in `fetch(target + data)`, and so does a value
+  in another option. The findings themselves stay the same.
 
 - **A Python command call is reported when its arguments start on the next line (#2482).**
   `generic-command-injection-sink` read only the line of the call, so `subprocess.run(` with every argument
