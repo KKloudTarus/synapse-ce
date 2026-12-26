@@ -57,7 +57,7 @@ type assetsFile struct {
 
 type assetsTarget struct {
 	Type           string                     `json:"type"` // package | project | ...
-	Dependencies   map[string]json.RawMessage `json:"dependencies"`
+	Dependencies   json.RawMessage            `json:"dependencies"`
 	Compile        map[string]json.RawMessage `json:"compile"`
 	Runtime        map[string]json.RawMessage `json:"runtime"`
 	RuntimeTargets map[string]json.RawMessage `json:"runtimeTargets"` // RID-specific managed assemblies
@@ -109,8 +109,17 @@ func parseAssets(content []byte) (assetsFile, error) {
 // dir is the directory of the project that was restored, and scanned holds lowercased paths of project files. unscanned
 // is true when a project outside of scanned is referenced: NuGet does not list all of its packages here.
 func (assets assetsFile) addDependents(ids map[string]bool, dir string, scanned map[string]bool) (unscanned bool) {
+	if len(assets.Targets) == 0 {
+		unscanned = true
+	}
 	for _, entries := range assets.Targets {
+		if len(entries) == 0 {
+			unscanned = true
+		}
 		for key, entry := range entries {
+			if !strings.EqualFold(entry.Type, "package") && !strings.EqualFold(entry.Type, "project") {
+				unscanned = true
+			}
 			if strings.EqualFold(entry.Type, "project") {
 				project := strings.ReplaceAll(assets.Libraries[key].Path, `\`, "/")
 				if project != "" && scanned[strings.ToLower(path.Join(dir, project))] {
@@ -118,8 +127,14 @@ func (assets assetsFile) addDependents(ids map[string]bool, dir string, scanned 
 				}
 				unscanned = true
 			}
-			for id := range entry.Dependencies {
-				ids[strings.ToLower(id)] = true
+			if len(entry.Dependencies) > 0 {
+				var dependencies map[string]json.RawMessage
+				if json.Unmarshal(entry.Dependencies, &dependencies) != nil || dependencies == nil {
+					unscanned = true
+				}
+				for id := range dependencies {
+					ids[strings.ToLower(id)] = true
+				}
 			}
 		}
 	}
@@ -139,14 +154,18 @@ func (assets assetsFile) projectIn(projects map[string]bool, file string) string
 	if len(restored) > maxPath {
 		return ""
 	}
-	if beside := strings.ToLower(path.Join(path.Dir(path.Dir(file)), path.Base(restored))); projects[beside] {
-		return beside
-	}
+	beside := strings.ToLower(path.Join(path.Dir(path.Dir(file)), path.Base(restored)))
 	// The path is absolute on the machine that ran the restore, and that can have the scan root in another place.
 	for rest, ok := restored, true; ok; _, rest, ok = strings.Cut(rest, "/") {
 		if projects[rest] {
+			if projects[beside] && beside != rest {
+				return "" // The graph location and restore metadata identify different projects.
+			}
 			return rest
 		}
+	}
+	if projects[beside] {
+		return beside
 	}
 	return ""
 }

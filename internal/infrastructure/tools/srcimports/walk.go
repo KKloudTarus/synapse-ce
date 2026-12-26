@@ -934,14 +934,15 @@ func nugetDirectDependencies(ctx context.Context, dir string, limits scanLimits)
 // when it could not see all of them.
 func walkNuGetManifests(ctx context.Context, rootDir *os.Root, limits scanLimits, visit func(p string)) (complete bool) {
 	complete = true
-	files := 0
+	files, entries := 0, 0
 	output := newOutputFinder(dotnetSkip, rootDir.FS())
 	_ = fs.WalkDir(rootDir.FS(), ".", func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			complete = false
 			return fs.SkipDir
 		}
-		if ctx.Err() != nil {
+		entries++
+		if entries > limits.maxEntries || ctx.Err() != nil {
 			complete = false
 			return fs.SkipAll
 		}

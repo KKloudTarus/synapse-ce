@@ -167,11 +167,7 @@ func (o *ownPackages) packageOf(p string) string {
 	}
 	for end := len(segments); end > first+1; end-- {
 		dir := strings.Join(segments[:end], "/")
-		project, known := o.projects[dir]
-		if !known {
-			project = o.project(dir)
-			o.projects[dir] = project
-		}
+		project := o.project(dir)
 		if project.found {
 			return project.packageID
 		}
@@ -179,8 +175,17 @@ func (o *ownPackages) packageOf(p string) string {
 	return ""
 }
 
-// project reads the <PackageId> of the only project file in dir.
 func (o *ownPackages) project(dir string) ownProject {
+	project, known := o.projects[dir]
+	if !known {
+		project = o.readProject(dir)
+		o.projects[dir] = project
+	}
+	return project
+}
+
+// readProject reads the <PackageId> of the only project file in dir.
+func (o *ownPackages) readProject(dir string) ownProject {
 	entries, err := fs.ReadDir(o.root.FS(), dir)
 	if err != nil {
 		return ownProject{}

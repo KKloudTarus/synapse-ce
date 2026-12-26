@@ -87,11 +87,48 @@ func TestAPackageThatOthersUseGetsNoNegativeVerdict(t *testing.T) {
 			"artifacts/obj/Core/project.assets.json": assets("/src/core/Core.csproj", "", dapper),
 			"core/Core.csproj":                       project,
 		}, unused},
-		"project that is not restored":           {map[string]string{"a/obj/project.assets.json": plain, "b/b.vbproj": project}, unknown},
-		"such a project without references":      {map[string]string{"a/obj/project.assets.json": plain, "b/b.vbproj": none}, unused},
-		"such a project in a hidden directory":   {map[string]string{"a/obj/project.assets.json": plain, ".tools/t.csproj": project}, unused},
-		"such a project in an unpacked package":  {map[string]string{"a/obj/project.assets.json": plain, "packages/X.1.0/X.1.0.nupkg": "", "packages/X.1.0/content/t.csproj": project}, unused},
+		"project that is not restored":          {map[string]string{"a/obj/project.assets.json": plain, "b/b.vbproj": project}, unknown},
+		"such a project without references":     {map[string]string{"a/obj/project.assets.json": plain, "b/b.vbproj": none}, unused},
+		"such a project in a hidden directory":  {map[string]string{"a/obj/project.assets.json": plain, ".tools/t.csproj": project}, unused},
+		"such a project in an unpacked package": {map[string]string{"a/obj/project.assets.json": plain, "packages/X.1.0/X.1.0.nupkg": "", "packages/X.1.0/content/t.csproj": project}, unused},
+		"misplaced graph with matching basename": {map[string]string{
+			"a/obj/project.assets.json": plain,
+			"b/shared.csproj":           project, "b/obj/project.assets.json": assets("/src/c/shared.csproj", "", dapper),
+			"c/shared.csproj": project, "c/obj/project.assets.json": assets("/src/c/shared.csproj", "", dapper),
+		}, unknown},
 		"old graph for a project with that name": {map[string]string{"a/obj/project.assets.json": plain, "artifacts/obj/a/project.assets.json": plain, "tools/a.csproj": project}, unknown},
+		"null dependencies": {map[string]string{
+			"a/obj/project.assets.json": plain,
+			"b/b.csproj":                project, "b/obj/project.assets.json": assets("/src/b/b.csproj", "", `"Wrapper/1.0.0":{"type":"package","dependencies":null}`),
+		}, unknown},
+		"null targets": {map[string]string{
+			"a/obj/project.assets.json": plain, "b/b.csproj": project,
+			"b/obj/project.assets.json": `{"targets":null,"project":{"restore":{"projectPath":"/src/b/b.csproj"}}}`,
+		}, unknown},
+		"missing targets": {map[string]string{
+			"a/obj/project.assets.json": plain, "b/b.csproj": project,
+			"b/obj/project.assets.json": `{"project":{"restore":{"projectPath":"/src/b/b.csproj"}}}`,
+		}, unknown},
+		"empty targets": {map[string]string{
+			"a/obj/project.assets.json": plain, "b/b.csproj": project,
+			"b/obj/project.assets.json": `{"targets":{},"project":{"restore":{"projectPath":"/src/b/b.csproj"}}}`,
+		}, unknown},
+		"missing entry type": {map[string]string{
+			"a/obj/project.assets.json": plain,
+			"b/b.csproj":                project, "b/obj/project.assets.json": assets("/src/b/b.csproj", "", `"Wrapper/1.0.0":{}`),
+		}, unknown},
+		"unexpected entry type": {map[string]string{
+			"a/obj/project.assets.json": plain,
+			"b/b.csproj":                project, "b/obj/project.assets.json": assets("/src/b/b.csproj", "", `"Wrapper/1.0.0":{"type":"unknown"}`),
+		}, unknown},
+		"empty framework": {map[string]string{
+			"a/obj/project.assets.json": plain, "b/b.csproj": project,
+			"b/obj/project.assets.json": `{"targets":{"net8.0":{}},"project":{"restore":{"projectPath":"/src/b/b.csproj"}}}`,
+		}, unknown},
+		"null framework": {map[string]string{
+			"a/obj/project.assets.json": plain, "b/b.csproj": project,
+			"b/obj/project.assets.json": `{"targets":{"net8.0":null},"project":{"restore":{"projectPath":"/src/b/b.csproj"}}}`,
+		}, unknown},
 		"unreadable dependencies": {map[string]string{
 			"a/obj/project.assets.json": plain,
 			"b/b.csproj":                project, "b/obj/project.assets.json": assets("/src/b/b.csproj", "", `"Wrapper/1.0.0":{"type":"package","dependencies":["Dapper"]}`),
@@ -110,7 +147,7 @@ func TestAPackageThatOthersUseGetsNoNegativeVerdict(t *testing.T) {
 			}
 			// What stays out of sight never takes a reference away. An unreadable graph can, because the namespaces are unknown.
 			write(t, source, "using Dapper;\nclass A {}\n")
-			if got := analyze(t, root); got != "reachable" && name != "unreadable dependencies" {
+			if got := analyze(t, root); got != "reachable" {
 				t.Errorf("with a reference: %s", got)
 			}
 		})
