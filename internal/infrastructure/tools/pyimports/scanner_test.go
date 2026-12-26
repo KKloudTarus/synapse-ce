@@ -250,7 +250,7 @@ func TestScanImportsCoverageDegraded(t *testing.T) {
 
 // Files without an extension are opened to look for a script, so their number is limited.
 func TestScriptProbesAreBounded(t *testing.T) {
-	root := writeTree(t, map[string]string{"main.py": "import os\n", "data/a": "1", "data/b": "2", "data/c": "3"})
+	root := writeTree(t, map[string]string{"a.py": "import os\n", "data/a": "1", "data/b": "2", "data/c": "3"})
 	for limit, partial := range map[int]bool{2: true, 3: false} {
 		graph, err := (&Scanner{maxFiles: limit, maxFileLen: 1 << 20}).ScanImports(t.Context(), root)
 		if err != nil {
@@ -311,5 +311,42 @@ func TestExtensionlessLinkDoesNotFollowAnotherLink(t *testing.T) {
 	tree := &tree{dir: dir, dirs: map[string]dirState{}}
 	if !tree.hidesSource(filepath.Join(dir, "tool"), 1) || tree.probed != 0 {
 		t.Fatal("indirect link must degrade coverage without reading the target")
+	}
+}
+
+func TestActivationMarkerDoesNotHideApplicationScript(t *testing.T) {
+	dir := writeTree(t, map[string]string{"app/activate": "", "app/tool": "#!/usr/bin/env python3\nimport requests\n"})
+	g, err := New().ScanImports(t.Context(), dir)
+	if err != nil || !has(g.ImportedModules, "requests") {
+		t.Fatalf("graph = %+v, err = %v", g, err)
+	}
+}
+
+func TestOpenRegularRejectsEscapingLink(t *testing.T) {
+	dir := writeTree(t, map[string]string{"main.py": "import os\n"})
+	outside := writeTree(t, map[string]string{"secret.py": "import requests\n"})
+	if err := os.Symlink(filepath.Join(outside, "secret.py"), filepath.Join(dir, "link.py")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	tr := &tree{dir: dir, root: root}
+	if f, err := tr.openRegular(filepath.Join(dir, "link.py")); err == nil {
+		f.Close()
+		t.Fatal("opened file outside root")
+	}
+}
+
+func TestEntryLimitMarksIncompleteCoverage(t *testing.T) {
+	files := map[string]string{"a.py": "import os\n"}
+	for _, name := range strings.Fields("b c d e f g h i j k") {
+		files[name+".txt"] = "notes"
+	}
+	g, err := (&Scanner{maxFiles: 1, maxFileLen: 1024}).ScanImports(t.Context(), writeTree(t, files))
+	if err != nil || !g.CoverageDegraded {
+		t.Fatalf("entry limit: graph = %+v, err = %v", g, err)
 	}
 }

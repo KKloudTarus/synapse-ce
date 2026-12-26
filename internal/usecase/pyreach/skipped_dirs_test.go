@@ -50,7 +50,7 @@ func TestSkippedDirectoriesHideNoImport(t *testing.T) {
 		"pypy script":                {map[string]string{"tool": "#!/usr/bin/env pypy3\n" + use}, true},
 		"uv script":                  {map[string]string{"tool": "#!/usr/bin/env -S uv run --script\n" + use}, true},
 		"shell script":               {map[string]string{"bin/tool": "#!/bin/sh\n" + use}, false},
-		"installed script":           {map[string]string{"env/bin/activate": "", "env/bin/tool": "#!/x/env/bin/python\n" + use}, false},
+		"installed script":           {map[string]string{"env/pyvenv.cfg": "", "env/bin/activate": "", "env/bin/tool": "#!/x/env/bin/python\n" + use}, false},
 		"conda script":               {map[string]string{"env/conda-meta/history": "", "env/bin/tool": "#!/x/env/bin/python\n" + use}, false},
 		"script named requests":      {map[string]string{"requests": "#!/usr/bin/python3\n" + use}, true},
 		"egg":                        {map[string]string{"eggs/requests-2.egg/EGG-INFO/PKG-INFO": "", "eggs/requests-2.egg/x.py": use}, false},
