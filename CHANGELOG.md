@@ -331,6 +331,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   imported in, and the other record is withheld and disclosed on scans of the packages it names. Re-importing
   the withheld record after the conflict is removed lets it merge and clears its notice. The bulk import, the
   scheduled vulnerability sync and the in-memory store all keep the same winner and withheld record.
+
+- **Scan output names unscanned image platforms in SARIF and marks imported image digests as declared (#2551).**
+  An image index with platforms that were not scanned now adds a `toolExecutionNotifications` warning to SARIF.
+  An image configuration that states only its OS, architecture or variant is compared on those fields against
+  the index platform, and its warning names the fields it stated. A CycloneDX export of an imported SBOM marks
+  `synapse:image:digest` and `synapse:image:index_digest` with a `:source` property saying they are
+  `imported SBOM (declared, not verified)`.
+
 - **A Kubernetes object that gives its `kind` or `apiVersion` twice is reported as unassessed (#2550).** When a
   manifest repeated one of those keys, the object was judged by its first value and a Pod hidden behind a
   ConfigMap was skipped without a word. Any repeated value that names a built-in kind the rules cover, on an
@@ -565,6 +573,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 - **The console serves its own fonts.** It asked Google Fonts for Inter and JetBrains Mono on every page
   load, its own security policy refused the request, and the browser logged an error and used fallback
   fonts. Both fonts now ship with the console, so a page load makes no request to another host. (#2479)
+
+- **The OpenAPI specification describes a privacy policy that the server accepts.** It named the field categories
+  `process_env` and `file_path` where the server knows `process.env` and `file.path`, said that zero turns a limit off,
+  and did not say that `process.env` must be dropped, so every policy written from it was rejected with 400. Without
+  an active policy an agent starts no detection sensor. The specification now has the server's names and limits and a
+  working example.
 
 - **The project Activity page shows whole gate values and readable chart labels.** Between 1280 and
   1440 px the gate cards cut off the threshold, so `100.0% (>= 80.0%)` read as `100.0% (>= 8`. The cards

@@ -2,7 +2,7 @@ package sca
 
 import (
 	"encoding/json"
-	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -33,8 +33,25 @@ func TestImportedImageSBOMKeepsItsImage(t *testing.T) {
 	if err := json.Unmarshal(exported, &got); err != nil {
 		t.Fatal(err)
 	}
-	if len(want.Metadata.Component.Properties) != 4 || fmt.Sprint(got.Metadata.Component.Properties) != fmt.Sprint(want.Metadata.Component.Properties) {
-		t.Fatalf("exported image properties = %+v, want %+v", got.Metadata.Component.Properties, want.Metadata.Component.Properties)
+	wantUploaded := []cdxOutProperty{
+		{Name: cdxImageDigestProperty, Value: img.Digest},
+		{Name: cdxImageIndexDigestProperty, Value: img.IndexDigest},
+		{Name: cdxImageIndexPlatformProperty, Value: img.IndexPlatform},
+		{Name: cdxImagePlatformProperty, Value: img.PlatformString()},
+	}
+	wantExported := []cdxOutProperty{
+		{Name: cdxImageDigestProperty, Value: img.Digest},
+		{Name: "synapse:image:digest:source", Value: "imported SBOM (declared, not verified)"},
+		{Name: cdxImageIndexDigestProperty, Value: img.IndexDigest},
+		{Name: "synapse:image:index_digest:source", Value: "imported SBOM (declared, not verified)"},
+		{Name: cdxImageIndexPlatformProperty, Value: img.IndexPlatform},
+		{Name: cdxImagePlatformProperty, Value: img.PlatformString()},
+	}
+	if !slices.Equal(want.Metadata.Component.Properties, wantUploaded) {
+		t.Fatalf("uploaded properties = %+v, want %+v", want.Metadata.Component.Properties, wantUploaded)
+	}
+	if !slices.Equal(got.Metadata.Component.Properties, wantExported) {
+		t.Fatalf("exported properties = %+v, want %+v", got.Metadata.Component.Properties, wantExported)
 	}
 	// A scan of the imported SBOM parses the stored document again.
 	_, doc, ok, err := s.loadImportedSBOM(ctx, "e1", ScanOptions{})

@@ -34,7 +34,7 @@ func TestAcquireImageIndexAndConfigPlatformDisagree(t *testing.T) {
 		"pinned and requested":       {entry: linux("arm64", ""), config: *linux("amd64", ""), platform: "linux/arm64", pin: true, want: "linux/arm64"},
 		"config without a variant":   {entry: linux("arm64", "v8"), config: *linux("arm64", ""), platform: "linux/arm64/v8"},
 		"config without a platform":  {entry: linux("arm64", ""), platform: "linux/arm64"},
-		"index without a platform":   {config: *linux("arm64", ""), pin: true},
+		"index without a platform":   {config: *linux("arm64", ""), pin: true, want: "linux/amd64"},
 		"another variant":            {entry: linux("arm", "v7"), config: *linux("arm", "v6"), platform: "linux/arm/v7", want: "linux/arm/v7"},
 		"variant not requested":      {entry: linux("arm", "v7"), config: *linux("arm", "v6"), platform: "linux/arm", want: "linux/arm/v7"},
 		"another variant, all":       {entry: linux("arm", "v7"), config: *linux("arm", "v6"), pin: true, want: "linux/arm/v7"},
