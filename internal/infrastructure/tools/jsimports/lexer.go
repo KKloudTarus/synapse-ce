@@ -1,6 +1,9 @@
 package jsimports
 
-import "strings"
+import (
+	"bytes"
+	"strings"
+)
 
 // tokenKind identifies the lexical class of a scanned token. The lexer is deliberately coarse: it
 // classifies only what import extraction needs (identifiers/keywords, string literals, punctuation) and
@@ -140,7 +143,12 @@ type lexer struct {
 	sawJSX bool
 	// malformed records an unterminated construct: the rest of the file cannot be trusted.
 	malformed bool
+	// rewound counts the bytes that were read ahead and given back.
+	rewound int
 }
+
+// maxHazards bounds the hazards kept for one file. A single one already makes the graph partial.
+const maxHazards = 4096
 
 func newLexer(src []byte, jsxAware bool) *lexer {
 	return &lexer{src: src, line: 1, col: 1, jsxAware: jsxAware}
@@ -155,11 +163,23 @@ type cursor struct {
 	col  int
 }
 
-func (l *lexer) mark() cursor   { return cursor{pos: l.pos, line: l.line, col: l.col} }
-func (l *lexer) reset(c cursor) { l.pos, l.line, l.col = c.pos, c.line, c.col }
+func (l *lexer) mark() cursor { return cursor{pos: l.pos, line: l.line, col: l.col} }
+
+// reset returns to c. Text such as a long line of "/[" is read ahead to its end from every position, which takes the
+// square of its size. So the bytes given back are limited, and past the limit the lexer gives the file up. Callers
+// must expect to be at the end then.
+func (l *lexer) reset(c cursor) {
+	l.rewound += l.pos - c.pos
+	l.pos, l.line, l.col = c.pos, c.line, c.col
+	if l.rewound > 8*len(l.src)+64<<10 {
+		l.markMalformed(l.line, "too much text was read twice")
+	}
+}
 
 func (l *lexer) addHazard(k hazardKind, line int, detail string) {
-	l.hazards = append(l.hazards, hazard{kind: k, line: line, detail: detail})
+	if len(l.hazards) < maxHazards || k == hazardMalformedSource {
+		l.hazards = append(l.hazards, hazard{kind: k, line: line, detail: detail})
+	}
 }
 
 // pushFrame adds a context frame, reporting a hazard and refusing once the depth bound is reached.
@@ -293,6 +313,9 @@ func (l *lexer) next() token {
 		switch {
 		case b == '"' || b == '\'':
 			value, escaped, outcome := l.readQuoted(b)
+			if outcome != quotedOK && l.atEnd() {
+				return token{kind: tokenEOF, line: startLine, column: startCol}
+			}
 			switch outcome {
 			case quotedNotAString:
 				// The quote did not open a string (an apostrophe in prose). readQuoted rewound; emit the
@@ -698,7 +721,7 @@ func (l *lexer) genericArrowAhead() bool {
 	case l.src[i] == ',':
 		// `<T,>` is unambiguously a generic parameter list.
 		return true
-	case strings.HasPrefix(string(l.src[i:]), "extends"):
+	case bytes.HasPrefix(l.src[i:], []byte("extends")):
 		return true
 	}
 	// `<T>(` — a generic arrow rather than an element with no attributes.
@@ -735,6 +758,10 @@ func (l *lexer) expressionPosition() bool {
 func (l *lexer) stepJSXTag() (token, bool) {
 	// angleDepth guards a generic type argument in a tag name (`<Select<Option> ...>`) so the tag scan
 	// closes on the tag's own '>' rather than the generic's.
+	//
+	// The text of a tag is skipped, so a comparison that was taken for a tag can hide a loader in it.
+	start, startLine := l.pos, l.line
+	defer func() { l.reportSkippedLoaders(string(l.src[start:min(l.pos, len(l.src))]), startLine) }()
 	for !l.atEnd() {
 		b := l.peek()
 		switch {
@@ -768,8 +795,29 @@ func (l *lexer) stepJSXTag() (token, bool) {
 				l.advance()
 			}
 		case b == '"' || b == '\'':
-			if _, _, outcome := l.readQuoted(b); outcome != quotedOK {
+			quoteStart := l.pos
+			before := quoteStart - 1
+			for before >= start && (l.src[before] == ' ' || l.src[before] == '\t' || l.src[before] == '\r' || l.src[before] == '\n') {
+				before--
+			}
+			if before < start || l.src[before] != '=' {
+				l.markMalformed(l.line, "unexpected quote in jsx tag")
+				return token{}, false
+			}
+			l.advance()
+			for !l.atEnd() && l.peek() != b {
+				if l.atLineTerminator() {
+					l.advanceLineTerminator()
+				} else {
+					l.advance()
+				}
+			}
+			if l.atEnd() {
+				l.markMalformed(startLine, "unterminated jsx attribute")
+			} else {
 				l.advance()
+				l.reportSkippedLoaders(string(l.src[start:quoteStart]), startLine)
+				start, startLine = l.pos, l.line
 			}
 		case b == '{':
 			// Lex the attribute expression as code so its tokens reach the extractor.
@@ -834,13 +882,18 @@ func (l *lexer) stepJSXChildren() (token, bool) {
 			return token{kind: tokenEOF}, true
 		}
 		return l.emit(token{kind: tokenPunct, text: "{", line: line, column: col}), true
+	case l.peek() == '<':
+		// Element text cannot hold a bare '<', so this is a comparison that was taken for an element.
+		l.addHazard(hazardUnsupportedLoader, l.line, "unexpected '<' in jsx text")
+		l.advance()
+		return token{}, false
 	default:
 		l.skipJSXText()
 		return token{}, false
 	}
 }
 
-// skipJSXText consumes element text up to the next '<' or '{'.
+// skipJSXText consumes element text up to the next '<' or '{'. The cursor must not stand on one of them.
 func (l *lexer) skipJSXText() {
 	start := l.pos
 	startLine := l.line
@@ -895,7 +948,7 @@ func (l *lexer) readNumberLike() string {
 // multiCharPuncts are the multi-byte punctuators the extractor must see as single tokens, ordered
 // LONGEST FIRST so a prefix never shadows a longer operator.
 var multiCharPuncts = []string{
-	"...", "===", "!==", "**=", "??=", "&&=", "||=", "?.",
+	"...", "===", "!==", "**=", "??=", "&&=", "||=", "<<=", "<<", "?.",
 	"=>", "==", "!=", "<=", ">=", "&&", "||", "??", "**", "++", "--",
 }
 
