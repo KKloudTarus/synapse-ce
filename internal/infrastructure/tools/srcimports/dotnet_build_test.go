@@ -305,3 +305,51 @@ func TestXAMLReferences(t *testing.T) {
 		t.Errorf("definition of an XML namespace: %+v, %v", graph, err)
 	}
 }
+
+func TestMSBuildFrameworkAndFileBudgets(t *testing.T) {
+	f := readMSBuildFile([]byte("<Project><PropertyGroup><TargetFramework>"+strings.Repeat("x", maxMSBuildValue+1)+"</TargetFramework></PropertyGroup></Project>"), "a.csproj", maxMSBuildItems)
+	if f == nil || !f.unknownFramework || len(f.frameworks) != 0 {
+		t.Fatal("oversized framework must remain unknown")
+	}
+	dir := t.TempDir()
+	body := "<Project />"
+	writeFile(t, filepath.Join(dir, "a.csproj"), body)
+	writeFile(t, filepath.Join(dir, "b.csproj"), body)
+	limits := defaultScanLimits()
+	limits.maxSourceBytes = int64(len(body))
+	own := newOwnPackages(dir, limits)
+	defer own.close()
+	b := msbuildReader{own: own, limits: limits, files: map[string]*msbuildFile{}}
+	first := b.file("a.csproj")
+	if first == nil || b.file("a.csproj") != first || b.unclear {
+		t.Fatal("reusing a cached file consumed the byte budget")
+	}
+	if b.file("b.csproj") != nil || !b.unclear {
+		t.Fatal("exceeding the byte budget must leave the scan unknown")
+	}
+}
+
+func TestMSBuildRemoveWithMultipleImports(t *testing.T) {
+	for _, tc := range []struct {
+		name, project, targets string
+		want                   bool
+	}{
+		{"imports before removal", `<Import Project="../first.props"/><Import Project="../other.props"/><ItemGroup><PackageReference Remove="A"/></ItemGroup>`, "", false},
+		{"import after removal", `<ItemGroup><PackageReference Remove="A"/></ItemGroup><Import Project="../first.props"/>`, "", true},
+		{"implicit targets can add later", `<Import Project="../first.props"/><ItemGroup><PackageReference Remove="A"/></ItemGroup>`, `<Project><ItemGroup><PackageReference Include="A"/></ItemGroup></Project>`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, filepath.Join(dir, "src", "app.csproj"), "<Project>"+tc.project+"</Project>")
+			writeFile(t, filepath.Join(dir, "first.props"), `<Project><ItemGroup><PackageReference Include="A"/></ItemGroup></Project>`)
+			writeFile(t, filepath.Join(dir, "other.props"), "<Project/>")
+			if tc.targets != "" {
+				writeFile(t, filepath.Join(dir, "Directory.Build.targets"), tc.targets)
+			}
+			build := ReadDotNetBuild(t.Context(), dir)
+			if build.OtherCode || build.Packages["a"] != tc.want {
+				t.Fatalf("build = %+v, want package A = %v", build, tc.want)
+			}
+		})
+	}
+}

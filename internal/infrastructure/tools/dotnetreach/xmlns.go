@@ -36,10 +36,16 @@ func serializedString(b []byte) (value string, rest []byte, ok bool) {
 	}
 	n := int(b[0])
 	b = b[1:]
-	if n >= 0x80 {
-		if n >= 0xc0 {
+	if n >= 0xc0 {
+		if n >= 0xe0 || len(b) < 3 {
 			return "", nil, false
 		}
+		n = (n&0x1f)<<24 | int(b[0])<<16 | int(b[1])<<8 | int(b[2])
+		b = b[3:]
+		if n < 1<<14 {
+			return "", nil, false
+		}
+	} else if n >= 0x80 {
 		n = (n&0x3f)<<8 | int(b[0])
 		b = b[1:]
 	}

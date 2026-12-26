@@ -26,8 +26,9 @@ const (
 // source names gets a negative verdict only when no other package and no project out of sight can use it.
 func TestAPackageThatOthersUseGetsNoNegativeVerdict(t *testing.T) {
 	cache := t.TempDir()
+	largeURI := "urn:" + strings.Repeat("a", 16384-4)
 	write(t, filepath.Join(cache, "dapper", "2.0.0", "lib", "net8.0", "Dapper.dll"), string(dotnetreach.AssemblyWithNamespaces(t, "Dapper"))+
-		"XmlnsDefinitionAttribute\x01\x00\x10http://dapper/ui\x09Dapper.UI\x00\x00")
+		"XmlnsDefinitionAttribute\x01\x00\x10http://dapper/ui\x09Dapper.UI\x00\x00\x01\x00\xc0\x00\x40\x00"+largeURI+"\x09Dapper.UI\x00\x00")
 	// assets describes the restore of the project at projectPath. Each target is one framework.
 	assets := func(projectPath, corePath string, targets ...string) string {
 		var frameworks []string
@@ -144,15 +145,32 @@ func TestAPackageThatOthersUseGetsNoNegativeVerdict(t *testing.T) {
 		"such a project in the scan":      {map[string]string{"a/obj/project.assets.json": plain, "core/Core.csproj": none, "a/a.csproj": with(`<ProjectReference Include="..\Core\core.csproj" />`)}, unused},
 		"binary":                          {map[string]string{"a/obj/project.assets.json": plain, "a/a.csproj": with(`<Reference Include="Acme"><HintPath>lib/Acme.dll</HintPath></Reference>`)}, unknown},
 		"binary as a file of the project": {map[string]string{"a/obj/project.assets.json": plain, "a/a.csproj": with(`<None Include="lib\Acme.dll" CopyToOutputDirectory="Always" />`)}, unknown},
-		"assembly of .NET":                {map[string]string{"a/obj/project.assets.json": plain, "a/a.csproj": with(`<Reference Include="System.Web" />`)}, unused},
-		"broken project file":             {map[string]string{"a/obj/project.assets.json": plain, "Directory.Build.targets": "<Project>"}, unknown},
-		"XAML with the library by URL":    {map[string]string{"a/obj/project.assets.json": plain, "a/a.xaml": `<Window xmlns:x="http://dapper/ui" />`}, unknown},
-		"XAML with another library":       {map[string]string{"a/obj/project.assets.json": plain, "a/a.xaml": `<Window xmlns:x="http://example.com/controls" />`}, unused},
-		"XAML with a resource of it":      {map[string]string{"a/obj/project.assets.json": plain, "a/a.xaml": `<Window Source="/Dapper;component/a.xaml" />`}, "reachable"},
-		"XAML that cannot be read":        {map[string]string{"a/obj/project.assets.json": plain, "a/a.xaml": "<Window Title=\"\xfc\" />"}, unknown},
-		"XAML without another library":    {map[string]string{"a/obj/project.assets.json": plain, "a/a.xaml": `<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:l="clr-namespace:App.Views" />`}, unused},
-		"XAML that names the package":     {map[string]string{"a/obj/project.assets.json": plain, "a/a.xaml": `<Window xmlns:d='clr-namespace:Dapper;assembly=Dapper' />`}, "reachable"},
-		"XAML that uses it":               {map[string]string{"a/obj/project.assets.json": plain, "a/a.axaml": `<Window xmlns:d="using:Dapper.Controls" />`}, "reachable"},
+		"added after remove before import": {map[string]string{
+			"a/obj/project.assets.json": plain,
+			"a/a.csproj":                with(`<PackageReference Remove="Wrapper" /></ItemGroup><Import Project="../build/common.props" /><ItemGroup>`),
+			"build/common.props":        `<Project><ItemGroup><PackageReference Include="Wrapper" /></ItemGroup></Project>`,
+		}, unknown},
+		"other project has wrapper": {map[string]string{
+			"a/obj/project.assets.json": plain,
+			"a/a.csproj":                with(`<PackageReference Include="Wrapper" />`),
+			"b/b.csproj":                with(`<PackageReference Include="Wrapper" />`),
+			"b/obj/project.assets.json": assets("/src/b/b.csproj", "", `"Wrapper/1.0.0":{"type":"package"}`),
+		}, unknown},
+		"binary then project": {map[string]string{
+			"a/obj/project.assets.json": plain,
+			"a/a.csproj":                with(`<Reference Include="Acme"><HintPath>lib/Acme.dll</HintPath></Reference><ProjectReference Include="../core/core.csproj" />`),
+			"core/core.csproj":          none,
+		}, unknown},
+		"assembly of .NET":             {map[string]string{"a/obj/project.assets.json": plain, "a/a.csproj": with(`<Reference Include="System.Web" />`)}, unused},
+		"broken project file":          {map[string]string{"a/obj/project.assets.json": plain, "Directory.Build.targets": "<Project>"}, unknown},
+		"XAML with the library by URL": {map[string]string{"a/obj/project.assets.json": plain, "a/a.xaml": `<Window xmlns:x="http://dapper/ui" />`}, unknown},
+		"XAML with a large URI":        {map[string]string{"a/obj/project.assets.json": plain, "a/a.xaml": `<Window xmlns:x="` + largeURI + `" />`}, unknown},
+		"XAML with another library":    {map[string]string{"a/obj/project.assets.json": plain, "a/a.xaml": `<Window xmlns:x="http://example.com/controls" />`}, unused},
+		"XAML with a resource of it":   {map[string]string{"a/obj/project.assets.json": plain, "a/a.xaml": `<Window Source="/Dapper;component/a.xaml" />`}, "reachable"},
+		"XAML that cannot be read":     {map[string]string{"a/obj/project.assets.json": plain, "a/a.xaml": "<Window Title=\"\xfc\" />"}, unknown},
+		"XAML without another library": {map[string]string{"a/obj/project.assets.json": plain, "a/a.xaml": `<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:l="clr-namespace:App.Views" />`}, unused},
+		"XAML that names the package":  {map[string]string{"a/obj/project.assets.json": plain, "a/a.xaml": `<Window xmlns:d='clr-namespace:Dapper;assembly=Dapper' />`}, "reachable"},
+		"XAML that uses it":            {map[string]string{"a/obj/project.assets.json": plain, "a/a.axaml": `<Window xmlns:d="using:Dapper.Controls" />`}, "reachable"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := filepath.Join(t.TempDir(), "repo")

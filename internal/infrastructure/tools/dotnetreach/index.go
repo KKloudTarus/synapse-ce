@@ -54,9 +54,11 @@ func (Loader) LoadReachabilityData(ctx context.Context, dir string, packages []s
 	restored := map[string]bool{}
 	build := srcimports.ReadDotNetBuild(ctx, dir)
 	unseen := build.OtherCode
-	projects := make(map[string]bool, len(build.Projects)) // by lowercased path, because on Windows a reference can differ in case
+	projects := make(map[string]bool, len(build.Projects))
+	projectPackages := make(map[string]map[string]bool, len(build.Projects)) // by lowercased path, because on Windows a reference can differ in case
 	for _, project := range build.Projects {
 		projects[strings.ToLower(project.Path)] = true
+		projectPackages[strings.ToLower(project.Path)] = project.Packages
 	}
 	for _, graph := range graphs {
 		assets, err := parseAssets(graph.content)
@@ -71,6 +73,11 @@ func (Loader) LoadReachabilityData(ctx context.Context, dir string, packages []s
 			unseen = true
 		}
 		resolved, _ := assets.resolveAssemblies(fallbacks)
+		for id := range projectPackages[project] {
+			if _, ok := resolved[id]; !ok {
+				unseen = true
+			}
+		}
 		for id, pa := range resolved {
 			prev, ok := merged[id]
 			if !ok {

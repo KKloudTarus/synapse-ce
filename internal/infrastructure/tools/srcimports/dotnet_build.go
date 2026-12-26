@@ -24,8 +24,9 @@ const (
 
 // DotNetProject is a C#, VB or F# project that the import scan covers.
 type DotNetProject struct {
-	Path           string // of the project file, relative to the scan root and with slashes
-	ReferencesNone bool   // no package, project or file. False when that is unclear.
+	Path           string          // of the project file, relative to the scan root and with slashes
+	ReferencesNone bool            // no package, project or file. False when that is unclear.
+	Packages       map[string]bool // packages referenced by this project
 }
 
 // DotNetBuild is what the MSBuild files below a directory say about the code that the projects use.
@@ -67,11 +68,11 @@ func ReadDotNetBuild(ctx context.Context, dir string) DotNetBuild {
 		}
 	})
 	b.binaries = binaries
-	for _, project := range build.Projects {
+	for i := range build.Projects {
 		if b.unclear || ctx.Err() != nil {
 			break
 		}
-		b.readProject(project.Path)
+		b.readProject(&build.Projects[i])
 	}
 	build.OtherCode = b.unclear || !complete || ctx.Err() != nil
 	return build
@@ -89,33 +90,38 @@ func isMSBuildInput(name string) bool {
 // msbuildReader follows each project through the files that it imports. Paths are compared in lower case, because on
 // Windows a reference can differ in case.
 type msbuildReader struct {
-	own       *ownPackages
-	limits    scanLimits
-	build     *DotNetBuild
-	cancelled func() bool
-	paths     map[string]string       // the MSBuild files of the tree, by lowercased path
-	byName    map[string][]string     // their lowercased paths, by base name
-	binaries  []string                // lowercased paths
-	files     map[string]*msbuildFile // what was read, by path
-	items     int
-	work      int
-	unclear   bool // a project can use code that is out of sight
+	own         *ownPackages
+	limits      scanLimits
+	build       *DotNetBuild
+	cancelled   func() bool
+	paths       map[string]string       // the MSBuild files of the tree, by lowercased path
+	byName      map[string][]string     // their lowercased paths, by base name
+	binaries    []string                // lowercased paths
+	files       map[string]*msbuildFile // what was read, by path
+	items       int
+	work        int
+	sourceBytes int64
+	unclear     bool // a project can use code that is out of sight
 }
 
 // msbuildProject is one project with everything it imports.
 type msbuildProject struct {
-	dir, name  string // of the project file
-	files      map[string]bool
-	read       []*msbuildFile
-	removed    map[string]*msbuildFile // the file that takes a package away again
-	frameworks []string                // lowercased
-	unknown    bool                    // whether an expression can name another framework
-	falsehoods map[*msbuildCondition]bool
+	dir, name     string // of the project file
+	packages      map[string]bool
+	directImports map[string]bool
+	files         map[string]bool
+	read          []*msbuildFile
+	removed       map[string]*msbuildFile // the file that takes a package away again
+	frameworks    []string                // lowercased
+	unknown       bool                    // whether an expression can name another framework
+	falsehoods    map[*msbuildCondition]bool
 }
 
 // readProject adds what the project at p references to the build.
-func (b *msbuildReader) readProject(p string) {
-	project := msbuildProject{dir: path.Dir(p), name: path.Base(p), files: map[string]bool{p: true}, removed: map[string]*msbuildFile{}, falsehoods: map[*msbuildCondition]bool{}}
+func (b *msbuildReader) readProject(result *DotNetProject) {
+	p := result.Path
+	result.Packages = map[string]bool{}
+	project := msbuildProject{packages: result.Packages, directImports: map[string]bool{}, dir: path.Dir(p), name: path.Base(p), files: map[string]bool{p: true}, removed: map[string]*msbuildFile{}, falsehoods: map[*msbuildCondition]bool{}}
 	open := []string{p}
 	add := func(file string) {
 		if !project.files[file] {
@@ -168,6 +174,9 @@ func (b *msbuildReader) readProject(p string) {
 			project.removed[id] = file
 		}
 		for _, framework := range file.frameworks {
+			if project.unknown {
+				break
+			}
 			if slices.Contains(project.frameworks, framework) {
 				continue
 			}
@@ -183,6 +192,16 @@ func (b *msbuildReader) readProject(p string) {
 	for _, pending := range resolved {
 		for _, imported := range b.imported(pending.reference, pending.file, &project) {
 			b.unclear = b.unclear || !project.files[imported]
+			if pending.file == project.read[0] {
+				project.directImports[imported] = true
+			}
+		}
+	}
+	for _, file := range project.read[1:] {
+		lower := strings.ToLower(file.name)
+		if lower == "directory.build.targets" || strings.HasSuffix(lower, ".user") {
+			clear(project.directImports)
+			break
 		}
 	}
 	project.unknown = project.unknown || len(project.frameworks) == 0
@@ -203,17 +222,18 @@ func (b *msbuildReader) spend(n int) bool {
 }
 
 func (b *msbuildReader) apply(item msbuildItem, file *msbuildFile, project *msbuildProject) {
-	if item.kind == msbuildPackage && b.build.Packages[item.value] || project.never(item.condition) {
+	if item.kind == msbuildPackage && project.packages[item.value] || project.never(item.condition) {
 		return
 	}
 	switch item.kind {
 	case msbuildPackage:
-		if by := project.removed[item.value]; by != nil && by != file {
+		if by := project.removed[item.value]; by == project.read[0] && by != file && project.directImports[path.Join(file.dir, file.name)] {
 			return
 		}
 		b.build.Packages[item.value] = true
+		project.packages[item.value] = true
 	case msbuildProjectFile:
-		b.unclear = !b.scanned(item.value, file, project)
+		b.unclear = b.unclear || !b.scanned(item.value, file, project)
 	case msbuildSource:
 		// A property that nothing sets is the output of the build in most cases.
 		p, known := b.resolve(item.value, file, project, project.dir)
@@ -257,8 +277,12 @@ func (b *msbuildReader) file(p string) *msbuildFile {
 		return file
 	}
 	var file *msbuildFile
-	if content, ok := readThroughRoot(b.own.root, p, b.limits.maxFileBytes); ok && len(b.files) < b.limits.maxFiles {
-		file = readMSBuildFile(content, p, maxMSBuildItems-b.items)
+	remaining := b.limits.maxSourceBytes - b.sourceBytes
+	if remaining >= 0 && len(b.files) < b.limits.maxFiles {
+		if content, ok := readThroughRoot(b.own.root, p, min(b.limits.maxFileBytes, remaining)); ok {
+			b.sourceBytes += int64(len(content))
+			file = readMSBuildFile(content, p, maxMSBuildItems-b.items)
+		}
 	}
 	if file == nil {
 		b.unclear = true
@@ -724,6 +748,7 @@ func readMSBuildFile(content []byte, p string, limit int) *msbuildFile {
 				property, text = len(open), nil
 			}
 			if element.name == "import" && attribute(token, "Sdk") == "" {
+				clear(file.removed)
 				for value := range strings.SplitSeq(attribute(token, "Project"), ";") {
 					file.add(msbuildImport, value, element.condition)
 				}
@@ -783,6 +808,10 @@ func msbuildText(value string) string {
 func (f *msbuildFile) property(name, value string, condition *msbuildCondition) {
 	switch name {
 	case "targetframework", "targetframeworks":
+		if len(value) > maxMSBuildValue {
+			f.unknownFramework = true
+			return
+		}
 		for framework := range strings.SplitSeq(strings.ToLower(value), ";") {
 			switch framework = strings.TrimSpace(framework); {
 			case framework == "" || framework == "$(targetframework)" || framework == "$(targetframeworks)":
@@ -794,6 +823,7 @@ func (f *msbuildFile) property(name, value string, condition *msbuildCondition) 
 		}
 	default:
 		if importPropertyRE.MatchString(name) && strings.TrimSpace(value) != "" {
+			clear(f.removed)
 			f.add(msbuildImport, value, condition)
 		}
 		if f.limit--; len(value) > maxMSBuildValue {
