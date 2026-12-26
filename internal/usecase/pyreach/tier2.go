@@ -193,9 +193,9 @@ func (a *Tier2Analyzer) answerableSubjects(ctx context.Context, dir string, subj
 		case len(positive) > 0:
 			// One reached affected symbol proves the finding reachable even if another advisory symbol is
 			// unplaceable. Pass only positive subjects so the sealed path is real evidence.
-			out = append(out, pythonReachabilitySubject{FindingID: subject.FindingID, Symbols: sortedUniqueStrings(positive)})
+			out = append(out, pythonReachabilitySubject{FindingID: subject.FindingID, Symbols: sortedUniqueStrings(positive), UsedByPackages: subject.UsedByPackages})
 		case allPlaceable:
-			out = append(out, pythonReachabilitySubject{FindingID: subject.FindingID, Symbols: append([]string(nil), subject.Symbols...)})
+			out = append(out, pythonReachabilitySubject{FindingID: subject.FindingID, Symbols: append([]string(nil), subject.Symbols...), UsedByPackages: subject.UsedByPackages})
 		}
 	}
 	return out, nil

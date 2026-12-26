@@ -550,7 +550,7 @@ func encodeNPMSubjects(subjects []ports.ReachabilitySubject) []ports.Reachabilit
 			encoded = append(encoded, subject)
 		}
 		if len(encoded) > 0 {
-			out = append(out, ports.ReachabilitySubject{FindingID: s.FindingID, Symbols: encoded})
+			out = append(out, ports.ReachabilitySubject{FindingID: s.FindingID, Symbols: encoded, UsedByPackages: s.UsedByPackages})
 		}
 	}
 	return out

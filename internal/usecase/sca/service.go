@@ -118,6 +118,7 @@ type Service struct {
 	rustSymbolReachability           ports.ReachabilityRecorder            // optional deterministic Tier-2 Rust affected-symbol reachability (raise-only)
 	jsReachability                   jsSBOMReachabilityRecorder            // optional deterministic Tier-1 JavaScript import-reachability proof
 	jsSymbolReachability             jsSBOMReachabilityRecorder            // optional deterministic Tier-2 JavaScript affected-export proof
+	packageDependents                ports.PackageDependents               // reads which packages other packages use; nil allows no import-based negative
 	srcReachability                  map[string]ports.ReachabilityRecorder // optional Tier-1 provers keyed by package-URL type
 	srcSymbolReachability            map[string]ports.ReachabilityRecorder // optional Tier-2 raise-only symbol provers keyed by package-URL type (php/ruby/dotnet)
 	correlation                      ports.CorrelationRecorder             // optional cross-check disagreement → judgment minter
@@ -5519,9 +5520,13 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	// (LLM Tier-1.5) reachability claims. A no-coverage/un-buildable target (e.g. non-Go, or no module
 	// cache) returns an error here – IGNORED: reachability is an enhancement, so the prior tier stands and
 	// the scan is never failed (mirrors the best-effort sbom/risk enrichers). Runs while ws.Dir still exists.
+	var use packageUse
+	if opts.scansVulnerabilities() && s.recordsImportReachability() {
+		use = s.packageUseIn(ctx, ws.Dir, result.Findings, result.Vulnerabilities, result.SBOM)
+	}
 	if opts.scansVulnerabilities() && s.reachability != nil {
 		if subs := reachabilitySubjects(result.Findings, result.Vulnerabilities); len(subs) > 0 {
-			_, _ = s.reachability.Record(ctx, engagementID, ws.Dir, subs)
+			_, _ = s.reachability.Record(ctx, engagementID, ws.Dir, use.mark(subs))
 		}
 	}
 
@@ -5549,7 +5554,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	// IGNORED (the prior tier stands; never a false "not reachable"). Runs while ws.Dir still exists.
 	if opts.scansVulnerabilities() && s.pyReachability != nil {
 		if subs := pyReachabilitySubjects(result.Findings, result.Vulnerabilities, result.SBOM); len(subs) > 0 {
-			_, _ = s.pyReachability.Record(ctx, engagementID, ws.Dir, subs)
+			_, _ = s.pyReachability.Record(ctx, engagementID, ws.Dir, use.mark(subs))
 		}
 	}
 
@@ -5557,7 +5562,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	// incomplete negative is filtered by the recorder and therefore leaves the Tier-1 judgment standing.
 	if opts.scansVulnerabilities() && s.pySymbolReachability != nil {
 		if subs := pySymbolReachabilitySubjects(result.Findings, result.Vulnerabilities, result.SBOM); len(subs) > 0 {
-			_, _ = s.pySymbolReachability.Record(ctx, engagementID, ws.Dir, subs)
+			_, _ = s.pySymbolReachability.Record(ctx, engagementID, ws.Dir, use.mark(subs))
 		}
 	}
 	// Tier-2 Rust affected-symbol reachability (raise-only): raise a finding whose vulnerable crate function
@@ -5577,7 +5582,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 				continue
 			}
 			if subs := ecosystemReachabilitySubjects(result.Findings, result.Vulnerabilities, result.SBOM, eco.prefix); len(subs) > 0 {
-				_, _ = recorder.Record(ctx, engagementID, ws.Dir, subs)
+				_, _ = recorder.Record(ctx, engagementID, ws.Dir, use.mark(subs))
 			}
 		}
 	}
@@ -5603,7 +5608,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	// is IGNORED here: reachability is an enhancement, so the prior tier stands and the scan never fails.
 	if opts.scansVulnerabilities() && s.jsReachability != nil {
 		if subs := jsReachabilitySubjects(result.Findings, result.Vulnerabilities, result.SBOM); len(subs) > 0 {
-			_, _ = s.jsReachability.RecordWithSBOM(ctx, engagementID, ws.Dir, result.SBOM, subs)
+			_, _ = s.jsReachability.RecordWithSBOM(ctx, engagementID, ws.Dir, result.SBOM, use.mark(subs))
 		}
 	}
 
@@ -5613,7 +5618,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	// leaves both records, with the stronger one superseding.
 	if opts.scansVulnerabilities() && s.jsSymbolReachability != nil {
 		if subs := jsSymbolReachabilitySubjects(result.Findings, result.Vulnerabilities, result.SBOM); len(subs) > 0 {
-			_, _ = s.jsSymbolReachability.RecordWithSBOM(ctx, engagementID, ws.Dir, result.SBOM, subs)
+			_, _ = s.jsSymbolReachability.RecordWithSBOM(ctx, engagementID, ws.Dir, result.SBOM, use.mark(subs))
 		}
 	}
 

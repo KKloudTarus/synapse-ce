@@ -162,3 +162,23 @@ func TestSymbolRecorderRaiseOnlyMintsReachable(t *testing.T) {
 		t.Fatalf("want reachable, got %+v", judgments.minted[0].claim)
 	}
 }
+
+// A package that others use keeps the mark on its way to the coordinator.
+func TestSymbolRecorderGivesNoNegativeForAPackageThatOthersUse(t *testing.T) {
+	graph, result := graphWith("src/a.ts", []modulegraph.Edge{namedEdge("src/a.ts", "chunk")}, nil)
+	for _, used := range []bool{false, true} {
+		r, judgments, doc := symbolRecorderFor(t, graph, result)
+		if _, err := r.RecordWithSBOM(context.Background(), "eng1", "/ws", doc, []ports.ReachabilitySubject{
+			{FindingID: "f1", Symbols: []string{mustSubject(t, lodashPURL, "template")}, UsedByPackages: used},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if minted := len(judgments.minted) > 0; minted == used {
+			t.Errorf("used = %t: minted = %t", used, minted)
+		}
+	}
+	encoded := EncodeNPMSubjects([]ports.ReachabilitySubject{{FindingID: "f1", Symbols: []string{"template"}, PackagePURL: lodashPURL, UsedByPackages: true}})
+	if len(encoded) != 1 || !encoded[0].UsedByPackages {
+		t.Errorf("the encoded subject lost its mark: %+v", encoded)
+	}
+}

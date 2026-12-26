@@ -3,6 +3,7 @@ package reachproof
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -496,5 +497,30 @@ func TestGoBinaryTier2ActorsAndRaiseOnly(t *testing.T) {
 	}
 	if judgment.IsDeterministicReachabilityProof(judgment.Tier2, proposer, verifier) {
 		t.Fatal("Go-binary symbol actors must NOT be a deterministic reachability proof (raise-only)")
+	}
+}
+
+// A package that another package uses can run without a first-party reference. Only the negative is withheld.
+func TestAPackageThatOthersUseGetsNoNegative(t *testing.T) {
+	for _, tier := range []judgment.ReachabilityTier{judgment.Tier1, judgment.Tier2} {
+		rec := &fakeRecorder{}
+		c, err := NewCoordinatorForTier(fakeAnalyzer{res: []reachability.Result{{Symbol: "dead"}, {Symbol: "live", Reachable: true}}}, rec, &fakeAudit{}, fakeClock{}, tier)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Record(context.Background(), "eng-1", "/work", []ports.ReachabilitySubject{
+			{FindingID: "dead", Symbols: []string{"dead"}, UsedByPackages: true},
+			{FindingID: "live", Symbols: []string{"live"}, UsedByPackages: true},
+			{FindingID: "unused", Symbols: []string{"dead"}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]judgment.ReachabilityState{}
+		for _, p := range rec.proposes {
+			got[string(p.subjectID)] = p.claim.Reachable
+		}
+		if want := map[string]judgment.ReachabilityState{"live": judgment.Reachable, "unused": judgment.NotReachable}; !maps.Equal(got, want) {
+			t.Errorf("%s: %v, want %v", tier, got, want)
+		}
 	}
 }

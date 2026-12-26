@@ -404,7 +404,7 @@ func (a *SymbolAnalyzer) answerableSymbolSubjects(ctx context.Context, dir strin
 			symbols = append(symbols, raw)
 		}
 		if len(symbols) > 0 {
-			out = append(out, ports.ReachabilitySubject{FindingID: subject.FindingID, Symbols: symbols})
+			out = append(out, ports.ReachabilitySubject{FindingID: subject.FindingID, Symbols: symbols, UsedByPackages: subject.UsedByPackages})
 		}
 	}
 	return out, nil
