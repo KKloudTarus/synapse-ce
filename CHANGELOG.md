@@ -326,6 +326,27 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Terraform open-network attribution checks port bounds and keeps rule blocks separate (#2004).**
+  Rules missing one of `from_port`/`to_port` (or setting `null`), inverted or out-of-range ports, mixed literal
+  and unresolved port lists such as `["22", var.extra]`, and Azure `protocol = "*"` rules with a concrete port now
+  stay unclassified with the specific reason instead of claiming a service or falling back to `tcp port 0`, while
+  GCP `allow` blocks omitting `ports` report all ports (`0-65535`) as generic exposure. Nested `tags` maps, quoted
+  braces and inline comments no longer mix fields between rule blocks. Reports omit raw `for_each` keys.
+  Multiple instances of the same rule on one source line can still share a finding.
+
+- **Project and branch issue lists stay fast with many issues (#2554).** The project list reads a compact
+  analysis summary and maintained issue-type totals instead of every issue row, and a branch issue page
+  filters, counts and pages in PostgreSQL from an indexed per-analysis projection instead of loading the whole
+  analysis into memory. The first read of an older branch analysis builds its index. Stores without
+  these indexes keep the previous read path.
+- **Kubernetes scanning evaluates ephemeral containers on pod-bearing manifests (#2005).**
+  Ephemeral containers keep their class, name and field line on Pods,
+  workload controllers, CronJobs, core `v1` `PodTemplate`s and legacy `EphemeralContainers` objects,
+  while app, init and Job findings keep their identity. Legacy `EphemeralContainers` updates with
+  `runAsNonRoot: false` and no `runAsUser` are reported as unevaluated instead of root, Kustomize JSON
+  6902 `remove` patches name the patch that removed a hardening field. Existing finding keys are
+  preserved. Findings sharing a rule and source line can still share a stored row when no rendered
+  or list-item identity is available.
 - **When two advisory records claim the same alias for different CVEs, the catalog keeps a stable winner (#2358).**
   The record that sorts first by source id and then record id stays current, whatever order the records are
   imported in, and the other record is withheld and disclosed on scans of the packages it names. Re-importing
@@ -659,6 +680,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   after the upgrade. The kill switch also no longer cancels the halt orders it has just sent to the agents, nor
   the observation orders that verify commands dispatched before the halt. A halt stays in force: there is no
   way yet to allow new response actions after it.
+
+- **Fleet agents behind one address no longer share a budget of 60 requests per minute.** That limit is meant for
+  enrolment and failed authentication, and it also counted every request of an authenticated agent. One busy agent,
+  or a few agents behind one proxy, got 429 and sent telemetry up to half a minute late. A request that
+  authenticates now counts only against the limit of its agent, 120 per minute. Certificate renewals have a separate
+  limit of the same size.
 
 - **A C/C++ scan has a limit on the calls it remembers.** Every distinct call that the scan could not tie to a library
   was kept in memory, so a repository of generated names could exhaust the server. A long alias had the same
