@@ -105,8 +105,9 @@ func readRustCrate(manifest string) rustCrate {
 	c := rustCrate{names: map[string]bool{}, build: map[string]bool{}, own: map[string]bool{}, script: "build.rs"}
 	table, text := "", ""
 	add := func(table, key string) {
-		key = strings.ToLower(strings.Trim(strings.TrimSpace(key), `"'`))
-		c.keys = append(c.keys, key)
+		key = strings.Trim(strings.TrimSpace(key), `"'`)
+		// Package IDs are normalized, but Rust resolves crate names case-sensitively.
+		c.keys = append(c.keys, strings.ToLower(key))
 		switch name := rustCrateNames.Replace(key); {
 		case strings.HasPrefix(table, "target."):
 			// No build target is established for the scanned sources.
@@ -148,7 +149,7 @@ func readRustCrate(manifest string) rustCrate {
 				c.renamed = append(c.renamed, strings.ToLower(m[1]))
 			}
 		} else if m := cargoNameRE.FindStringSubmatch(line); m != nil && (table == "package" || table == "lib") {
-			c.own[rustCrateNames.Replace(strings.ToLower(m[1]))] = true
+			c.own[rustCrateNames.Replace(m[1])] = true
 		} else if key, value, ok := strings.Cut(line, "="); ok && table == "package" && strings.TrimSpace(key) == "build" && strings.TrimSpace(value) == "false" {
 			c.script = ""
 		} else if m := cargoBuildRE.FindStringSubmatch(line); m != nil && table == "package" {
@@ -161,10 +162,11 @@ func readRustCrate(manifest string) rustCrate {
 // rustToolchain are the names of paths that lead to no dependency, also in an import.
 var rustToolchain = words(`crate self super std core alloc proc_macro test`)
 
-// rustBuiltin are the other names that need no import: tools, primitive types, and the types and traits of the prelude.
-var rustBuiltin = words(`rustfmt clippy rustdoc diagnostic miri rust_analyzer
-	bool char str u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize f16 f32 f64 f128
-	Self Option Some None Result Ok Err Box String Vec ToString ToOwned Clone Copy Send Sized Sync Unpin Drop
+var rustTools = words(`rustfmt clippy rustdoc diagnostic miri rust_analyzer`)
+
+// A matching package key cannot prove who exports a prelude name.
+var rustPrelude = words(`bool char str u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize f16 f32 f64 f128
+	Option Some None Result Ok Err Box String Vec ToString ToOwned Clone Copy Send Sized Sync Unpin Drop
 	Fn FnMut FnOnce AsyncFn AsyncFnMut AsyncFnOnce AsMut AsRef From Into TryFrom TryInto FromIterator Iterator IntoIterator
 	DoubleEndedIterator ExactSizeIterator Extend Default Eq PartialEq Ord PartialOrd Future IntoFuture`)
 
@@ -235,7 +237,7 @@ func (o *rustOwners) add(file string, names rustNames) {
 		if o.remaining < 0 {
 			return
 		}
-		unknown[strings.Clone(strings.ToLower(name))] = strings.Clone(imported)
+		unknown[strings.Clone(name)] = strings.Clone(imported)
 	}
 	if len(unknown) > 0 {
 		o.files[file] = rustFile{target, unknown}
@@ -272,7 +274,10 @@ func (o *rustOwners) packages(crates map[string]rustCrate) (names []string, all 
 		}
 		library := crate.library || o.libraries[dir]
 		for name, module := range file.unknown {
-			if !declared[name] && !(library && crate.own[name]) && !o.modules[file.target][module] {
+			if o.modules[file.target][module] {
+				continue
+			}
+			if rustPrelude[name] || rustTools[name] || !declared[name] && !(library && crate.own[name]) {
 				names = append(names, crate.keys...)
 				added[dir] = true
 				break

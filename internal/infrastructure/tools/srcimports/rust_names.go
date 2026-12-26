@@ -97,7 +97,9 @@ func (r *rustNameReader) read() {
 			if afterPath || !t.raw && rustKeywords[t.text] || r.previous.kind == '.' || r.previous.kind == '$' || ahead.next().kind != rustSeparator || ahead.next().kind == '<' {
 				break // not the start of a path, or the type arguments of a function
 			}
-			r.uses(t.text, absolute, false)
+			if r.brackets == 0 || r.previous.kind != '[' || !rustTools[t.text] {
+				r.uses(t.text, absolute, false)
+			}
 		}
 		inPath, leading = false, false
 		r.previous = t
@@ -153,12 +155,7 @@ func (r *rustNameReader) item(word string) bool {
 			return false
 		}
 		r.lexer = ahead
-		switch name.text {
-		case "self", "std", "core", "alloc", "proc_macro", "test": // of the project or the toolchain
-		default: // always a crate, also with the name of a type
-			r.names.roots = append(r.names.roots, name.text)
-			r.names.unknown[name.text] = ""
-		}
+		r.uses(name.text, true, true)
 		if as, alias := ahead.next(), ahead.next(); as.kind == rustName && as.text == "as" && alias.kind == rustName {
 			r.lexer = ahead
 			r.scope().declare(alias.text, "")
@@ -347,11 +344,11 @@ func (r *rustNameReader) typeParams(l rustLexer) {
 
 // uses records that a path starts with name. An absolute one starts with a crate, whatever is in scope.
 func (r *rustNameReader) uses(name string, absolute, imported bool) {
-	if name == "" || rustToolchain[name] || !absolute && !imported && (rustBuiltin[name] || r.params[name]) {
+	if name == "" || rustToolchain[name] || !absolute && !imported && (name == "Self" || r.params[name]) {
 		return
 	}
-	// Uppercase expressions may name a type. Retain uncertainty without asserting a crate match.
-	if absolute || imported || !startsUpper(name) {
+	// An external crate can shadow prelude types. Keep ambiguous paths pending without asserting a crate match.
+	if (absolute || imported || !startsUpper(name)) && !rustPrelude[name] && !rustTools[name] {
 		r.names.roots = append(r.names.roots, name)
 	}
 	if absolute {
