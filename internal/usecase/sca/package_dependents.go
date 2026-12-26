@@ -2,6 +2,7 @@ package sca
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
@@ -18,6 +19,17 @@ var importReachabilityEcosystems = map[string]bool{"pypi": true, "npm": true, "c
 // SetPackageDependents configures the reader of lock files. Without one, no package gets a not-reachable verdict from
 // the absence of an import, because another package can use it.
 func (s *Service) SetPackageDependents(r ports.PackageDependents) { s.packageDependents = r }
+
+// namedEcosystems are those whose packages can run because a command or a setting names them. A crate runs only when
+// source uses it.
+var namedEcosystems = map[string]bool{"pypi": true, "npm": true, "composer": true, "gem": true}
+
+// SetPackageMentions configures the search for packages that the tree names outside its manifests. names returns the
+// other names of a package, such as the one that source imports, and an empty one when nothing has to name it. Without
+// a search, no package of these ecosystems gets a not-reachable verdict.
+func (s *Service) SetPackageMentions(m ports.PackageMentions, names func(purlType, pkg string) []string) {
+	s.packageMentions, s.packageNames = m, names
+}
 
 // recordsImportReachability reports whether a recorder is configured that reads UsedByPackages.
 func (s *Service) recordsImportReachability() bool {
@@ -100,6 +112,8 @@ func (s *Service) packageUseIn(ctx context.Context, dir string, findings []findi
 			sbomUsed[c.PURL] = true
 		}
 	}
+	named := map[string][]string{}       // the names to look for, by package URL
+	matching := map[shared.ID][]string{} // the packages that a finding can be about
 	for _, f := range findings {
 		v, ok := byDedup[f.DedupKey]
 		if !ok {
@@ -135,9 +149,45 @@ func (s *Service) packageUseIn(ctx context.Context, dir string, findings []findi
 				use[f.ID] = true
 				break
 			}
+			if namedEcosystems[ecosystem] {
+				matching[f.ID] = append(matching[f.ID], purl)
+				named[purl] = s.namesOf(ecosystem, v.Component, packages)
+			}
 		}
 	}
+	used := s.mentionedPackages(ctx, dir, named)
+	for id, purls := range matching {
+		use[id] = use[id] || slices.ContainsFunc(purls, func(purl string) bool { return used[purl] })
+	}
 	return use
+}
+
+// namesOf returns what a command, a setting or a script can call a package.
+func (s *Service) namesOf(ecosystem, name string, packages ports.DependentPackages) []string {
+	names := append([]string{name}, packages.Programs[packages.Normalize(name)]...)
+	if s.packageNames != nil {
+		names = append(names, s.packageNames(ecosystem, name)...)
+	}
+	return names
+}
+
+// mentionedPackages returns the packages that the tree names, or all of them when that is not known.
+func (s *Service) mentionedPackages(ctx context.Context, dir string, named map[string][]string) map[string]bool {
+	used := map[string]bool{}
+	var mentioned map[string]bool
+	complete := false
+	if s.packageMentions != nil && len(named) > 0 {
+		var err error
+		if mentioned, complete, err = s.packageMentions.Mentioned(ctx, dir, named); err != nil {
+			complete = false
+		}
+	}
+	for purl, names := range named {
+		if !complete || mentioned[purl] || slices.Contains(names, "") { // it can run under an unknown name, or without one
+			used[purl] = true
+		}
+	}
+	return used
 }
 
 // readDependents returns an incomplete answer when a component of the document is in no lock file, because its

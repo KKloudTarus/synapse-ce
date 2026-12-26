@@ -571,6 +571,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   many incidents and notifications at once. A skipped timeline is no longer reported again by every later
   snapshot, also for a detection over its reference limit.
 
+- **A package that a command or a setting names is no longer reported as `not_reachable`.** The import analysis reads
+  only imports, so `gunicorn` in a container command, `next` in an npm script or `corsheaders` in the Django settings
+  looked unused. A scan now searches the tree outside the dependency manifests for the names and programs of each
+  Python, npm, Composer and gem package with a finding, and gives no verdict for those it finds.
+
 - **Asset findings show only a confirmed reachability.** The findings of a Business Asset took the reachability from
   the strongest claim, even when nobody had confirmed it or a reviewer had refuted it, so a proposal could replace
   a proven result. The API still lists unconfirmed claims in the history with their status.

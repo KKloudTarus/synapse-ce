@@ -1968,6 +1968,16 @@ type DependentPackages struct {
 	Locked      map[string]bool          // every package of a lock file, by LockedPackage
 	Depended    map[string]bool          // the packages that another package depends on
 	Complete    bool                     // false when a lock file could not be read
+	// Programs are the commands that a package installs, by normalized name. An empty one has an unknown name.
+	Programs map[string][]string
+}
+
+// PackageMentions finds packages that a tree names outside its dependency manifests, such as in a container command or a
+// setting. They can run although no first-party source imports them.
+type PackageMentions interface {
+	// Mentioned returns the keys of names of which the tree at dir mentions a name. complete is false when a part of the
+	// tree was not read.
+	Mentioned(ctx context.Context, dir string, names map[string][]string) (mentioned map[string]bool, complete bool, err error)
 }
 
 // LockedPackage is the key of DependentPackages.Locked for a normalized name. A leading v is no part of the version.

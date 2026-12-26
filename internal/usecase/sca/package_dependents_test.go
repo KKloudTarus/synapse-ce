@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/KKloudTarus/synapse-ce/internal/composition/packagenames"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/evidence"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/judgment"
@@ -23,6 +24,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/jsresolve"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/lockdeps"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/ownsbom"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/pkgmentions"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/pyimports"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/srcimports"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/analysis"
@@ -107,6 +109,7 @@ func dependentsService(t *testing.T, files map[string]string, dependents ports.P
 	if dependents != nil {
 		svc.SetPackageDependents(dependents)
 	}
+	svc.SetPackageMentions(pkgmentions.New(), packagenames.Other)
 	return svc
 }
 
@@ -371,7 +374,7 @@ func TestPackageUseRequiresGraphAndHonorsSBOMEdges(t *testing.T) {
 		"project parent":      {[]sbom.Dependency{{Ref: "app", ProjectRoot: true, DependsOn: []string{"child-ref"}}}, false, false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			s := &Service{packageDependents: completeDependents{}}
+			s := &Service{packageDependents: completeDependents{}, packageMentions: fixedMentions{complete: true}}
 			use := s.packageUseIn(t.Context(), "", findings, vulns, &sbom.SBOM{Components: components, Dependencies: tc.edges})
 			subjects := use.mark([]ports.ReachabilitySubject{{FindingID: "child"}, {FindingID: "unused"}})
 			if subjects[0].UsedByPackages != tc.child || subjects[1].UsedByPackages != tc.unused {
@@ -421,7 +424,7 @@ func TestPackageUseKeepsEcosystemsSeparate(t *testing.T) {
 		{Name: "unused", Version: "1", PURL: v.PackagePURL},
 		{Name: "unused", Version: "1", PURL: "pkg:npm/unused@1"},
 	}, Dependencies: []sbom.Dependency{{Ref: "root", ProjectRoot: true, DependsOn: []string{v.PackagePURL}}}}
-	use := (&Service{packageDependents: completeDependents{}}).packageUseIn(t.Context(), "", []finding.Finding{f}, []vulnerability.Vulnerability{v}, doc)
+	use := (&Service{packageDependents: completeDependents{}, packageMentions: fixedMentions{complete: true}}).packageUseIn(t.Context(), "", []finding.Finding{f}, []vulnerability.Vulnerability{v}, doc)
 	if use.mark([]ports.ReachabilitySubject{{FindingID: f.ID}})[0].UsedByPackages {
 		t.Fatal("unrelated npm component hid PyPI verdict")
 	}
@@ -433,12 +436,82 @@ func TestGraphWithKnownUnusedPackageAcrossEcosystems(t *testing.T) {
 			v := vulnerability.Vulnerability{ID: "test", Component: "unused", Version: "1", PackagePURL: "pkg:" + eco + "/unused@1"}
 			f := finding.Finding{ID: "finding", DedupKey: vulnDedupKey(v)}
 			doc := &sbom.SBOM{Components: []sbom.Component{{Name: "unused", Version: "1", PURL: v.PackagePURL}}, Dependencies: []sbom.Dependency{{Ref: "root", ProjectRoot: true, DependsOn: []string{v.PackagePURL}}}}
-			use := (&Service{packageDependents: completeDependents{}}).packageUseIn(t.Context(), "", []finding.Finding{f}, []vulnerability.Vulnerability{v}, doc)
+			use := (&Service{packageDependents: completeDependents{}, packageMentions: fixedMentions{complete: true}}).packageUseIn(t.Context(), "", []finding.Finding{f}, []vulnerability.Vulnerability{v}, doc)
 			if use.mark([]ports.ReachabilitySubject{{FindingID: f.ID}})[0].UsedByPackages {
 				t.Fatal("unused " + strings.ToUpper(eco) + " package marked used")
 			}
 		})
 	}
+}
+
+// named runs without an import in first-party source, because a command or a setting names it. unused does not run.
+func TestAPackageThatACommandOrASettingNames(t *testing.T) {
+	poetry := func(name string) map[string]string {
+		return map[string]string{
+			"pyproject.toml": "[project]\nname = \"app\"\nversion = \"1\"\ndependencies = [\"" + name + "\", \"unused\", \"lib\"]\n",
+			"app.py":         "import os\n",
+			"poetry.lock": "[[package]]\nname = \"" + name + "\"\nversion = \"1.0\"\n\n[[package]]\nname = \"unused\"\nversion = \"1.0\"\n\n" +
+				"[package.dependencies]\nlib = \"*\"\n\n[[package]]\nname = \"lib\"\nversion = \"1.0\"\n",
+		}
+	}
+	npm := func(name, bin, scripts string) map[string]string {
+		return map[string]string{
+			"package.json": `{"name": "app", "scripts": ` + scripts + `, "dependencies": {"` + name + `": "1.0.0", "unused": "1.0.0"}}`,
+			"index.js":     "console.log(1);\n",
+			"package-lock.json": `{"name": "app", "lockfileVersion": 3, "packages": {
+"": {"name": "app", "dependencies": {"` + name + `": "1.0.0", "unused": "1.0.0"}},
+"node_modules/` + name + `": {"version": "1.0.0", "bin": ` + bin + `},
+"node_modules/unused": {"version": "1.0.0"}}}`,
+		}
+	}
+	for name, tc := range map[string]struct {
+		files         map[string]string
+		file, content string
+		named         string
+	}{
+		"container command":  {poetry("gunicorn"), "Dockerfile", "CMD [\"gunicorn\", \"app:app\"]\n", "gunicorn"},
+		"procfile":           {poetry("uvicorn"), "Procfile", "web: uvicorn app:app\n", "uvicorn"},
+		"unit file":          {poetry("gunicorn"), "deploy/app.service", "[Service]\nExecStart=/srv/venv/bin/gunicorn app:app\n", "gunicorn"},
+		"django setting":     {poetry("django-cors-headers"), "settings.py", "INSTALLED_APPS = [\"corsheaders\"]\n", "django-cors-headers"},
+		"django image field": {poetry("pillow"), "", "", "pillow"},
+		"django hasher":      {poetry("argon2-cffi"), "settings.py", "PASSWORD_HASHERS = [\"django.contrib.auth.hashers.Argon2PasswordHasher\"]\n", "argon2-cffi"},
+		"import name":        {poetry("python-slugify"), "app.py", "from slugify import slugify\n", "python-slugify"},
+		"celery setting":     {poetry("django-celery-beat"), "app/celery.py", "SCHEDULER = \"django_celery_beat.schedulers:DatabaseScheduler\"\n", "django-celery-beat"},
+		"pytest plugin":      {poetry("pytest-asyncio"), "", "", "pytest-asyncio"},
+		"ci command":         {poetry("uvicorn"), ".github/workflows/test.yml", "run: uvicorn app:app\n", "uvicorn"},
+		"logging class":      {poetry("python-json-logger"), "logging.py", "CLASS = 'pythonjsonlogger.jsonlogger.JsonFormatter'\n", "python-json-logger"},
+		"attrs alias":        {poetry("attrs"), "app.py", "import attr\n", "attrs"},
+		"git alias":          {poetry("gitpython"), "app.py", "from git import Repo\n", "gitpython"},
+		"escaped command":    {npm("next", `{"next":"next"}`, `{"start":"n\u0065xt start"}`), "", "", "next"},
+		"npm serve":          {npm("pm2", `{"pm2":"bin/pm2"}`, `{"serve":"pm2 start app.js"}`), "", "", "pm2"},
+		"scoped cli":         {npm("@angular/cli", `{"ng":"bin/ng"}`, `{"build":"ng build"}`), "", "", "@angular/cli"},
+		"npm script":         {npm("next", `{"next": "dist/bin/next"}`, `{"start": "next start"}`), "", "", "next"},
+		"other program":      {npm("typescript", `{"tsc": "bin/tsc"}`, `{"build": "tsc -p ."}`), "", "", "typescript"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			files := maps.Clone(tc.files)
+			if tc.file != "" {
+				if got := importVerdicts(t, files, lockdeps.Reader{}); got[tc.named] != judgment.NotReachable {
+					t.Errorf("without %s: %s is %q, want %q", tc.file, tc.named, got[tc.named], judgment.NotReachable)
+				}
+				files[tc.file] = tc.content
+			}
+			got := importVerdicts(t, files, lockdeps.Reader{})
+			if got[tc.named] != "" || got["unused"] != judgment.NotReachable {
+				t.Errorf("%s is %q and unused is %q, want no verdict and %q", tc.named, got[tc.named], got["unused"], judgment.NotReachable)
+			}
+		})
+	}
+
+	t.Run("incomplete coverage preserves positive imports", func(t *testing.T) {
+		files := poetry("gunicorn")
+		files["app.py"] = "import gunicorn\n"
+		files["setup.cfg"] = strings.Repeat(" ", (4<<20)+1)
+		got := importVerdicts(t, files, lockdeps.Reader{})
+		if got["gunicorn"] != judgment.Reachable || got["unused"] != "" {
+			t.Fatalf("incomplete mention search: %v", got)
+		}
+	})
 }
 
 func TestSymbolSubjectsRejectDifferentKnownEcosystem(t *testing.T) {
@@ -476,7 +549,7 @@ func TestMissingExactComponentCannotGiveNegative(t *testing.T) {
 	f := finding.Finding{ID: "finding", DedupKey: vulnDedupKey(v)}
 	purl := "pkg:pypi/unused@1"
 	doc := &sbom.SBOM{Components: []sbom.Component{{Name: "unused", Version: "1", PURL: purl}}, Dependencies: []sbom.Dependency{{Ref: "root", ProjectRoot: true, DependsOn: []string{purl}}}}
-	use := (&Service{packageDependents: completeDependents{}}).packageUseIn(t.Context(), "", []finding.Finding{f}, []vulnerability.Vulnerability{v}, doc)
+	use := (&Service{packageDependents: completeDependents{}, packageMentions: fixedMentions{complete: true}}).packageUseIn(t.Context(), "", []finding.Finding{f}, []vulnerability.Vulnerability{v}, doc)
 	if !use.mark([]ports.ReachabilitySubject{{FindingID: f.ID}})[0].UsedByPackages {
 		t.Fatal("missing exact component allowed a negative verdict")
 	}
@@ -510,4 +583,53 @@ func TestOnlyProvenCargoProjectEdgesAreIgnored(t *testing.T) {
 			}
 		})
 	}
+}
+
+type fixedMentions struct {
+	mentioned map[string]bool
+	complete  bool
+	err       error
+}
+
+func (f fixedMentions) Mentioned(context.Context, string, map[string][]string) (map[string]bool, bool, error) {
+	return f.mentioned, f.complete, f.err
+}
+
+// Only a complete search that finds nothing leaves a package unused.
+func TestMentionedPackages(t *testing.T) {
+	named := map[string][]string{"pkg:pypi/a@1": {"a"}, "pkg:pypi/b@1": {"b"}, "pkg:pypi/c@1": {"c", ""}}
+	all := map[string]bool{"pkg:pypi/a@1": true, "pkg:pypi/b@1": true, "pkg:pypi/c@1": true}
+	for name, tc := range map[string]struct {
+		mentions ports.PackageMentions
+		want     map[string]bool
+	}{
+		"complete":   {fixedMentions{map[string]bool{"pkg:pypi/a@1": true}, true, nil}, map[string]bool{"pkg:pypi/a@1": true, "pkg:pypi/c@1": true}},
+		"incomplete": {fixedMentions{nil, false, nil}, all},
+		"failed":     {fixedMentions{nil, true, errors.New("no such directory")}, all},
+		"no search":  {nil, all},
+	} {
+		used := (&Service{packageMentions: tc.mentions}).mentionedPackages(t.Context(), "", named)
+		if !maps.Equal(used, tc.want) {
+			t.Errorf("%s: used = %v, want %v", name, used, tc.want)
+		}
+	}
+	// Two ecosystems have a package of the same name, and the advisory does not say which one it is about.
+	v := vulnerability.Vulnerability{ID: "test", Component: "tool", Version: "1"}
+	f := finding.Finding{ID: "finding", DedupKey: vulnDedupKey(v)}
+	npm, pypi := "pkg:npm/tool@1", "pkg:pypi/tool@1"
+	doc := &sbom.SBOM{Components: []sbom.Component{{Name: "tool", Version: "1", PURL: npm}, {Name: "tool", Version: "1", PURL: pypi}},
+		Dependencies: []sbom.Dependency{{Ref: "root", ProjectRoot: true, DependsOn: []string{npm, pypi}}}}
+	for _, mentioned := range []string{npm, pypi, ""} {
+		s := &Service{packageDependents: toolDependents{}, packageMentions: fixedMentions{map[string]bool{mentioned: true}, true, nil}}
+		use := s.packageUseIn(t.Context(), "", []finding.Finding{f}, []vulnerability.Vulnerability{v}, doc)
+		if got := use.mark([]ports.ReachabilitySubject{{FindingID: f.ID}})[0].UsedByPackages; got != (mentioned != "") {
+			t.Errorf("mentioned %q: used = %v", mentioned, got)
+		}
+	}
+}
+
+type toolDependents struct{}
+
+func (toolDependents) Dependents(context.Context, string, string, *int64) (ports.DependentPackages, error) {
+	return ports.DependentPackages{Normalize: func(s string) string { return s }, Complete: true, Locked: map[string]bool{"tool@1": true}}, nil
 }
