@@ -196,6 +196,11 @@ func (Renderer) Render(_ context.Context, eng *engagement.Engagement, findings [
 
 	// Findings detail.
 	addFindingTable(m, measure, current)
+	for _, f := range current {
+		if reason := insight.UndecidedReachability[f.ID.String()]; reason != "" {
+			m.AddAutoRow(text.NewCol(12, f.ID.String()+": "+reason, props.Text{Size: 8, Color: gray()}))
+		}
+	}
 
 	// First-party historical advisories – informational, clearly separated. These
 	// are matched against the project's own unversioned modules and cannot be

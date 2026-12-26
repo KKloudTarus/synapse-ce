@@ -342,9 +342,9 @@ func (ReachabilityClaim) Capability() Capability { return CapReachability }
 // legitimately refines a weaker one (a proven Tier-2 not_reachable overrides a Tier-1 reachable). An
 // UNPROVEN not_reachable carries no more information than "unknown": it is demoted to (0,0), below every
 // valid-tier signal, so it can neither suppress a finding nor shadow a reachable claim (which would wrongly
-// blunt urgency). (0,0) is "no authority".
+// blunt urgency). An "unknown" claim ranks the same: it records why nothing was decided. (0,0) is "no authority".
 func ReachabilitySignalRank(tier ReachabilityTier, state ReachabilityState, suppresses bool) (int, int) {
-	if state == NotReachable && !suppresses {
+	if state.Rank() == 0 || state == NotReachable && !suppresses {
 		return 0, 0
 	}
 	return tier.Rank(), state.Rank()
