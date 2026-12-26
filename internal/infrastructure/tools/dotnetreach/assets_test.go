@@ -334,3 +334,16 @@ func TestNearnessFollowsNuGet(t *testing.T) {
 		}
 	}
 }
+
+func TestUnresolvedProjectPathsStopViewComparison(t *testing.T) {
+	assets, err := parseAssets([]byte(`{"project":{"frameworks":{"net8.0":{},"net9.0":{}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	views := newProjectViews([]srcimports.DotNetProject{{Path: "app.csproj"}})
+	asked := map[string]srcimports.AskedPackages{"": {Projects: make([]srcimports.AskedProject, 1000)}}
+	views.add(assets, "app.csproj", nil, asked)
+	if views.agree() {
+		t.Fatal("unresolved paths replayed across frameworks without consuming the work budget")
+	}
+}

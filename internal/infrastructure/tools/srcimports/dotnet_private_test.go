@@ -39,12 +39,24 @@ func TestReadDotNetBuildPrivateAssets(t *testing.T) {
 	target := func(content string) string {
 		return `<Target Name="T" BeforeTargets="CollectPackageReferences">` + items(content) + `</Target>`
 	}
+	// Choose sees the assigned identifier before the SDK infers it from the framework.
+	const identifier = `<PropertyGroup><TargetFrameworkIdentifier>.NETFramework</TargetFrameworkIdentifier></PropertyGroup>`
+	const reset = `<PropertyGroup><TargetFrameworkIdentifier></TargetFrameworkIdentifier></PropertyGroup>`
+	choose := func(condition string) string {
+		return `<Choose><When Condition="` + condition + `">` + items(changePkg+changeRef) + `</When></Choose>`
+	}
+	byIdentifier := choose(`'$(TargetFrameworkIdentifier)' == '.NETFramework'`)
 	type files map[string]string
 	for name, tc := range map[string]struct {
 		items        string
 		files        files
 		pkg, project Privacy
 	}{
+		"temporary identifier":                  {both("") + "</ItemGroup>" + identifier + byIdentifier + reset + "<ItemGroup>", nil, PrivacyUnknown, PrivacyUnknown},
+		"imported identifier":                   {both(""), files{targets: identifier + byIdentifier + reset}, PrivacyUnknown, PrivacyUnknown},
+		"inferred identifier":                   {both("") + "</ItemGroup>" + byIdentifier + "<ItemGroup>", nil, Shared, Shared},
+		"framework despite assigned identifier": {both("") + "</ItemGroup>" + choose(`'$(TargetFramework)' == 'net6.0'`) + reset + "<ItemGroup>", files{props: identifier}, Shared, Shared},
+
 		"nothing":          {both(""), nil, Shared, Shared},
 		"all":              {both(private), nil, Private, Private},
 		"all in elements":  {`<PackageReference Include="A" Version="1.0"><PrivateAssets> All </PrivateAssets></PackageReference><ProjectReference Include="../base/base.csproj"><PrivateAssets>all</PrivateAssets></ProjectReference>`, nil, Private, Private},

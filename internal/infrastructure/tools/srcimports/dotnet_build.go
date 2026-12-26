@@ -164,6 +164,7 @@ type msbuildProject struct {
 	removed       map[string]*msbuildFile // the file that takes a package away again
 	frameworks    []string                // lowercased
 	unknown       bool                    // whether an expression can name another framework
+	identifierSet bool                    // a project or import can override the identifier inferred from the framework
 	noCentral     bool                    // whether the central versions can be off
 	early         *msbuildProject         // the project with all of its frameworks, when this one has a single one
 	falsehoods    map[*msbuildCondition]bool
@@ -251,6 +252,7 @@ func (b *msbuildReader) readProject(result *DotNetProject) {
 			return
 		}
 		project.read = append(project.read, file)
+		project.identifierSet = project.identifierSet || len(file.properties["targetframeworkidentifier"]) != 0
 		for id := range file.removed {
 			project.removed[id] = file
 		}
@@ -1439,7 +1441,7 @@ func (p *msbuildProject) isFalseTerm(term string, early bool) bool {
 		return !slices.ContainsFunc(p.frameworks, func(f string) bool { return strings.HasPrefix(f, prefix) })
 	}
 	m := frameworkEqualsRE.FindStringSubmatch(term)
-	if m == nil {
+	if m == nil || m[1] != "" && p.identifierSet {
 		return false
 	}
 	*evaluated += charactersPerFramework * len(p.frameworks)

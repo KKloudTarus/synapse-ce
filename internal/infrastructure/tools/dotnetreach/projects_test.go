@@ -145,6 +145,34 @@ func TestStaleProjectReferencesGiveNoNegativeVerdict(t *testing.T) {
 		current bool
 	}{
 		"current": {nil, true},
+		"user file references missing from consumer target": {func() map[string]string {
+			files := private("", "All", false)
+			files["core/Core.csproj"] = coreFile("")
+			files["core/Core.csproj.user"] = "<Project><ItemGroup>" + jsonReference + dapperReference + toBase + "</ItemGroup></Project>"
+			files["app/obj/project.assets.json"] = graph("app", "net8.0||"+dapper+"|"+coreAt)
+			return files
+		}(), false},
+		"user file package without a restore": {map[string]string{
+			"tool/tool.csproj":      file("net8.0", ""),
+			"tool/tool.csproj.user": "<Project><ItemGroup>" + dapperReference + "</ItemGroup></Project>",
+		}, false},
+		"user file project without a restore": {map[string]string{
+			"tool/tool.csproj":      file("net8.0", ""),
+			"tool/tool.csproj.user": "<Project><ItemGroup>" + toCore + "</ItemGroup></Project>",
+		}, false},
+		"distinct unknown consumer frameworks": {map[string]string{
+			"app/app.csproj":              file("uap10.0;monoandroid13.0", dapperReference+`<ProjectReference Include="../core/Core.csproj" Condition="'$(TargetFramework)' == 'uap10.0'" />`),
+			"app/obj/project.assets.json": graph("app", strings.Replace(app, "net8.0|", "uap10.0|", 1), "monoandroid13.0||"+dapper+"|"),
+		}, true},
+		"stale privacy with a missing consumer target": {func() map[string]string {
+			files := private("", "All", false)
+			files["app/obj/project.assets.json"] = graph("app", "net8.0||"+dapper+"|"+coreAt)
+			return files
+		}(), false},
+		"direct project missing from just one target": {map[string]string{
+			"app/app.csproj":              file("net8.0;net9.0", dapperReference+toCore),
+			"app/obj/project.assets.json": graph("app", app, "net9.0||"+dapper+"|"+coreAt),
+		}, false},
 		"framework added to a project without packages": {map[string]string{"tool/tool.csproj": file("net6.0;net8.0", toCore),
 			"tool/obj/project.assets.json": graph("tool", "net6.0|"+core(coreUses)+","+base+"||"+coreAt)}, false},
 		"framework of such a project not known": {map[string]string{"tool/tool.csproj": file("$(Tfm)", toCore),
