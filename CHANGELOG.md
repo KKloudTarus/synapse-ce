@@ -326,6 +326,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Static-analysis guard evidence now recognizes a check behind a Ruby namespace or a parenthesized condition (#2561).**
+  Guards such as `unless UrlSafety::Checker.validate(target)`, `unless (debug || admin) && validate(target)`,
+  `if (not debug) or not validate(name):` and `if (debug != "") || !validate(target)` now mark the finding
+  `guarded` and quote the whole check. Conditions that let an unchecked value through, like a Go `&&` guard,
+  and checks on an unrelated variable stay `propagated`. A named argument or the trailing `:` of a Python
+  condition no longer cuts the condition short, and no finding is added or removed.
 - **Terraform open-network attribution checks port bounds and keeps rule blocks separate (#2004).**
   Rules missing one of `from_port`/`to_port` (or setting `null`), inverted or out-of-range ports, mixed literal
   and unresolved port lists such as `["22", var.extra]`, and Azure `protocol = "*"` rules with a concrete port now

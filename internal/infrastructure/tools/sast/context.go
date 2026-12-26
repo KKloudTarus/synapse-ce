@@ -1393,7 +1393,8 @@ func guardedVariableEvidenceAt(lines []string, firstLine int, variable string, d
 		if commentOnlyLine(raw) {
 			continue
 		}
-		code, checked := guardLineParts(raw)
+		info := guardConditionInfo(raw)
+		code, checked := info.code, info.checked
 		defined := firstLine+i >= definedAt
 		if !guardUsesVariable(variable, checked, defined) {
 			continue
@@ -1401,7 +1402,11 @@ func guardedVariableEvidenceAt(lines []string, firstLine int, variable string, d
 		if !defined && definitionReadsOtherField(lines, firstLine, definedAt, variable) {
 			continue
 		}
-		if !slices.ContainsFunc(guardOperands(checked), func(operand string) bool {
+		if info.keyword != "" {
+			if !guardConditionEnforces(checked, variable, defined, sinkProps, guardSinkOnTrue(lines, i, info)) {
+				continue
+			}
+		} else if !slices.ContainsFunc(guardOperands(checked), func(operand string) bool {
 			return hasGuardCue(strings.ToLower(operand)) && guardUsesVariable(variable, operand, defined) &&
 				membersOverlap(memberReads(variable, operand), sinkProps)
 		}) {
@@ -1484,18 +1489,32 @@ func guardUsesVariable(name, line string, defined bool) bool {
 	return defined && codeUsePosition(name, maskQuotedText(line)) >= 0 || requestFieldPattern.MatchString(line[:pos])
 }
 
-// guardConditionKeyword finds the keyword that opens a guard's condition: a leading if, elif or unless,
-// or the postfix form that Python and Ruby put after the rejected statement (abort(400) unless ok?(x)).
-var guardConditionKeyword = regexp.MustCompile(`(?i)(?:^|[^\w$.])(?:if|elif|unless)\b`)
+// guardConditionKeyword finds the keyword that opens a guard's condition: a leading if, elif, elsif or
+// unless, or the postfix form that Python and Ruby put after the rejected statement
+// (abort(400) unless ok?(x)).
+var guardConditionKeyword = regexp.MustCompile(`(?i)(?:^|[^\w$.])(if|elif|elsif|unless)\b`)
+
+type guardCondition struct {
+	code, checked string
+	keyword       string
+	leading       bool
+	inlineBody    bool
+	terminator    int
+}
 
 // guardLineParts splits a guard line into its code without comments and the expression the guard
 // checks. A comment on the guard line or the statement it runs when it rejects the request can name a
 // variable without checking it, so only the checked expression says which variable is guarded. A line
 // without a condition keyword (the rest of a condition split over two lines) is checked whole.
 func guardLineParts(line string) (code, checked string) {
+	info := guardConditionInfo(line)
+	return info.code, info.checked
+}
+
+func guardConditionInfo(line string) guardCondition {
 	masked := maskQuotedText(line)
 	end := guardCommentStart(masked)
-	code, masked = line[:end], masked[:end]
+	code, masked := line[:end], masked[:end]
 	if block := strings.Index(masked, "/*"); block >= 0 {
 		closeAt := strings.Index(masked[block+2:], "*/")
 		blank := len(masked) - block
@@ -1505,42 +1524,485 @@ func guardLineParts(line string) (code, checked string) {
 		code = code[:block] + strings.Repeat(" ", blank) + code[block+blank:]
 		masked = masked[:block] + strings.Repeat(" ", blank) + masked[block+blank:]
 	}
-	loc := guardConditionKeyword.FindStringIndex(masked)
+	info := guardCondition{code: code, checked: code, terminator: -1}
+	loc := guardConditionKeyword.FindStringSubmatchIndex(masked)
 	if loc == nil {
-		return code, code
+		return info
 	}
-	start := loc[1]
+	info.keyword = strings.ToLower(masked[loc[2]:loc[3]])
+	info.leading = true
+	if fields := strings.Fields(masked[:loc[2]]); len(fields) > 0 {
+		if last := strings.ToLower(fields[len(fields)-1]); last != "else" && last != "elsif" {
+			info.leading = false
+		}
+	}
+	start := loc[3]
 	for start < len(masked) && (masked[start] == ' ' || masked[start] == '\t') {
 		start++
 	}
 	if start < len(masked) && masked[start] == '(' {
-		depth := 0
-		for i := start; i < len(masked); i++ {
-			switch masked[i] {
-			case '(':
-				depth++
-			case ')':
-				if depth--; depth == 0 {
-					return code, code[start : i+1]
+		if closeAt := matchingParen(masked, start); closeAt >= 0 {
+			if !guardConditionContinues(masked[closeAt+1:]) {
+				info.checked = code[start : closeAt+1]
+				rest := masked[closeAt+1:]
+				trimmed := strings.TrimLeft(rest, " \t")
+				at := closeAt + 1 + len(rest) - len(trimmed)
+				if strings.HasPrefix(trimmed, ":") && !strings.HasPrefix(trimmed, ":=") {
+					info.terminator = at
+					info.inlineBody = strings.TrimSpace(code[at+1:]) != ""
+				} else if strings.HasPrefix(trimmed, "{") {
+					// a brace block, checked by its closing line
+				} else if trimmed != "" {
+					if strings.HasPrefix(strings.ToLower(trimmed), "then") {
+						afterThen := code[at+4:]
+						info.inlineBody = strings.TrimSpace(afterThen) != ""
+					} else {
+						info.inlineBody = true
+					}
 				}
+				return info
 			}
 		}
-		return code, code[start:]
 	}
-	depth := 0
+	depth, ternary := 0, 0
 	for i := start; i < len(masked); i++ {
 		switch masked[i] {
 		case '(', '[', '{':
 			depth++
 		case ')', ']', '}':
-			depth--
+			if depth > 0 {
+				depth--
+			}
+		case '?':
+			if depth == 0 && (i+1 >= len(masked) || masked[i+1] != '.' && masked[i+1] != '?') {
+				ternary++
+			}
 		case ':':
-			if depth == 0 && (i+1 >= len(masked) || masked[i+1] != '=') {
-				return code, code[start:i]
+			if depth != 0 {
+				continue
+			}
+			if (i+1 < len(masked) && (masked[i+1] == '=' || masked[i+1] == ':')) || i > 0 && masked[i-1] == ':' {
+				continue
+			}
+			if ternary > 0 {
+				ternary--
+				continue
+			}
+			if isRubySymbolColon(masked, i) || isNamedArgColon(masked, i) {
+				continue
+			}
+			if info.leading && (info.keyword == "if" || info.keyword == "elif") {
+				info.terminator = i
+				info.checked = code[start:i]
+				info.inlineBody = strings.TrimSpace(code[i+1:]) != ""
+				return info
 			}
 		}
 	}
-	return code, code[start:]
+	info.checked = code[start:]
+	return info
+}
+
+func matchingParen(masked string, start int) int {
+	depth := 0
+	for i := start; i < len(masked); i++ {
+		switch masked[i] {
+		case '(':
+			depth++
+		case ')':
+			if depth--; depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// guardConditionContinues reports whether what follows a parenthesized group keeps the condition going,
+// so ") && validate(x)" is one condition while ") return x" or ") {" just closes it.
+func guardConditionContinues(after string) bool {
+	rest := strings.TrimLeft(after, " \t")
+	if rest == "" {
+		return false
+	}
+	if strings.IndexByte("&|=!<>?./%+^-*~", rest[0]) >= 0 {
+		return true
+	}
+	word := rest
+	for i := 0; i < len(word); i++ {
+		if !isIdentifierByte(word[i]) {
+			word = word[:i]
+			break
+		}
+	}
+	switch strings.ToLower(word) {
+	case "and", "or", "is", "in", "not":
+		return true
+	}
+	return false
+}
+
+func isConditionKeywordWord(word string) bool {
+	switch strings.ToLower(word) {
+	case "if", "elif", "elsif", "unless", "then", "else", "do", "while", "case", "when",
+		"and", "or", "not", "is", "in", "return", "await", "yield":
+		return true
+	}
+	return false
+}
+
+// isRubySymbolColon reports whether the ':' at i opens a symbol literal such as ":strict" rather than
+// separating a statement or a named argument.
+func isRubySymbolColon(masked string, i int) bool {
+	if i+1 >= len(masked) || !isIdentifierByte(masked[i+1]) || masked[i+1] == '$' {
+		return false
+	}
+	if i > 0 && (variableIdentifierByte(masked[i-1]) || strings.IndexByte(")]\"'", masked[i-1]) >= 0) {
+		return false
+	}
+	return true
+}
+
+// isNamedArgColon reports whether the ':' at i follows an argument label, as in validate(value: x) or
+// validate value: x, rather than ending a Python condition or joining a ternary branch.
+func isNamedArgColon(masked string, i int) bool {
+	if i <= 0 || !variableIdentifierByte(masked[i-1]) {
+		return false
+	}
+	if i+1 < len(masked) && (masked[i+1] == '=' || masked[i+1] == ':') {
+		return false
+	}
+	start := i
+	for start > 0 && variableIdentifierByte(masked[start-1]) {
+		start--
+	}
+	if start == i || isConditionKeywordWord(masked[start:i]) {
+		return false
+	}
+	j := start - 1
+	for j >= 0 && (masked[j] == ' ' || masked[j] == '\t') {
+		j--
+	}
+	if j < 0 {
+		return false
+	}
+	if masked[j] == '(' || masked[j] == ',' {
+		return true
+	}
+	if !variableIdentifierByte(masked[j]) {
+		return false
+	}
+	end := j + 1
+	for j >= 0 && variableIdentifierByte(masked[j]) {
+		j--
+	}
+	return !isConditionKeywordWord(masked[j+1 : end])
+}
+
+func isGuardNonSeparatorColon(masked string, i int) bool {
+	if i+1 < len(masked) && (masked[i+1] == ':' || masked[i+1] == '=') || i > 0 && masked[i-1] == ':' {
+		return true
+	}
+	return isRubySymbolColon(masked, i) || isNamedArgColon(masked, i)
+}
+
+// guardSinkOnTrue reports whether the code guarded by the condition runs when the condition is true.
+func guardSinkOnTrue(lines []string, i int, info guardCondition) bool {
+	if i >= len(lines)-1 {
+		return info.keyword != "unless"
+	}
+	if !info.leading {
+		// The statement before a postfix condition runs when that condition holds; a return or abort
+		// there puts the sink after it on the opposite branch.
+		return info.keyword == "unless"
+	}
+	if guardBodyContainsSink(lines, i, info) {
+		return info.keyword != "unless"
+	}
+	return info.keyword == "unless"
+}
+
+func guardBodyContainsSink(lines []string, i int, info guardCondition) bool {
+	raw := lines[i]
+	masked := maskQuotedText(raw)
+	depth := braceDelta(masked)
+	if depth > 0 {
+		for j := i + 1; j < len(lines)-1; j++ {
+			line := maskQuotedText(lines[j])
+			for k := 0; k < len(line); k++ {
+				switch line[k] {
+				case '{':
+					depth++
+				case '}':
+					if depth--; depth <= 0 {
+						return false
+					}
+				}
+			}
+		}
+		return depth > 0
+	}
+	if strings.Contains(masked, "{") || info.inlineBody {
+		return false
+	}
+	if containsTopWord(info.checked, "then") || containsTopWord(info.checked, "do") {
+		return false
+	}
+	base := lineIndent(raw)
+	if info.terminator >= 0 {
+		for j := i + 1; j < len(lines); j++ {
+			if strings.TrimSpace(lines[j]) == "" {
+				continue
+			}
+			if lineIndent(lines[j]) <= base {
+				return false
+			}
+			if j == len(lines)-1 {
+				return true
+			}
+		}
+		return false
+	}
+	for j := i + 1; j < len(lines); j++ {
+		trimmed := strings.TrimSpace(lines[j])
+		if (trimmed == "end" || strings.HasPrefix(trimmed, "end ") || strings.HasPrefix(trimmed, "end;")) &&
+			lineIndent(lines[j]) <= base {
+			return false
+		}
+		if j == len(lines)-1 {
+			return true
+		}
+	}
+	return false
+}
+
+func lineIndent(s string) int {
+	return len(s) - len(strings.TrimLeft(s, " \t"))
+}
+
+func containsTopWord(code, word string) bool {
+	masked := maskQuotedText(code)
+	depth := 0
+	for i := 0; i < len(masked); i++ {
+		switch masked[i] {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			if depth > 0 {
+				depth--
+			}
+		default:
+			if depth == 0 && i+len(word) <= len(masked) && strings.EqualFold(masked[i:i+len(word)], word) &&
+				(i == 0 || !variableIdentifierByte(masked[i-1]) && masked[i-1] != '.' && masked[i-1] != ':') &&
+				(i+len(word) >= len(masked) || !variableIdentifierByte(masked[i+len(word)])) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// guardConditionEnforces evaluates a guard condition by its logical structure: a disjunction is safe
+// only when one of its branches is enough, and a conjunction only when every branch that can bypass the
+// check also enforces it. The pair returned is (enforces when true, enforces when false).
+func guardConditionEnforces(checked, variable string, defined bool, sinkProps []string, sinkOnTrue bool) bool {
+	clauses := splitGuardClauses(checked)
+	if len(clauses) > 1 {
+		for _, clause := range clauses {
+			if guardConditionEnforces(clause, variable, defined, sinkProps, sinkOnTrue) {
+				return true
+			}
+		}
+		return false
+	}
+	expr := guardConditionExpression(checked)
+	if strings.TrimSpace(expr) == "" {
+		return false
+	}
+	t, f := guardExprEnforces(expr, variable, defined, sinkProps)
+	if sinkOnTrue {
+		return t
+	}
+	return f
+}
+
+func splitGuardClauses(code string) []string {
+	if !strings.Contains(maskQuotedText(code), "{") {
+		return []string{code}
+	}
+	return splitGuardTop(code, ';')
+}
+
+func guardConditionExpression(checked string) string {
+	masked := maskQuotedText(checked)
+	depth := 0
+	for i := 0; i < len(masked); i++ {
+		switch masked[i] {
+		case '(', '[':
+			depth++
+		case ')', ']':
+			if depth > 0 {
+				depth--
+			}
+		case '{':
+			if depth == 0 {
+				return strings.TrimSpace(checked[:i])
+			}
+			depth++
+		case '}':
+			if depth > 0 {
+				depth--
+			}
+		case ';':
+			if depth == 0 {
+				return strings.TrimSpace(checked[:i])
+			}
+		default:
+			if depth != 0 || !isIdentifierByte(masked[i]) || masked[i] == '$' {
+				continue
+			}
+			end := i + 1
+			for end < len(masked) && variableIdentifierByte(masked[end]) {
+				end++
+			}
+			if i > 0 && (variableIdentifierByte(masked[i-1]) || masked[i-1] == '.' || masked[i-1] == ':') {
+				i = end - 1
+				continue
+			}
+			switch strings.ToLower(masked[i:end]) {
+			case "then", "do", "return", "throw", "raise", "abort", "end", "else", "elsif", "elif":
+				return strings.TrimSpace(checked[:i])
+			}
+			i = end - 1
+		}
+	}
+	return strings.TrimSpace(checked)
+}
+
+func splitGuardTop(code string, sep byte) []string {
+	masked := maskQuotedText(code)
+	var out []string
+	depth, start := 0, 0
+	for i := 0; i < len(masked); i++ {
+		switch masked[i] {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			if depth > 0 {
+				depth--
+			}
+		}
+		if depth == 0 && masked[i] == sep {
+			out = append(out, code[start:i])
+			start = i + 1
+		}
+	}
+	out = append(out, code[start:])
+	return out
+}
+
+func splitGuardLogical(expr, masked, sym, word string) []string {
+	var out []string
+	depth, start := 0, 0
+	for i := 0; i < len(masked); i++ {
+		switch masked[i] {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			if depth > 0 {
+				depth--
+			}
+		}
+		if depth != 0 {
+			continue
+		}
+		if sym != "" && strings.HasPrefix(masked[i:], sym) {
+			out = append(out, expr[start:i])
+			i += len(sym) - 1
+			start = i + 1
+			continue
+		}
+		if word != "" && i+len(word) <= len(masked) && strings.EqualFold(masked[i:i+len(word)], word) {
+			if i > 0 && (variableIdentifierByte(masked[i-1]) || masked[i-1] == '.' || masked[i-1] == ':') {
+				continue
+			}
+			end := i + len(word)
+			if end < len(masked) && variableIdentifierByte(masked[end]) {
+				continue
+			}
+			out = append(out, expr[start:i])
+			i = end - 1
+			start = end
+		}
+	}
+	out = append(out, expr[start:])
+	return out
+}
+
+func guardExprEnforces(expr, variable string, defined bool, sinkProps []string) (bool, bool) {
+	expr = strings.TrimSpace(expr)
+	for len(expr) >= 2 && expr[0] == '(' {
+		masked := maskQuotedText(expr)
+		if matchingParen(masked, 0) != len(masked)-1 {
+			break
+		}
+		expr = strings.TrimSpace(expr[1 : len(expr)-1])
+	}
+	if expr == "" {
+		return false, false
+	}
+	masked := maskQuotedText(expr)
+	if parts := splitGuardLogical(expr, masked, "||", "or"); len(parts) > 1 {
+		t, f := true, false
+		for _, part := range parts {
+			pt, pf := guardExprEnforces(part, variable, defined, sinkProps)
+			t = t && pt
+			f = f || pf
+		}
+		return t, f
+	}
+	if parts := splitGuardLogical(expr, masked, "&&", "and"); len(parts) > 1 {
+		t, f := false, true
+		for _, part := range parts {
+			pt, pf := guardExprEnforces(part, variable, defined, sinkProps)
+			t = t || pt
+			f = f && pf
+		}
+		return t, f
+	}
+	if strings.HasPrefix(expr, "!") && !strings.HasPrefix(expr, "!=") {
+		t, f := guardExprEnforces(strings.TrimSpace(expr[1:]), variable, defined, sinkProps)
+		return f, t
+	}
+	if len(expr) > 3 && strings.EqualFold(expr[:3], "not") && strings.IndexByte(" \t(", expr[3]) >= 0 {
+		t, f := guardExprEnforces(strings.TrimSpace(expr[3:]), variable, defined, sinkProps)
+		return f, t
+	}
+	lower := strings.ToLower(expr)
+	ok := hasGuardCue(lower) && guardUsesVariable(variable, expr, defined) &&
+		membersOverlap(memberReads(variable, expr), sinkProps)
+	if !ok {
+		return false, false
+	}
+	if isPositiveGuardCue(lower) {
+		return true, false
+	}
+	return true, true
+}
+
+// isPositiveGuardCue reports whether the cue enforces a condition that holds true for a safe value,
+// as validate(x) and allowedHosts.has(x) do, rather than for a dangerous pattern or destination.
+func isPositiveGuardCue(lower string) bool {
+	for _, token := range []string{
+		"validate", "validator", "allowlist", "whitelist", "allowedhost", "allowedhosts",
+		".includes(", ".has(", "safejoin", "startswith(basedir", "filepath.clean", "path.normalize",
+		"ownerid", "tenantid", "organizationid", "userid", "permission", "authorize(",
+	} {
+		if strings.Contains(lower, token) {
+			return true
+		}
+	}
+	return false
 }
 
 // guardSeparatorPattern matches what stands between the operands of a check, or between a check and the
@@ -1568,6 +2030,9 @@ func guardOperands(code string) []string {
 			}
 		}
 		separator := strings.ToLower(masked[loc[0]:loc[1]])
+		if separator == ":" && isGuardNonSeparatorColon(masked, loc[0]) {
+			continue
+		}
 		logical := separator == "&&" || separator == "||" || separator == "and" || separator == "or"
 		if !logical && (depth > 0 && separator != "" || len(separator) > 1 && (separator[0] == '?' || separator[0] == '{')) {
 			continue
@@ -1814,6 +2279,9 @@ func codeUsePosition(name, masked string) int {
 		// Python binds and uses a name at once in "check(name := value)"; Go only assigns err in "x, err := f()".
 		if (before == "" || strings.ContainsAny(before[len(before)-1:], "{,(")) && labelSuffixPattern.MatchString(after) &&
 			!(strings.HasSuffix(before, "(") && strings.HasPrefix(after, ":=")) {
+			continue
+		}
+		if idx := i + len(name); idx < len(masked) && masked[idx] == ':' && isNamedArgColon(masked, idx) {
 			continue
 		}
 		return i
