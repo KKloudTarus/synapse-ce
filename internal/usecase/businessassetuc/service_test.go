@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/KKloudTarus/synapse-ce/internal/domain/assessmentcycle"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/asset"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
@@ -590,19 +592,28 @@ func TestTheAssetSchemaListsEveryReachabilityValue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"BusinessAssetReachability", "BusinessAssetReachabilityEvidence"} {
-		_, schema, ok := strings.Cut(string(spec), "\n    "+name+":\n")
-		if !ok {
-			t.Fatalf("no schema %s", name)
+	var doc struct {
+		Components struct {
+			Schemas map[string]struct {
+				Properties map[string]struct {
+					Type any
+					Enum []string
+				}
+			}
 		}
+	}
+	if err := yaml.Unmarshal(spec, &doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"BusinessAssetReachability", "BusinessAssetReachabilityEvidence"} {
+		schema := doc.Components.Schemas[name]
 		for property, values := range map[string][]string{
 			"state": {string(judgment.Reachable), string(judgment.ConditionallyReachable), string(judgment.NotReachable), string(judgment.ReachUnknown)},
 			"tier":  {string(judgment.Tier0), string(judgment.Tier1), string(judgment.Tier1_5), string(judgment.Tier2), string(judgment.TierRuntime)},
 		} {
-			_, rest, _ := strings.Cut(schema, "\n        "+property+": ")
-			line, _, _ := strings.Cut(rest, "\n")
-			if want := "{type: string, enum: [" + strings.Join(values, ", ") + "]}"; line != want {
-				t.Errorf("%s.%s = %s, want %s", name, property, line, want)
+			got := schema.Properties[property]
+			if got.Type != "string" || !reflect.DeepEqual(got.Enum, values) {
+				t.Errorf("%s.%s = %v, want string enum %v", name, property, got, values)
 			}
 		}
 	}
