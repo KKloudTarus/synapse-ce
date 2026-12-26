@@ -27,7 +27,8 @@ type projectViews struct {
 	texts   map[string]uint32 // ids and ranges, from 1
 	entries map[string][]use  // by the JSON that the graphs repeat for a project
 	sets    map[[sha256.Size]byte]uint32
-	pruned  [][]uint64 // the different sets of packages that NuGet leaves out, because the framework has them
+	limits  map[uint32]string // restore pruning ranges by interned text ID
+	pruned  [][]uint64        // the different sets of packages that NuGet leaves out, because the framework has them
 	targets map[string]targetFramework
 	exports map[uint32][]export
 	views   map[uint32]map[[sha256.Size]byte]view
@@ -39,11 +40,18 @@ type projectViews struct {
 
 type use struct{ id, version uint32 }
 
+// Keep the request as written for pruning. A floating version's lowest
+// possible value is useful for comparing graphs but cannot prove pruning.
+type exportedUse struct {
+	key     uint64
+	request string
+}
+
 // export is what reaches the projects that reference this one, for one of its frameworks.
 type export struct {
 	framework targetFramework
-	uses      []uint64 // sorted: a package and its range, or a project
-	pruned    []uint64 // sorted
+	uses      []exportedUse // sorted: a package and its range, or a project
+	pruned    []uint64      // sorted
 }
 
 // view is what one graph shows of a project that it references.
@@ -59,7 +67,7 @@ const projectUse = 1 << 63
 func packageUse(id, version uint32) uint64 { return uint64(id)<<32 | uint64(version) }
 
 func newProjectViews(projects []srcimports.DotNetProject) *projectViews {
-	v := &projectViews{paths: make(map[string]uint32, len(projects)), texts: map[string]uint32{}, entries: map[string][]use{}, sets: map[[sha256.Size]byte]uint32{}, targets: map[string]targetFramework{}, exports: map[uint32][]export{}, views: map[uint32]map[[sha256.Size]byte]view{}}
+	v := &projectViews{limits: map[uint32]string{}, paths: make(map[string]uint32, len(projects)), texts: map[string]uint32{}, entries: map[string][]use{}, sets: map[[sha256.Size]byte]uint32{}, targets: map[string]targetFramework{}, exports: map[uint32][]export{}, views: map[uint32]map[[sha256.Size]byte]view{}}
 	for _, project := range projects {
 		if p := strings.ToLower(project.Path); v.paths[p] == 0 {
 			v.paths[p] = uint32(len(v.paths) + 1)
@@ -175,27 +183,38 @@ func (v *projectViews) add(assets assetsFile, project string, references map[str
 	pruned := make(map[targetFramework]uint32)
 	empty := v.set(nil)
 	for name, framework := range assets.Project.Frameworks {
-		if !v.spend(1, 12+len(framework.Dependencies)+len(framework.PackagesToPrune)) {
+		if !v.spend(1, 12+3*len(framework.Dependencies)+len(framework.PackagesToPrune)) {
 			return
 		}
 		own := export{framework: v.target(name)}
 		for id, dependency := range framework.Dependencies {
 			if !strings.EqualFold(dependency.SuppressParent, "All") {
-				own.uses = append(own.uses, packageUse(v.text(strings.ToLower(id)), v.text(normalRange(lowestVersion(cmp.Or(dependency.Override, dependency.Version))))))
+				request := cmp.Or(dependency.Override, dependency.Version)
+				key := packageUse(v.text(strings.ToLower(id)), v.text(normalRange(lowestVersion(request))))
+				if len(request) > maxVersionLength {
+					request = ""
+				}
+				own.uses = append(own.uses, exportedUse{key: key, request: request})
 			}
 		}
 		for n, reaches := range references[strings.ToLower(cmp.Or(framework.TargetAlias, name))] {
-			if !v.spend(1, 1) {
+			if !v.spend(1, 3) {
 				return
 			}
 			if reaches {
-				own.uses = append(own.uses, projectUse|uint64(n))
+				own.uses = append(own.uses, exportedUse{key: projectUse | uint64(n)})
 			}
 		}
-		for id := range framework.PackagesToPrune {
-			own.pruned = append(own.pruned, packageUse(v.text(strings.ToLower(id)), 0))
+		for id, raw := range framework.PackagesToPrune {
+			var limit string
+			if len(raw) > maxVersionLength+2 || json.Unmarshal(raw, &limit) != nil {
+				continue
+			}
+			n := v.text(limit)
+			v.limits[n] = limit
+			own.pruned = append(own.pruned, packageUse(v.text(strings.ToLower(id)), n))
 		}
-		slices.Sort(own.uses)
+		slices.SortFunc(own.uses, func(a, b exportedUse) int { return cmp.Compare(a.key, b.key) })
 		slices.Sort(own.pruned)
 		if own.framework.family != unknownFamily {
 			set := v.set(own.pruned)
@@ -362,18 +381,77 @@ func (v *projectViews) same(seen view, own export) bool {
 	}
 	found := 0
 	for _, use := range own.uses {
-		if found < len(seen.uses) && seen.uses[found] == use {
+		if found < len(seen.uses) && seen.uses[found] == use.key {
 			found++
 			continue
 		}
-		id := use &^ 0xffffffff
-		_, bySeen := slices.BinarySearch(v.pruned[seen.pruned], id)
-		_, byOwn := slices.BinarySearch(own.pruned, id)
-		if !bySeen && !byOwn {
+		if !v.prunes(v.pruned[seen.pruned], use) && !v.prunes(own.pruned, use) {
 			return false
 		}
 	}
 	return found == len(seen.uses)
+}
+
+// NuGet writes a pruning limit as an upper bound, for example (,5.0.32767].
+// Only a stable numeric minimum or exact version can establish that a missing
+// dependency fits. Unknown ranges and project references cannot justify it.
+func (v *projectViews) prunes(set []uint64, use exportedUse) bool {
+	if len(set) == 0 || use.key&projectUse != 0 || use.request == "" {
+		return false
+	}
+	id := use.key &^ 0xffffffff
+	i, _ := slices.BinarySearch(set, id)
+	if i == len(set) || set[i]&^0xffffffff != id {
+		return false
+	}
+	// Case variants with separate limits are ambiguous.
+	if i+1 < len(set) && set[i+1]&^0xffffffff == id {
+		return false
+	}
+	limit := strings.TrimSpace(v.limits[uint32(set[i])])
+	if len(limit) < 4 || !strings.HasPrefix(limit, "(,") {
+		return false
+	}
+	end := limit[len(limit)-1]
+	if end != ')' && end != ']' {
+		return false
+	}
+	request := strings.TrimSpace(use.request)
+	if strings.HasPrefix(request, "[") {
+		switch {
+		case strings.HasSuffix(request, "]"):
+			request = request[1 : len(request)-1]
+		case strings.HasSuffix(request, ")"):
+			minimum, rest, ok := strings.Cut(request[1:len(request)-1], ",")
+			if !ok || strings.TrimSpace(rest) != "" {
+				return false
+			}
+			request = minimum
+		}
+	}
+	version, known := numericVersion(request)
+	upper, valid := numericVersion(limit[2 : len(limit)-1])
+	if !known || !valid {
+		return false
+	}
+	order := slices.Compare(version[:], upper[:])
+	return order < 0 || order == 0 && end == ']'
+}
+
+func numericVersion(text string) ([4]uint32, bool) {
+	var version [4]uint32
+	parts := strings.Split(strings.TrimSpace(text), ".")
+	if len(parts) > len(version) {
+		return version, false
+	}
+	for i, part := range parts {
+		n, err := strconv.ParseUint(part, 10, 31)
+		if err != nil {
+			return version, false
+		}
+		version[i] = uint32(n)
+	}
+	return version, true
 }
 
 // floatingLabelRE matches a floating prerelease label with the digit before it.

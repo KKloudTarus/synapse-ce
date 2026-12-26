@@ -56,6 +56,23 @@ func TestStaleProjectReferencesGiveNoNegativeVerdict(t *testing.T) {
 		return graph("core", "netstandard2.0|"+base+"|"+packages+"|"+projects)
 	}
 	withMemory := strings.Replace(coreNow(json+`,"System.Memory":{"version":"[4.0.0, )"}`, baseAt), `"Dapper/2.0.0":{`, `"System.Memory/4.0.0":{"type":"package"},"Dapper/2.0.0":{`, 1)
+	// Only one graph permits pruning System.Memory. The declared version is
+	// known in core, but its dependency is absent from the consumer's view.
+	prune := func(limit string, byCore bool) map[string]string {
+		consumer, own := graph("app", app), withMemory
+		if byCore {
+			consumer = strings.Replace(consumer, `"packagesToPrune"`, `"other"`, 1)
+			own = strings.Replace(own, `(,5.0.32767]`, limit, 1)
+		} else {
+			own = strings.Replace(own, `"packagesToPrune"`, `"other"`, 1)
+			consumer = strings.Replace(consumer, `(,5.0.32767]`, limit, 1)
+		}
+		return map[string]string{
+			"core/Core.csproj":             coreFile(jsonReference + toBase + `<PackageReference Include="System.Memory" Version="4.0.0" />`),
+			"core/obj/project.assets.json": own,
+			"app/obj/project.assets.json":  consumer,
+		}
+	}
 	solution := func(references string) map[string]string {
 		return map[string]string{"app/app.csproj": file("net8.0", dapperReference+references)}
 	}
@@ -210,6 +227,18 @@ func TestStaleProjectReferencesGiveNoNegativeVerdict(t *testing.T) {
 		"pruned by the project itself": {map[string]string{"core/Core.csproj": coreFile(jsonReference + toBase + `<PackageReference Include="System.Memory" Version="4.0.0" />`),
 			"core/obj/project.assets.json": withMemory,
 			"app/obj/project.assets.json":  strings.Replace(graph("app", app), `"packagesToPrune"`, `"other"`, 1)}, true},
+		"above pruning upper bound":          {prune("(,3.0.0]", false), false},
+		"above producer pruning upper bound": {prune("(,3.9.10]", true), false},
+		"inclusive pruning bound":            {prune("(, 4.0]", false), true},
+		"exclusive pruning bound":            {prune("(,4.0.0)", false), false},
+		"below exclusive pruning bound":      {prune("(,10.0.0)", true), true},
+		"invalid pruning bound":              {prune("(,invalid]", false), false},
+		"unbounded pruning range":            {prune("(,)", false), false},
+		"oversize pruning bound":             {prune("(,"+strings.Repeat("0", 300)+"5]", false), false},
+		"floating version cannot prove pruning": {map[string]string{
+			"core/Core.csproj":             coreFile(jsonReference + toBase + `<PackageReference Include="System.Memory" Version="4.*" />`),
+			"core/obj/project.assets.json": strings.Replace(withMemory, `[4.0.0, )`, `[4.*, )`, 1),
+		}, false},
 		"pruned by net9 only": {map[string]string{
 			"app/app.csproj":               file("net8.0;net9.0", dapperReference+toCore),
 			"app/obj/project.assets.json":  strings.Replace(graph("app", app, strings.Replace(app, "net8.0|", "net9.0|", 1)), `"packagesToPrune"`, `"other"`, 1),
