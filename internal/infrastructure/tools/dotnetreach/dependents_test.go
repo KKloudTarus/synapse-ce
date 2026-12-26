@@ -231,7 +231,7 @@ func TestAPackageThatOthersUseGetsNoNegativeVerdict(t *testing.T) {
 		"unused central version": {map[string]string{"a/obj/project.assets.json": plain, "a/a.csproj": unversioned,
 			"Directory.Packages.props": `<Project><ItemGroup><PackageVersion Include="Dapper" Version="2.0.0" /><PackageVersion Include="Other" Version="3.0.0" /></ItemGroup></Project>`}, unused},
 		"such a project":                  {map[string]string{"a/obj/project.assets.json": plain, "a/a.csproj": with(`<ProjectReference Include="..\..\core\Core.csproj" />`)}, unknown},
-		"such a project in the scan":      {map[string]string{"a/obj/project.assets.json": plain, "core/Core.csproj": none, "a/a.csproj": with(`<ProjectReference Include="..\Core\core.csproj" />`)}, unused},
+		"such a project in the scan":      {map[string]string{"a/obj/project.assets.json": strings.Replace(plain, `"restore":{`, `"restore":{"frameworks":{"net6.0":{"projectReferences":{"/src/core/Core.csproj":{}}}},`, 1), "core/Core.csproj": none, "a/a.csproj": with(`<ProjectReference Include="..\Core\core.csproj" />`)}, unused},
 		"binary":                          {map[string]string{"a/obj/project.assets.json": plain, "a/a.csproj": with(`<Reference Include="Acme"><HintPath>lib/Acme.dll</HintPath></Reference>`)}, unknown},
 		"binary as a file of the project": {map[string]string{"a/obj/project.assets.json": plain, "a/a.csproj": with(`<None Include="lib\Acme.dll" CopyToOutputDirectory="Always" />`)}, unknown},
 		"explicit source in build output": {map[string]string{

@@ -644,6 +644,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   they differ, or a version or framework is not certain, no package gets a `not_reachable` verdict. The same holds when central
   transitive pinning is on.
 
+- **A changed project reference no longer hides the use of a NuGet package (#2651).** The .NET scan also compares the
+  projects that a project references with its restore graph, and what that graph shows of them with their own graphs.
+  When a project reference was added or removed after the restore, or only the referenced project was restored again, no
+  package gets a `not_reachable` verdict.
+
 - **A checksum that lockfiles disagree on stays out of the inventory for every lockfile type (#2481).**
   When two folders pinned one package version with different digests, the owned producer dropped the digest,
   and the step that fills in missing digests then took it from the first `package-lock.json`,

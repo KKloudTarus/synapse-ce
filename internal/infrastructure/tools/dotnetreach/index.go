@@ -62,6 +62,7 @@ func (Loader) LoadReachabilityData(ctx context.Context, dir string, packages []s
 		unseen = unseen || twice
 		byPath[strings.ToLower(project.Path)] = project
 	}
+	views := newProjectViews(build.Projects)
 	for _, graph := range graphs {
 		assets, err := parseAssets(graph.content)
 		if err != nil {
@@ -81,7 +82,11 @@ func (Loader) LoadReachabilityData(ctx context.Context, dir string, packages []s
 			}
 		}
 		// Another version than the restored one can depend on other packages.
-		unseen = unseen || !assets.restored(byPath[project].Asked)
+		if project != "" {
+			references := views.projectReferences(assets, project)
+			unseen = unseen || !assets.restored(byPath[project].Asked, references, views)
+			views.add(assets, project, references)
+		}
 		for id, pa := range resolved {
 			prev, ok := merged[id]
 			if !ok {
@@ -101,6 +106,7 @@ func (Loader) LoadReachabilityData(ctx context.Context, dir string, packages []s
 		}
 	}
 
+	unseen = unseen || !views.agree()
 	// Nothing tells what a project without a restore graph uses through other packages.
 	for _, project := range build.Projects {
 		unseen = unseen || !project.ReferencesNone && !restored[strings.ToLower(project.Path)]

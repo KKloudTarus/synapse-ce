@@ -51,6 +51,12 @@ type assetsFile struct {
 		Restore struct {
 			ProjectPath string `json:"projectPath"` // absolute, on the machine that ran the restore
 			Pins        bool   `json:"CentralPackageTransitivePinningEnabled"`
+			Frameworks  map[string]struct {
+				TargetAlias       string `json:"targetAlias"`
+				ProjectReferences map[string]struct {
+					PrivateAssets string `json:"privateAssets"` // as suppressParent
+				} `json:"projectReferences"` // by absolute path
+			} `json:"frameworks"`
 		} `json:"restore"`
 		Frameworks map[string]struct {
 			TargetAlias     string                     `json:"targetAlias"` // as the project names the framework
@@ -62,6 +68,7 @@ type assetsFile struct {
 
 type assetsTarget struct {
 	Type           string                     `json:"type"` // package | project | ...
+	Framework      string                     `json:"framework"`
 	Dependencies   json.RawMessage            `json:"dependencies"`
 	Compile        map[string]json.RawMessage `json:"compile"`
 	Runtime        map[string]json.RawMessage `json:"runtime"`
@@ -157,6 +164,7 @@ type askedPackage struct {
 	Version        string `json:"version"`         // or a range, such as [1.0.0, )
 	Override       string `json:"versionOverride"` // goes before Version
 	AutoReferenced bool   `json:"autoReferenced"`  // by the SDK
+	SuppressParent string `json:"suppressParent"`  // what does not reach the projects that reference this one
 }
 
 // UnmarshalJSON also reads a version alone. An unusual value matches no version.
@@ -170,7 +178,7 @@ func (a *askedPackage) UnmarshalJSON(data []byte) error {
 }
 
 // restored reports whether the project was restored with exactly what it asks for, by framework.
-func (assets assetsFile) restored(asked map[string]srcimports.AskedPackages) bool {
+func (assets assetsFile) restored(asked map[string]srcimports.AskedPackages, references map[string]map[uint32]bool, views *projectViews) bool {
 	if len(asked) == 0 {
 		return true // no project has this graph
 	}
@@ -185,13 +193,14 @@ func (assets assetsFile) restored(asked map[string]srcimports.AskedPackages) boo
 		if unclear {
 			now, known = unknown, true
 		}
-		if recorded[name] || !known || !samePackages(now.Packages, framework.Dependencies) {
+		if recorded[name] || !known || !samePackages(now.Packages, framework.Dependencies) || !views.sameProjects(now.Projects, references[name]) {
 			return false
 		}
 		recorded[name] = true
 	}
 	for name, framework := range asked {
-		if !recorded[name] && len(framework.Packages) > 0 {
+		// A referenced project can bring other packages for another framework.
+		if !recorded[name] && (len(framework.Packages) > 0 || len(framework.Projects) > 0) {
 			return false
 		}
 	}
