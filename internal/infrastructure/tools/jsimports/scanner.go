@@ -332,7 +332,7 @@ func (sc *scanState) walk(ctx context.Context) error {
 					sc.coverage.add(modulegraph.CoverageIssue{
 						Kind:   modulegraph.CoverageSkippedDirectory,
 						Path:   normalizeOrEmpty(p),
-						Detail: "excluded directory contains unscanned source",
+						Detail: "excluded directory contains unscanned source or could not be read",
 					})
 				}
 				return fs.SkipDir
@@ -747,14 +747,16 @@ func (sc *scanState) hasShebang(rel string) bool {
 
 // directoryHasSource reports whether an excluded directory contains at least one supported source file,
 // so only a directory that actually hides modules degrades coverage. The probe is bounded: an excluded
-// tree may be enormous, and exhausting the budget assumes source is present rather than claiming none.
+// tree may be enormous. Exhausting the budget, or a directory that cannot be read, assumes source is present
+// rather than claiming none.
 func (sc *scanState) directoryHasSource(dir string) bool {
 	const probeBudget = 512
 	seen := 0
 	found := false
 	_ = fs.WalkDir(sc.rootDir.FS(), dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return fs.SkipDir
+			found = true
+			return fs.SkipAll
 		}
 		seen++
 		if seen > probeBudget {

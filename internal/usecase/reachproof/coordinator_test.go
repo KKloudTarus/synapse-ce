@@ -23,6 +23,7 @@ type fakeAnalyzer struct {
 	err           error
 	noEntrypoints bool
 	blind         []string // analysis-wide blind constructs (EPIC #1042 #1065)
+	complete      bool     // the source scan read every file
 }
 
 func TestPythonTier2UsesDistinctSemanticProofActors(t *testing.T) {
@@ -47,7 +48,7 @@ func (f fakeAnalyzer) Analyze(context.Context, string, []string) (*reachability.
 	if f.noEntrypoints {
 		entry = nil
 	}
-	return &reachability.Analysis{Results: f.res, Entrypoints: entry, BlindConstructs: f.blind}, nil
+	return &reachability.Analysis{Results: f.res, Entrypoints: entry, BlindConstructs: f.blind, SourceComplete: f.complete}, nil
 }
 
 type proposeCall struct {
@@ -182,6 +183,7 @@ func TestRecordNotReachable(t *testing.T) {
 func TestSupersedesPriorTier15(t *testing.T) {
 	audit := &fakeAudit{}
 	prior := judgment.Judgment{
+		State: judgment.StateConfirmed, EvidenceScore: verdict.DeterministicProofScore,
 		ID: "old1", Capability: judgment.CapReachability, SubjectKind: judgment.SubjectFinding, SubjectID: "f1",
 		Claim: judgment.ReachabilityClaim{Reachable: judgment.NotReachable, Tier: judgment.Tier1_5, Confidence: 60},
 	}
@@ -206,6 +208,7 @@ func TestSupersedesPriorTier15(t *testing.T) {
 // rank) – no propose/verify, no churn.
 func TestDoesNotChurnSameTier(t *testing.T) {
 	prior := judgment.Judgment{
+		State: judgment.StateConfirmed, EvidenceScore: verdict.DeterministicProofScore,
 		ID: "old1", Capability: judgment.CapReachability, SubjectKind: judgment.SubjectFinding, SubjectID: "f1",
 		Claim: judgment.ReachabilityClaim{Reachable: judgment.Reachable, Tier: judgment.Tier2, Confidence: 90},
 	}
@@ -306,6 +309,7 @@ func TestJVMNotReachableNeverPromotes(t *testing.T) {
 // for the same finding mints nothing (no churn, no downgrade of a stronger proof).
 func TestJVMVerdictDoesNotSupersedeStrongerPrior(t *testing.T) {
 	rec := &fakeRecorder{prior: []judgment.Judgment{{
+		State: judgment.StateConfirmed, EvidenceScore: verdict.DeterministicProofScore,
 		ID: "prior", Capability: judgment.CapReachability, SubjectKind: judgment.SubjectFinding, SubjectID: "f1",
 		// A genuine Tier-2 call-graph proof (recorded entry points); a JVM Tier-1.5 verdict must not
 		// supersede it. An UNPROVEN Tier-2 negative would carry no authority, so mark this one proven.

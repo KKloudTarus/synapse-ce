@@ -239,13 +239,16 @@ func (r *RestoreEvidenceStore) ListEvidenceChains(ctx context.Context) ([]Restor
 	return chains, nil
 }
 
+// evidenceHeadSQL reads one row through evidence_tenant_engagement_seq_idx, whatever the length of the chain.
+const evidenceHeadSQL = `SELECT sha256 FROM evidence WHERE engagement_id=$1 ORDER BY seq DESC LIMIT 1`
+
 // Head returns the most recent sealed hash for an engagement ("" if the chain is
 // empty). A real query error is returned (NOT swallowed as "empty") so the caller
 // never forks the append-only chain on a transient DB failure.
 func (r *EvidenceStore) Head(ctx context.Context, engagementID shared.ID) (string, error) {
 	var head string
 	err := WithContextTenant(ctx, r.pool, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `SELECT sha256 FROM evidence WHERE engagement_id=$1 ORDER BY seq DESC LIMIT 1`, engagementID.String()).Scan(&head)
+		return tx.QueryRow(ctx, evidenceHeadSQL, engagementID.String()).Scan(&head)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil // genuinely empty chain
