@@ -311,6 +311,10 @@ func (c *Coordinator) RecordVerdicts(ctx context.Context, engagementID shared.ID
 	minted := 0
 	var failed []error
 	for _, v := range verdicts {
+		if err := ctx.Err(); err != nil {
+			failed = append(failed, err)
+			break
+		}
 		if v.FindingID.IsZero() {
 			continue
 		}
@@ -397,6 +401,10 @@ func (c *Coordinator) Record(ctx context.Context, engagementID shared.ID, target
 	minted := 0
 	var failed []error
 	for _, sub := range subjects {
+		if err := ctx.Err(); err != nil {
+			failed = append(failed, err)
+			break
+		}
 		if sub.FindingID.IsZero() {
 			continue
 		}
@@ -620,11 +628,19 @@ func (c *Coordinator) priorReachability(ctx context.Context, engagementID shared
 	return out, nil
 }
 
-// sameClaim compares claims in their stored form, which a claim read back from a store has.
-func sameClaim(a, b judgment.Claim) bool {
-	x, errA := json.Marshal(a)
-	y, errB := json.Marshal(b)
-	return errA == nil && errB == nil && bytes.Equal(x, y)
+// Compare the stored form so a claim survives a JSON round trip.
+func (p priorJudgment) matchingProposal(claim judgment.ReachabilityClaim) int {
+	if len(p.unconfirmed) == 0 {
+		return -1
+	}
+	want, err := json.Marshal(claim)
+	if err != nil {
+		return -1
+	}
+	return slices.IndexFunc(p.unconfirmed, func(j judgment.Judgment) bool {
+		got, err := json.Marshal(j.Claim)
+		return err == nil && bytes.Equal(got, want)
+	})
 }
 
 // mint records the deterministic judgment via the audited propose→verify gate (tier-specific reserved
@@ -632,7 +648,7 @@ func sameClaim(a, b judgment.Claim) bool {
 func (c *Coordinator) mint(ctx context.Context, engagementID, findingID shared.ID, claim judgment.ReachabilityClaim, prior priorJudgment) error {
 	// A proposal that this coordinator could not confirm earlier is confirmed now, not proposed a second time.
 	// Judgments are append-only, so a confirmation that keeps failing would otherwise add a row in every scan.
-	i := slices.IndexFunc(prior.unconfirmed, func(j judgment.Judgment) bool { return sameClaim(j.Claim, claim) })
+	i := prior.matchingProposal(claim)
 	var proposed judgment.Judgment
 	if i >= 0 {
 		proposed = prior.unconfirmed[i]

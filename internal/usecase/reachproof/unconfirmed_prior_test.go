@@ -20,11 +20,15 @@ import (
 
 // failingSealer stops a confirmation, the way a store error does. The proposal before it is stored.
 type failingSealer struct {
-	fail  bool
-	about string // fail only for a verdict that holds this text
+	cancelOnVerdict context.CancelFunc
+	fail            bool
+	about           string // fail only for a verdict that holds this text
 }
 
 func (s *failingSealer) Seal(_ context.Context, engagementID shared.ID, kind string, content []byte, by string) (evidence.Evidence, error) {
+	if kind == analysis.VerdictEvidenceKind && s.cancelOnVerdict != nil {
+		s.cancelOnVerdict()
+	}
 	if s.fail && kind == analysis.VerdictEvidenceKind && strings.Contains(string(content), s.about) {
 		return evidence.Evidence{}, errors.New("evidence store is down")
 	}
@@ -272,6 +276,34 @@ func TestAFindingThatCannotBeConfirmedDoesNotHoldBackTheOthers(t *testing.T) {
 	}
 	if _, err := c.Record(cancelled, "eng", "/src", subjects); err == nil || strings.Contains(err.Error(), "\n") {
 		t.Fatalf("a cancelled scan went on to the next finding: %v", err)
+	}
+}
+
+func TestCancellationDuringConfirmationStopsTheBatch(t *testing.T) {
+	for _, scan := range []string{"analyzer", "jvm verdicts"} {
+		t.Run(scan, func(t *testing.T) {
+			f := newPriorFixture(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			f.sealer.cancelOnVerdict = cancel
+			var err error
+			if scan == "analyzer" {
+				c, e := NewCoordinator(fakeAnalyzer{res: []reachability.Result{{Symbol: "x", Reachable: true}}}, f.judgments, f.audit, fakeClock{})
+				if e != nil {
+					t.Fatal(e)
+				}
+				_, err = c.Record(ctx, "eng", "/src", []ports.ReachabilitySubject{{FindingID: "a", Symbols: []string{"x"}}, {FindingID: "b", Symbols: []string{"x"}}})
+			} else {
+				c, e := NewJVMVerdictCoordinator(f.judgments, f.audit, fakeClock{})
+				if e != nil {
+					t.Fatal(e)
+				}
+				_, err = c.RecordVerdicts(ctx, "eng", []ports.JVMReachabilityVerdict{{FindingID: "a", Reachable: true}, {FindingID: "b", Reachable: true}})
+			}
+			if !errors.Is(err, context.Canceled) || len(f.list()) != 1 {
+				t.Fatalf("cancel during first confirmation: %v, got %d proposals", err, len(f.list()))
+			}
+		})
 	}
 }
 
