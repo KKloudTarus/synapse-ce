@@ -2,13 +2,17 @@ package jsimports_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/jsresolution"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/jsimports"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/jsresolve"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/jsreach"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
@@ -147,4 +151,51 @@ func containsAny(byStatus map[jsresolution.Status][]string, want string) bool {
 		}
 	}
 	return false
+}
+
+type fixedSBOM []sbom.Component
+
+func (c fixedSBOM) SBOMFor(context.Context, string) (*sbom.SBOM, error) {
+	return &sbom.SBOM{Components: c}, nil
+}
+
+// The files that make a scan partial do so in an excluded directory too, and then no package is "not imported".
+func TestExcludedDirectoriesHideNoSource(t *testing.T) {
+	for _, tc := range []struct {
+		file, body string // body is a link target when it starts with "->"
+		verdict    bool
+	}{
+		{".vitepress/theme/Layout.vue", "<script setup>import x from 'left-pad'</script>", false},
+		{".storybook/preview.mdx", "import x from 'left-pad'", false},
+		{"dist/index.html", "<script type=module>import x from 'left-pad'</script>", false},
+		{".bin/cli", "#!/usr/bin/env node\nrequire('left-pad')", false},
+		{".tools/x.ts", "import x from 'left-pad'", false},
+		{"dist/shared", "->../src", false},
+		{".bin/notes", "no script", true},
+		{".cache/data.json", "{}", true},
+		{"dist/logo.svg", "<svg/>", true},
+		{"node_modules/other/index.js", "require('left-pad')", true},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			root := t.TempDir()
+			write(t, filepath.Join(root, "package.json"), `{"name":"app","version":"1.0.0","dependencies":{"left-pad":"1.3.0"}}`)
+			write(t, filepath.Join(root, "src", "index.ts"), "export const a = 1;\n")
+			file := filepath.Join(root, filepath.FromSlash(tc.file))
+			if target, link := strings.CutPrefix(tc.body, "->"); link {
+				if err := errors.Join(os.MkdirAll(filepath.Dir(file), 0o755), os.Symlink(target, file)); err != nil {
+					t.Skipf("symlinks are not available: %v", err)
+				}
+			} else {
+				write(t, file, tc.body)
+			}
+			analyzer, err := jsreach.New(jsimports.New(), jsresolve.NewResolver(), fixedSBOM{{Name: "left-pad", Version: "1.3.0", PURL: "pkg:npm/left-pad@1.3.0"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := analyzer.Analyze(t.Context(), root, []string{"pkg:npm/left-pad@1.3.0"})
+			if (err == nil) != tc.verdict || tc.verdict && (len(got.Results) != 1 || got.Results[0].Reachable) {
+				t.Fatalf("got %+v, %v, want a verdict: %t", got, err, tc.verdict)
+			}
+		})
+	}
 }

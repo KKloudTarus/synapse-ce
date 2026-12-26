@@ -43,7 +43,7 @@ var rustDynamic = []dynamicConstruct{
 
 // ScanImports walks dir and returns the crate references it can observe.
 func (s *RustScanner) ScanImports(ctx context.Context, dir string) (ports.SourceImportGraph, error) {
-	walker := newSourceWalker(s.limits, []string{".rs"}, rustSkipDir)
+	walker := newSourceWalker(s.limits, []string{".rs"}, rustSkip)
 	scan, err := walker.walk(ctx, dir, func(path string, content []byte, out *scanAccumulator) {
 		raw := string(content)
 		body := stripRustComments(raw)
@@ -70,8 +70,10 @@ func (s *RustScanner) ScanImports(ctx context.Context, dir string) (ports.Source
 	return scan.graph(), nil
 }
 
-var rustSkipDir = map[string]bool{
-	"target": true, "vendor": true, ".git": true, ".hg": true, ".svn": true,
+var rustSkip = skipRules{
+	dirs:     map[string]bool{".git": true, ".hg": true, ".svn": true},
+	output:   map[string]bool{"target": true, "vendor": true},
+	manifest: func(name string) bool { return name == "Cargo.toml" },
 }
 
 // rustCrateReferences extracts crate names from `use` and `extern crate` statements.

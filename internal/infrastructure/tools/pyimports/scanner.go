@@ -15,6 +15,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -37,13 +38,182 @@ var _ ports.PyImportScanner = (*Scanner)(nil)
 // New returns a scanner with bounded limits (a hostile/huge tree cannot exhaust memory or time).
 func New() *Scanner { return &Scanner{maxFiles: 20000, maxFileLen: 1 << 20} }
 
-// skipDir names directory trees that hold vendored / installed / generated code, NOT first-party source.
+// skipDir names directory trees that hold installed packages, caches or version control data wherever they are.
 // Scanning them would pollute the first-party import set (masking a dead dependency) and waste the budget.
 var skipDir = map[string]bool{
 	".git": true, ".hg": true, ".svn": true, "node_modules": true, "__pycache__": true,
-	"venv": true, ".venv": true, "env": true, ".env": true, "virtualenv": true,
-	"site-packages": true, ".tox": true, ".nox": true, "build": true, "dist": true,
-	".mypy_cache": true, ".pytest_cache": true, ".eggs": true, "eggs": true,
+	"site-packages": true, ".tox": true, ".nox": true, ".aws-sam": true, ".cache": true,
+	".mypy_cache": true, ".pytest_cache": true, ".hypothesis": true, ".eggs": true,
+}
+
+// interpreterLibRE names the directory of an interpreter's standard library: lib/python3.12, or Lib on Windows.
+var interpreterLibRE = regexp.MustCompile(`^(?:python\d[\d.]*|Lib)$`)
+
+// skippedDir reports whether the directory at path holds something other than first-party source: an entry of
+// skipDir, an unpacked egg, or the standard library of an interpreter (conda and embedded Python install it as
+// ordinary source). Everything else is read. A virtual environment is no exception, because an application can
+// live in the directory that `python -m venv` was run for; the packages installed there are in site-packages.
+func skippedDir(path, name string) bool {
+	switch {
+	case skipDir[name]:
+		return true
+	case strings.HasSuffix(name, ".egg"):
+		return exists(path, "EGG-INFO")
+	}
+	return isInterpreterLib(path)
+}
+
+func isInterpreterLib(path string) bool {
+	return interpreterLibRE.MatchString(filepath.Base(path)) && exists(path, "os.py") && exists(path, "site.py")
+}
+
+func exists(dir, name string) bool {
+	_, err := os.Lstat(filepath.Join(dir, name))
+	return err == nil
+}
+
+// unreadSource names files that hold Python this scanner does not parse: notebooks and Cython modules.
+var unreadSource = map[string]bool{".ipynb": true, ".pyx": true}
+
+func isPython(name string) bool {
+	return strings.HasSuffix(name, ".py") || strings.HasSuffix(name, ".pyw")
+}
+
+// pythonShebangRE matches the first line of a script that Python runs, directly or through uv or pipx.
+var pythonShebangRE = regexp.MustCompile(`^#!.*(?:\b(?:python|pypy)|\b(?:uv|pipx) run\b)`)
+
+// dirState says what the walk does with a path that should be a directory.
+type dirState uint8
+
+const (
+	dirAbsent  dirState = iota // no directory, or one below a link, which the walk does not enter
+	dirSkipped                 // left out by skippedDir, itself or with a parent
+	dirRead
+)
+
+// tree answers questions about the scanned directory that the walk asks for many entries.
+type tree struct {
+	dir     string
+	dirs    map[string]dirState // per path relative to dir
+	probed  int                 // files without an extension that isPythonScript looked at
+	scripts struct {            // of the last directory that isPythonScript was asked about
+		dir       string
+		installed bool
+	}
+}
+
+// isPythonScript reports whether the file at path, whose name has no extension, is a first-party Python script.
+// The scripts beside `activate` or in a conda environment start installed packages.
+func (t *tree) isPythonScript(path string) bool {
+	parent := filepath.Dir(path)
+	if parent != t.scripts.dir {
+		t.scripts.dir = parent
+		t.scripts.installed = exists(parent, "activate") || exists(filepath.Dir(parent), "conda-meta")
+	}
+	if t.scripts.installed {
+		return false
+	}
+	t.probed++
+	return hasPythonShebang(path)
+}
+
+// hasPythonShebang reports whether Python runs the script at path. A file that cannot be read may be one.
+func hasPythonShebang(path string) bool {
+	f, err := os.Open(path) //nolint:gosec // path from a bounded first-party walk under the scan root
+	if err != nil {
+		return true
+	}
+	defer func() { _ = f.Close() }()
+	head := make([]byte, 256) // Linux reads no more of the line
+	n, _ := io.ReadFull(f, head)
+	line, _, _ := strings.Cut(string(head[:n]), "\n")
+	return pythonShebangRE.MatchString(line)
+}
+
+// hidesSource reports whether the symlink at path, which the walk does not follow, can lead to Python source that
+// the walk does not read under its own path. That is any target that is missing, outside the tree or reached through
+// another link, because it is not examined, except where only an interpreter or installed packages belong. The
+// target is compared by name and never opened, so a link costs the same however deep it points.
+func (t *tree) hidesSource(path string) bool {
+	if exemptLink(path) {
+		return false
+	}
+	link, err := os.Readlink(path)
+	if err != nil || filepath.IsAbs(link) || !plainPath(link) {
+		return true
+	}
+	target := filepath.Join(filepath.Dir(path), link)
+	rel, err := filepath.Rel(t.dir, target)
+	if err != nil || !filepath.IsLocal(rel) {
+		return true
+	}
+	parent := t.state(filepath.Dir(rel))
+	if parent == dirAbsent {
+		return true
+	}
+	info, err := os.Lstat(target)
+	if err != nil {
+		return true
+	}
+	name := filepath.Base(path)
+	switch ext := filepath.Ext(name); {
+	case info.IsDir():
+		state := t.state(rel)
+		return state == dirAbsent || state == dirSkipped && !isInterpreterLib(target) // lib/python3.1 -> python3.11
+	case parent == dirSkipped:
+		return isPython(name) || unreadSource[ext] || !info.Mode().IsRegular() || ext == "" && hasPythonShebang(target)
+	case info.Mode()&fs.ModeSymlink != 0 && exemptLink(target):
+		return true // the walk judges any other link itself
+	default:
+		return isPython(name) && !isPython(target)
+	}
+}
+
+// exemptLink reports whether the name of the symlink at path says that it leads to an interpreter or to installed
+// packages, wherever that is.
+func exemptLink(path string) bool {
+	name := filepath.Base(path)
+	return skipDir[name] || name == ".venv" || name == "venv" ||
+		strings.HasPrefix(name, "python") && exists(filepath.Dir(path), "activate") // bin/python in a virtual environment
+}
+
+// plainPath reports whether link climbs only at its start. In a/b/../c the directory b can be another link, and then
+// the path does not lead to a/c.
+func plainPath(link string) bool {
+	below := false
+	for element := range strings.SplitSeq(filepath.ToSlash(link), "/") {
+		switch element {
+		case "", ".":
+		case "..":
+			if below {
+				return false
+			}
+		default:
+			below = true
+		}
+	}
+	return true
+}
+
+// state reports what the walk does with the directory at rel. It asks the file system once per directory.
+func (t *tree) state(rel string) dirState {
+	if rel == "." {
+		return dirRead
+	}
+	state, known := t.dirs[rel]
+	if !known {
+		if state = t.state(filepath.Dir(rel)); state != dirAbsent {
+			path := filepath.Join(t.dir, rel)
+			switch info, err := os.Lstat(path); {
+			case err != nil || !info.IsDir():
+				state = dirAbsent
+			case skippedDir(path, filepath.Base(rel)):
+				state = dirSkipped
+			}
+		}
+		t.dirs[rel] = state
+	}
+	return state
 }
 
 // importRE matches an `import a.b, c as d` statement, capturing the module list after `import`.
@@ -98,6 +268,7 @@ func (s *Scanner) ScanImports(ctx context.Context, dir string) (ports.PyImportGr
 	files := 0
 	degraded := false // some first-party source could not be fully observed → refuse a not-reachable verdict
 
+	tree := &tree{dir: dir, dirs: map[string]dirState{}}
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			degraded = true // an unreadable entry may hide first-party source; do not conclude "not imported"
@@ -107,13 +278,36 @@ func (s *Scanner) ScanImports(ctx context.Context, dir string) (ports.PyImportGr
 			return ctx.Err()
 		}
 		if d.IsDir() {
-			if path != dir && (skipDir[d.Name()] || strings.HasPrefix(d.Name(), ".")) {
+			if path != dir && skippedDir(path, d.Name()) {
 				return fs.SkipDir
 			}
 			return nil
 		}
-		if d.Type()&fs.ModeSymlink != 0 || !strings.HasSuffix(d.Name(), ".py") {
-			return nil // don't follow symlinks (escape guard); only .py
+		if d.Type()&fs.ModeSymlink != 0 {
+			if !degraded && tree.hidesSource(path) {
+				degraded = true // not followed (escape guard), so what it leads to is unseen
+			}
+			return nil
+		}
+		if d.Type().IsRegular() && unreadSource[filepath.Ext(d.Name())] {
+			degraded = true
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		script := !isPython(d.Name())
+		if script {
+			if filepath.Ext(d.Name()) != "" {
+				return nil
+			}
+			if tree.probed >= s.maxFiles {
+				degraded = true // a script beyond the cap is unscanned
+				return nil
+			}
+			if !tree.isPythonScript(path) {
+				return nil
+			}
 		}
 		if files >= s.maxFiles {
 			degraded = true // hit the file-count cap: source beyond it is unscanned
@@ -121,12 +315,17 @@ func (s *Scanner) ScanImports(ctx context.Context, dir string) (ports.PyImportGr
 		}
 		files++
 		// The file's own module path (pkg/sub/mod.py → top-level "pkg") marks first-party roots.
-		if rel, rerr := filepath.Rel(dir, path); rerr == nil {
+		// A script cannot be imported by its name.
+		if rel, rerr := filepath.Rel(dir, path); rerr == nil && !script {
 			if top := topLevelOfPath(rel); top != "" {
 				firstParty[top] = true
 			}
 		}
-		if !scanFile(path, s.maxFileLen, imported, dynamicModules, &dynamicUnknown) {
+		dynamic := &dynamicUnknown
+		if d.Name() == "activate_this.py" && exists(filepath.Dir(path), "activate") {
+			dynamic = new(bool) // virtualenv writes it, and names runpy only to explain how to run the file
+		}
+		if !scanFile(path, s.maxFileLen, imported, dynamicModules, dynamic) {
 			degraded = true // the file was unreadable or byte-truncated: an import past the cut is unseen
 		}
 		return nil

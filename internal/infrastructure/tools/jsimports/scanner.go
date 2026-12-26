@@ -745,7 +745,7 @@ func (sc *scanState) hasShebang(rel string) bool {
 	return n == 2 && head[0] == '#' && head[1] == '!'
 }
 
-// directoryHasSource reports whether an excluded directory contains at least one supported source file,
+// directoryHasSource reports whether an excluded directory contains at least one file that holds JavaScript,
 // so only a directory that actually hides modules degrades coverage. The probe is bounded: an excluded
 // tree may be enormous. Exhausting the budget, or a directory that cannot be read, assumes source is present
 // rather than claiming none.
@@ -766,7 +766,16 @@ func (sc *scanState) directoryHasSource(dir string) bool {
 		if d != nil && d.IsDir() {
 			return nil
 		}
-		if _, ok := modulegraph.DialectForPath(p); ok {
+		// The same files and links that the walk reads or reports.
+		if d != nil && !d.Type().IsRegular() {
+			if d.Type()&fs.ModeSymlink == 0 {
+				return nil
+			}
+			found = true
+			return fs.SkipAll
+		}
+		ext := strings.ToLower(path.Ext(p))
+		if _, module := modulegraph.DialectForPath(p); module || codeCarryingExtensions[ext] || ext == "" && sc.hasShebang(p) {
 			found = true
 			return fs.SkipAll
 		}

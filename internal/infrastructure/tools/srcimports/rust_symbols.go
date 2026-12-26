@@ -24,7 +24,7 @@ func NewRustSymbolScanner() *RustSymbolScanner {
 func (s *RustSymbolScanner) ScanSymbols(ctx context.Context, dir string) (ports.RustSymbolIndex, error) {
 	idx := ports.RustSymbolIndex{Uses: map[string]string{}, Called: map[string]bool{}}
 	qualified := map[string]bool{}
-	walker := newSourceWalker(s.limits, []string{".rs"}, rustSkipDir)
+	walker := newSourceWalker(s.limits, []string{".rs"}, rustSkip)
 	_, err := walker.walk(ctx, dir, func(_ string, content []byte, _ *scanAccumulator) {
 		body := stripRustComments(string(content))
 		for _, st := range splitRustStatements(body) {

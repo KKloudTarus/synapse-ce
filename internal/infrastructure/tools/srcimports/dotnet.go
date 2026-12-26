@@ -6,6 +6,7 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -83,19 +84,33 @@ var csharpDottedRe = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_]
 // namespace only adds reachability (the safe direction).
 var csharpNamespaceRe = regexp.MustCompile(`(?im)^\s*namespace\s+([A-Za-z_][A-Za-z0-9_.]*)`)
 
-// dotnetSkipDir are build-output and tooling directories that hold no first-party source.
-var dotnetSkipDir = map[string]bool{
-	"bin": true, "obj": true, "packages": true, ".vs": true, ".git": true, "node_modules": true,
-	"TestResults": true, ".idea": true,
+// dotnetSkip leaves out build output beside a project, and each unpacked package below packages/. A packages/
+// directory itself is read, because a repository can keep its own projects there.
+var dotnetSkip = skipRules{
+	dirs:   map[string]bool{".git": true, "node_modules": true},
+	unread: []string{".fsproj"},
+	output: map[string]bool{"bin": true, "obj": true},
+	manifest: func(name string) bool {
+		lower := strings.ToLower(name)
+		return strings.HasSuffix(lower, ".csproj") || strings.HasSuffix(lower, ".vbproj") || strings.HasSuffix(lower, ".fsproj")
+	},
+	installedUnder: "packages",
+	// NuGet names an unpacked package Dapper.2.0/ or dapper/2.0/, and keeps the package file there. `nuget pack`
+	// writes one beside a project too, but not into a directory of that name.
+	installed: func(dir string, entries []fs.DirEntry) bool {
+		name := path.Base(dir)
+		return holdsFile(entries, name+".nupkg", path.Base(path.Dir(dir))+"."+name+".nupkg") && !slices.ContainsFunc(entries, isDotNetProject)
+	},
 }
 
 // ScanImports walks dir and returns the namespace references it can observe.
 func (s *DotNetScanner) ScanImports(ctx context.Context, dir string) (ports.SourceImportGraph, error) {
-	walker := newSourceWalker(s.limits, []string{".cs", ".vb", ".cshtml", ".razor"}, dotnetSkipDir).
-		withExemptCoverage(dotnetSkipDir)
+	walker := newSourceWalker(s.limits, []string{".cs", ".vb", ".cshtml", ".razor"}, dotnetSkip)
+	own := newOwnPackages(dir, s.limits)
+	defer own.close()
 	scan, err := walker.walk(ctx, dir, func(p string, content []byte, out *scanAccumulator) {
 		raw := stripDotNetSourceComments(p, string(content))
-		emitDotNetReferences(out, raw)
+		emitDotNetReferences(out, raw, own.packageOf(p))
 		emitDotNetReflection(out, raw, p)
 	})
 	if err != nil {
@@ -104,11 +119,117 @@ func (s *DotNetScanner) ScanImports(ctx context.Context, dir string) (ports.Sour
 	// Second pass over what the source walk cannot see: project/props declarations, the generated
 	// global-using set, and generated source under obj/. Runs on the same accumulator so its observations
 	// join the source ones.
-	s.observeProjectImports(ctx, dir, scan)
+	s.observeProjectImports(ctx, dir, scan, own)
 	if err := ctx.Err(); err != nil {
 		return ports.SourceImportGraph{}, err
 	}
 	return scan.graph(), nil
+}
+
+// ownPackages finds the source of packages that a repository builds itself, below packages/, and also consumes by
+// name. There `namespace X` in the project of package X is X, and no use of it. The rule holds only for a project
+// that references nothing: with a reference, X can also be a namespace of another package or lie inside one, and
+// the declaration is then the only sign of its use.
+type ownPackages struct {
+	root     *os.Root // nil when the tree cannot be opened, and then nothing is known to be a package's own source
+	limits   scanLimits
+	projects map[string]ownProject // per directory
+	inherits map[string]bool       // per directory, whether MSBuild applies another file there on its own
+}
+
+func newOwnPackages(dir string, limits scanLimits) *ownPackages {
+	root, err := os.OpenRoot(strings.TrimSpace(dir))
+	if err != nil {
+		root = nil
+	}
+	return &ownPackages{root: root, limits: limits, projects: map[string]ownProject{}, inherits: map[string]bool{}}
+}
+
+func (o *ownPackages) close() {
+	if o.root != nil {
+		_ = o.root.Close()
+	}
+}
+
+// ownProject says whether a directory holds a project, and which package it builds, or "" when that is unclear.
+type ownProject struct {
+	found     bool
+	packageID string
+}
+
+// packageOf returns the ID of the package that the project around the source file p builds, or "".
+func (o *ownPackages) packageOf(p string) string {
+	segments := strings.Split(path.Dir(p), "/")
+	first := slices.Index(segments, dotnetSkip.installedUnder)
+	if first < 0 || o.root == nil {
+		return ""
+	}
+	for end := len(segments); end > first+1; end-- {
+		dir := strings.Join(segments[:end], "/")
+		project, known := o.projects[dir]
+		if !known {
+			project = o.project(dir)
+			o.projects[dir] = project
+		}
+		if project.found {
+			return project.packageID
+		}
+	}
+	return ""
+}
+
+// project reads the <PackageId> of the only project file in dir.
+func (o *ownPackages) project(dir string) ownProject {
+	entries, err := fs.ReadDir(o.root.FS(), dir)
+	if err != nil {
+		return ownProject{}
+	}
+	files := slices.DeleteFunc(slices.Clone(entries), func(e fs.DirEntry) bool { return !isDotNetProject(e) })
+	if len(files) == 0 {
+		return ownProject{}
+	}
+	if len(files) > 1 || holdsFile(entries, "packages.config") || o.inheritsMSBuild(dir) {
+		return ownProject{found: true}
+	}
+	content, ok := readThroughRoot(o.root, path.Join(dir, files[0].Name()), o.limits.maxFileBytes)
+	body := xmlCommentRe.ReplaceAllString(string(content), "")
+	ids := dotnetPackageIDRe.FindAllStringSubmatch(body, -1)
+	if !ok || len(ids) != 1 || dotnetReferenceRe.MatchString(body) {
+		return ownProject{found: true}
+	}
+	for _, sdk := range dotnetSdkRe.FindAllStringSubmatch(body, -1) {
+		for name := range strings.SplitSeq(sdk[1], ";") {
+			if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(name)), "microsoft.net.sdk") {
+				return ownProject{found: true}
+			}
+		}
+	}
+	return ownProject{found: true, packageID: strings.TrimSpace(ids[0][1])}
+}
+
+// inheritsMSBuild reports whether a Directory.* file that MSBuild applies on its own can add references to a
+// project in dir. Each directory is listed once.
+func (o *ownPackages) inheritsMSBuild(dir string) bool {
+	inherits, known := o.inherits[dir]
+	if !known {
+		entries, err := fs.ReadDir(o.root.FS(), dir)
+		inherits = err != nil || holdsFile(entries, "Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props") ||
+			dir != "." && o.inheritsMSBuild(path.Dir(dir))
+		o.inherits[dir] = inherits
+	}
+	return inherits
+}
+
+// holdsFile reports whether entries has one of the names, in any case, as MSBuild finds them on Windows.
+func holdsFile(entries []fs.DirEntry, names ...string) bool {
+	return slices.ContainsFunc(entries, func(e fs.DirEntry) bool {
+		return slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(name, e.Name()) })
+	})
+}
+
+// isDotNetProject reports whether e is an MSBuild project file.
+func isDotNetProject(e fs.DirEntry) bool {
+	return e.Type().IsRegular() && strings.HasSuffix(strings.ToLower(e.Name()), "proj")
 }
 
 // emitDotNetReflection records a known assembly or type name as an affirmative
@@ -258,7 +379,15 @@ func dotnetStringValue(value string, constants map[string]string) (string, bool)
 // namespace reaches that package's types unqualified). It is emit-only; dynamic-construct detection is the
 // caller's job, so generated code (whose AssemblyInfo names System.Reflection) never falsely marks a scan
 // incomplete.
-func emitDotNetReferences(out *scanAccumulator, body string) {
+func emitDotNetReferences(out *scanAccumulator, body, own string) {
+	if own != "" {
+		body = csharpNamespaceRe.ReplaceAllStringFunc(body, func(declaration string) string {
+			if name := csharpNamespaceRe.FindStringSubmatch(declaration)[1]; strings.EqualFold(name, own) {
+				return ""
+			}
+			return declaration
+		})
+	}
 	for _, m := range csharpUsingRe.FindAllStringSubmatch(body, -1) {
 		emitDotNetName(out, m[1])
 	}
@@ -345,6 +474,18 @@ var dotnetUsingItemRe = regexp.MustCompile(`(?is)<(?:Using|Import)\b[^>]*\bInclu
 // observes it. A value carrying an MSBuild property is left to the property handling.
 var dotnetRootNamespaceRe = regexp.MustCompile(`(?is)<RootNamespace>\s*([^<]+?)\s*</RootNamespace>`)
 
+// dotnetPackageIDRe matches the ID of the package that a project builds.
+var dotnetPackageIDRe = regexp.MustCompile(`(?is)<PackageId>\s*([^<]+?)\s*</PackageId>`)
+
+// dotnetReferenceRe matches what can bring other code into a project: a package, project, framework or assembly
+// reference, and an import of another MSBuild file or SDK.
+var dotnetReferenceRe = regexp.MustCompile(`(?i)Reference|<(?:Import|Sdk)\b`)
+
+// dotnetSdkRe matches the SDK of a project. One that is not Microsoft's can add references of its own.
+var dotnetSdkRe = regexp.MustCompile(`(?i)\bSdk\s*=\s*["']([^"']*)`)
+
+var xmlCommentRe = regexp.MustCompile(`(?s)<!--.*?-->`)
+
 // dotnetImplicitUsingsRe captures the `<ImplicitUsings>` value. `enable`/`true` turns implicit usings on;
 // a value carrying an MSBuild property (`$(UseImplicitUsings)`) resolves at build time and cannot be read
 // here, so it is treated as possibly-on (the safe direction). When on, the SDK compiles project- and
@@ -374,14 +515,6 @@ func implicitUsingsInPlay(body string) bool {
 	return false
 }
 
-// dotnetImportSkipDir are directories the second pass skips. Unlike the source walk it does NOT skip obj/,
-// because the generated GlobalUsings.g.cs and other generated source (the authoritative record of global
-// usings and of code a source generator emits) live there.
-var dotnetImportSkipDir = map[string]bool{
-	"bin": true, "packages": true, ".vs": true, ".git": true, "node_modules": true,
-	"TestResults": true, ".idea": true,
-}
-
 // isGeneratedGlobalUsings reports whether a file is an SDK-generated global-usings file
 // (GlobalUsings.g.cs or <Project>.GlobalUsings.g.cs), which enumerates every global using in effect.
 func isGeneratedGlobalUsings(name string) bool {
@@ -409,7 +542,7 @@ func hasObjSegment(p string) bool {
 // set and any source-generator output), and, per project, records a coverage reason when implicit usings
 // are enabled but that project's generated global-using set is absent. It mutates out in place and never
 // fails the scan; an unreadable tree makes coverage partial.
-func (s *DotNetScanner) observeProjectImports(ctx context.Context, dir string, out *scanAccumulator) {
+func (s *DotNetScanner) observeProjectImports(ctx context.Context, dir string, out *scanAccumulator, own *ownPackages) {
 	if ctx == nil || ctx.Err() != nil {
 		return
 	}
@@ -428,6 +561,7 @@ func (s *DotNetScanner) observeProjectImports(ctx context.Context, dir string, o
 	var generatedPaths []string
 	files := 0
 	entries := 0
+	output := newOutputFinder(dotnetSkip, rootDir.FS())
 	_ = fs.WalkDir(rootDir.FS(), ".", func(p string, d fs.DirEntry, walkErr error) error {
 		if ctx.Err() != nil {
 			return fs.SkipAll
@@ -446,15 +580,23 @@ func (s *DotNetScanner) observeProjectImports(ctx context.Context, dir string, o
 			return fs.SkipAll
 		}
 		if d.IsDir() {
-			if p != "." && (dotnetImportSkipDir[d.Name()] || strings.HasPrefix(d.Name(), ".")) {
+			// Unlike the source walk this pass reads obj/: the generated GlobalUsings.g.cs and the output of source
+			// generators are there.
+			if p != "." && (dotnetSkip.dirs[d.Name()] || strings.HasPrefix(d.Name(), ".") || d.Name() != "obj" && output.isOutput(p)) {
 				return fs.SkipDir
 			}
 			return nil
 		}
-		if d.Type()&fs.ModeSymlink != 0 {
+		if d.Type()&fs.ModeSymlink != 0 && hasObjSegment(p) {
+			out.addReason("a symlink was not followed (" + p + ")") // the source walk reports the others
+		}
+		if !d.Type().IsRegular() {
 			return nil
 		}
 		name := d.Name()
+		if strings.HasSuffix(strings.ToLower(name), ".fsproj") {
+			out.addReason("F# source is not read (" + p + ")")
+		}
 		isManifest := isNuGetManifest(name)
 		// Generated source under obj/ can name a package the hand-written source never does; the source walk
 		// skips obj/, so it is read here (references only, no dynamic detection).
@@ -480,7 +622,7 @@ func (s *DotNetScanner) observeProjectImports(ctx context.Context, dir string, o
 			}
 		}
 		if isObjSource {
-			emitDotNetReferences(out, stripDotNetSourceComments(p, body))
+			emitDotNetReferences(out, stripDotNetSourceComments(p, body), own.packageOf(p))
 			if isGeneratedGlobalUsings(name) {
 				generatedPaths = append(generatedPaths, p)
 			}

@@ -105,12 +105,12 @@ var cppSmartPointers = map[string]bool{"std::unique_ptr": true, "std::shared_ptr
 // cppMakeHelpers are the factories whose single template argument names the constructed type.
 var cppMakeHelpers = map[string]bool{"std::make_unique": true, "std::make_shared": true}
 
-// cppSkipDir are build-output, dependency, and tooling directories that hold no first-party source.
-var cppSkipDir = map[string]bool{
+// cppSkip names build-output, dependency, and tooling directories that hold no first-party source.
+var cppSkip = skipRules{dirs: map[string]bool{
 	"build": true, "_build": true, "out": true, "cmake-build-debug": true, "cmake-build-release": true,
 	"CMakeFiles": true, ".deps": true, "third_party": true, "3rdparty": true, "extern": true,
 	"vendor": true, "node_modules": true, ".git": true, ".idea": true, ".vs": true,
-}
+}}
 
 // cppExts are the C/C++ source and header extensions the scanner reads.
 var cppExts = []string{".c", ".h", ".cc", ".cpp", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h++", ".ipp", ".inl", ".tcc"}
@@ -154,7 +154,7 @@ func (s *CppSymbolScanner) ScanSymbolRefsWithCoverage(ctx context.Context, dir s
 	seen := map[string]symreach.SymbolReference{}
 	unresolved := map[missKey]symreach.UnresolvedReference{}
 	opened, openedIndex := []string{""}, map[string]int{"": 0} // each distinct namespace list, joined once per file
-	walker := newSourceWalker(s.limits, cppExts, cppSkipDir)
+	walker := newSourceWalker(s.limits, cppExts, cppSkip)
 	complete := true
 	coverage, err := walker.walk(ctx, dir, func(path string, content []byte, _ *scanAccumulator) {
 		body := stripCppSource(string(content))

@@ -8,7 +8,9 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -146,24 +148,77 @@ func (a *scanAccumulator) graph() ports.SourceImportGraph {
 type sourceWalker struct {
 	limits     scanLimits
 	extensions []string
-	skipDir    map[string]bool
+	skip       skipRules
 	// extraFiles are extension-less files that are nonetheless source (Rakefile, config.ru).
 	extraFiles []string
-	// exemptDir names skipped directories that a language KNOWS hold only build or tooling output, so
-	// excluding them is not a coverage limitation even when they contain files with a source extension
-	// (a .NET obj/ holds generated .cs). It supplements the shared exemptFromCoverage set.
-	exemptDir map[string]bool
 }
 
-func newSourceWalker(limits scanLimits, extensions []string, skipDir map[string]bool) *sourceWalker {
-	return &sourceWalker{limits: limits, extensions: extensions, skipDir: skipDir}
+// skipRules says which directories a language leaves out of its source walk.
+type skipRules struct {
+	// dirs are left out wherever they are. One that holds source makes the scan partial, unless
+	// exemptFromCoverage names it.
+	dirs map[string]bool
+	// unread are the extensions of source that the language can hold and the scan cannot read. One in a directory
+	// that is left out makes the scan partial. The scanner itself reports the others.
+	unread []string
+	// output are the names of build output, caches and installed dependencies. The name alone proves nothing:
+	// src/target is an ordinary Rust module. Such a directory is left out, without a coverage reason, only beside
+	// a file that manifest accepts. Anywhere else it is read like any other directory.
+	output   map[string]bool
+	manifest func(name string) bool
+	// installed reports whether the directory dir with these entries is one unpacked dependency. It is asked for the
+	// directories below a directory named installedUnder, unless a project there holds them.
+	installedUnder string
+	installed      func(dir string, entries []fs.DirEntry) bool
 }
 
-// withExemptCoverage marks skipped directories whose contents are build or tooling output, so excluding
-// them never degrades coverage. Returns the walker for chaining.
-func (w *sourceWalker) withExemptCoverage(dirs map[string]bool) *sourceWalker {
-	w.exemptDir = dirs
-	return w
+// outputFinder applies skipRules to one tree. It lists each parent directory at most once.
+type outputFinder struct {
+	rules   skipRules
+	fsys    fs.FS
+	project map[string]bool
+}
+
+func newOutputFinder(rules skipRules, fsys fs.FS) *outputFinder {
+	return &outputFinder{rules: rules, fsys: fsys, project: map[string]bool{}}
+}
+
+// isOutput reports whether the directory at p holds build output or an installed dependency. A directory that
+// cannot be listed is not output, so the walk reports it.
+func (f *outputFinder) isOutput(p string) bool {
+	parent, name := path.Split(p)
+	parent = path.Clean(parent)
+	if f.rules.output[name] && f.holdsManifest(parent) {
+		return true
+	}
+	if f.rules.installed == nil || !slices.Contains(strings.Split(parent, "/"), f.rules.installedUnder) {
+		return false
+	}
+	for dir := parent; path.Base(dir) != f.rules.installedUnder; dir = path.Dir(dir) {
+		if f.holdsManifest(dir) {
+			return false
+		}
+	}
+	if !strings.ContainsAny(name, "0123456789") {
+		return false // an unpacked package has its version in the name, so the others are not listed
+	}
+	entries, err := fs.ReadDir(f.fsys, p)
+	return err == nil && f.rules.installed(p, entries)
+}
+
+// holdsManifest reports whether dir directly holds a file that manifest accepts.
+func (f *outputFinder) holdsManifest(dir string) bool {
+	holds, known := f.project[dir]
+	if !known {
+		entries, err := fs.ReadDir(f.fsys, dir)
+		holds = err == nil && slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return !e.IsDir() && f.rules.manifest(e.Name()) })
+		f.project[dir] = holds
+	}
+	return holds
+}
+
+func newSourceWalker(limits scanLimits, extensions []string, skip skipRules) *sourceWalker {
+	return &sourceWalker{limits: limits, extensions: extensions, skip: skip}
 }
 
 // walk visits every supported source file under dir, calling visit with its content.
@@ -200,6 +255,7 @@ func (w *sourceWalker) walk(ctx context.Context, dir string, visit func(path str
 
 	out := newScanAccumulator()
 	entries := 0
+	output := newOutputFinder(w.skip, rootDir.FS())
 	walkErr := fs.WalkDir(rootDir.FS(), ".", func(p string, d fs.DirEntry, err error) error {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
@@ -220,12 +276,15 @@ func (w *sourceWalker) walk(ctx context.Context, dir string, visit func(path str
 			if p == "." {
 				return nil
 			}
+			if output.isOutput(p) {
+				return fs.SkipDir
+			}
 			name := d.Name()
-			if w.skipDir[name] || strings.HasPrefix(name, ".") {
+			if w.skip.dirs[name] || strings.HasPrefix(name, ".") {
 				// Excluding a directory is a policy choice, but source inside it is UNOBSERVED. Only
 				// dependency and VCS directories are exempt; anything else that actually holds source
 				// degrades coverage so its references are never read as absent.
-				if !exemptFromCoverage[name] && !w.exemptDir[name] && w.directoryHasSource(rootDir, p) {
+				if !exemptFromCoverage[name] && w.directoryHasSource(rootDir, p) {
 					out.addReason("an excluded directory contains unscanned source or could not be read (" + p + ")")
 				}
 				return fs.SkipDir
@@ -353,14 +412,12 @@ func (w *sourceWalker) supported(p string) bool {
 // exemptFromCoverage names excluded directories whose contents are legitimately outside first-party
 // source, so excluding them is not a coverage limitation.
 var exemptFromCoverage = map[string]bool{
-	"vendor": true, "node_modules": true, "target": true,
-	".git": true, ".hg": true, ".svn": true,
-	"tmp": true, "log": true, "cache": true, "var": true, "coverage": true,
+	"vendor": true, "node_modules": true, ".git": true, ".hg": true, ".svn": true,
 }
 
-// directoryHasSource reports whether an excluded directory holds at least one supported file. The probe
-// is bounded. Exhausting the budget, or a directory that cannot be read, assumes source is present rather than
-// claiming none.
+// directoryHasSource reports whether an excluded directory holds at least one supported or unread file, or a
+// symlink, which the walk would report. The probe is bounded. Exhausting the budget, or a directory that cannot be read, assumes
+// source is present rather than claiming none.
 func (w *sourceWalker) directoryHasSource(rootDir *os.Root, dir string) bool {
 	const probeBudget = 512
 	seen := 0
@@ -378,7 +435,7 @@ func (w *sourceWalker) directoryHasSource(rootDir *os.Root, dir string) bool {
 		if d != nil && d.IsDir() {
 			return nil
 		}
-		if w.supported(p) {
+		if w.supported(p) || slices.Contains(w.skip.unread, strings.ToLower(path.Ext(p))) || d != nil && d.Type()&fs.ModeSymlink != 0 {
 			found = true
 			return fs.SkipAll
 		}
@@ -772,6 +829,7 @@ func nugetDirectDependencies(ctx context.Context, dir string, limits scanLimits)
 	deps := map[string]bool{}
 	files := 0
 	anyProject := false
+	output := newOutputFinder(dotnetSkip, rootDir.FS())
 	_ = fs.WalkDir(rootDir.FS(), ".", func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return fs.SkipDir
@@ -780,12 +838,12 @@ func nugetDirectDependencies(ctx context.Context, dir string, limits scanLimits)
 			return fs.SkipAll
 		}
 		if d != nil && d.IsDir() {
-			if dotnetSkipDir[d.Name()] {
+			if p != "." && (dotnetSkip.dirs[d.Name()] || output.isOutput(p)) {
 				return fs.SkipDir
 			}
 			return nil
 		}
-		if !isNuGetManifest(d.Name()) {
+		if !d.Type().IsRegular() || !isNuGetManifest(d.Name()) {
 			return nil
 		}
 		anyProject = true

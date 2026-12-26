@@ -46,10 +46,11 @@ from . import helper          # relative → first-party, ignored
 from .sub import thing        # relative → ignored
 # import commented_out        # comment → ignored
 `,
-		"app/helper.py":       "from click import command\n",
-		"venv/lib/evil.py":    "import should_be_skipped\n", // in a skipped tree
-		"node_modules/pkg.py": "import also_skipped\n",
-		"README.md":           "import not_python\n", // non-.py, ignored
+		"app/helper.py":   "from click import command\n",
+		"venv/pyvenv.cfg": "home = /usr/bin\n",
+		"venv/lib/python3.12/site-packages/evil.py": "import should_be_skipped\n", // in a skipped tree
+		"node_modules/pkg.py":                       "import also_skipped\n",
+		"README.md":                                 "import not_python\n", // non-.py, ignored
 	})
 	g, err := New().ScanImports(context.Background(), dir)
 	if err != nil {
@@ -245,4 +246,18 @@ func TestScanImportsCoverageDegraded(t *testing.T) {
 			t.Error("a fully-scanned tree must not be degraded")
 		}
 	})
+}
+
+// Files without an extension are opened to look for a script, so their number is limited.
+func TestScriptProbesAreBounded(t *testing.T) {
+	root := writeTree(t, map[string]string{"main.py": "import os\n", "data/a": "1", "data/b": "2", "data/c": "3"})
+	for limit, partial := range map[int]bool{2: true, 3: false} {
+		graph, err := (&Scanner{maxFiles: limit, maxFileLen: 1 << 20}).ScanImports(t.Context(), root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if graph.CoverageDegraded != partial {
+			t.Fatalf("limit %d: partial = %t, want %t", limit, graph.CoverageDegraded, partial)
+		}
+	}
 }

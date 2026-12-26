@@ -36,7 +36,7 @@ var phpDynamic = []dynamicConstruct{
 // ScanImports walks dir and returns the package references it can observe.
 func (s *PHPScanner) ScanImports(ctx context.Context, dir string) (ports.SourceImportGraph, error) {
 	// Templates and legacy include files are PHP too, and each can reference a package.
-	walker := newSourceWalker(s.limits, []string{".php", ".phtml", ".inc", ".module", ".install"}, phpSkipDir)
+	walker := newSourceWalker(s.limits, []string{".php", ".phtml", ".inc", ".module", ".install"}, phpSkip)
 	scan, err := walker.walk(ctx, dir, func(path string, content []byte, out *scanAccumulator) {
 		raw := string(content)
 		// `#[` opens a PHP 8 ATTRIBUTE, not a comment; stripping it would delete real code and hide the
@@ -62,9 +62,10 @@ func (s *PHPScanner) ScanImports(ctx context.Context, dir string) (ports.SourceI
 	return scan.graph(), nil
 }
 
-var phpSkipDir = map[string]bool{
-	"vendor": true, "node_modules": true, ".git": true, ".hg": true, ".svn": true,
-	"var": true, "cache": true,
+var phpSkip = skipRules{
+	dirs:     map[string]bool{"node_modules": true, ".git": true, ".hg": true, ".svn": true},
+	output:   map[string]bool{"vendor": true, "var": true},
+	manifest: func(name string) bool { return name == "composer.json" },
 }
 
 // phpNamespaceRoots extracts the vendor segment of each `use` statement.
