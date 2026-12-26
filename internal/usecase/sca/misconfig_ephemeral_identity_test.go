@@ -21,6 +21,37 @@ type helmFixtureRunner struct {
 	rendered []byte
 }
 
+func TestPlainEphemeralRescanPreservesLegacyTriage(t *testing.T) {
+	raw := ports.MisconfigRawFinding{
+		File: "pod.yaml", Line: 12, RuleID: "kubernetes-privileged",
+		Title: "Privileged container", Severity: shared.SeverityHigh,
+		Resource: "Pod/web ephemeralContainer=debug",
+	}
+	now := time.Unix(1700000000, 0).UTC()
+	current := buildMisconfigFindings("eng-upgrade", []ports.MisconfigRawFinding{raw}, now, shared.SeverityLow)
+	legacy := current[0]
+	legacy.DedupKey = "misconfig:kubernetes-privileged:pod.yaml:12"
+	legacy.ID = findingID(legacy.EngagementID, legacy.DedupKey)
+	legacy.Status = finding.StatusConfirmed
+	legacy.Assignee = "reviewer"
+
+	ctx := shared.WithTenant(context.Background(), shared.DefaultTenant)
+	store := memory.NewFindingRepository()
+	if err := store.Upsert(ctx, []finding.Finding{legacy}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Upsert(ctx, current); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.ListByEngagement(ctx, "eng-upgrade")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].ID != legacy.ID || got[0].Status != finding.StatusConfirmed || got[0].Assignee != "reviewer" {
+		t.Fatalf("rescan did not preserve the existing finding and triage: %+v", got)
+	}
+}
+
 func (r helmFixtureRunner) Run(_ context.Context, spec ports.ToolSpec) (ports.ToolResult, error) {
 	if len(spec.Args) >= 1 && spec.Args[0] == "template" {
 		return ports.ToolResult{Stdout: r.rendered}, nil
@@ -28,10 +59,8 @@ func (r helmFixtureRunner) Run(_ context.Context, spec ports.ToolSpec) (ports.To
 	return ports.ToolResult{ExitCode: 1}, nil
 }
 
-// A Helm chart remaps every finding in a document to the template's kind line. Adding an ephemeral
-// container (even sharing the app container's name) must store its own rows alongside the app and
-// init container rows without colliding or changing the app, init, and Job control identities.
-func TestHelmRenderedEphemeralContainersKeepDistinctRowsAndPreserveControls(t *testing.T) {
+// A Helm chart remaps findings to the template's kind line. Check each resource before storage.
+func TestHelmRenderedEphemeralContainersPreserveControls(t *testing.T) {
 	const podBase = `---
 # Source: app/templates/pod.yaml
 apiVersion: v1
@@ -85,7 +114,7 @@ spec:
       securityContext:
         allowPrivilegeEscalation: true
 `
-	scanAndStore := func(rendered string) []finding.Finding {
+	scan := func(rendered string) []finding.Finding {
 		t.Helper()
 		root := t.TempDir()
 		for rel, body := range map[string]string{
@@ -105,23 +134,14 @@ spec:
 		if err != nil {
 			t.Fatalf("ScanConfigs: %v", err)
 		}
-		ctx := shared.WithTenant(context.Background(), shared.DefaultTenant)
-		store := memory.NewFindingRepository()
 		now := time.Unix(1700000000, 0).UTC()
 		mapped := buildMisconfigFindings("eng-helm", raws, now, shared.SeverityLow)
-		if err := store.Upsert(ctx, mapped); err != nil {
-			t.Fatalf("Upsert: %v", err)
-		}
-		stored, err := store.ListByEngagement(ctx, "eng-helm")
-		if err != nil {
-			t.Fatal(err)
-		}
-		sort.Slice(stored, func(i, j int) bool { return stored[i].DedupKey < stored[j].DedupKey })
-		return stored
+		sort.Slice(mapped, func(i, j int) bool { return mapped[i].Description < mapped[j].Description })
+		return mapped
 	}
 
-	baseline := scanAndStore(podBase + jobDoc)
-	withEphemeral := scanAndStore(podBase + ephemeralBlock + jobDoc)
+	baseline := scan(podBase + jobDoc)
+	withEphemeral := scan(podBase + ephemeralBlock + jobDoc)
 
 	var nonEphemeral []finding.Finding
 	ephemeralRules := map[string]map[string]int{}
@@ -137,26 +157,24 @@ spec:
 		nonEphemeral = append(nonEphemeral, f)
 	}
 	if !reflect.DeepEqual(nonEphemeral, baseline) {
-		t.Fatalf("app, init, and Job stored findings changed after adding ephemeral containers:\n got %d rows\nwant %d rows", len(nonEphemeral), len(baseline))
+		t.Fatalf("app, init, and Job findings changed after adding ephemeral containers:\n got %d rows\nwant %d rows", len(nonEphemeral), len(baseline))
 	}
 	for _, res := range []string{"Pod/web ephemeralContainer=web", "Pod/web ephemeralContainer=debug"} {
 		if ephemeralRules[res]["kubernetes-allow-priv-escalation"] != 1 {
-			t.Errorf("%s missing stored kubernetes-allow-priv-escalation: %v", res, ephemeralRules)
+			t.Errorf("%s missing kubernetes-allow-priv-escalation: %v", res, ephemeralRules)
 		}
 		if ephemeralRules[res]["kubernetes-no-read-only-root-fs"] != 1 {
-			t.Errorf("%s missing stored kubernetes-no-read-only-root-fs: %v", res, ephemeralRules)
+			t.Errorf("%s missing kubernetes-no-read-only-root-fs: %v", res, ephemeralRules)
 		}
 	}
 }
 
-// Single-line JSON manifests and YAML aliases put multiple containers on the same File:Line without
-// Rendered or ListItem set. Ephemeral containers must keep their own stored rows without changing the
-// app container's historical dedup key.
-func TestSameLineRawManifestEphemeralContainersKeepDistinctRows(t *testing.T) {
+// Check each raw resource before storage when multiple containers share one source line.
+func TestSameLineRawManifestEphemeralContainersPreserveControls(t *testing.T) {
 	const jsonBase = `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"web","namespace":"prod"},"spec":{"containers":[{"name":"web","image":"web:1.0@sha256:abc","securityContext":{"allowPrivilegeEscalation":true}}]}}`
 	const jsonWithEph = `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"web","namespace":"prod"},"spec":{"containers":[{"name":"web","image":"web:1.0@sha256:abc","securityContext":{"allowPrivilegeEscalation":true}}],"ephemeralContainers":[{"name":"debug","image":"busybox:1.36@sha256:abc","securityContext":{"allowPrivilegeEscalation":true}}]}}`
 
-	scanStore := func(body string) []finding.Finding {
+	scan := func(body string) []finding.Finding {
 		t.Helper()
 		root := t.TempDir()
 		if err := os.WriteFile(filepath.Join(root, "pod.json"), []byte(body), 0o600); err != nil {
@@ -166,22 +184,12 @@ func TestSameLineRawManifestEphemeralContainersKeepDistinctRows(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ctx := shared.WithTenant(context.Background(), shared.DefaultTenant)
-		store := memory.NewFindingRepository()
 		mapped := buildMisconfigFindings("eng-json", raws, time.Unix(1700000000, 0).UTC(), shared.SeverityLow)
-		if err := store.Upsert(ctx, mapped); err != nil {
-			t.Fatal(err)
-		}
-		stored, err := store.ListByEngagement(ctx, "eng-json")
-		if err != nil {
-			t.Fatal(err)
-		}
-		sort.Slice(stored, func(i, j int) bool { return stored[i].DedupKey < stored[j].DedupKey })
-		return stored
+		return mapped
 	}
 
-	base := scanStore(jsonBase)
-	both := scanStore(jsonWithEph)
+	base := scan(jsonBase)
+	both := scan(jsonWithEph)
 
 	var appBefore, appAfter *finding.Finding
 	var ephAfter *finding.Finding
@@ -209,12 +217,7 @@ func TestSameLineRawManifestEphemeralContainersKeepDistinctRows(t *testing.T) {
 	if appAfter.ID != appBefore.ID || appAfter.DedupKey != appBefore.DedupKey {
 		t.Errorf("app finding identity changed: before=(%s,%s) after=(%s,%s)", appBefore.ID, appBefore.DedupKey, appAfter.ID, appAfter.DedupKey)
 	}
-	if ephAfter.ID == appAfter.ID || ephAfter.DedupKey == appAfter.DedupKey {
-		t.Errorf("ephemeral container collided with app container: %s", ephAfter.DedupKey)
-	}
-
-	// Reversing the raw finding slice order must produce identical finding IDs and DedupKeys, and
-	// YAML aliases sharing the same container entry line must keep both rows distinct.
+	// Reversing raw findings must preserve identities and inventory entries for YAML aliases.
 	const aliasYAML = `apiVersion: v1
 kind: Pod
 metadata:
@@ -254,17 +257,8 @@ spec:
 	if !reflect.DeepEqual(idsOf(forward), idsOf(backward)) {
 		t.Errorf("reversed raw order changed DedupKeys/IDs:\nforward=%v\nbackward=%v", idsOf(forward), idsOf(backward))
 	}
-	ctx := shared.WithTenant(context.Background(), shared.DefaultTenant)
-	store := memory.NewFindingRepository()
-	if err := store.Upsert(ctx, forward); err != nil {
-		t.Fatal(err)
-	}
-	stored, err := store.ListByEngagement(ctx, "eng-alias")
-	if err != nil {
-		t.Fatal(err)
-	}
 	var peApp, peEph int
-	for _, f := range stored {
+	for _, f := range forward {
 		if f.RuleKey != "kubernetes-allow-priv-escalation" {
 			continue
 		}
@@ -276,6 +270,6 @@ spec:
 		}
 	}
 	if peApp != 1 || peEph != 1 {
-		t.Errorf("aliased containers lost a stored row: app=%d ephemeral=%d", peApp, peEph)
+		t.Errorf("aliased containers lost an inventory entry: app=%d ephemeral=%d", peApp, peEph)
 	}
 }

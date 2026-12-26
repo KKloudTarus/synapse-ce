@@ -567,17 +567,10 @@ func secretFindingConfidence(sr ports.SecretRawFinding) string {
 	return secretRuleConfidence(sr.RuleID)
 }
 
-// isEphemeralContainerResource reports whether a misconfig Resource label names an ephemeral container.
-func isEphemeralContainerResource(resource string) bool {
-	return strings.Contains(resource, " ephemeralContainer=")
-}
-
 // buildMisconfigFindings turns insecure IaC/config settings into ungated Kind=misconfig findings
 // (deterministic, publishable like SCA). Each is a first-party presence fact located at file:line.
 func buildMisconfigFindings(engagementID shared.ID, raws []ports.MisconfigRawFinding, now time.Time, minSeverity shared.Severity) []finding.Finding {
 	min := shared.SeverityRank(minSeverity)
-	// Ephemeral containers always carry their Resource in the key, so adding or removing one never
-	// changes an existing app, init or Job finding's identity, and two of them on one line keep each a row.
 	out := make([]finding.Finding, 0, len(raws))
 	for _, mr := range raws {
 		if mr.Severity != shared.SeverityUnknown && shared.SeverityRank(mr.Severity) < min {
@@ -585,16 +578,13 @@ func buildMisconfigFindings(engagementID shared.ID, raws []ports.MisconfigRawFin
 		}
 		// Dedup on rule+file+line so a re-scan updates in place (1:1).
 		dedup := "misconfig:" + mr.RuleID + ":" + mr.File + ":" + strconv.Itoa(mr.Line)
-		switch {
-		case mr.Rendered != "":
+		if mr.Rendered != "" {
 			// A rendered finding's authored File:Line can be shared by several rendered resources: two
 			// overlays over one base, or two containers that both fall back to the resource declaration.
 			// The render and the resource keep each its own stored row; the display keeps the shared line.
 			dedup += ":" + mr.Rendered + ":" + mr.Resource
-		case mr.ListItem != "":
+		} else if mr.ListItem != "" {
 			dedup += ":" + mr.ListItem + ":" + mr.Resource
-		case mr.Resource != "" && isEphemeralContainerResource(mr.Resource):
-			dedup += ":" + mr.Resource
 		}
 		scope := rootRelativeFileScope(mr.File)
 		location := sourceLocation(mr.File, mr.Line)
