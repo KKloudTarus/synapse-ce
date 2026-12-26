@@ -34,7 +34,7 @@ func TestBulkSharedAliasImportOrder(t *testing.T) {
 			a := npmAdvisory("GHSA-a-"+suffix, []string{alias, cveA}, pkg, "0.1.9")
 			b := npmAdvisory("GHSA-b-"+suffix, []string{cveB, alias}, pkg, "0.1.10")
 			var skipped []string
-			writer, err := NewMaterializingAdvisoryWriter(ctx, pool, "order-"+suffix, "feed", "osv", func(record advisory.Advisory, _ error) {
+			writer, err := NewMaterializingAdvisoryWriter(ctx, pool, "order-"+suffix, "feed", "osv", func(record advisory.Advisory, _ error, _ *advisory.DisplacedObservation) {
 				skipped = append(skipped, record.ID)
 			})
 			if err != nil {

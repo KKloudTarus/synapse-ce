@@ -10,72 +10,85 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/advisory"
 )
 
-// displacingWriter simulates MaterializingAdvisoryWriter when a later winner displaces an earlier loser
-// by calling onSkip with the displaced loser's advisory while Upsert of the winner returns nil.
+// displacingWriter simulates rejected deliveries and displacement of a stored observation.
 type displacingWriter struct {
-	displace map[string]advisory.Advisory // incoming summary -> displaced advisory
-	reject   map[string]bool              // incoming summary -> reject incoming advisory
-	onSkip   func(advisory.Advisory)
+	displace map[string]advisory.DisplacedObservation
+	reject   map[string]bool
+	outcomes *advisoryOutcomes
 }
 
 func (w displacingWriter) Upsert(_ context.Context, a advisory.Advisory) error {
 	if w.reject[a.Summary] {
-		w.onSkip(a)
-		return nil
+		w.outcomes.markSkipped()
 	}
 	if lost, ok := w.displace[a.Summary]; ok {
-		w.onSkip(lost)
+		w.outcomes.markDisplaced(&lost)
 	}
 	return nil
 }
 
-// In a CSAF import, a later winner that displaces an earlier loser must leave the winner accepted and
-// attribute the skip to the displaced loser, giving the same counts and finalSkipped breakdown in both
-// import orders (including when the winner already had an earlier revision accepted in the same run).
-func TestOutcomeRecordingWriterAttributesDisplacementToLoser(t *testing.T) {
-	a := advisory.Advisory{ID: "RHSA-2099:0001", Summary: "A"}
-	b := advisory.Advisory{ID: "RHSA-2099:0002", Summary: "B"}
-
-	runOrder := func(records []advisory.Advisory, reject, displace map[string]advisory.Advisory) (persisted, skipped, kept, none int, acc, ls map[string]bool) {
-		outcomes := newAdvisoryOutcomes(true)
-		rejectFlags := map[string]bool{}
-		for k := range reject {
-			rejectFlags[k] = true
-		}
-		w := outcomeRecordingWriter{
-			inner: displacingWriter{
-				reject:   rejectFlags,
-				displace: displace,
-				onSkip:   func(skipped advisory.Advisory) { outcomes.markSkippedFor(skipped.ID) },
-			},
-			outcomes: outcomes,
-		}
-		for _, rec := range records {
-			if err := w.Upsert(context.Background(), rec); err != nil {
-				t.Fatal(err)
+func TestOutcomeRecordingWriterCountsDeliveriesAndDisplacements(t *testing.T) {
+	a := advisory.Advisory{ID: "A", Summary: "winner"}
+	b := advisory.Advisory{ID: "B", Summary: "loser"}
+	a2 := advisory.Advisory{ID: "A", Summary: "winner revision"}
+	for _, tc := range []struct {
+		name                          string
+		records                       []advisory.Advisory
+		reject                        map[string]bool
+		displace                      map[string]advisory.DisplacedObservation
+		persisted, skipped, displaced int
+		acceptedA, acceptedB          bool
+	}{
+		{"winner before loser", []advisory.Advisory{a, b}, map[string]bool{"loser": true}, nil, 1, 1, 0, true, false},
+		{"loser before winner", []advisory.Advisory{b, a}, nil, map[string]advisory.DisplacedObservation{"winner": {SourceID: "feed", RecordID: "B"}}, 2, 0, 1, true, false},
+		{"loser from prior run", []advisory.Advisory{a}, nil, map[string]advisory.DisplacedObservation{"winner": {SourceID: "feed", RecordID: "B"}}, 1, 0, 1, true, false},
+		{"same id from another source", []advisory.Advisory{a}, nil, map[string]advisory.DisplacedObservation{"winner": {SourceID: "other", RecordID: "A"}}, 1, 0, 1, true, false},
+		{"another source displaces accepted id", []advisory.Advisory{b, a}, nil, map[string]advisory.DisplacedObservation{"winner": {SourceID: "other", RecordID: "B"}}, 2, 0, 1, true, true},
+		{"winner revisions", []advisory.Advisory{a, b, a2}, nil, map[string]advisory.DisplacedObservation{"winner revision": {SourceID: "feed", RecordID: "B"}}, 3, 0, 1, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := newAdvisoryOutcomes(true)
+			o.sourceID = "feed"
+			w := outcomeRecordingWriter{inner: displacingWriter{displace: tc.displace, reject: tc.reject, outcomes: o}, outcomes: o}
+			for _, record := range tc.records {
+				if err := w.Upsert(context.Background(), record); err != nil {
+					t.Fatal(err)
+				}
 			}
+			if o.persisted != tc.persisted || o.skipped != tc.skipped || o.displaced != tc.displaced || o.accepted["A"] != tc.acceptedA || o.accepted["B"] != tc.acceptedB {
+				t.Fatalf("persisted=%d skipped=%d displaced=%d accepted=%v", o.persisted, o.skipped, o.displaced, o.accepted)
+			}
+			if tc.name == "loser from prior run" {
+				if _, ok := o.lastSkipped["B"]; ok {
+					t.Fatal("prior-run record appeared in this run's outcomes")
+				}
+			}
+		})
+	}
+}
+
+func TestDisplacementChangesEarlierSkippedRevisionSummary(t *testing.T) {
+	o := newAdvisoryOutcomes(true)
+	o.sourceID = "feed"
+	w := outcomeRecordingWriter{
+		inner: displacingWriter{
+			reject:   map[string]bool{"rejected revision": true},
+			displace: map[string]advisory.DisplacedObservation{"winner": {SourceID: "feed", RecordID: "B"}},
+			outcomes: o,
+		},
+		outcomes: o,
+	}
+	for _, a := range []advisory.Advisory{
+		{ID: "B", Summary: "first revision"},
+		{ID: "B", Summary: "rejected revision"},
+		{ID: "A", Summary: "winner"},
+	} {
+		if err := w.Upsert(context.Background(), a); err != nil {
+			t.Fatal(err)
 		}
-		kept, none = outcomes.finalSkipped()
-		return outcomes.persisted, outcomes.skipped, kept, none, outcomes.accepted, outcomes.lastSkipped
 	}
-
-	p1, s1, k1, n1, acc1, ls1 := runOrder([]advisory.Advisory{a, b}, map[string]advisory.Advisory{"B": b}, nil)
-	p2, s2, k2, n2, acc2, ls2 := runOrder([]advisory.Advisory{b, a}, nil, map[string]advisory.Advisory{"A": b})
-	if p1 != 1 || s1 != 1 || k1 != 0 || n1 != 1 {
-		t.Fatalf("A then B: persisted=%d skipped=%d kept=%d none=%d; want 1,1,0,1", p1, s1, k1, n1)
-	}
-	if p2 != p1 || s2 != s1 || k2 != k1 || n2 != n1 || !reflect.DeepEqual(acc2, acc1) || !reflect.DeepEqual(ls2, ls1) {
-		t.Fatalf("B then A differed from A then B:\n  persisted=%d/%d skipped=%d/%d kept=%d/%d none=%d/%d\n  accepted=%v/%v lastSkipped=%v/%v",
-			p2, p1, s2, s1, k2, k1, n2, n1, acc2, acc1, ls2, ls1)
-	}
-
-	// Winner A accepted at rev 1, then loser B accepted, then winner A rev 2 displaces B:
-	// A stays accepted (not "keptEarlier" skipped), and B is reported as noneAccepted=1.
-	a1 := advisory.Advisory{ID: "RHSA-2099:0001", Summary: "A1"}
-	a2 := advisory.Advisory{ID: "RHSA-2099:0001", Summary: "A2"}
-	p3, s3, k3, n3, acc3, ls3 := runOrder([]advisory.Advisory{a1, b, a2}, nil, map[string]advisory.Advisory{"A2": b})
-	if p3 != 2 || s3 != 1 || k3 != 0 || n3 != 1 || !acc3[a.ID] || acc3[b.ID] || ls3[a.ID] || !ls3[b.ID] {
-		t.Fatalf("A1,B,A2: persisted=%d skipped=%d kept=%d none=%d accepted=%v lastSkipped=%v", p3, s3, k3, n3, acc3, ls3)
+	if kept, none := o.finalSkipped(); kept != 0 || none != 1 {
+		t.Fatalf("kept=%d none=%d; displaced earlier revision is no longer current", kept, none)
 	}
 }
 

@@ -935,11 +935,14 @@ synapse-cli sync-advisories --secdb <dir>
 A `--csaf` import walks the directory in lexical path order and keeps one current record per advisory
 id. When the input holds several different revisions of an id, each change is delivered; an exact repeat
 of the latest revision is not delivered again. The writer may skip a delivery that conflicts with stored
-data and continue, so the current revision of an id is the last one the writer accepted. When revision A
+data and continue, so the current revision of an id is the last one the writer accepted unless a later
+import displaces it. When revision A
 was accepted and a later revision B was skipped, B was delivered and A stays current. The import prints
 the advisory records delivered, the distinct advisory ids among them, and the records the writer
 persisted and skipped as conflicting, so a revised advisory does not read as two stored records. If the
-writer skipped the last delivered revision of at least one id, a second line counts those ids.
+writer skipped the last delivered revision of at least one id, a second line counts those ids. A conflicting
+record displaced by a later winner is counted separately from skipped deliveries. Delivery counts can differ
+with input order even when the final catalog and withheld notices agree.
 
 A `--csaf` import prints a `warning:` line on stderr for each Red Hat platform stream whose package
 bindings it read but could not associate, with the reason and the number of distinct bindings. The
