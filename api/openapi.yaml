@@ -10212,16 +10212,19 @@ components:
       properties:
         dispositions:
           type: object
-          description: Closed-set source field categories mapped to allow, redact, hash, or drop. Omitted categories use the server-defined allow behavior subject to the non-relaxable source-privacy floor.
+          description: Closed-set source field categories mapped to allow, redact, hash, or drop. An omitted category is allowed, except process.env, which must be present and dropped.
+          required: [process.env]
           propertyNames:
-            enum: [process_arg, process_path, process_comm, process_env, file_path, file_comm, network_comm, privilege_comm]
+            enum: [process.arg, process.path, process.comm, process.env, file.path, file.comm, network.comm, privilege.comm]
+          properties:
+            process.env: {type: string, enum: [drop], description: Process environments are never collected}
           additionalProperties:
             type: string
             enum: [allow, redact, hash, drop]
-        redact_secrets: {type: boolean, description: Scrub recognized secret patterns before telemetry WAL serialization}
-        max_arg_len: {type: integer, minimum: 0, description: Maximum retained argument length; zero means unbounded subject to the source-privacy floor}
-        max_arg_count: {type: integer, minimum: 0, description: Maximum retained argument count; zero means unbounded subject to the source-privacy floor}
-        max_path_len: {type: integer, minimum: 0, description: Maximum retained path length; zero means unbounded subject to the source-privacy floor}
+        redact_secrets: {type: boolean, enum: [true], description: Scrub recognized secret patterns before telemetry WAL serialization. A policy cannot turn this off}
+        max_arg_len: {type: integer, minimum: 1, maximum: 4096, description: Maximum retained argument length}
+        max_arg_count: {type: integer, minimum: 1, maximum: 512, description: Maximum retained argument count}
+        max_path_len: {type: integer, minimum: 1, maximum: 4096, description: Maximum retained path length}
         hash_salt: {type: string, description: Sensitive. Salt for hash-disposition pseudonymization; required on admission when any category uses hash. Returned ONLY on the agent-authenticated policy route, because agents hash at the source. The human read routes (active pointer, history, admission echo) always omit it, since a principal who can read hashed telemetry and also learn the salt could de-anonymize it offline. Identify a policy by its digest instead.}
         version: {type: string, minLength: 1, description: Immutable policy-version alias; not part of the redaction behavior digest}
 
@@ -10242,6 +10245,14 @@ components:
       required: [policy]
       properties:
         policy: {$ref: '#/components/schemas/PrivacyPolicy'}
+      example:
+        policy:
+          dispositions: {process.env: drop, process.arg: redact}
+          redact_secrets: true
+          max_arg_len: 4096
+          max_arg_count: 512
+          max_path_len: 4096
+          version: 'workstations:v1'
 
     PrivacyPolicyAdmissionResponse:
       type: object

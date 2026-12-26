@@ -11,6 +11,7 @@
 package misconfig
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -562,24 +563,52 @@ func looksKubernetes(data []byte) bool {
 // looksKubernetesJSONRoot reports whether the document's own root declares a Kubernetes object, either
 // directly or as a List of them.
 func looksKubernetesJSONRoot(data []byte) bool {
-	var root map[string]json.RawMessage
-	if err := json.Unmarshal(data, &root); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
 		return false
 	}
-	var apiVersion, kind string
-	if json.Unmarshal(root["apiVersion"], &apiVersion) != nil || apiVersion == "" {
+	var apiVersion, kind, armSchema, armContent bool
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		key, ok := tok.(string)
+		if !ok {
+			return false
+		}
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			return false
+		}
+		switch key {
+		case "apiVersion":
+			var v string
+			if json.Unmarshal(raw, &v) == nil && v != "" {
+				apiVersion = true
+			}
+		case "kind":
+			var v string
+			if json.Unmarshal(raw, &v) == nil && v != "" {
+				kind = true
+			}
+		case "$schema":
+			armSchema = true
+		case "contentVersion":
+			armContent = true
+		}
+	}
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('}') {
 		return false
 	}
-	if json.Unmarshal(root["kind"], &kind) != nil || kind == "" {
+	if _, err := dec.Token(); err != io.EOF {
 		return false
 	}
 	// An ARM template declares its own schema and contentVersion at the root; a Kubernetes object does not.
-	if _, arm := root["$schema"]; arm {
-		if _, versioned := root["contentVersion"]; versioned {
-			return false
-		}
+	if armSchema && armContent {
+		return false
 	}
-	return true
+	return apiVersion && kind
 }
 
 // looksCloudFormation is a cheap pre-filter for a CloudFormation template: it declares the format version

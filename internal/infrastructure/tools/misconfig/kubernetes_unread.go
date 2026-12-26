@@ -184,6 +184,40 @@ func (d k8sDoc) isBuiltinRBAC() bool {
 	return (isRBACRoleKind(d.Kind) || isRBACBindingKind(d.Kind)) && strings.HasPrefix(d.APIVersion, "rbac.authorization.k8s.io/")
 }
 
+// isBuiltinRuleKind reports whether doc has a built-in Kubernetes kind and API group that the rules cover.
+func (d k8sDoc) isBuiltinRuleKind() bool {
+	if d.isBuiltinWorkload() || d.isBuiltinRBAC() {
+		return true
+	}
+	group, _, named := strings.Cut(d.APIVersion, "/")
+	switch d.Kind {
+	case "Service", "Secret", "ConfigMap", "ServiceAccount", "EphemeralContainers",
+		"PersistentVolumeClaim", "ResourceQuota", "LimitRange", "Endpoints", "PodTemplate":
+		return !named
+	case "Ingress", "NetworkPolicy":
+		return group == "networking.k8s.io" || group == "extensions"
+	case "HorizontalPodAutoscaler":
+		return group == "autoscaling"
+	case "PodDisruptionBudget":
+		return group == "policy"
+	case "EndpointSlice":
+		return group == "discovery.k8s.io"
+	}
+	return false
+}
+
+// isBuiltinListKind reports whether kind is a built-in Kubernetes List or a typed list of a rule-covered kind.
+func isBuiltinListKind(apiVersion, kind string) bool {
+	if kind == "List" {
+		_, _, named := strings.Cut(apiVersion, "/")
+		return !named
+	}
+	if elem, ok := strings.CutSuffix(kind, "List"); ok && elem != "" {
+		return k8sDoc{APIVersion: apiVersion, Kind: elem}.isBuiltinRuleKind()
+	}
+	return false
+}
+
 // k8sRootFields are the container fields that decide whether it runs as root.
 var k8sRootFields = []string{"securityContext.runAsUser", "securityContext.runAsNonRoot", "securityContext.windowsOptions"}
 
