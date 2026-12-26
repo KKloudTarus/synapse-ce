@@ -153,12 +153,6 @@ type Coordinator struct {
 	proposer        string // reserved proposer identity (tier-specific, audit accuracy)
 	verifier        string // reserved verifier identity (distinct from proposer → never self-confirms)
 	proofLabel      string // tier-appropriate prefix for the sealed proof rationale
-	// skipUnresolvedSubjects makes a subject whose symbols the analyzer returned NO result for leave the
-	// prior tier standing (mint nothing) instead of defaulting to not-reachable. A build-aware analyzer that
-	// distinguishes "proven unreachable" from "unknown" (it omits unknown subjects from its results) needs
-	// this so an UNKNOWN subject never becomes a false not_affected. The lexical analyzers return a result
-	// for every subject, so this flag does not change their behaviour.
-	skipUnresolvedSubjects bool
 	// raiseOnly makes the coordinator mint ONLY reachable (urgency-raising) claims and never a not-reachable
 	// (suppressing) one: any non-reachable subject leaves the prior tier standing. It is for an analyzer whose
 	// positive direction is sound but whose negative is not (a coarse lexical scanner can miss a reference and
@@ -214,14 +208,6 @@ func NewCoordinatorForLanguage(a analyzer, r recorder, audit ports.AuditLogger, 
 	}
 	coordinator.proposer, coordinator.verifier, coordinator.proofLabel = actorsFor(tier, language)
 	return coordinator, nil
-}
-
-// WithSkipUnresolvedSubjects makes the coordinator treat a subject the analyzer returned no result for as
-// UNKNOWN (mint nothing, prior tier stands) rather than not-reachable. It is for a build-aware analyzer that
-// omits subjects it cannot prove either way; a false not_affected must never come from an unknown.
-func (c *Coordinator) WithSkipUnresolvedSubjects() *Coordinator {
-	c.skipUnresolvedSubjects = true
-	return c
 }
 
 // WithRaiseOnly makes the coordinator mint only reachable (urgency-raising) claims and never a not-reachable
@@ -448,12 +434,9 @@ func (c *Coordinator) Record(ctx context.Context, engagementID shared.ID, target
 				// is unaffected.
 				continue
 			}
-			if !complete && c.skipUnresolvedSubjects {
-				// Not reachable, but at least one of the subject's symbols had NO result: the subject is only
-				// PARTIALLY known. A build-aware coordinator must not conclude not-reachable from a partial
-				// subject (the omitted symbol could be reached), so it leaves the prior tier standing. The
-				// lexical analyzers return a result for every symbol, so complete is always true for them and
-				// this preserves the legacy "no result -> not-reachable" behaviour.
+			if !complete {
+				// The analyzer gave no result for a symbol of the subject, or the subject has none. An omitted symbol
+				// can be reached, so the prior tier stands.
 				continue
 			}
 		}

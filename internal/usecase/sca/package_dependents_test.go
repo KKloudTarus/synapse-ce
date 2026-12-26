@@ -623,6 +623,46 @@ func TestDocumentsAndStyleSheets(t *testing.T) {
 	}
 }
 
+// deep is locked and not declared, because only parent needs it. It gets no verdict, and the others keep theirs.
+func TestATransitiveFindingLeavesTheOtherVerdicts(t *testing.T) {
+	for name, tc := range map[string]struct {
+		files map[string]string
+		names [3]string // parent, unused, deep
+	}{
+		"poetry": {map[string]string{
+			"pyproject.toml": "[project]\nname = \"app\"\nversion = \"1\"\ndependencies = [\"parent\", \"unused\"]\n",
+			"app.py":         "import parent\n",
+			"poetry.lock": "[[package]]\nname = \"parent\"\nversion = \"1.0\"\n\n[package.dependencies]\ndeep = \"*\"\n\n" +
+				"[[package]]\nname = \"deep\"\nversion = \"1.0\"\n\n[[package]]\nname = \"unused\"\nversion = \"1.0\"\n",
+		}, [3]string{"parent", "unused", "deep"}},
+		"cargo": {map[string]string{
+			"Cargo.toml":  "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nparent = \"1\"\nunused = \"1\"\n",
+			"src/main.rs": "use parent::Value;\nfn main() {}\n",
+			"Cargo.lock": "version = 4\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\n \"parent\",\n \"unused\",\n]\n\n" +
+				"[[package]]\nname = \"deep\"\nversion = \"1.0.0\"\nsource = \"registry+x\"\n\n" +
+				"[[package]]\nname = \"parent\"\nversion = \"1.0.0\"\nsource = \"registry+x\"\ndependencies = [\n \"deep\",\n]\n\n" +
+				"[[package]]\nname = \"unused\"\nversion = \"1.0.0\"\nsource = \"registry+x\"\n",
+		}, [3]string{"parent", "unused", "deep"}},
+		"composer": {map[string]string{
+			"composer.json": `{"require": {"parent/parent": "1.0.0", "unused/unused": "1.0.0"}}`,
+			"index.php":     "<?php\nuse Parent\\Client;\n",
+			"composer.lock": `{"packages": [
+{"name": "parent/parent", "version": "1.0.0", "require": {"deep/deep": "^1"}, "autoload": {"psr-4": {"Parent\\": "src/"}}},
+{"name": "deep/deep", "version": "1.0.0", "autoload": {"psr-4": {"Deep\\": "src/"}}},
+{"name": "unused/unused", "version": "1.0.0", "autoload": {"psr-4": {"Acme\\Unused\\": "src/"}}}], "packages-dev": []}`,
+		}, [3]string{"parent/parent", "unused/unused", "deep/deep"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := importVerdicts(t, tc.files, lockdeps.Reader{})
+			for i, want := range []judgment.ReachabilityState{judgment.Reachable, judgment.NotReachable, ""} {
+				if got[tc.names[i]] != want {
+					t.Errorf("%s is %q, want %q", tc.names[i], got[tc.names[i]], want)
+				}
+			}
+		})
+	}
+}
+
 func TestSymbolSubjectsRejectDifferentKnownEcosystem(t *testing.T) {
 	doc := &sbom.SBOM{}
 	for _, eco := range []string{"pypi", "npm", "cargo", "composer", "gem"} {

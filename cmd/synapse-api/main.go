@@ -3799,7 +3799,7 @@ func main() {
 			log.Error("dotnet reachability coordinator init failed", "err", cerr)
 			os.Exit(1)
 		}
-		scaService.SetSourceReachability("nuget", coord.WithSkipUnresolvedSubjects())
+		scaService.SetSourceReachability("nuget", coord)
 		log.Info("Tier-1 build-aware dotnet reachability ENABLED (assembly-metadata dead-dependency detection → OpenVEX not_affected; fails closed to unknown)")
 	}
 

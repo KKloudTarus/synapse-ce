@@ -404,6 +404,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   package could become `not_reachable`. A file with a byte order mark or with lone carriage returns is read too. A
   source encoding such as cp932, in which half of a character can look like a quote, makes the scan incomplete.
 
+- **One finding on a transitive package no longer removes every import verdict of its ecosystem.** The import
+  analysis for Python, Rust, PHP and Ruby gave up when a package with a finding was not a declared dependency. Most
+  projects have such a finding, so they got no verdict at all. Now only that package has none, unless first-party
+  source imports it. Declared packages keep theirs, and some become `reachable` or `not_reachable` on the next scan.
+
 - **Container images that carry `synapse-ast` now ship `LICENSE` and `NOTICE` (#2555).** The `full` and
   `production` targets of `deploy/Dockerfile` copied `synapse-ast` and the Liberation Sans font license but
   left out `LICENSE` and `NOTICE`, and `Dockerfile.cli` copied `NOTICE` without `LICENSE`. Both `deploy/Dockerfile`

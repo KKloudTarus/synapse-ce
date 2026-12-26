@@ -218,25 +218,33 @@ func TestCancelledContextIsHonored(t *testing.T) {
 	}
 }
 
-// TestTransitiveSubjectIsRefused locks the guard that keeps a transitive package out of a Tier-1 answer:
-// a lockfile-derived SBOM is mostly transitive, and first-party source never imports those directly.
-func TestTransitiveSubjectIsRefused(t *testing.T) {
+// TestTransitiveSubjectHasNoResult locks the guard that keeps a transitive package out of a Tier-1 answer:
+// a lockfile-derived SBOM is mostly transitive, and first-party source never imports those directly. The other
+// subjects keep their results.
+func TestTransitiveSubjectHasNoResult(t *testing.T) {
 	t.Parallel()
 
 	a, err := New(fakeScanner{
 		lang:  "cargo",
-		graph: ports.SourceImportGraph{ImportedPackages: []string{"reqwest"}, FilesScanned: 1},
-	}, identityCandidates, allDirect("reqwest"))
+		graph: ports.SourceImportGraph{ImportedPackages: []string{"reqwest", "http"}, FilesScanned: 1},
+	}, identityCandidates, allDirect("reqwest", "serde"))
 	if err != nil {
 		t.Fatalf("new: %v", err)
 	}
-	// hyper is pulled in by reqwest; no first-party `use hyper` exists and none should be expected.
-	analysis, err := a.Analyze(context.Background(), "/ws", []string{"hyper"})
-	if err == nil {
-		t.Fatalf("a transitive subject must be refused, got %+v", analysis)
+	// hyper is pulled in by reqwest; no first-party `use hyper` exists and none should be expected. http is
+	// referenced without a declaration.
+	analysis, err := a.Analyze(context.Background(), "/ws", []string{"hyper", "reqwest", "serde", "http"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if analysis != nil {
-		t.Fatalf("a refusal must return no analysis, got %+v", analysis)
+	want := map[string]bool{"reqwest": true, "serde": false, "http": true}
+	if len(analysis.Results) != len(want) {
+		t.Fatalf("results = %+v, want %v", analysis.Results, want)
+	}
+	for _, r := range analysis.Results {
+		if reachable, ok := want[r.Symbol]; !ok || reachable != r.Reachable {
+			t.Errorf("result %+v, want %v", r, want)
+		}
 	}
 }
 

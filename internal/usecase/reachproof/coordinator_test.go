@@ -329,16 +329,15 @@ func TestJVMVerdictDoesNotSupersedeStrongerPrior(t *testing.T) {
 	}
 }
 
-// TestSkipUnresolvedSubjectsMintsNothingForUnknown: a build-aware coordinator with
-// WithSkipUnresolvedSubjects leaves the prior tier standing (mints nothing) when the analyzer returns NO
-// result for a subject, so an UNKNOWN subject can never become a false not_affected.
-func TestSkipUnresolvedSubjectsMintsNothingForUnknown(t *testing.T) {
+// TestUnresolvedSubjectMintsNothing: the prior tier stands when the analyzer returns NO result for a subject, so an
+// UNKNOWN subject can never become a false not_affected.
+func TestUnresolvedSubjectMintsNothing(t *testing.T) {
 	rec := &fakeRecorder{}
-	c := newCoord(t, fakeAnalyzer{res: []reachability.Result{{Symbol: "decided.dep", Reachable: false}}}, rec).
-		WithSkipUnresolvedSubjects()
+	c := newCoord(t, fakeAnalyzer{res: []reachability.Result{{Symbol: "decided.dep", Reachable: false}}}, rec)
 	n, err := c.Record(context.Background(), "eng-1", "/work", []ports.ReachabilitySubject{
 		{FindingID: "f-decided", Symbols: []string{"decided.dep"}}, // analyzer decided: not reachable
 		{FindingID: "f-unknown", Symbols: []string{"unknown.dep"}}, // analyzer returned no result: UNKNOWN
+		{FindingID: "f-empty"}, // nothing was asked
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -354,22 +353,6 @@ func TestSkipUnresolvedSubjectsMintsNothingForUnknown(t *testing.T) {
 	}
 }
 
-// TestUnresolvedSubjectDefaultsNotReachableWithoutFlag: without the flag the legacy behaviour holds (a
-// subject with no result is treated not-reachable), so the change does not alter the other languages.
-func TestUnresolvedSubjectDefaultsNotReachableWithoutFlag(t *testing.T) {
-	rec := &fakeRecorder{}
-	c := newCoord(t, fakeAnalyzer{res: nil}, rec) // analyzer returned no results at all
-	n, err := c.Record(context.Background(), "eng-1", "/work", []ports.ReachabilitySubject{
-		{FindingID: "f1", Symbols: []string{"dep.vuln"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n != 1 || len(rec.proposes) != 1 || rec.proposes[0].claim.Reachable != judgment.NotReachable {
-		t.Fatalf("without the flag an unresolved subject must default not-reachable; n=%d proposes=%+v", n, rec.proposes)
-	}
-}
-
 func TestDotNetTier1UsesDistinctProofActors(t *testing.T) {
 	proposer, verifier, label := actorsFor(judgment.Tier1, LanguageDotNet)
 	if proposer != judgment.ProofActorDotNetReachScan || verifier != judgment.ProofActorDotNetReachEngine {
@@ -381,12 +364,11 @@ func TestDotNetTier1UsesDistinctProofActors(t *testing.T) {
 	_ = label
 }
 
-// TestSkipModePartialSubjectMintsNothing: in skip mode a subject with one symbol proven not-reachable and
+// TestPartialSubjectMintsNothing: a subject with one symbol proven not-reachable and
 // another symbol UNKNOWN (no result) must mint nothing, because the unknown symbol could be reached.
-func TestSkipModePartialSubjectMintsNothing(t *testing.T) {
+func TestPartialSubjectMintsNothing(t *testing.T) {
 	rec := &fakeRecorder{}
-	c := newCoord(t, fakeAnalyzer{res: []reachability.Result{{Symbol: "a", Reachable: false}}}, rec).
-		WithSkipUnresolvedSubjects()
+	c := newCoord(t, fakeAnalyzer{res: []reachability.Result{{Symbol: "a", Reachable: false}}}, rec)
 	n, err := c.Record(context.Background(), "eng-1", "/work", []ports.ReachabilitySubject{
 		{FindingID: "f1", Symbols: []string{"a", "b"}}, // b has no result -> partially unknown
 	})
@@ -394,7 +376,7 @@ func TestSkipModePartialSubjectMintsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	if n != 0 || len(rec.proposes) != 0 {
-		t.Errorf("a partially-unknown subject must mint nothing in skip mode; n=%d proposes=%+v", n, rec.proposes)
+		t.Errorf("a partially-unknown subject must mint nothing; n=%d proposes=%+v", n, rec.proposes)
 	}
 }
 
