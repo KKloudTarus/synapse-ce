@@ -555,6 +555,81 @@ func TestRustInlineModulePathCanEndInRS(t *testing.T) {
 	}
 }
 
+// rustc compiles the file that a path attribute names, whatever its extension.
+func TestAModuleFileWithoutTheRustExtensionMakesTheScanPartial(t *testing.T) {
+	for name, tc := range map[string]struct {
+		source  string
+		partial bool
+	}{
+		"other extension":       {`#[path = "tls.rs.in"] mod tls;`, true},
+		"no extension":          {`#[path = "tls"] pub(crate) mod tls;`, true},
+		"raw string":            {`#[path = r#"tls.inc"#] mod tls;`, true},
+		"raw identifiers":       {`#[r#path = "tls.inc"] mod r#tls;`, true},
+		"escaped name":          {`#[path = "tls\u{2e}inc"] mod tls;`, true},
+		"over lines":            {"#[path =\n  \"tls.inc\"]\n#[allow(unused)]\nmod tls;", true},
+		"cfg_attr":              {`#[cfg_attr(windows, path = "tls.inc")] mod tls;`, true},
+		"cfg_attr with strings": {`#[cfg_attr(feature = "a]", path = "tls.inc")] mod tls;`, true},
+		"nested cfg_attr":       {`#[cfg_attr(unix, cfg_attr(test, path = "tls.inc"))] mod tls;`, true},
+		"file in a directory":   {`#[path = "other"] mod a { mod b; } #[path = "tls.inc"] mod tls;`, true},
+		"open attribute":        {`#[path = "tls.inc"] #[doc = "a] mod x {"] mod tls;`, true},
+		"nested brackets":       {`#[path = "tls.inc"] #[rustfmt::skip([] mod x {})] mod tls;`, true},
+		"before another module": {`#[path = "tls.inc"] mod tls; #[path = "tls.rs"] mod ok;`, true},
+		"raw cfg_attr":          {`#[r#cfg_attr(unix, path = "tls.inc")] mod tls;`, true},
+		"attribute in cfg_attr": {`#[cfg_attr(unix, rustfmt::skip(#[x]), path = "tls.inc")] mod tls;`, true},
+		"name with a hash":      {`#[path = "tls.rs#"] mod tls;`, true},
+		"name with a quote":     {`#[path = r#"tls.rs""#] mod tls;`, true},
+		"rare white space":      {"#[path\v=\u2028\"tls.inc\"] mod tls;", true},
+		"inner attribute":       {`mod a { # ! [path = "tls.inc"] mod tls; }`, true},
+		"above the scan":        {`#[path = "../../shared/tls.rs"] mod tls;`, true},
+		"absolute path":         {`#[path = "/shared/tls.rs"] mod tls;`, true},
+		"drive":                 {`#[path = r"C:\shared\tls.rs"] mod tls;`, true},
+
+		"usual extension":        {`#[path = "tls.rs"] mod tls;`, false},
+		"raw usual extension":    {`#[path = r"tls.rs"] mod tls;`, false},
+		"upper case":             {`#[path = "TLS.RS"] mod tls;`, false},
+		"directory":              {`#[path = "other"] mod a { pub mod b; }`, false},
+		"directory, attributes":  {"#[path = \"other\"]\n#[allow(dead_code)]\npub(in crate::x) mod a { pub mod b; }", false},
+		"directory, conditional": {`#[cfg_attr(windows, path = "other")] mod a { pub mod b; }`, false},
+		"template":               {`#[template(path = "a.html")] struct A;`, false},
+		"template with a flag":   {`#[template(escape = "none", path = "a.html")] struct A;`, false},
+		"route after cfg_attr":   {`#[cfg_attr(test, allow(unused))] #[route(get, path = "/a")] fn a() {}`, false},
+		"route in cfg_attr":      {`#[cfg_attr(feature = "a", utoipa::path(get, path = "/a"))] fn a() {}`, false},
+		"template in cfg_attr":   {`#[cfg_attr(feature = "ssr", template(path = "a.html"))] struct A;`, false},
+		"after a feature":        {`#[cfg_attr(feature = "x", allow(unused))] #[route(get, path = "/a")] fn a() {}`, false},
+		"macro after cfg_attr":   {`#[cfg_attr(test, allow(unused))] fn a() { println!("{path}", path = "x"); }`, false},
+		"beside the source":      {`#[path = "../shared/tls.rs"] mod tls;`, false},
+		"variable":               {`fn a() { let path = "a.html"; }`, false},
+		"comment":                {`// #[path = "tls.inc"] mod tls;`, false},
+		"string":                 {`const A: &str = r#"#[path = "tls.inc"] mod tls;"#;`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFile(t, filepath.Join(root, filepath.FromSlash("Cargo.toml")), "[dependencies]\nopenssl = \"0.10\"\n")
+			writeFile(t, filepath.Join(root, filepath.FromSlash("src/main.rs")), tc.source+"\nuse serde::Serialize;\n")
+			writeFile(t, filepath.Join(root, filepath.FromSlash("src/other/b.rs")), "")
+			writeFile(t, filepath.Join(root, filepath.FromSlash("src/tls.inc")), "use openssl::ssl;\n")
+			graph, err := NewRustScanner().ScanImports(t.Context(), root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := len(graph.CoverageReasons) > 0; got != tc.partial {
+				t.Fatalf("reasons = %q, want partial = %t", graph.CoverageReasons, tc.partial)
+			}
+		})
+	}
+}
+
+func TestRustPathsAreReadInLinearTime(t *testing.T) {
+	for _, unit := range []string{"[", "#[", "# [ ", "#[cfg_attr(", `#[path = "a"] `, `, path = "a"`, "] ", "\v"} {
+		m := rustOutputModules{dirs: map[string]bool{}, names: map[string]bool{}}
+		start := time.Now()
+		m.observe("a.rs", strings.Repeat(unit, (2<<20)/len(unit)))
+		if took := time.Since(start); took > 10*time.Second {
+			t.Fatalf("%q took %v", unit, took)
+		}
+	}
+}
+
 // A pattern that matches build output takes it for a member only when it is a crate.
 func TestACargoPatternTakesOutputThatIsACrate(t *testing.T) {
 	for _, crate := range []bool{true, false} {
