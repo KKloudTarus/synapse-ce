@@ -430,8 +430,8 @@ Rules that apply to `--platform`:
   `source_warnings` name both platforms. `image.os`, `image.architecture` and `image.variant` hold the platform of
   the configuration, and `image.index_platform` the one of the index; it is absent when they agree. Every field
   (`os`, `architecture`, `variant`) the configuration does state is compared; a field left out on one side agrees,
-  and `aarch64` and `x86_64` count as `arm64` and `amd64`. With `--platform`, an index entry that names no
-  platform counts as `linux/amd64`.
+  and `aarch64` and `x86_64` count as `arm64` and `amd64`. If an index entry omits its platform,
+  the default pull and `--platform` (including `all`) infer `linux/amd64` for selection and comparison.
 - `all` cannot be combined with `--json`, `--sarif`, `--sarif-out`, `--sbom` or `--push-sbom`, which each
   produce or replace one document; an engagement keeps one active imported SBOM. Run one scan per
   `--platform` for those outputs.
