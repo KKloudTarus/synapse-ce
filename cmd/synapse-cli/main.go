@@ -696,6 +696,17 @@ func requireReadable(analyzer string, u ports.UnreadablePaths) error {
 	return fmt.Errorf("%s could not read %d path(s) below the target: %s; make them readable to the user running the command", analyzer, u.Total, shown)
 }
 
+// writeSASTWarnings prints the static-analysis warnings of rating and gate in the form scan uses for
+// its source warnings.
+func writeSASTWarnings(w io.Writer, report ports.SASTSourceReport) {
+	if msg := report.SkippedWarning(); msg != "" {
+		_, _ = fmt.Fprintf(w, "synapse-cli: warning: %s\n", msg)
+	}
+	if report.OversizedFiles.Total > 0 {
+		_, _ = fmt.Fprintf(w, "synapse-cli: WARNING %s\n", report.OversizedWarning())
+	}
+}
+
 // sastAnalyzer builds the pattern SAST analyzer from the SAST settings: the retained-source budget and the
 // finding budget. A malformed typed setting (Load would keep the default, so a malformed budget would run
 // unnoticed) and an out-of-range finding budget are invalid invocations, so nothing is analyzed.
@@ -775,9 +786,7 @@ func runRating(args []string) error {
 	if err := requireReadable("static analysis", sastReport.Unreadable); err != nil {
 		return fmt.Errorf("sast: %w", err)
 	}
-	if sastReport.OversizedFiles.Total > 0 {
-		fmt.Fprintf(os.Stderr, "synapse-cli: WARNING %s\n", sastReport.OversizedWarning())
-	}
+	writeSASTWarnings(os.Stderr, sastReport)
 	sastRaws := sastReport.Findings
 	for _, sr := range sastRaws {
 		findings = append(findings, finding.Finding{Kind: finding.KindSAST, Severity: sr.Severity})
@@ -935,9 +944,7 @@ func runGate(args []string) error {
 	if err := requireReadable("static analysis", sastReport.Unreadable); err != nil {
 		return fmt.Errorf("sast: %w", err)
 	}
-	if sastReport.OversizedFiles.Total > 0 {
-		fmt.Fprintf(os.Stderr, "synapse-cli: WARNING %s\n", sastReport.OversizedWarning())
-	}
+	writeSASTWarnings(os.Stderr, sastReport)
 	sastRaws := sastReport.Findings
 	for _, sr := range sastRaws {
 		findings = append(findings, sastGateFinding(sr))
