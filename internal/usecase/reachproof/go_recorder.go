@@ -31,7 +31,7 @@ func (r *GoRecorder) Record(ctx context.Context, engagementID shared.ID, targetR
 	answerable := make([]ports.ReachabilitySubject, 0, len(subjects))
 	for _, sub := range subjects {
 		purl := strings.ToLower(strings.TrimSpace(sub.PackagePURL))
-		if purl != "" && !strings.HasPrefix(purl, "pkg:golang/") {
+		if purl != "" && !strings.HasPrefix(purl, "pkg:golang/") || purl == "" && len(sub.Symbols) == 0 {
 			continue
 		}
 		sub.UsedByPackages = sub.UsedByPackages || purl == ""

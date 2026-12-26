@@ -84,6 +84,26 @@ func TestTheGoCallGraphAnswersForGoModulesOnly(t *testing.T) {
 		}
 	})
 
+	t.Run("symbols that the advisory lost", func(t *testing.T) {
+		store := &storedJudgments{}
+		inner := newCoord(t, graph, store)
+		if _, err := inner.Record(t.Context(), "eng-1", "/work", subjects); err != nil {
+			t.Fatal(err)
+		}
+		recorder, err := NewGoRecorder(inner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		idle := []ports.ReachabilitySubject{{FindingID: "crate", PackagePURL: "pkg:cargo/smallvec@0.6.9"}, {FindingID: "nameless"}}
+		builds := graph.builds
+		if _, err := recorder.Record(t.Context(), "eng-1", "/work", idle); err != nil {
+			t.Fatal(err)
+		}
+		if got := verdicts(store); got["crate"] != "" || got["nameless"] != "" || graph.builds != builds {
+			t.Errorf("verdicts = %v after %d more builds, want none for both", got, graph.builds-builds)
+		}
+	})
+
 	t.Run("no Go finding", func(t *testing.T) {
 		idle := &goGraph{}
 		recorder, err := NewGoRecorder(newCoord(t, idle, &storedJudgments{}))

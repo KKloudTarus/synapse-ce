@@ -7,14 +7,14 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/vulnerability"
 )
 
-func TestGoReachabilityRetainsFindingWithoutSymbols(t *testing.T) {
+func TestGoReachabilityRetainsFindingsWithoutSymbols(t *testing.T) {
 	goVuln := vulnerability.Vulnerability{ID: "CVE-1", Component: "example.com/lib", Version: "1.0.0", PackagePURL: "pkg:golang/example.com/lib@1.0.0"}
 	jsVuln := vulnerability.Vulnerability{ID: "CVE-2", Component: "pkg", Version: "1.0.0", PackagePURL: "pkg:npm/pkg@1.0.0"}
 	goFinding, jsFinding := findingFor("go", goVuln), findingFor("js", jsVuln)
 	findings := []finding.Finding{goFinding, jsFinding}
 	vulns := []vulnerability.Vulnerability{goVuln, jsVuln}
 	subjects := goReachabilitySubjects(findings, vulns)
-	if len(subjects) != 1 || subjects[0].FindingID != "go" || len(subjects[0].Symbols) != 0 {
+	if len(subjects) != 2 || subjects[0].FindingID != "go" || subjects[1].FindingID != "js" || subjects[1].PackagePURL != jsVuln.PackagePURL {
 		t.Fatalf("subjects = %+v", subjects)
 	}
 	if got := reachabilitySubjects(findings, vulns); len(got) != 0 {

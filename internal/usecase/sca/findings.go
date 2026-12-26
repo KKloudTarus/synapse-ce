@@ -994,22 +994,23 @@ func (r *ScanResult) SuppressedKeys() map[string]bool {
 // FindingID matches a persisted finding, and only advisories with symbols (the Go vuln DB form) are worth
 // a symbol-level reachability query – non-symbol findings are skipped.
 func reachabilitySubjects(findings []finding.Finding, vulns []vulnerability.Vulnerability) []ports.ReachabilitySubject {
-	return reachabilitySubjectsIncludingGo(findings, vulns, false)
+	return matchedReachabilitySubjects(findings, vulns, false)
 }
 
-// goReachabilitySubjects includes symbol-less Go findings so earlier negative proofs can be withdrawn.
+// goReachabilitySubjects also has the findings without symbols and of other ecosystems, so that the recorder can withdraw
+// what earlier scans said about them.
 func goReachabilitySubjects(findings []finding.Finding, vulns []vulnerability.Vulnerability) []ports.ReachabilitySubject {
-	return reachabilitySubjectsIncludingGo(findings, vulns, true)
+	return matchedReachabilitySubjects(findings, vulns, true)
 }
 
-func reachabilitySubjectsIncludingGo(findings []finding.Finding, vulns []vulnerability.Vulnerability, includeEmptyGo bool) []ports.ReachabilitySubject {
+func matchedReachabilitySubjects(findings []finding.Finding, vulns []vulnerability.Vulnerability, withoutSymbols bool) []ports.ReachabilitySubject {
 	byDedup := make(map[string]vulnerability.Vulnerability, len(vulns))
 	for _, v := range vulns {
 		byDedup[vulnDedupKey(v)] = v
 	}
 	var subs []ports.ReachabilitySubject
 	for _, f := range findings {
-		if v, ok := byDedup[f.DedupKey]; ok && (len(v.AffectedSymbols) > 0 || (includeEmptyGo && importEcosystem(v.PackagePURL) == "golang")) {
+		if v, ok := byDedup[f.DedupKey]; ok && (withoutSymbols || len(v.AffectedSymbols) > 0) {
 			subs = append(subs, ports.ReachabilitySubject{
 				FindingID:   f.ID,
 				Symbols:     v.AffectedSymbols,
