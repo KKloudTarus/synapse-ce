@@ -56,8 +56,8 @@ var rawPoolExceptions = map[string]rawPoolException{
 	"advisory_materializer.go:GetCanonical":                             {3, rawGlobalCatalog},
 	"advisory_materializer.go:GetCanonicalAtRevision":                   {1, rawGlobalCatalog},
 	"advisory_materializer.go:ListAdvisoryRevisions":                    {1, rawGlobalCatalog},
-	"advisory_materializer.go:Materialize":                              {1, rawAdvisoryWrite},
 	"advisory_materializer.go:currentSourceRecordIDs":                   {1, rawGlobalCatalog},
+	"advisory_materializer.go:materializeOnce":                          {1, rawAdvisoryWrite},
 	"advisory_materializer.go:materializeSourceSnapshot":                {1, rawAdvisoryWrite},
 
 	"advisory_repo.go:AdvisoryAliasEdges":                          {1, rawGlobalCatalog},
