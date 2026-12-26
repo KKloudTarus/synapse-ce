@@ -257,6 +257,9 @@ func (w *sourceWalker) walk(ctx context.Context, dir string, visit func(path str
 
 	out := newScanAccumulator()
 	entries := 0
+	// A member manifest may name a source in a sibling or parent project's output.
+	// Accumulate by output name so manifest order does not affect coverage.
+	excluded, referenced := map[string]bool{}, map[string]bool{}
 	output := newOutputFinder(w.skip, rootDir.FS())
 	walkErr := fs.WalkDir(rootDir.FS(), ".", func(p string, d fs.DirEntry, err error) error {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -280,25 +283,7 @@ func (w *sourceWalker) walk(ctx context.Context, dir string, visit func(path str
 			}
 			if output.isOutput(p) {
 				if w.skip.cargoPaths {
-					remaining := w.limits.maxSourceBytes - out.sourceBytes
-					if remaining <= 0 {
-						out.addReason("aggregate source byte budget exceeded; traversal stopped")
-						return fs.SkipAll
-					}
-					manifest, ok := readThroughRoot(rootDir, path.Join(path.Dir(p), "Cargo.toml"), min(w.limits.maxFileBytes, remaining))
-					if !ok && remaining < w.limits.maxFileBytes {
-						out.addReason("aggregate source byte budget exceeded; traversal stopped")
-						return fs.SkipAll
-					}
-					if ok {
-						out.sourceBytes += int64(len(manifest))
-					} else {
-						// An oversized manifest can consume the whole read limit without returning data.
-						out.sourceBytes += w.limits.maxFileBytes
-					}
-					if (!ok || cargoMayReferenceOutput(manifest, path.Base(p))) && w.directoryHasSource(rootDir, p) {
-						out.addReason("a Cargo path may name source in an excluded directory (" + p + ")")
-					}
+					excluded[path.Base(p)] = true
 				}
 				return fs.SkipDir
 			}
@@ -316,6 +301,31 @@ func (w *sourceWalker) walk(ctx context.Context, dir string, visit func(path str
 		}
 		if d.Type()&fs.ModeSymlink != 0 {
 			out.addReason("a symlink was not followed (" + p + ")")
+			return nil
+		}
+		if w.skip.cargoPaths && d.Name() == "Cargo.toml" {
+			remaining := w.limits.maxSourceBytes - out.sourceBytes
+			if remaining <= 0 {
+				out.addReason("aggregate source byte budget exceeded; traversal stopped")
+				return fs.SkipAll
+			}
+			limit := min(w.limits.maxFileBytes, remaining)
+			manifest, ok := readThroughRoot(rootDir, p, limit)
+			if !ok {
+				if limit < w.limits.maxFileBytes {
+					out.addReason("aggregate source byte budget exceeded; traversal stopped")
+					return fs.SkipAll
+				}
+				out.sourceBytes += limit
+				out.addReason("a Cargo manifest could not be read (" + p + ")")
+				return nil
+			}
+			out.sourceBytes += int64(len(manifest))
+			for name := range w.skip.output {
+				if !referenced[name] && cargoMayReferenceOutput(manifest, name) {
+					referenced[name] = true
+				}
+			}
 			return nil
 		}
 		if !d.Type().IsRegular() || !w.supported(p) {
@@ -357,6 +367,12 @@ func (w *sourceWalker) walk(ctx context.Context, dir string, visit func(path str
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, fmt.Errorf("source scan cancelled: %w", ctxErr)
+	}
+	for name := range excluded {
+		if referenced[name] {
+			out.addReason("a Cargo path may name source in an excluded directory")
+			break
+		}
 	}
 	if out.files == 0 {
 		return nil, fmt.Errorf("%w: no supported source under the target (no coverage)", shared.ErrNotFound)

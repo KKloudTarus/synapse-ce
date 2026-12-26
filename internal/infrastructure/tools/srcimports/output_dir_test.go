@@ -355,3 +355,17 @@ func TestCargoManifestReadsShareAggregateBudget(t *testing.T) {
 		t.Fatalf("reasons = %v, want aggregate budget exhaustion", out.reasons)
 	}
 }
+
+func TestCargoMemberPathIntoWorkspaceOutputIsIncomplete(t *testing.T) {
+	for _, member := range []string{"app", "zlib"} {
+		root := t.TempDir()
+		writeFile(t, filepath.Join(root, "Cargo.toml"), "[workspace]\nmembers = ['"+member+"']\n")
+		writeFile(t, filepath.Join(root, member, "Cargo.toml"), "[lib]\npath = '../target/lib.rs'\n")
+		writeFile(t, filepath.Join(root, member, "src", "main.rs"), "use serde::Serialize;\n")
+		writeFile(t, filepath.Join(root, "target", "lib.rs"), "use openssl::ssl;\n")
+		g, err := NewRustScanner().ScanImports(t.Context(), root)
+		if err != nil || g.Complete() {
+			t.Fatalf("member %s: graph = %+v, err = %v", member, g, err)
+		}
+	}
+}
