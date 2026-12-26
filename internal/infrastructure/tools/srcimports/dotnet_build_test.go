@@ -353,3 +353,56 @@ func TestMSBuildRemoveWithMultipleImports(t *testing.T) {
 		})
 	}
 }
+
+func TestMSBuildCoverage(t *testing.T) {
+	for _, tc := range []struct {
+		name, body        string
+		unknown, packageA bool
+	}{
+		{"relative skipped source", `<ItemGroup><Compile Include="bin/Shared.cs"/></ItemGroup>`, true, false},
+		{"conditional missing import", `<Import Project="missing.props" Condition="false"/>`, false, false},
+		{"inactive import group", `<ImportGroup Condition="false And '$(TargetFramework)' == 'net9.0'"><Import Project="missing.props"/></ImportGroup>`, false, false},
+		{"framework set after import", `<Import Project="missing.props" Condition="'$(TargetFramework)' != 'net8.0'"/><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>`, true, false},
+		{"implicit props removed", `<ItemGroup><PackageReference Remove="A"/></ItemGroup>`, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, filepath.Join(dir, "app.csproj"), "<Project>"+tc.body+"</Project>")
+			if tc.name == "implicit props removed" {
+				writeFile(t, filepath.Join(dir, "Directory.Build.props"), `<Project><ItemGroup><PackageReference Include="A"/></ItemGroup></Project>`)
+			}
+			got := ReadDotNetBuild(t.Context(), dir)
+			if got.OtherCode != tc.unknown || got.Packages["a"] != tc.packageA {
+				t.Fatalf("got %+v", got)
+			}
+		})
+	}
+}
+
+func TestMSBuildCancelledDuringLookup(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "app.csproj"), "<Project/>")
+	writeFile(t, filepath.Join(dir, "Directory.Build.props"), "<Project/>")
+	limits := defaultScanLimits()
+	own := newOwnPackages(dir, limits)
+	defer own.close()
+	b := msbuildReader{own: own, limits: limits, build: &DotNetBuild{Packages: map[string]bool{}}, paths: map[string]string{"directory.build.props": "Directory.Build.props"}, byName: map[string][]string{"directory.build.props": {"directory.build.props"}}, files: map[string]*msbuildFile{}, cancelled: func() bool { return true }}
+	b.readProject(&DotNetProject{Path: "app.csproj"})
+	if !b.unclear {
+		t.Fatal("cancelled lookup must be incomplete")
+	}
+}
+
+func TestMSBuildPropertyWorkBudget(t *testing.T) {
+	dir := t.TempDir()
+	limits := defaultScanLimits()
+	own := newOwnPackages(dir, limits)
+	defer own.close()
+	file := &msbuildFile{dir: ".", properties: map[string][]string{"x": {"a", "a", "a"}}}
+	project := &msbuildProject{read: []*msbuildFile{file}}
+	b := msbuildReader{own: own, limits: limits, work: maxMSBuildWork - 2, cancelled: func() bool { return false }}
+	_, state := b.resolve("$(X)/test", file, project, ".")
+	if state != pathUnclear || !b.unclear {
+		t.Fatal("property definitions must consume work budget")
+	}
+}

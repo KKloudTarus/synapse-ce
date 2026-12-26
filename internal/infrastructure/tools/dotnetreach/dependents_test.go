@@ -145,6 +145,20 @@ func TestAPackageThatOthersUseGetsNoNegativeVerdict(t *testing.T) {
 		"such a project in the scan":      {map[string]string{"a/obj/project.assets.json": plain, "core/Core.csproj": none, "a/a.csproj": with(`<ProjectReference Include="..\Core\core.csproj" />`)}, unused},
 		"binary":                          {map[string]string{"a/obj/project.assets.json": plain, "a/a.csproj": with(`<Reference Include="Acme"><HintPath>lib/Acme.dll</HintPath></Reference>`)}, unknown},
 		"binary as a file of the project": {map[string]string{"a/obj/project.assets.json": plain, "a/a.csproj": with(`<None Include="lib\Acme.dll" CopyToOutputDirectory="Always" />`)}, unknown},
+		"explicit source in build output": {map[string]string{
+			"a/obj/project.assets.json": plain,
+			"a/a.csproj":                with(`<Compile Include="..\a\bin\Shared.cs" />`),
+			"a/bin/Shared.cs":           "using Dapper;\nclass Shared {}\n",
+		}, unknown},
+		"inactive missing import": {map[string]string{
+			"a/obj/project.assets.json": plain,
+			"a/a.csproj":                strings.Replace(project, "</Project>", `<Import Project="missing.props" Condition="false" /></Project>`, 1),
+		}, unused},
+		"removed implicit dependency": {map[string]string{
+			"a/obj/project.assets.json": plain,
+			"a/a.csproj":                with(`<PackageReference Remove="Wrapper" />`),
+			"Directory.Build.props":     `<Project><ItemGroup><PackageReference Include="Wrapper" /></ItemGroup></Project>`,
+		}, unused},
 		"added after remove before import": {map[string]string{
 			"a/obj/project.assets.json": plain,
 			"a/a.csproj":                with(`<PackageReference Remove="Wrapper" /></ItemGroup><Import Project="../build/common.props" /><ItemGroup>`),

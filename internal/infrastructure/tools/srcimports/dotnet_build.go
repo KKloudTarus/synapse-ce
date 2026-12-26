@@ -106,22 +106,22 @@ type msbuildReader struct {
 
 // msbuildProject is one project with everything it imports.
 type msbuildProject struct {
-	dir, name     string // of the project file
-	packages      map[string]bool
-	directImports map[string]bool
-	files         map[string]bool
-	read          []*msbuildFile
-	removed       map[string]*msbuildFile // the file that takes a package away again
-	frameworks    []string                // lowercased
-	unknown       bool                    // whether an expression can name another framework
-	falsehoods    map[*msbuildCondition]bool
+	dir, name   string // of the project file
+	packages    map[string]bool
+	lateImports bool
+	files       map[string]bool
+	read        []*msbuildFile
+	removed     map[string]*msbuildFile // the file that takes a package away again
+	frameworks  []string                // lowercased
+	unknown     bool                    // whether an expression can name another framework
+	falsehoods  map[*msbuildCondition]bool
 }
 
 // readProject adds what the project at p references to the build.
 func (b *msbuildReader) readProject(result *DotNetProject) {
 	p := result.Path
 	result.Packages = map[string]bool{}
-	project := msbuildProject{packages: result.Packages, directImports: map[string]bool{}, dir: path.Dir(p), name: path.Base(p), files: map[string]bool{p: true}, removed: map[string]*msbuildFile{}, falsehoods: map[*msbuildCondition]bool{}}
+	project := msbuildProject{packages: result.Packages, dir: path.Dir(p), name: path.Base(p), files: map[string]bool{p: true}, removed: map[string]*msbuildFile{}, falsehoods: map[*msbuildCondition]bool{}}
 	open := []string{p}
 	add := func(file string) {
 		if !project.files[file] {
@@ -143,6 +143,8 @@ func (b *msbuildReader) readProject(result *DotNetProject) {
 		reference msbuildItem
 		file      *msbuildFile
 	}
+	// Import conditions see the framework at the import site, not the final project settings.
+	discovery := msbuildProject{unknown: true, falsehoods: map[*msbuildCondition]bool{}}
 	var waiting, resolved []pendingImport
 	last := false
 	for !b.unclear && len(open)+len(waiting) > 0 {
@@ -185,22 +187,26 @@ func (b *msbuildReader) readProject(result *DotNetProject) {
 		}
 		project.unknown = project.unknown || file.unknownFramework
 		for _, reference := range file.imports {
+			if discovery.never(reference.condition) {
+				continue
+			}
 			waiting = append(waiting, pendingImport{reference, file})
 		}
+	}
+	if len(project.read) == 0 {
+		b.unclear = true
+		return
 	}
 	// A file that was read later can have set a property once more.
 	for _, pending := range resolved {
 		for _, imported := range b.imported(pending.reference, pending.file, &project) {
 			b.unclear = b.unclear || !project.files[imported]
-			if pending.file == project.read[0] {
-				project.directImports[imported] = true
-			}
 		}
 	}
 	for _, file := range project.read[1:] {
 		lower := strings.ToLower(file.name)
 		if lower == "directory.build.targets" || strings.HasSuffix(lower, ".user") {
-			clear(project.directImports)
+			project.lateImports = true
 			break
 		}
 	}
@@ -227,7 +233,7 @@ func (b *msbuildReader) apply(item msbuildItem, file *msbuildFile, project *msbu
 	}
 	switch item.kind {
 	case msbuildPackage:
-		if by := project.removed[item.value]; by == project.read[0] && by != file && project.directImports[path.Join(file.dir, file.name)] {
+		if by := project.removed[item.value]; by == project.read[0] && by != file && !project.lateImports {
 			return
 		}
 		b.build.Packages[item.value] = true
@@ -237,12 +243,21 @@ func (b *msbuildReader) apply(item msbuildItem, file *msbuildFile, project *msbu
 	case msbuildSource:
 		// A property that nothing sets is the output of the build in most cases.
 		p, known := b.resolve(item.value, file, project, project.dir)
-		b.unclear = b.unclear || known == pathUnclear || known == pathKnown && outside(p)
+		b.unclear = b.unclear || known == pathUnclear || known == pathKnown && (outside(p) || skippedDotNetSource(p))
 	case msbuildGlob:
 		b.unclear = b.unclear || b.findsBinary(item.value, file, project)
 	default:
 		b.unclear = true
 	}
+}
+
+func skippedDotNetSource(p string) bool {
+	for _, part := range strings.Split(strings.ToLower(p), "/") {
+		if len(part) > 1 && part[0] == '.' || dotnetSkip.output[part] || part == dotnetSkip.installedUnder {
+			return true
+		}
+	}
+	return false
 }
 
 // findsBinary reports whether the pattern can match a binary.
@@ -468,6 +483,9 @@ func (b *msbuildReader) resolve(value string, file *msbuildFile, project *msbuil
 			var text string
 			for _, candidate := range project.read {
 				for _, definition := range candidate.properties[name] {
+					if !b.spend(1) {
+						return "", pathUnclear
+					}
 					if set != nil && (definition != text || candidate != set) {
 						return "", pathUnclear
 					}
@@ -869,7 +887,7 @@ func (f *msbuildFile) item(name, include string, condition *msbuildCondition, in
 				f.add(msbuildBinary, "", condition)
 			}
 		case "compile", "page", "applicationdefinition", "avaloniaresource", "avaloniaxaml", "mauixaml":
-			if strings.Contains(value, "..") || strings.Contains(value, "$(") {
+			if strings.Contains(value, "..") || strings.Contains(value, "$(") || skippedDotNetSource(strings.ReplaceAll(value, `\`, "/")) {
 				f.add(msbuildSource, value, condition)
 			}
 		case "analyzer", "packageversion", "embeddedresource": // no code that the application runs
