@@ -13,6 +13,8 @@ package srcimports
 
 import (
 	"context"
+	"path"
+	"regexp"
 	"strings"
 
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
@@ -44,6 +46,7 @@ var rustDynamic = []dynamicConstruct{
 // ScanImports walks dir and returns the crate references it can observe.
 func (s *RustScanner) ScanImports(ctx context.Context, dir string) (ports.SourceImportGraph, error) {
 	walker := newSourceWalker(s.limits, []string{".rs"}, rustSkip)
+	modules := rustOutputModules{dirs: map[string]bool{}, names: map[string]bool{}}
 	scan, err := walker.walk(ctx, dir, func(path string, content []byte, out *scanAccumulator) {
 		raw := string(content)
 		body := stripRustComments(raw)
@@ -58,16 +61,87 @@ func (s *RustScanner) ScanImports(ctx context.Context, dir string) (ports.Source
 		for _, name := range rustConditionalReferences(body) {
 			out.addConditionalPackage(name)
 		}
+		modules.observe(path, body)
 		// Detected on the RAW body: over-stripping must never be able to delete an unknown region.
 		out.noteDynamic(raw, rustDynamic, path)
 	})
 	if err != nil {
 		return ports.SourceImportGraph{}, err
 	}
+	for dir := range scan.excluded {
+		if modules.dirs[dir] || modules.names[path.Base(dir)] {
+			scan.addReason("a module can be in an excluded directory (" + dir + ")")
+		}
+	}
 	// Cargo manifests declare the binary and library targets, which are the entrypoints a reader can
 	// check a proof against. Their absence is provenance, not a coverage failure.
 	scan.entrypoints = append(scan.entrypoints, cargoTargets(ctx, dir, s.limits)...)
 	return scan.graph(), nil
+}
+
+// rustOutputModules collects the module declarations that can lead into a directory of rustSkip.output. The walk
+// knows only at its end which of these directories it left out.
+type rustOutputModules struct {
+	dirs  map[string]bool // directories of modules that are called like one
+	names map[string]bool // names that occur in the path of a module
+}
+
+var rustModuleRE = regexp.MustCompile(`\bmod\s+(?:r#)?(target|vendor)\s*[;{]`)
+
+// A path follows the opening bracket or a comma in cfg_attr. Its condition can contain a quoted bracket.
+var rustPathRE = regexp.MustCompile(`[\[(,]\s*(?:r#)?path\s*=\s*$`)
+
+// Only look for declarations outside literals, keeping the string value of a path attribute.
+func (m rustOutputModules) observe(file, body string) {
+	b := []byte(body)
+	start := 0
+	moved := false
+	modules := map[string]bool{}
+	observe := func(code string) {
+		for _, match := range rustModuleRE.FindAllStringSubmatch(code, -1) {
+			modules[match[1]] = true
+		}
+	}
+	for i := 0; i < len(b); {
+		var end int
+		switch {
+		case rustRawStringStart(b, i):
+			end = rustRawStringEnd(b, i)
+		case b[i] == '"':
+			end = skipQuotedLiteral(b, i, '"', true)
+		case b[i] == '\'':
+			if last, ok := quotedCharEnd(b, i); ok {
+				i = last + 1
+			} else {
+				i++
+			}
+			continue
+		default:
+			i++
+			continue
+		}
+		code := body[start:i]
+		observe(code)
+		if rustPathRE.MatchString(code) {
+			moved = true
+			literal := body[i:end]
+			first, last := strings.IndexByte(literal, '"'), strings.LastIndexByte(literal, '"')
+			for name := range rustSkip.output {
+				if last <= first || strings.Contains(literal, `\`) || strings.Contains("/"+literal[first+1:last]+"/", "/"+name+"/") {
+					m.names[name] = true
+				}
+			}
+		}
+		start, i = end, end
+	}
+	observe(body[start:])
+	for name := range modules {
+		m.dirs[path.Join(path.Dir(file), name)] = true
+		m.dirs[path.Join(strings.TrimSuffix(file, ".rs"), name)] = true
+		if moved {
+			m.names[name] = true // the path can belong to a module around this one
+		}
+	}
 }
 
 var rustSkip = skipRules{

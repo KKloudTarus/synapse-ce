@@ -68,6 +68,8 @@ type scanAccumulator struct {
 	reasons             map[string]bool
 	files               int
 	sourceBytes         int64
+	excluded            map[string]bool // paths of the directories that were left out as build output
+	cargoTargets        map[string]bool // paths and patterns that Cargo manifests list, from the scan root
 }
 
 func newScanAccumulator() *scanAccumulator {
@@ -75,6 +77,8 @@ func newScanAccumulator() *scanAccumulator {
 		packages:            map[string]bool{},
 		conditionalPackages: map[string]bool{},
 		reasons:             map[string]bool{},
+		excluded:            map[string]bool{},
+		cargoTargets:        map[string]bool{},
 	}
 }
 
@@ -288,6 +292,7 @@ func (w *sourceWalker) walk(ctx context.Context, dir string, visit func(path str
 			if output.isOutput(p) {
 				if w.skip.cargoPaths {
 					excluded[path.Base(p)] = true
+					out.excluded[p] = true
 				}
 				return fs.SkipDir
 			}
@@ -325,11 +330,13 @@ func (w *sourceWalker) walk(ctx context.Context, dir string, visit func(path str
 				return nil
 			}
 			out.sourceBytes += int64(len(manifest))
+			text := stripTomlComments(string(manifest))
 			for name := range w.skip.output {
-				if !referenced[name] && cargoMayReferenceOutput(manifest, name) {
+				if !referenced[name] && cargoMayReferenceOutput(text, name) {
 					referenced[name] = true
 				}
 			}
+			out.addCargoTargets(path.Dir(p), cargoListEntries(text))
 			return nil
 		}
 		if !d.Type().IsRegular() || !w.supported(p) {
@@ -372,11 +379,31 @@ func (w *sourceWalker) walk(ctx context.Context, dir string, visit func(path str
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, fmt.Errorf("source scan cancelled: %w", ctxErr)
 	}
+	named := false
 	for name := range excluded {
-		if referenced[name] {
-			out.addReason("a Cargo path may name source in an excluded directory")
+		named = named || referenced[name]
+	}
+	// Bound the product of excluded directories and workspace patterns.
+	comparisons, patternBytes := w.limits.maxEntries, w.limits.maxSourceBytes
+	for dir := range out.excluded {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("source scan cancelled: %w", ctxErr)
+		}
+		if named {
 			break
 		}
+		_, statErr := rootDir.Lstat(path.Join(dir, "Cargo.toml"))
+		for target := range out.cargoTargets {
+			comparisons--
+			patternBytes -= int64(len(target) + len(dir))
+			if comparisons < 0 || patternBytes < 0 || cargoTargetIn(target, dir, !os.IsNotExist(statErr)) {
+				named = true
+				break
+			}
+		}
+	}
+	if named {
+		out.addReason("a Cargo path may name source in an excluded directory")
 	}
 	if out.files == 0 {
 		return nil, fmt.Errorf("%w: no supported source under the target (no coverage)", shared.ErrNotFound)
@@ -462,16 +489,106 @@ var exemptFromCoverage = map[string]bool{
 // the line could have an escaped key of its own.
 var tomlOtherLineRE = regexp.MustCompile(`^\s*(?:#|[A-Za-z0-9_-]+\s*=\s*(?:"[^"]*"|\[[^{}=]*\])\s*(?:#.*)?$)`)
 
+// tomlFilesRE matches a list of files to package, which declares no source.
+var tomlFilesRE = regexp.MustCompile(`^\s*(?:include|exclude)\s*=\s*\[[^\]]*\]\s*$`)
+
+const tomlStringPattern = `"(?:[^"\\\n]|\\.)*"|'[^'\n]*'`
+
+// cargoListRE matches a list of workspace members or build scripts, which can take several lines.
+var cargoListRE = regexp.MustCompile(`\b(?:members|build)["']?\s*=\s*\[((?:[^\]"']|` + tomlStringPattern + `)*)\]`)
+
+// cargoListStartRE matches where such a list starts.
+var cargoListStartRE = regexp.MustCompile(`\b(?:members|build)["']?\s*=\s*\[`)
+
+// tomlStringRE matches a string on one line.
+var tomlStringRE = regexp.MustCompile(tomlStringPattern)
+
+// tomlCommentRE matches a line that ends in a comment. The group is what stands before it.
+var tomlCommentRE = regexp.MustCompile(`(?m)^((?:[^#"'\n]|` + tomlStringPattern + `)*)#.*$`)
+
+// stripTomlComments removes the comments. A string of several lines can hold a # that starts none, so a manifest with
+// such a string stays as it is.
+func stripTomlComments(manifest string) string {
+	if strings.Contains(manifest, `"""`) || strings.Contains(manifest, "'''") {
+		return manifest
+	}
+	return tomlCommentRE.ReplaceAllString(manifest, "$1")
+}
+
+// anyCargoTarget is a pattern that leads into every directory.
+const anyCargoTarget = "**"
+
+// maxCargoTargets bounds the comparison with the excluded directories.
+const maxCargoTargets = 1000
+
+// cargoListEntries returns the entries of the lists of workspace members and build scripts. An entry or a list that
+// cannot be read may lead anywhere.
+func cargoListEntries(manifest string) []string {
+	starts := len(cargoListStartRE.FindAllStringIndex(manifest, -1))
+	if starts == 0 {
+		return nil // most manifests have no such list
+	}
+	lists := cargoListRE.FindAllStringSubmatch(manifest, -1)
+	if len(lists) != starts {
+		return []string{anyCargoTarget}
+	}
+	var entries []string
+	for _, list := range lists {
+		for _, entry := range tomlStringRE.FindAllString(list[1], -1) {
+			if entry[0] == '"' && hasUnicodeEscape(entry) {
+				return []string{anyCargoTarget}
+			}
+			entries = append(entries, strings.ReplaceAll(entry[1:len(entry)-1], `\`, "/"))
+		}
+	}
+	return entries
+}
+
+func (a *scanAccumulator) addCargoTargets(dir string, entries []string) {
+	for _, entry := range entries {
+		target := path.Join(dir, entry)
+		if path.IsAbs(entry) || strings.HasPrefix(target, "../") || len(a.cargoTargets) >= maxCargoTargets {
+			target = anyCargoTarget
+		}
+		a.cargoTargets[target] = true
+	}
+}
+
+// cargoTargetIn reports whether target can lie in the excluded directory dir. A pattern takes dir itself only when dir
+// is a crate.
+func cargoTargetIn(target, dir string, crate bool) bool {
+	pattern, elements := strings.Split(target, "/"), strings.Split(dir, "/")
+	for i, element := range elements {
+		if i == len(pattern) {
+			return false // the target is above dir
+		}
+		if pattern[i] == "**" {
+			return true
+		}
+		// Cargo negates a class with !, and path.Match with ^.
+		if match, err := path.Match(strings.ReplaceAll(pattern[i], "[!", "[^"), element); err == nil && !match {
+			return false
+		}
+	}
+	last := len(elements) - 1
+	return len(pattern) > len(elements) || pattern[last] == elements[last] || crate
+}
+
+// hasUnicodeEscape reports whether text holds an escape that can stand for any character. The \x form is TOML 1.1.
+func hasUnicodeEscape(text string) bool {
+	return strings.Contains(text, `\u`) || strings.Contains(text, `\U`) || strings.Contains(text, `\x`)
+}
+
 // cargoMayReferenceOutput conservatively identifies source path declarations in excluded output. The name counts only
 // as a whole path component, so src/target.rs does not name target.
-func cargoMayReferenceOutput(manifest []byte, output string) bool {
-	for _, line := range strings.Split(string(manifest), "\n") {
+func cargoMayReferenceOutput(manifest, output string) bool {
+	for line := range strings.Lines(manifest) {
+		line = strings.TrimSuffix(line, "\n")
 		declares := strings.Contains(line, "path") || strings.Contains(line, "build")
-		escaped := strings.Contains(line, `\u`) || strings.Contains(line, `\U`) || strings.Contains(line, `\x`)
-		if escaped && (declares || !tomlOtherLineRE.MatchString(line)) {
+		if hasUnicodeEscape(line) && (declares || !tomlOtherLineRE.MatchString(line)) {
 			return true // the escape can stand for a part of the path, or of a quoted key
 		}
-		if declares && strings.Contains(line, "=") {
+		if declares && strings.Contains(line, "=") && !tomlFilesRE.MatchString(line) {
 			if namesPathComponent(line, output) || strings.Contains(line, `"""`) || strings.Contains(line, "'''") {
 				return true
 			}
