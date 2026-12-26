@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"regexp"
@@ -75,6 +76,8 @@ type scanAccumulator struct {
 	locks               []string             // paths of the composer.lock files
 	possiblePackages    []string
 	anyPackage          bool
+	assemblies          map[string]bool // lowercased names that XAML has
+	xmlNamespaces       map[string]bool // of XAML, without a slash at the end
 }
 
 func newScanAccumulator() *scanAccumulator {
@@ -85,12 +88,20 @@ func newScanAccumulator() *scanAccumulator {
 		excluded:            map[string]bool{},
 		cargoTargets:        map[string]bool{},
 		crates:              map[string]rustCrate{},
+		assemblies:          map[string]bool{},
+		xmlNamespaces:       map[string]bool{},
 	}
 }
 
 func (a *scanAccumulator) addPackage(name string) {
 	if trimmed := strings.ToLower(strings.TrimSpace(name)); trimmed != "" {
 		a.packages[trimmed] = true
+	}
+}
+
+func (a *scanAccumulator) addAssembly(name string) {
+	if trimmed := strings.ToLower(strings.TrimSpace(name)); trimmed != "" {
+		a.assemblies[trimmed] = true
 	}
 }
 
@@ -151,6 +162,8 @@ func (a *scanAccumulator) graph() ports.SourceImportGraph {
 		ConditionalPackages: conditionalPackages,
 		PossiblePackages:    normalizeNames(a.possiblePackages),
 		AnyPackage:          a.anyPackage,
+		Assemblies:          slices.Sorted(maps.Keys(a.assemblies)),
+		XMLNamespaces:       slices.Sorted(maps.Keys(a.xmlNamespaces)),
 		Entrypoints:         entrypoints,
 		CoverageReasons:     reasons,
 		FilesScanned:        a.files,
@@ -181,6 +194,9 @@ type skipRules struct {
 	output   map[string]bool
 	manifest func(name string) bool
 	lock     string // name of the lock files whose paths the scan needs, or ""
+	// markup reports whether a file can only add a reference. One that cannot be read rules out the negative verdicts,
+	// and leaves the scan complete.
+	markup func(name string) bool
 	// installed reports whether the directory dir with these entries is one unpacked dependency. It is asked for the
 	// directories below a directory named installedUnder, unless a project there holds them.
 	installedUnder string
@@ -310,8 +326,12 @@ func (w *sourceWalker) walk(ctx context.Context, dir string, visit func(path str
 				// Excluding a directory is a policy choice, but source inside it is UNOBSERVED. Only
 				// dependency and VCS directories are exempt; anything else that actually holds source
 				// degrades coverage so its references are never read as absent.
-				if !exemptFromCoverage[name] && w.directoryHasSource(rootDir, p) {
-					out.addReason("an excluded directory contains unscanned source or could not be read (" + p + ")")
+				if !exemptFromCoverage[name] {
+					source, markup := w.directoryHasSource(rootDir, p)
+					if source {
+						out.addReason("an excluded directory contains unscanned source or could not be read (" + p + ")")
+					}
+					out.anyPackage = out.anyPackage || markup
 				}
 				return fs.SkipDir
 			}
@@ -360,6 +380,10 @@ func (w *sourceWalker) walk(ctx context.Context, dir string, visit func(path str
 			return nil
 		}
 		content, ok := readThroughRoot(rootDir, p, w.limits.maxFileBytes)
+		if w.skip.markup != nil && w.skip.markup(p) && (!ok || !utf8.Valid(content)) {
+			out.anyPackage = true
+			return nil
+		}
 		if !ok {
 			out.addReason("a source file could not be read (" + p + ")")
 			return nil
@@ -671,11 +695,10 @@ func namesPathComponent(line, name string) bool {
 
 // directoryHasSource reports whether an excluded directory holds at least one supported or unread file, or a
 // symlink, which the walk would report. The probe is bounded. Exhausting the budget, or a directory that cannot be read, assumes
-// source is present rather than claiming none.
-func (w *sourceWalker) directoryHasSource(rootDir *os.Root, dir string) bool {
+// source is present rather than claiming none. markup is true when it saw a file that can only add a reference.
+func (w *sourceWalker) directoryHasSource(rootDir *os.Root, dir string) (found, markup bool) {
 	const probeBudget = 512
 	seen := 0
-	found := false
 	_ = fs.WalkDir(rootDir.FS(), dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			found = true
@@ -689,13 +712,17 @@ func (w *sourceWalker) directoryHasSource(rootDir *os.Root, dir string) bool {
 		if d != nil && d.IsDir() {
 			return nil
 		}
+		if w.skip.markup != nil && w.skip.markup(p) && d != nil && d.Type().IsRegular() {
+			markup = true
+			return nil
+		}
 		if w.supported(p) || slices.Contains(w.skip.unread, strings.ToLower(path.Ext(p))) || d != nil && d.Type()&fs.ModeSymlink != 0 {
 			found = true
 			return fs.SkipAll
 		}
 		return nil
 	})
-	return found
+	return found, markup
 }
 
 // readThroughRoot reads a file through the confined root handle, bounded by the per-file budget.
@@ -1082,7 +1109,7 @@ func nugetDirectDependencies(ctx context.Context, dir string, limits scanLimits)
 	defer func() { _ = rootDir.Close() }()
 	deps := map[string]bool{}
 	anyProject := false
-	walkNuGetManifests(ctx, rootDir, limits, func(p string) {
+	walkNuGetManifests(ctx, rootDir, limits, isNuGetManifest, func(p string) {
 		anyProject = true
 		content, ok := readThroughRoot(rootDir, p, limits.maxFileBytes)
 		if !ok {
@@ -1100,9 +1127,9 @@ func nugetDirectDependencies(ctx context.Context, dir string, limits scanLimits)
 	return deps, true
 }
 
-// walkNuGetManifests calls visit for the NuGet manifests in the directories that the import scan reads. It returns false
+// walkNuGetManifests calls visit for the files with a wanted name in the directories that the import scan reads. It returns false
 // when it could not see all of them.
-func walkNuGetManifests(ctx context.Context, rootDir *os.Root, limits scanLimits, visit func(p string)) (complete bool) {
+func walkNuGetManifests(ctx context.Context, rootDir *os.Root, limits scanLimits, wanted func(name string) bool, visit func(p string)) (complete bool) {
 	complete = true
 	files, entries := 0, 0
 	output := newOutputFinder(dotnetSkip, rootDir.FS())
@@ -1123,7 +1150,7 @@ func walkNuGetManifests(ctx context.Context, rootDir *os.Root, limits scanLimits
 			}
 			return nil
 		}
-		if !d.Type().IsRegular() || !isNuGetManifest(d.Name()) {
+		if !d.Type().IsRegular() || !wanted(d.Name()) {
 			return nil
 		}
 		if files >= limits.maxFiles {

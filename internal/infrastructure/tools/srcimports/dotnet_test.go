@@ -564,7 +564,7 @@ func TestNuGetManifestWalkCountsOtherFiles(t *testing.T) {
 	defer root.Close()
 	limits := defaultScanLimits()
 	limits.maxEntries = 2 // root and a.txt
-	if walkNuGetManifests(t.Context(), root, limits, func(string) { t.Error("visited past entry limit") }) {
+	if walkNuGetManifests(t.Context(), root, limits, isNuGetManifest, func(string) { t.Error("visited past entry limit") }) {
 		t.Fatal("truncated walk reported complete")
 	}
 }

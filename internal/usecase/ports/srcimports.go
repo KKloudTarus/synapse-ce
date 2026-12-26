@@ -18,6 +18,9 @@ type SourceImportGraph struct {
 	// They get no negative conclusion, and neither does any package when AnyPackage is set.
 	PossiblePackages []string
 	AnyPackage       bool
+	// Assemblies and XMLNamespaces are what .NET markup names instead of a CLR namespace. The assemblies are lowercased.
+	Assemblies    []string
+	XMLNamespaces []string
 	// Entrypoints are the discovered entrypoints, kept as provenance for the sealed proof. They are
 	// discovered structurally, not verified to execute.
 	Entrypoints []string
@@ -76,6 +79,9 @@ type NuGetPackageNamespaces struct {
 	Namespaces    []string
 	Complete      bool
 	HasDependents bool
+	// Assemblies has the lowercased names of the assemblies, and XMLNamespaces the URLs that they define for XAML.
+	Assemblies    []string
+	XMLNamespaces []string
 }
 
 // NuGetReachabilityData maps requested NuGet packages to the REAL namespaces their restored assemblies

@@ -526,6 +526,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   another branch was scanned later. Security Hotspots, Dependencies and Source findings cannot be
   limited to a branch and now say what they show. (#2476)
 
+- **A NuGet package that only a binary, XAML or a newly added package uses is no longer reported as `not_reachable`.**
+  The .NET scan now follows each project through the MSBuild files that it imports, and compares the packages with the
+  restore graph. It gives no negative verdict when the graph lacks one, or when a project uses a `.dll` or a file from
+  outside the scan. In `.xaml` and `.axaml` files it matches CLR namespaces, assemblies and XML namespaces with the
+  restored packages.
+
 - **A Rust module in a file that is not scanned no longer hides the use of a crate.** The import scan reads only
   `.rs` files below the scanned directory. With `#[path = "tls.rs.in"] mod tls;`, or a path that leads out of the
   directory, a crate that only this file uses could become `not_reachable`. Such a module now makes the scan partial,
