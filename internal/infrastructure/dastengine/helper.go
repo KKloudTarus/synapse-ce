@@ -496,24 +496,32 @@ func redactExcerpt(body []byte) string {
 
 // redactHeaders preserves header names and non-secret values needed by passive checks.
 func redactHeaders(headers http.Header) []string {
-	out := make([]string, 0, len(headers))
+	var hstsValues []string
+	var cookieValues []string
+	authWeakness := false
 	for name, values := range headers {
 		switch {
 		case strings.EqualFold(name, "Set-Cookie"):
-			// Only the attribute vocabulary survives: the cookie name, value and other attributes are
-			// dropped (dastcheck.SanitizeSetCookie).
-			for _, value := range values {
-				out = append(out, "Set-Cookie: "+dastcheck.SanitizeSetCookie(value))
-			}
+			cookieValues = append(cookieValues, values...)
 		case strings.EqualFold(name, "Strict-Transport-Security"):
-			// A state token replaces the value, so a report can tell a disabled or malformed policy
-			// from a working one without storing the header (dastcheck.ClassifyHSTS).
-			for _, value := range values {
-				out = append(out, "Strict-Transport-Security: "+dastcheck.ClassifyHSTS(value))
-			}
+			hstsValues = append(hstsValues, values...)
 		case strings.EqualFold(name, "X-Synapse-Auth-Weakness"):
-			out = append(out, "X-Synapse-Auth-Weakness")
+			authWeakness = true
 		}
+	}
+	out := make([]string, 0, len(cookieValues)+len(hstsValues)+1)
+	// Only the attribute vocabulary survives: the cookie name, value and other attributes are
+	// dropped (dastcheck.SanitizeSetCookies).
+	for _, sanitized := range dastcheck.SanitizeSetCookies(cookieValues) {
+		out = append(out, "Set-Cookie: "+sanitized)
+	}
+	// A state token replaces the value, so a report can tell a disabled, malformed or conflicting
+	// policy from a working one without storing the header (dastcheck.SanitizeHSTSHeaders).
+	for _, token := range dastcheck.SanitizeHSTSHeaders(hstsValues) {
+		out = append(out, "Strict-Transport-Security: "+token)
+	}
+	if authWeakness {
+		out = append(out, "X-Synapse-Auth-Weakness")
 	}
 	sort.Strings(out)
 	return out
