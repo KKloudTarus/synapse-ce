@@ -247,7 +247,7 @@ Some constructs exist in only some languages, so equal intent can still score di
 | Swift | Conditions separated by a comma (`if a, b`) add nothing, although `if a && b` adds 1. |
 | Rust | An `&&` that joins a `let` to the rest of a condition (`if let Some(x) = o && a`) adds nothing. |
 | Swift, Rust | Swift `guard ... else` adds 1 plus nesting; Rust `let ... else` adds nothing. |
-| Ruby | Statement modifiers (`work if ready`, `retry while busy`, `work rescue fallback`) count like the block form. |
+| Ruby | Statement modifiers (`work if ready`, `retry while busy`, `work rescue fallback`, `return(foo rescue 1)`) count like the block form. The parser rejects some forms such as `return(foo() rescue 1)`; the file is reported as not parsed cleanly and the enclosing method has no complexity metric. |
 
 Cyclomatic complexity is not equalized in the same way. The default branch of a `switch` or `match`
 adds 1 in Python (`case _`), Java, C, C++, C#, Rust, Scala, Swift, and Kotlin, and adds nothing in
@@ -266,6 +266,9 @@ also changes cyclomatic scores in these:
 | PHP | Higher for `and` / `or` and `match` arms |
 | C++ | Higher for `and` / `or` |
 | Python | Higher for `except*` |
+
+Ruby `return(foo rescue 1)` and similar forms were not counted before; they now add 1 to both scores,
+like the block form.
 
 Cyclomatic complexity feeds the behavioral hotspot score, the high-complexity findings, and
 `synapse-cli metrics --fail-on-complexity`. For these languages the hotspot order can change, and a
