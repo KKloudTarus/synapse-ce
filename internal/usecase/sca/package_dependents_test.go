@@ -87,7 +87,12 @@ func (failingDependents) Dependents(context.Context, string, string, *int64) (po
 // dependentsService returns a service that scans files.
 func dependentsService(t *testing.T, files map[string]string, dependents ports.PackageDependents, source ports.DetectionSource) *Service {
 	t.Helper()
-	dir := t.TempDir()
+	svc, _ := dependentsServiceIn(t, files, dependents, source)
+	return svc
+}
+
+func writeFiles(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
 	for name, body := range files {
 		p := filepath.Join(dir, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -97,6 +102,12 @@ func dependentsService(t *testing.T, files map[string]string, dependents ports.P
 			t.Fatal(err)
 		}
 	}
+}
+
+func dependentsServiceIn(t *testing.T, files map[string]string, dependents ports.PackageDependents, source ports.DetectionSource) (*Service, string) {
+	t.Helper()
+	dir := t.TempDir()
+	writeFiles(t, dir, files)
 	registry, err := ownsbom.DefaultRegistry()
 	if err != nil {
 		t.Fatal(err)
@@ -110,11 +121,11 @@ func dependentsService(t *testing.T, files map[string]string, dependents ports.P
 		svc.SetPackageDependents(dependents)
 	}
 	svc.SetPackageMentions(pkgmentions.New(), packagenames.Other)
-	return svc
+	return svc, dir
 }
 
 // importVerdicts scans files with the production provers, and returns the verdict of each package.
-func importVerdicts(t *testing.T, files map[string]string, dependents ports.PackageDependents) map[string]judgment.ReachabilityState {
+func importVerdicts(t *testing.T, files map[string]string, dependents ports.PackageDependents, later ...map[string]string) map[string]judgment.ReachabilityState {
 	t.Helper()
 	must := func(err error) {
 		t.Helper()
@@ -126,7 +137,7 @@ func importVerdicts(t *testing.T, files map[string]string, dependents ports.Pack
 	store := memory.NewJudgmentStore()
 	judgments, err := analysis.NewService(store, dependentsSealer{}, dependentsAudit{}, clock, &dependentsIDs{})
 	must(err)
-	svc := dependentsService(t, files, dependents, everyComponent{})
+	svc, dir := dependentsServiceIn(t, files, dependents, everyComponent{})
 	direct := func(ecosystem string) func(context.Context, string) (map[string]bool, bool) {
 		return func(ctx context.Context, dir string) (map[string]bool, bool) {
 			return srcimports.DirectDependencies(ctx, dir, ecosystem)
@@ -156,22 +167,25 @@ func importVerdicts(t *testing.T, files map[string]string, dependents ports.Pack
 		must(err)
 		svc.SetSourceReachability(lang.ecosystem, recorder)
 	}
-	scan, err := svc.ScanWithOptions(t.Context(), "operator", "e1", ports.AcquireRequest{Kind: "local", Value: "myrepo"}, ScanOptions{Mode: ScanModeVulnerabilities})
-	must(err)
 	packages := map[shared.ID]string{}
-	for _, f := range scan.Findings {
-		for _, v := range scan.Vulnerabilities {
-			if vulnDedupKey(v) == f.DedupKey {
-				packages[f.ID] = v.Component
+	for _, changed := range append([]map[string]string{nil}, later...) { // one scan after each change
+		writeFiles(t, dir, changed)
+		scan, err := svc.ScanWithOptions(t.Context(), "operator", "e1", ports.AcquireRequest{Kind: "local", Value: "myrepo"}, ScanOptions{Mode: ScanModeVulnerabilities})
+		must(err)
+		for _, f := range scan.Findings {
+			for _, v := range scan.Vulnerabilities {
+				if vulnDedupKey(v) == f.DedupKey {
+					packages[f.ID] = v.Component
+				}
 			}
 		}
 	}
 	recorded, err := store.ListByEngagement(t.Context(), "e1")
 	must(err)
 	verdicts := map[string]judgment.ReachabilityState{}
-	for _, j := range recorded {
-		if claim, ok := j.Claim.(judgment.ReachabilityClaim); ok {
-			verdicts[packages[j.SubjectID]] = claim.Reachable
+	for id, claim := range judgment.WinningReachabilityClaims(recorded) {
+		if claim.Reachable != judgment.ReachUnknown {
+			verdicts[packages[shared.ID(id)]] = claim.Reachable
 		}
 	}
 	return verdicts
@@ -658,6 +672,36 @@ func TestATransitiveFindingLeavesTheOtherVerdicts(t *testing.T) {
 				if got[tc.names[i]] != want {
 					t.Errorf("%s is %q, want %q", tc.names[i], got[tc.names[i]], want)
 				}
+			}
+		})
+	}
+}
+
+// A verdict of an earlier scan does not outlive what supported it.
+func TestALaterScanWithdrawsANegative(t *testing.T) {
+	files := map[string]string{
+		"pyproject.toml": "[project]\nname = \"app\"\nversion = \"1\"\ndependencies = [\"parent\", \"unused\"]\n",
+		"app.py":         "import parent\n",
+		"poetry.lock": "[[package]]\nname = \"parent\"\nversion = \"1.0\"\n\n[package.dependencies]\nlib = \"*\"\n\n" +
+			"[[package]]\nname = \"lib\"\nversion = \"1.0\"\n\n[[package]]\nname = \"unused\"\nversion = \"1.0\"\n",
+	}
+	dynamic := map[string]string{"app.py": "import parent\nimport importlib\nimportlib.import_module(name)\n"}
+	usedByParent := map[string]string{"poetry.lock": strings.Replace(files["poetry.lock"], "lib = \"*\"\n", "lib = \"*\"\nunused = \"*\"\n", 1)}
+	for name, tc := range map[string]struct {
+		later []map[string]string
+		want  judgment.ReachabilityState
+	}{
+		"one scan":          {nil, judgment.NotReachable},
+		"the same again":    {[]map[string]string{nil, nil}, judgment.NotReachable},
+		"dynamic import":    {[]map[string]string{dynamic}, ""},
+		"used by a package": {[]map[string]string{usedByParent}, ""},
+		"proven again":      {[]map[string]string{dynamic, dynamic, files}, judgment.NotReachable},
+		"imported":          {[]map[string]string{{"app.py": "import parent, unused\n"}}, judgment.Reachable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := importVerdicts(t, files, lockdeps.Reader{}, tc.later...)
+			if got["unused"] != tc.want || got["parent"] != judgment.Reachable {
+				t.Errorf("unused is %q and parent is %q, want %q and %q", got["unused"], got["parent"], tc.want, judgment.Reachable)
 			}
 		})
 	}

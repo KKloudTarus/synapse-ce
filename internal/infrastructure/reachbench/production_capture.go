@@ -1276,6 +1276,7 @@ func judgmentReference(item judgment.Judgment) measurement.ArtifactReference {
 }
 
 func winningCaptureJudgment(items []judgment.Judgment, subjectID shared.ID) (judgment.Judgment, judgment.ReachabilityClaim, bool, error) {
+	items = judgment.WithoutWithdrawn(items)
 	claims := judgment.WinningReachabilityClaims(items)
 	claim, exists := claims[subjectID.String()]
 	if !exists {

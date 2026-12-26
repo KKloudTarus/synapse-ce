@@ -27,6 +27,15 @@ func (noJudgments) ListBySubject(context.Context, shared.ID, shared.ID) ([]judgm
 	return nil, nil
 }
 
+type fixedJudgments struct {
+	noJudgments
+	rows []judgment.Judgment
+}
+
+func (f fixedJudgments) ListByEngagement(context.Context, shared.ID) ([]judgment.Judgment, error) {
+	return f.rows, nil
+}
+
 func TestServiceTenantScopedQuery(t *testing.T) {
 	ctx := context.Background()
 	assets := memory.NewAssetStore()
@@ -66,6 +75,18 @@ func TestServiceTenantScopedQuery(t *testing.T) {
 	got, err := svc.Query(ctx, "ta", ap.Query{Target: "app", Finding: "f"})
 	if err != nil || len(got.Paths) != 1 || got.Paths[0].Confident {
 		t.Fatalf("tenant path = %#v, %v", got, err)
+	}
+	negative := judgment.Judgment{ID: "n", EngagementID: "eng", Capability: judgment.CapReachability, SubjectKind: judgment.SubjectFinding, SubjectID: "f", State: judgment.StateConfirmed, EvidenceScore: 90, ProposedBy: "scan", Claim: judgment.ReachabilityClaim{Reachable: judgment.NotReachable, Tier: judgment.Tier1}}
+	withdrawal := negative
+	withdrawal.ID, withdrawal.Claim = "w", judgment.ReachabilityClaim{Reachable: judgment.ReachUnknown, Tier: judgment.Tier1}
+	for paths, rows := range [][]judgment.Judgment{{negative}, {negative, withdrawal}} { // no path, then one
+		svc, err := NewService(assets, bindings, findings, imported, fixedJudgments{rows: rows}, engagements, ap.Limits{MaxLength: 12, MaxPaths: 100, MaxDuration: time.Second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := svc.Query(ctx, "ta", ap.Query{Target: "app", Finding: "f"}); err != nil || len(got.Paths) != paths {
+			t.Fatalf("%d judgments: paths = %#v, %v, want %d", len(rows), got.Paths, err, paths)
+		}
 	}
 	other, err := svc.Query(ctx, "tb", ap.Query{Finding: "f"})
 	if err != nil || len(other.Paths) != 0 || other.Paths == nil {

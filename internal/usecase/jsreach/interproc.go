@@ -471,24 +471,21 @@ func (r *InterprocRecorder) WithSuppression(enabled bool) *InterprocRecorder {
 // subject only forgoes a positive and never suppresses.
 func (r *InterprocRecorder) Record(ctx context.Context, engagementID shared.ID, targetRef string, subjects []ports.ReachabilitySubject) (int, error) {
 	encoded := encodeNPMSubjects(subjects)
-	if len(encoded) == 0 {
-		return 0, nil
-	}
 	analyzer, err := NewInterprocAnalyzer(r.provider)
 	if err != nil {
 		return 0, err
 	}
-	coordinator, err := reachproof.NewCoordinatorForLanguage(analyzer, r.judgments, r.audit, r.clock, judgment.Tier2, reachproof.LanguageJavaScript)
+	coordinator, err := reachproof.NewCoordinatorForLanguage(analyzer, r.judgments, r.audit, r.clock, judgment.Tier2, reachproof.LanguageJSCalls)
 	if err != nil {
 		return 0, err
 	}
 	if !r.suppress {
-		return coordinator.WithRaiseOnly().Record(ctx, engagementID, targetRef, encoded)
+		coordinator = coordinator.WithRaiseOnly()
 	}
 	// Suppressing direction (opt-in): the coordinator may mint a not-reachable Tier-2 claim, gated by its
 	// entry-points-present guard and the analyzer's Complete-gated blind constructs; a proven not-reachable
 	// export can then suppress its finding.
-	return coordinator.Record(ctx, engagementID, targetRef, encoded)
+	return coordinator.RecordAnswerable(ctx, engagementID, targetRef, subjects, encoded, nil)
 }
 
 // EncodeNPMSubjects converts exact npm package identities and affected exports into the

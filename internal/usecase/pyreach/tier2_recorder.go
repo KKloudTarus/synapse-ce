@@ -38,18 +38,12 @@ func (r *Tier2Recorder) Record(ctx context.Context, engagementID shared.ID, targ
 	if err != nil {
 		return 0, err
 	}
-	answerable, err := analyzer.answerableSubjects(ctx, targetRef, subjects)
-	if err != nil {
-		return 0, err
-	}
-	if len(answerable) == 0 {
-		return 0, nil
-	}
 	coordinator, err := reachproof.NewCoordinatorForLanguage(analyzer, r.judgments, r.audit, r.clock, judgment.Tier2, reachproof.LanguagePython)
 	if err != nil {
 		return 0, err
 	}
-	return coordinator.Record(ctx, engagementID, targetRef, answerable)
+	answerable, err := analyzer.answerableSubjects(ctx, targetRef, subjects)
+	return coordinator.RecordAnswerable(ctx, engagementID, targetRef, subjects, answerable, err)
 }
 
 var _ ports.ReachabilityRecorder = (*Tier2Recorder)(nil)

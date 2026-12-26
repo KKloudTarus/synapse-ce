@@ -54,9 +54,8 @@ func (r *SymbolRecorder) WithRaiseOnly() *SymbolRecorder {
 //
 // Subjects the analyzer cannot answer — a transitive package, one absent from this document, or an
 // export whose reachability is UNKNOWN because something escaped observation — are DROPPED before
-// minting. The coordinator mints a claim for every subject it is given and reads "no result" as
-// not-reachable, so an unanswerable subject must never reach it: dropping leaves the Tier-1 judgment
-// standing, while passing it through would seal a false negative at full confidence.
+// minting. Dropping leaves the Tier-1 judgment standing, and takes back a not-reachable that an earlier scan
+// recorded here.
 func (r *SymbolRecorder) RecordWithSBOM(ctx context.Context, engagementID shared.ID, targetRef string, doc *sbom.SBOM, subjects []ports.ReachabilitySubject) (int, error) {
 	if doc == nil {
 		return 0, fmt.Errorf("%w: jsreach symbol recorder needs the sbom the subjects were minted from", shared.ErrValidation)
@@ -66,14 +65,6 @@ func (r *SymbolRecorder) RecordWithSBOM(ctx context.Context, engagementID shared
 		return 0, err
 	}
 
-	answerable, err := analyzer.answerableSymbolSubjects(ctx, targetRef, subjects)
-	if err != nil {
-		return 0, err
-	}
-	if len(answerable) == 0 {
-		return 0, nil
-	}
-
 	coordinator, err := reachproof.NewCoordinatorForLanguage(analyzer, r.judgments, r.audit, r.clock, judgment.Tier2, reachproof.LanguageJavaScript)
 	if err != nil {
 		return 0, err
@@ -81,5 +72,6 @@ func (r *SymbolRecorder) RecordWithSBOM(ctx context.Context, engagementID shared
 	if r.raiseOnly {
 		coordinator = coordinator.WithRaiseOnly()
 	}
-	return coordinator.Record(ctx, engagementID, targetRef, answerable)
+	answerable, err := analyzer.answerableSymbolSubjects(ctx, targetRef, subjects)
+	return coordinator.RecordAnswerable(ctx, engagementID, targetRef, subjects, answerable, err)
 }

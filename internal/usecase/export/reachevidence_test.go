@@ -65,3 +65,13 @@ func TestDeriveReachabilityEvidence(t *testing.T) {
 		t.Fatalf("conditionally_reachable claim must derive the conditionally_reachable label + path, got %+v", ev)
 	}
 }
+
+func TestDeriveReachabilityEvidenceIgnoresAWithdrawnNegative(t *testing.T) {
+	rows := []judgment.Judgment{
+		reachJ("f1", judgment.StateConfirmed, judgment.ReachabilityClaim{Reachable: judgment.NotReachable, Tier: judgment.Tier1}),
+		reachJ("f1", judgment.StateConfirmed, judgment.ReachabilityClaim{Reachable: judgment.ReachUnknown, Tier: judgment.Tier1}),
+	}
+	if ev := DeriveReachabilityEvidence(rows, "f1"); ev.Label != LabelNoAnalysis {
+		t.Errorf("label = %q, want %q", ev.Label, LabelNoAnalysis)
+	}
+}

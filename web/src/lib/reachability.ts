@@ -33,15 +33,28 @@ function isVerdict(claim: Partial<ReachabilityClaim>): boolean {
 }
 
 /**
+ * Drops each "not reachable" that its own analysis has withdrawn with a later undecided result, as the server does.
+ * Expects the oldest first.
+ */
+function withoutWithdrawn(judgments: Judgment[], claim: (j: Judgment) => Partial<ReachabilityClaim>, publishable: (j: Judgment) => boolean): Judgment[] {
+  const undecidedAt = new Map<string, number>()
+  for (const [index, j] of judgments.entries()) {
+    if (publishable(j) && claim(j).reachable === 'unknown') undecidedAt.set(j.proposedBy, index)
+  }
+  return judgments.filter((j, index) => !(publishable(j) && claim(j).reachable === 'not_reachable' && (undecidedAt.get(j.proposedBy) ?? -1) > index))
+}
+
+/**
  * Drops an undecided result that a verdict or a later run of the same analysis has replaced, by the rule that the
  * server applies: only a publishable judgment replaces another. Expects the oldest first. A scan that no longer finds
  * the call records an unknown result without a reason, which has nothing to show.
  */
-export function currentJudgments(judgments: Judgment[]): Judgment[] {
+export function currentJudgments(all: Judgment[]): Judgment[] {
   const claim = (j: Judgment) => (j.capability === 'reachability' ? (j.claim as Partial<ReachabilityClaim>) : {})
   const undecided = (j: Judgment) => claim(j).reachable === 'unknown'
   // Reachability judgments use the server's evidence threshold for publication.
   const publishable = (j: Judgment) => j.state === 'confirmed' && j.evidenceScore >= 75
+  const judgments = withoutWithdrawn(all, claim, publishable)
   const latest = new Map<string, number>()
   let decided = false
   for (const [index, j] of judgments.entries()) {

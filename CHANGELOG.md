@@ -636,6 +636,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   verdict. Now only the packages that such a file names have none. Some findings can become `not_reachable` on the
   next scan.
 
+- **A `not_reachable` verdict no longer outlives the scan that gave it.** When a later scan could not support the
+  verdict any more, for example after a dynamic import was added, the old one still made OpenVEX say `not_affected`.
+  The analysis now withdraws its own earlier verdict with a new judgment, and the audit log names both.
+  The finding panel hides the withdrawn verdict. The JavaScript call-graph analysis has its own identity,
+  `system:jscallgraph-scan`, in the judgments and the audit log. A repeated proof lowers the priority of a finding only
+  once.
+
 - **Assigned keys that contain symbols are detected.** `generic-secret` accepted only letters, digits and
   base64 punctuation, so it missed a Django `SECRET_KEY`, the WordPress keys and salts, and generated
   passwords with symbols. It now reports such a value when it looks generated, in quotes or, in

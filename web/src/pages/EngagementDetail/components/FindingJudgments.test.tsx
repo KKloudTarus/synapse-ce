@@ -85,6 +85,21 @@ describe('Undecided reachability', () => {
     expect(ids([first, reach('no', { reachable: 'not_reachable', tier: 'tier-1', blind_constructs: ['reflection'] })])).toEqual(['first', 'no'])
   })
 
+  it('drops a negative that its own analysis has withdrawn', () => {
+    const negative = (id: string, proposedBy = 'system:pyimport-scan') =>
+      reach(id, { reachable: 'not_reachable', tier: 'tier-1' }, { proposedBy })
+    const withdrawal = reach('withdrawal', { reachable: 'unknown', tier: 'tier-1' }, { proposedBy: 'system:pyimport-scan' })
+    const ids = (list: Judgment[]) => currentJudgments(list).map((j) => j.id)
+
+    expect(ids([negative('old'), withdrawal])).toEqual([])
+    expect(ids([negative('old'), withdrawal, negative('new')])).toEqual(['new'])
+    expect(ids([negative('other', 'system:callgraph-scan'), negative('old'), withdrawal])).toEqual(['other'])
+    expect(ids([negative('old'), { ...withdrawal, state: 'proposed' }])).toEqual(['old', 'withdrawal'])
+    expect(ids([reach('yes', { reachable: 'reachable', tier: 'tier-1' }, { proposedBy: 'system:pyimport-scan' }), withdrawal])).toEqual(['yes'])
+    // What the withdrawn verdict had replaced counts again.
+    expect(ids([undecided('call', 'chained_member'), negative('old'), withdrawal])).toEqual(['call'])
+  })
+
   it('keeps proposed judgments available for review after a confirmed verdict or later result', () => {
     const proposed = { ...undecided('pending', 'chained_member'), state: 'proposed' as const }
     const verdict = reach('reached', { reachable: 'reachable', tier: 'tier-2' })
