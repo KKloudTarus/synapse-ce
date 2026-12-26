@@ -2,6 +2,7 @@ package sca
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -9,7 +10,6 @@ import (
 	"encoding/json/jsontext"
 	"fmt"
 	"io"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -522,11 +522,6 @@ func metadataComponentHasIdentity(c cdxComponent) bool {
 	return strings.TrimSpace(c.PURL) != "" || strings.TrimSpace(c.Version) != "" || len(c.Licenses) > 0
 }
 
-var (
-	cdxImageDigestRE   = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-	cdxImagePlatformRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}(/[A-Za-z0-9._-]{1,64}){1,2}$`)
-)
-
 // cdxDeclaredImage reads the image identity that Synapse writes on the root of an image SBOM. The document
 // comes from a client and the values are exported again, so only a digest or a platform name is accepted. Each
 // property is decoded alone, so an unusual one does not hide the others. The first valid value of a repeated
@@ -542,20 +537,21 @@ func cdxDeclaredImage(raw json.RawMessage) *sbom.DeclaredImage {
 		if json.Unmarshal(rawProp, &p) != nil {
 			continue
 		}
-		field, valid := &img.Digest, cdxImageDigestRE
+		var stated sbom.DeclaredImage
 		switch p.Name {
 		case cdxImageDigestProperty:
+			stated.Digest = p.Value
 		case cdxImageIndexDigestProperty:
-			field = &img.IndexDigest
+			stated.IndexDigest = p.Value
 		case cdxImageIndexPlatformProperty:
-			field, valid = &img.IndexPlatform, cdxImagePlatformRE
+			stated.IndexPlatform = p.Value
 		case cdxImagePlatformProperty:
-			field, valid = &img.Platform, cdxImagePlatformRE
-		default:
-			continue
+			stated.Platform = p.Value
 		}
-		if *field == "" && valid.MatchString(p.Value) {
-			*field = p.Value
+		stated = stated.Valid()
+		img = sbom.DeclaredImage{
+			Platform: cmp.Or(img.Platform, stated.Platform), Digest: cmp.Or(img.Digest, stated.Digest),
+			IndexDigest: cmp.Or(img.IndexDigest, stated.IndexDigest), IndexPlatform: cmp.Or(img.IndexPlatform, stated.IndexPlatform),
 		}
 	}
 	if img == (sbom.DeclaredImage{}) {

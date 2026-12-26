@@ -2,10 +2,12 @@ package sarifingest
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/importedfinding"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	exportuc "github.com/KKloudTarus/synapse-ce/internal/usecase/export"
@@ -20,7 +22,7 @@ func sarifIngestFindings() []finding.Finding {
 
 func sarifIngestImage(platform, digest string) *sbom.ImageInfo {
 	parts := strings.Split(platform, "/")
-	img := &sbom.ImageInfo{Reference: "registry.example/app:1", Digest: digest, IndexDigest: "sha256:" + "99"}
+	img := &sbom.ImageInfo{Reference: "registry.example/app:1", Digest: digest, IndexDigest: "sha256:" + strings.Repeat("9", 64)}
 	if len(parts) > 0 {
 		img.OS = parts[0]
 	}
@@ -48,7 +50,7 @@ func TestSARIFIngestKeepsImagePlatformsDistinct(t *testing.T) {
 		}
 		return string(doc)
 	}
-	amd64Doc, arm64Doc := export("linux/amd64", "sha256:aa"), export("linux/arm64/v8", "sha256:bb")
+	amd64Doc, arm64Doc := export("linux/amd64", "sha256:"+strings.Repeat("a", 64)), export("linux/arm64/v8", "sha256:"+strings.Repeat("b", 64))
 	if amd64Doc == arm64Doc {
 		t.Fatal("the two platform documents are byte-identical")
 	}
@@ -96,6 +98,13 @@ func TestSARIFIngestKeepsImagePlatformsDistinct(t *testing.T) {
 		if imported.Fingerprint == "" {
 			t.Fatal("stored finding lost the export's fingerprint")
 		}
+		want := sbom.DeclaredImage{Platform: "linux/amd64", Digest: "sha256:" + strings.Repeat("a", 64), IndexDigest: "sha256:" + strings.Repeat("9", 64)}
+		if strings.Contains(imported.Message, "arm64") {
+			want.Platform, want.Digest = "linux/arm64/v8", "sha256:"+strings.Repeat("b", 64)
+		}
+		if imported.Image != want {
+			t.Errorf("stored image = %+v, want %+v", imported.Image, want)
+		}
 		identity := imported.BindingExternalIdentity()
 		if !strings.HasPrefix(identity, "fingerprint:") {
 			t.Fatalf("identity %q is not the fingerprint", identity)
@@ -122,5 +131,54 @@ func TestSARIFIngestKeepsImagePlatformsDistinct(t *testing.T) {
 	}
 	if len(storedAgain) != 2 {
 		t.Fatalf("re-ingest duplicated rows: %d stored", len(storedAgain))
+	}
+}
+
+func TestSARIFIngestCountsTheResultsWithAnInvalidImage(t *testing.T) {
+	svc, _, _ := newService(t)
+	invalid := func(rule string) string {
+		return `{"ruleId":"` + rule + `","level":"error","message":{"text":"m"},"properties":{"synapse.imageDigest":"x","synapse.imagePlatform":7}}`
+	}
+	result, err := ingest(t, svc, docWith(invalid("r1")+","+invalid("r2")))
+	if err != nil || result.Accepted != 2 {
+		t.Fatalf("ingest = %+v, %v", result, err)
+	}
+	if !slices.ContainsFunc(result.Coverage, func(issue importedfinding.CoverageIssue) bool {
+		return strings.HasPrefix(issue.Detail, "2 results named")
+	}) {
+		t.Errorf("coverage = %+v, want two results", result.Coverage)
+	}
+}
+
+// The properties come from an untrusted document, so an invalid one is left out and the caller is told.
+func TestSARIFIngestStoresOnlyAValidImage(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("a", 64)
+	for name, tc := range map[string]struct {
+		properties string
+		want       sbom.DeclaredImage
+		disclosed  bool
+	}{
+		"none":            {`{}`, sbom.DeclaredImage{}, false},
+		"null":            {`{"synapse.imageDigest":null}`, sbom.DeclaredImage{}, false},
+		"image and index": {`{"synapse.imagePlatform":"linux/amd64","synapse.imageIndexPlatform":"linux/arm64","synapse.imageDigest":"` + digest + `"}`, sbom.DeclaredImage{Platform: "linux/amd64", IndexPlatform: "linux/arm64", Digest: digest}, false},
+		"one is invalid":  {`{"synapse.imagePlatform":"linux/<script>","synapse.imageDigest":"` + digest + `"}`, sbom.DeclaredImage{Digest: digest}, true},
+		"not text":        {`{"synapse.imagePlatform":"linux/amd64","synapse.imageDigest":[[1]]}`, sbom.DeclaredImage{Platform: "linux/amd64"}, true},
+	} {
+		svc, store, _ := newService(t)
+		result, err := ingest(t, svc, docWith(`{"ruleId":"r1","level":"error","message":{"text":"m"},"properties":`+tc.properties+`}`))
+		if err != nil || result.Accepted != 1 {
+			t.Fatalf("%s: ingest = %+v, %v", name, result, err)
+		}
+		stored, err := store.ListByEngagement(context.Background(), "t1", "eng1")
+		if err != nil || len(stored) != 1 || stored[0].Image != tc.want {
+			t.Errorf("%s: stored %+v, %v; want image %+v", name, stored, err, tc.want)
+		}
+		disclosed := false
+		for _, issue := range result.Coverage {
+			disclosed = disclosed || strings.Contains(issue.Detail, "invalid digest or platform")
+		}
+		if disclosed != tc.disclosed {
+			t.Errorf("%s: coverage = %+v, want the invalid value disclosed: %v", name, result.Coverage, tc.disclosed)
+		}
 	}
 }
