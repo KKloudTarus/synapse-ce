@@ -3,12 +3,52 @@ package postgres
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/advisory"
 )
+
+func TestRetryAdvisoryDeadlocks(t *testing.T) {
+	deadlock := &pgconn.PgError{Code: "40P01"}
+	for _, tc := range []struct {
+		name         string
+		err          error
+		untilSuccess int
+		wantAttempts int
+	}{
+		{"retry then succeed", fmt.Errorf("wrapped: %w", deadlock), 2, 3},
+		{"retry limit", deadlock, 4, 3},
+		{"commit is not retried", advisoryCommitError{deadlock}, 1, 1},
+		{"other error is not retried", &pgconn.PgError{Code: "40001"}, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			attempts := 0
+			_, err := retryAdvisoryDeadlocks(context.Background(), func() (advisory.MaterializationResult, error) {
+				attempts++
+				if attempts > tc.untilSuccess {
+					return advisory.MaterializationResult{}, nil
+				}
+				return advisory.MaterializationResult{}, tc.err
+			})
+			if attempts != tc.wantAttempts || (err == nil) != (tc.name == "retry then succeed") {
+				t.Fatalf("attempts = %d, error = %v", attempts, err)
+			}
+		})
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	attempts := 0
+	_, err := retryAdvisoryDeadlocks(ctx, func() (advisory.MaterializationResult, error) {
+		attempts++
+		cancel()
+		return advisory.MaterializationResult{}, deadlock
+	})
+	if attempts != 1 || !errors.Is(err, context.Canceled) {
+		t.Fatalf("attempts = %d, error = %v; want canceled", attempts, err)
+	}
+}
 
 func TestDisplacementLocksCurrentObservation(t *testing.T) {
 	pool, suffix := withheldTestPool(t)
@@ -47,7 +87,7 @@ func TestDisplacementLocksCurrentObservation(t *testing.T) {
 	if err := mat.upsertObservation(ctx, tx, normalized[0]); err != nil {
 		t.Fatal(err)
 	}
-	observations, err := mat.loadConnectedObservations(ctx, tx, ids)
+	observations, err := mat.loadConnectedObservations(ctx, tx, ids, true)
 	if err != nil || len(observations) != 2 {
 		t.Fatalf("connected observations = %d, err %v", len(observations), err)
 	}

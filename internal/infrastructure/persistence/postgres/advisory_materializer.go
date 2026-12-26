@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/advisory"
@@ -106,6 +107,33 @@ type advisoryRevisionSyncRunLink struct {
 }
 
 func (r *AdvisoryMaterializer) Materialize(ctx context.Context, records []advisory.ObservationRecord) (advisory.MaterializationResult, error) {
+	return retryAdvisoryDeadlocks(ctx, func() (advisory.MaterializationResult, error) {
+		return r.materializeOnce(ctx, records)
+	})
+}
+
+type advisoryCommitError struct{ err error }
+
+func (e advisoryCommitError) Error() string {
+	return "commit advisory materialization: " + e.err.Error()
+}
+func (e advisoryCommitError) Unwrap() error { return e.err }
+
+func retryAdvisoryDeadlocks(ctx context.Context, attempt func() (advisory.MaterializationResult, error)) (advisory.MaterializationResult, error) {
+	for n := 0; ; n++ {
+		if err := ctx.Err(); err != nil {
+			return advisory.MaterializationResult{}, err
+		}
+		result, err := attempt()
+		var commitErr advisoryCommitError
+		var pgErr *pgconn.PgError
+		if err == nil || errors.As(err, &commitErr) || !errors.As(err, &pgErr) || pgErr.Code != "40P01" || n == 2 {
+			return result, err
+		}
+	}
+}
+
+func (r *AdvisoryMaterializer) materializeOnce(ctx context.Context, records []advisory.ObservationRecord) (advisory.MaterializationResult, error) {
 	if err := advisory.ValidateBatch(records); err != nil {
 		return advisory.MaterializationResult{}, fmt.Errorf("validate advisory batch: %w", err)
 	}
@@ -159,7 +187,7 @@ func (r *AdvisoryMaterializer) Materialize(ctx context.Context, records []adviso
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		return advisory.MaterializationResult{}, fmt.Errorf("commit advisory materialization: %w", err)
+		return advisory.MaterializationResult{}, advisoryCommitError{err}
 	}
 	return result, nil
 }
@@ -524,7 +552,7 @@ func (r *AdvisoryMaterializer) materializeConnectedResult(ctx context.Context, t
 			return advisory.MaterializationResult{}, err
 		}
 	}
-	observations, err := r.loadConnectedObservations(ctx, tx, identityIDs)
+	observations, err := r.loadConnectedObservations(ctx, tx, identityIDs, !snapshot)
 	if err != nil {
 		return advisory.MaterializationResult{}, err
 	}
@@ -1286,7 +1314,7 @@ func observationID(sourceID, recordID, hash string) string {
 	return hex.EncodeToString(digest[:])
 }
 
-func (r *AdvisoryMaterializer) loadConnectedObservations(ctx context.Context, tx pgx.Tx, identities []string) ([]advisory.Observation, error) {
+func (r *AdvisoryMaterializer) loadConnectedObservations(ctx context.Context, tx pgx.Tx, identities []string, lock bool) ([]advisory.Observation, error) {
 	known := map[string]struct{}{}
 	for _, identity := range identities {
 		known[identity] = struct{}{}
@@ -1298,7 +1326,11 @@ func (r *AdvisoryMaterializer) loadConnectedObservations(ctx context.Context, tx
 			ids = append(ids, id)
 		}
 		sort.Strings(ids)
-		rows, err := tx.Query(ctx, `SELECT normalized_payload FROM advisory_observations WHERE is_current AND identity_ids && $1::text[] ORDER BY source_id, record_id FOR UPDATE`, ids)
+		query := `SELECT normalized_payload FROM advisory_observations WHERE is_current AND identity_ids && $1::text[] ORDER BY source_id, record_id`
+		if lock {
+			query += ` FOR UPDATE`
+		}
+		rows, err := tx.Query(ctx, query, ids)
 		if err != nil {
 			return nil, fmt.Errorf("load connected observations: %w", err)
 		}
