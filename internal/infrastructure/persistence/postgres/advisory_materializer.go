@@ -1298,7 +1298,7 @@ func (r *AdvisoryMaterializer) loadConnectedObservations(ctx context.Context, tx
 			ids = append(ids, id)
 		}
 		sort.Strings(ids)
-		rows, err := tx.Query(ctx, `SELECT normalized_payload FROM advisory_observations WHERE is_current AND identity_ids && $1::text[]`, ids)
+		rows, err := tx.Query(ctx, `SELECT normalized_payload FROM advisory_observations WHERE is_current AND identity_ids && $1::text[] ORDER BY source_id, record_id FOR UPDATE`, ids)
 		if err != nil {
 			return nil, fmt.Errorf("load connected observations: %w", err)
 		}
