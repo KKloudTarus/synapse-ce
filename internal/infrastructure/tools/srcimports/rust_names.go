@@ -18,8 +18,8 @@ type rustNames struct {
 
 // readRustNames reads source without comments. An import or a module counts for the block that it is in, as it does for
 // the compiler. The work is linear, however deep blocks and groups nest. module is the path of the file, such as crate::a.
-func readRustNames(body, module string) rustNames {
-	r := rustNameReader{lexer: rustLexer{src: body}, names: rustNames{unknown: map[string]string{}, modules: map[string]bool{}}, scopes: []rustScope{{module: module}}, local: map[string]bool{}}
+func (o *rustOwners) readRustNames(body, module string) rustNames {
+	r := rustNameReader{owners: o, lexer: rustLexer{src: body}, names: rustNames{unknown: map[string]string{}, modules: map[string]bool{}}, scopes: []rustScope{{module: module}}, local: map[string]bool{}}
 	for _, m := range rustModRE.FindAllStringSubmatch(body, -1) {
 		r.local[m[1]] = true
 	}
@@ -34,14 +34,13 @@ func readRustNames(body, module string) rustNames {
 type rustScope struct {
 	declared map[string]string // names that it brings into scope. One that is perhaps no module has the path of it.
 	pending  map[string]string // names that it uses, with the values of rustNames.unknown
-	types    map[string]string // the same for names with a capital letter
 	module   string            // the path of the module, or "?" if no path leads into it
 	block    bool              // in a module. Only a block sees the names of the scopes above,
 	above    bool              // and a module that imports them.
-	all      bool              // it imports all names of a module or a crate
 }
 
 type rustNameReader struct {
+	owners   *rustOwners
 	lexer    rustLexer
 	names    rustNames
 	scopes   []rustScope
@@ -136,7 +135,12 @@ func (r *rustNameReader) item(word string) bool {
 		if scope := r.scope(); !scope.block {
 			path = rustModulePath(scope.module, name.text)
 		}
-		r.names.modules[path] = true
+		if r.owners.remaining >= 0 {
+			r.owners.remaining -= len(path) + 64
+			if r.owners.remaining >= 0 {
+				r.names.modules[path] = true
+			}
+		}
 		r.scope().declare(name.text, "")
 		if ahead.next().kind == '{' {
 			r.lexer = ahead
@@ -255,7 +259,6 @@ func (r *rustNameReader) imports(path rustPath, alias string) {
 	scope := r.scope()
 	if path.last == "*" {
 		scope.above = scope.above || path.first == "super" && path.parts == 2
-		scope.all = true
 		return
 	}
 	name := path.last
@@ -356,38 +359,30 @@ func (r *rustNameReader) uses(name string, absolute, imported bool) {
 		return
 	}
 	scope := r.scope()
-	names := &scope.pending
-	if startsUpper(name) && !imported {
-		names = &scope.types
+	if scope.pending == nil {
+		scope.pending = map[string]string{}
 	}
-	if *names == nil {
-		*names = map[string]string{}
-	}
-	(*names)[name] = ""
+	scope.pending[name] = ""
 }
 
 // close ends the current scope. What it does not explain goes to the one above, or to the result.
 func (r *rustNameReader) close() {
 	scope := *r.scope()
 	r.scopes = r.scopes[:len(r.scopes)-1]
-	if scope.all {
-		scope.types = nil // a type of the module, because crates have small letters
-	}
+	// A glob can import a type but cannot establish the owner of every uppercase path.
 	for name, module := range scope.declared {
-		for _, names := range []map[string]string{scope.pending, scope.types} {
-			if _, used := names[name]; used && module != "" {
-				names[name] = module
-			} else if used {
-				delete(names, name)
-			}
+		if _, used := scope.pending[name]; used && module != "" {
+			scope.pending[name] = module
+		} else if used {
+			delete(scope.pending, name)
 		}
 	}
 	if len(r.scopes) == 0 || !scope.block && !scope.above {
-		r.names.unknown = mergeRustNames(mergeRustNames(r.names.unknown, scope.pending), scope.types)
+		r.names.unknown = mergeRustNames(r.names.unknown, scope.pending)
 		return
 	}
 	above := r.scope()
-	above.pending, above.types = mergeRustNames(above.pending, scope.pending), mergeRustNames(above.types, scope.types)
+	above.pending = mergeRustNames(above.pending, scope.pending)
 }
 
 // mergeRustNames moves the smaller set, which keeps the work low in deep nests.

@@ -992,6 +992,7 @@ func TestAPackageWithAnotherNameInSource(t *testing.T) {
 		"PHP script":            {php("vlucas/phpdotenv", dotenv, "use Other\\Thing;\n"), "vlucas/phpdotenv", "", quiet, "bin/console:#!/usr/bin/env php\n<?php\nuse Dotenv\\Dotenv;\n"},
 		"PHP class map":         {php("tecnickcom/tcpdf", `{"classmap": ["tcpdf.php"]}`, "use Other\\Thing;\n$pdf = new TCPDF();\n"), "tecnickcom/tcpdf", "", quiet, ""},
 		"unused PHP package":    {php("vlucas/phpdotenv", dotenv, "use Other\\Thing;\n"), "vlucas/phpdotenv", quiet, quiet, ""},
+		"uppercase after glob":  {rust("md-5", "use lib::helper;\nuse std::io::*;\nfn main() { MD5::compute(b); }\n"), "md-5", "", "", ""},
 		"capital expression":    {rust("md-5", "use lib::helper;\nfn main() { MD5::Md5::new(); }\n"), "md-5", "", "", ""},
 		"capital attribute":     {rust("md-5", "use lib::helper;\n#[serde(with = \"MD5::serde\")] struct A;\n"), "md-5", "", "", ""},
 		"capital library":       {rust("md-5", "use MD5::Md5;\nfn main() {}\n"), "md-5", "", "", ""},

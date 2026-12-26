@@ -149,6 +149,8 @@ func readRustCrate(manifest string) rustCrate {
 			}
 		} else if m := cargoNameRE.FindStringSubmatch(line); m != nil && (table == "package" || table == "lib") {
 			c.own[rustCrateNames.Replace(strings.ToLower(m[1]))] = true
+		} else if key, value, ok := strings.Cut(line, "="); ok && table == "package" && strings.TrimSpace(key) == "build" && strings.TrimSpace(value) == "false" {
+			c.script = ""
 		} else if m := cargoBuildRE.FindStringSubmatch(line); m != nil && table == "package" {
 			c.script = m[1]
 		}
@@ -168,6 +170,7 @@ var rustBuiltin = words(`rustfmt clippy rustdoc diagnostic miri rust_analyzer
 
 // rustOwners collects over all files what tells to which package an import belongs.
 type rustOwners struct {
+	remaining int                        // bytes for expanded module paths and import names across files
 	files     map[string]rustFile        // by path, only those with unknown names
 	modules   map[string]map[string]bool // the paths of the modules of each target
 	libraries map[string]bool            // the directories with a src/lib.rs
@@ -179,7 +182,7 @@ type rustFile struct {
 }
 
 func newRustOwners() *rustOwners {
-	return &rustOwners{files: map[string]rustFile{}, modules: map[string]map[string]bool{}, libraries: map[string]bool{}}
+	return &rustOwners{remaining: 32 * 1024 * 1024, files: map[string]rustFile{}, modules: map[string]map[string]bool{}, libraries: map[string]bool{}}
 }
 
 // rustModule returns the target that a file belongs to, and the path of its module there. A target is the directory of
@@ -205,6 +208,9 @@ func rustModule(file string) (target, module string) {
 }
 
 func (o *rustOwners) add(file string, names rustNames) {
+	if o.remaining < 0 {
+		return
+	}
 	target, module := rustModule(file)
 	if module == "crate" && path.Base(file) == "lib.rs" && path.Base(target) == "src" {
 		o.libraries[path.Dir(target)] = true
@@ -214,7 +220,7 @@ func (o *rustOwners) add(file string, names rustNames) {
 	}
 	delete(names.modules, "?")
 	for name := range names.modules {
-		o.modules[target][strings.Clone(name)] = true
+		o.modules[target][name] = true
 	}
 	unknown := map[string]string{}
 	for name, imported := range names.unknown {
@@ -224,6 +230,10 @@ func (o *rustOwners) add(file string, names rustNames) {
 		// What main.rs and lib.rs declare at the top is only in themselves.
 		if imported == "?" || module == "crate" && strings.Count(imported, "::") == 1 {
 			imported = ""
+		}
+		o.remaining -= len(name) + len(imported) + 64
+		if o.remaining < 0 {
+			return
 		}
 		unknown[strings.Clone(strings.ToLower(name))] = strings.Clone(imported)
 	}
@@ -236,6 +246,9 @@ func (o *rustOwners) add(file string, names rustNames) {
 // another name than its package, and Cargo.lock does not hold it. So an import that no dependency of its crate explains
 // can belong to each of them.
 func (o *rustOwners) packages(crates map[string]rustCrate) (names []string, all bool) {
+	if o.remaining < 0 {
+		return nil, true
+	}
 	for _, crate := range crates {
 		names = append(names, crate.renamed...)
 	}
@@ -254,7 +267,7 @@ func (o *rustOwners) packages(crates map[string]rustCrate) (names []string, all 
 			continue
 		}
 		declared := crate.names
-		if name == path.Join(dir, crate.script) {
+		if crate.script != "" && name == path.Join(dir, crate.script) {
 			declared = crate.build
 		}
 		library := crate.library || o.libraries[dir]

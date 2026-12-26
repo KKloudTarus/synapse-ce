@@ -57,7 +57,7 @@ func (s *RustScanner) ScanImports(ctx context.Context, dir string) (ports.Source
 			out.addPackage(name)
 		}
 		_, module := rustModule(file)
-		names := readRustNames(body, module)
+		names := owners.readRustNames(body, module)
 		for _, name := range names.roots {
 			out.addPackage(name)
 		}
@@ -301,7 +301,7 @@ func rustConditionalReferences(body string) []string {
 		}
 	}
 	conditionalBody := string(masked)
-	out := readRustNames(conditionalBody, "crate").roots
+	out := newRustOwners().readRustNames(conditionalBody, "crate").roots
 	return append(out, rustInlinePathRoots(conditionalBody)...)
 }
 
