@@ -514,6 +514,74 @@ func TestAPackageThatACommandOrASettingNames(t *testing.T) {
 	})
 }
 
+// left-pad is declared, and no module imports it.
+func TestDocumentsAndStyleSheets(t *testing.T) {
+	const pad = `import pad from 'left-pad'`
+	for name, tc := range map[string]struct {
+		file, content string
+		want          judgment.ReachabilityState
+		imports       string // instead of the file
+	}{
+		"readme":                   {"README.md", "# App\n\nRun `npm start`.\n", judgment.NotReachable, ""},
+		"readme with a sample":     {"README.md", "```js\nimport app from 'app'\n```\n", judgment.NotReachable, ""},
+		"page with its script":     {"index.html", `<script type="module" src="/src/index.js"></script>`, judgment.NotReachable, ""},
+		"page with a CDN script":   {"index.html", `<script src="https://cdn.example.com/x.js"></script>`, judgment.NotReachable, ""},
+		"imported style sheet":     {"src/app.css", "a { color: red }\n", judgment.NotReachable, ""},
+		"page in build output":     {"dist/index.html", "<p>x</p>", judgment.NotReachable, ""},
+		"changelog":                {"CHANGELOG.md", "- bump left-pad\n", judgment.NotReachable, ""},
+		"readme with an import":    {"docs/a.md", pad + "\n", "", ""},
+		"nested sample":            {"docs/a.md", "- x\n\n    ```jsx\n    " + pad + "\n    ```\n", "", ""},
+		"script in Markdown":       {"docs/a.md", "<script setup>\n" + pad + "\n</script>\n", "", ""},
+		"inline module":            {"index.html", `<script type="module">` + pad + `</script>`, "", ""},
+		"import map":               {"index.html", `<script type="importmap">{"imports": {"p": "/lib/left-pad.js"}}</script>`, "", ""},
+		"file from node_modules":   {"index.html", `<script src="node_modules/left-pad/index.js"></script>`, "", ""},
+		"template tag":             {"index.html", `<link rel="stylesheet" href="{% static 'left-pad/dist/x.css' %}">`, "", ""},
+		"noscript":                 {"index.html", `<noscript><link rel="stylesheet" href="/lib/left-pad.min.css"></noscript>`, "", ""},
+		"style sheet":              {"src/app.css", `@import "left-pad/x.css";`, "", ""},
+		"open comment in Sass":     {"src/app.sass", "/* Main\n@use \"left-pad/x\"\n", "", ""},
+		"style sheet with a tilde": {"src/app.less", `@import (inline) url(~left-pad/x);`, "", ""},
+		"page in UTF-16":           {"index.html", "\xff\xfe<\x00p\x00>\x00", "", ""},
+		"module in build output":   {"dist/index.html", `<script type="module">` + pad + `</script>`, "", ""},
+		"MDX":                      {"docs/a.mdx", "# x\n", "", ""},
+		"parenthesis over lines":   {"src/app.css", "@import url(\n  node_modules/left-pad/x.css\n);", "", ""},
+		"page with a null":         {"index.html", "<p>\x00</p>", "", ""},
+		"style sheet with a null":  {"src/app.css", "a {}\x00", "", ""},
+		"page in vendor":           {"vendor/x/index.html", `<script type="module">` + pad + `</script>`, "", ""},
+		"page in a cache":          {".yarn/x.html", `<script type="module">` + pad + `</script>`, "", ""},
+		"readme in vendor":         {"vendor/x/README.md", "# x\n", judgment.NotReachable, ""},
+		"news with a script":       {"docs/news.md", "<script setup>\n" + pad + "\n</script>\n", "", ""},
+		"news with an import":      {"docs/news.md", pad + "\n", "", ""},
+		"news with a sample":       {"docs/news.md", "```js\n" + pad + "\n```\n", judgment.NotReachable, ""},
+		"imported picture":         {"src/logo.svg", "<svg></svg>", judgment.NotReachable, ""},
+		"picture with a script":    {"src/logo.svg", `<svg><script href="/node_modules/left-pad/x.js"/></svg>`, "", ""},
+		"imported photo":           {"src/a.png", "\x89PNG\x00left-pad", judgment.NotReachable, ""},
+		"missing style sheet":      {"a.txt", "", "", "./generated.css"},
+		"missing data":             {"a.txt", "", judgment.NotReachable, "./generated.json"},
+		"style sheet in vendor":    {"vendor/theme.css", `@import "left-pad/x.css";`, "", "../vendor/theme.css"},
+		"style sheet in output":    {"dist/theme.css", "a {}", judgment.NotReachable, "../dist/theme.css"},
+		"WebAssembly":              {"src/a.wasm", "\x00asm", "", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			files := map[string]string{
+				"package.json": `{"name": "app", "dependencies": {"left-pad": "1.0.0"}}`,
+				"src/index.js": "console.log(1);\n",
+				"package-lock.json": `{"name": "app", "lockfileVersion": 3, "packages": {
+"": {"name": "app", "dependencies": {"left-pad": "1.0.0"}}, "node_modules/left-pad": {"version": "1.0.0"}}}`,
+				tc.file: tc.content,
+			}
+			if rest, ok := strings.CutPrefix(tc.file, "src/"); ok {
+				files["src/index.js"] = "import './" + rest + "';\n"
+			}
+			if tc.imports != "" {
+				files["src/index.js"] = "import '" + tc.imports + "';\n"
+			}
+			if got := importVerdicts(t, files, lockdeps.Reader{})["left-pad"]; got != tc.want {
+				t.Errorf("left-pad is %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestSymbolSubjectsRejectDifferentKnownEcosystem(t *testing.T) {
 	doc := &sbom.SBOM{}
 	for _, eco := range []string{"pypi", "npm", "cargo", "composer", "gem"} {

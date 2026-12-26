@@ -44,6 +44,12 @@ var caches = map[string]bool{
 	".mypy_cache": true, ".pytest_cache": true, ".ruff_cache": true, ".bundle": true, ".yarn": true, ".pnpm-store": true,
 }
 
+// SkipsDir reports whether the search leaves out every directory called name.
+func SkipsDir(name string) bool { return installed[name] || caches[name] }
+
+// Reads reports whether the search reads a file called p in a directory that it enters.
+func Reads(p string) bool { return kindOf(p) != skipped }
+
 // Mentioned returns the keys of names of which the tree at dir mentions a name. complete is false when a part of the
 // tree was not read.
 func (r Reader) Mentioned(ctx context.Context, dir string, names map[string][]string) (mentioned map[string]bool, complete bool, err error) {
@@ -181,6 +187,16 @@ func (s *search) readFile(ctx context.Context, root *os.Root, p string, kind kin
 		}
 		return s.read(ctx, strings.NewReader(filter(content)), config)
 	}
+	if kind == record {
+		content, err := io.ReadAll(io.LimitReader(input, maxSpecialBytes+1))
+		if err != nil || len(content) > maxSpecialBytes {
+			return errors.Join(err, errors.New("the record is too large"))
+		}
+		if !hasScript(content) {
+			return nil
+		}
+		return s.read(ctx, bytes.NewReader(content), config)
+	}
 	reader := bufio.NewReaderSize(input, 64<<10)
 	head, err := reader.Peek(8 << 10)
 	if err != nil && !errors.Is(err, io.EOF) {
@@ -202,6 +218,9 @@ func (s *search) readFile(ctx context.Context, root *os.Root, p string, kind kin
 		}
 		if zeros > len(head)/3 && (odd < zeros/20 || odd > zeros-zeros/20-1) {
 			return errors.New("the text is in UTF-16")
+		}
+		if isText(p) {
+			return errors.New("the text has a null character")
 		}
 		return nil // no text
 	}

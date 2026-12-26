@@ -127,9 +127,6 @@ import f from "./data.json";
 		"./dir":         "dir/index.ts",
 		"./emitted.js":  "emitted.ts",
 		"./explicit.ts": "explicit.ts",
-		// Asset imports carry no JavaScript, so they resolve to no module WITHOUT degrading coverage.
-		"./styles.css": "",
-		"./data.json":  "",
 	}
 	for specifier, want := range wantTargets {
 		edge, ok := edgeFor(graph, "app.ts", specifier)
@@ -138,6 +135,12 @@ import f from "./data.json";
 		}
 		if edge.To != want {
 			t.Errorf("specifier %q resolved to %q, want %q", specifier, edge.To, want)
+		}
+	}
+	// Asset imports are no edge between modules, and do not degrade coverage.
+	for _, specifier := range []string{"./styles.css", "./data.json"} {
+		if edge, ok := edgeFor(graph, "app.ts", specifier); ok {
+			t.Errorf("asset import became the edge %+v", edge)
 		}
 	}
 	if len(graph.Coverage) != 0 {

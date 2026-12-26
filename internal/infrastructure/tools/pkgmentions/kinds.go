@@ -1,6 +1,7 @@
 package pkgmentions
 
 import (
+	"bytes"
 	"path"
 	"strings"
 )
@@ -13,14 +14,18 @@ const (
 	source              // those in strings
 	python              // those in strings and in imports
 	style               // those in strings, in parentheses and in rules that start with @
+	record              // all when the file holds a script, and none otherwise
 	skipped             // none
 )
 
 func kindOf(p string) kind {
-	record := isRecord(path.Base(p))
+	isRecord := isRecord(path.Base(p))
 	p = strings.ToLower(p)
 	base := path.Base(p)
-	if record || declaresDependencies(p, base) || strings.HasPrefix(base, ".") && strings.HasSuffix(base, "ignore") {
+	if isRecord && path.Ext(base) == ".md" {
+		return record
+	}
+	if isRecord || declaresDependencies(p, base) || strings.HasPrefix(base, ".") && strings.HasSuffix(base, "ignore") {
 		return skipped
 	}
 	ext := path.Ext(base)
@@ -56,8 +61,41 @@ var extensions = extensionKinds(map[kind]string{
 	style:  ".css .scss .sass .less .styl .stylus .pcss .postcss .vue .svelte .astro",
 	skipped: ".png .jpg .jpeg .gif .webp .avif .ico .bmp .tif .tiff .psd .woff .woff2 .ttf .otf .eot .mp3 .mp4 .webm .wav " +
 		".ogg .mov .avi .pdf .zip .gz .tgz .bz2 .xz .zst .7z .tar .jar .war .whl .gem .crate .so .dylib .dll .exe .o .a " +
-		".pyc .class .wasm .map .lock .lockb .sum .svg .csv .tsv .po .pot .mo .log",
+		".pyc .class .wasm .map .lock .lockb .sum .csv .tsv .po .pot .mo .log",
 })
+
+// hasScript reports whether a site generator can find an import in a Markdown file. An import in a code sample is none.
+func hasScript(content []byte) bool {
+	fence := ""
+	for line := range bytes.Lines(content) {
+		text := strings.TrimSpace(string(line))
+		switch {
+		case fence != "":
+			if strings.HasPrefix(text, fence) {
+				fence = ""
+			}
+		case strings.HasPrefix(text, "```"), strings.HasPrefix(text, "~~~"):
+			fence = text[:3]
+		case strings.Contains(strings.ToLower(text), "<script"), strings.HasPrefix(text, "import "), strings.HasPrefix(text, "export "):
+			return true
+		}
+	}
+	return fence != ""
+}
+
+// isText reports whether the name of a file promises text that can load a package.
+func isText(p string) bool {
+	switch kindOf(p) {
+	case source, python, style:
+		return true
+	case config:
+		switch strings.ToLower(path.Ext(p)) {
+		case ".md", ".html", ".htm", ".svg", ".xml", ".json", ".yml", ".yaml", ".toml", ".ini", ".cfg", ".conf", ".service", ".txt", ".sh":
+			return true
+		}
+	}
+	return false
+}
 
 func extensionKinds(lists map[kind]string) map[string]kind {
 	out := map[string]kind{}
