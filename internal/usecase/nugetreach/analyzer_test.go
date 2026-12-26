@@ -150,6 +150,26 @@ func TestBuildAwareOmitsUnknownSubjects(t *testing.T) {
 	}
 }
 
+// The code of a package runs through the packages that depend on it, and first-party source does not show that.
+func TestBuildAwareGivesNoNegativeForAPackageWithDependents(t *testing.T) {
+	scanner := fakeScanner{graph: ports.SourceImportGraph{ImportedPackages: []string{"wrapper", "serilog"}, FilesScanned: 1}}
+	data := fakeData{present: true, pkgs: map[string]ports.NuGetPackageNamespaces{
+		"dapper":  {Namespaces: []string{"dapper"}, Complete: true, HasDependents: true},
+		"serilog": {Namespaces: []string{"serilog"}, Complete: true, HasDependents: true},
+		"polly":   {Namespaces: []string{"polly"}, Complete: true},
+	}}
+	got := resultFor(t, mustAnalyzer(t, scanner, data, direct("dapper", "serilog", "polly")), "Dapper", "Serilog", "Polly")
+	if _, decided := got["Dapper"]; decided {
+		t.Error("Dapper can run through the package that depends on it, so it must be omitted")
+	}
+	if !got["Serilog"] {
+		t.Error("Serilog is referenced by first-party source, so it must be reachable")
+	}
+	if reachable, decided := got["Polly"]; !decided || reachable {
+		t.Error("nothing uses Polly, so it must be not reachable")
+	}
+}
+
 func TestAnyNamespaceObservedSymmetric(t *testing.T) {
 	// Observed set NOT prefix-closed: only a sub-namespace of the package's namespace is present.
 	if !anyNamespaceObserved([]string{"amazon.s3"}, map[string]bool{"amazon.s3.transfer": true}) {

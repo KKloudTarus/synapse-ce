@@ -43,7 +43,7 @@ func New(scanner ports.SourceImportScanner, data ports.NuGetReachabilityData, di
 // reachability Result. It returns an error (no coverage: the prior tier stands) whenever a GLOBAL gap makes
 // any negative conclusion unsafe: the source observation failed or is incomplete (a reflection/dynamic
 // construct), no NuGet manifest is present, or no restore graph (project.assets.json) exists. A subject it
-// cannot decide (transitive, or with an incomplete/empty known namespace set) is OMITTED, so the coordinator
+// cannot decide (transitive, unreferenced but used by another package, or with an incomplete/empty known namespace set) is OMITTED, so the coordinator
 // leaves the prior tier standing rather than mint a false not_affected.
 func (a *Analyzer) Analyze(ctx context.Context, dir string, symbols []string) (*reachability.Analysis, error) {
 	graph, err := a.scanner.ScanImports(ctx, dir)
@@ -95,6 +95,9 @@ func (a *Analyzer) Analyze(ctx context.Context, dir string, symbols []string) (*
 			continue // incomplete or empty namespace set: unknown, omit (fail closed)
 		}
 		reachable := anyNamespaceObserved(pn.Namespaces, observed)
+		if !reachable && pn.HasDependents {
+			continue // its code can run through a package that depends on it: unknown, omit
+		}
 		result := reachability.Result{Symbol: sym, Reachable: reachable}
 		if reachable && anyNamespaceObserved(pn.Namespaces, conditional) {
 			result.BlindConstructs = []string{"dotnet:conditional_reflection"}

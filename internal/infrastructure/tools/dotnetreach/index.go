@@ -5,10 +5,12 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/srcimports"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
@@ -34,11 +36,11 @@ func (Loader) LoadReachabilityData(ctx context.Context, dir string, packages []s
 	if ctx == nil {
 		return nil, false, shared.ErrValidation
 	}
-	assetsBlobs, assetsComplete, err := readAssetsFiles(ctx, dir)
+	graphs, assetsComplete, err := readAssetsFiles(ctx, dir)
 	if err != nil {
 		return nil, false, err
 	}
-	if len(assetsBlobs) == 0 {
+	if len(graphs) == 0 {
 		return map[string]ports.NuGetPackageNamespaces{}, false, nil // no restore graph: fail closed upstream
 	}
 
@@ -48,12 +50,27 @@ func (Loader) LoadReachabilityData(ctx context.Context, dir string, packages []s
 	// could not be parsed degrades coverage for the WHOLE scan: it might have named a package (or a different
 	// version of one) that another graph resolves cleanly, so trusting the survivor could hide namespaces.
 	merged := map[string]PackageAssemblies{}
-	for _, blob := range assetsBlobs {
-		resolved, _, err := ResolveAssembliesFromAssets(blob, fallbacks...)
+	dependents := map[string]bool{}
+	restored := map[string]bool{}
+	found, allFound := srcimports.DotNetProjects(ctx, dir)
+	unseen := !allFound
+	projects := make(map[string]bool, len(found)) // by lowercased path, because on Windows a reference can differ in case
+	for _, project := range found {
+		projects[strings.ToLower(project.Path)] = true
+	}
+	for _, graph := range graphs {
+		assets, err := parseAssets(graph.content)
 		if err != nil {
 			assetsComplete = false
 			continue // a malformed assets file contributes nothing; a package it would have named stays unknown
 		}
+		project := assets.projectIn(projects, graph.path)
+		restored[project] = true
+		// A graph without a project is left from another build. What that build used can only withdraw a verdict.
+		if assets.addDependents(dependents, path.Dir(project), projects) && project != "" {
+			unseen = true
+		}
+		resolved, _ := assets.resolveAssemblies(fallbacks)
 		for id, pa := range resolved {
 			prev, ok := merged[id]
 			if !ok {
@@ -73,6 +90,11 @@ func (Loader) LoadReachabilityData(ctx context.Context, dir string, packages []s
 		}
 	}
 
+	// Nothing tells what a project without a restore graph uses through other packages.
+	for _, project := range found {
+		unseen = unseen || !project.ReferencesNone && !restored[strings.ToLower(project.Path)]
+	}
+
 	out := map[string]ports.NuGetPackageNamespaces{}
 	assembliesRead := 0
 	for _, pkg := range packages {
@@ -89,7 +111,7 @@ func (Loader) LoadReachabilityData(ctx context.Context, dir string, packages []s
 		}
 		// A degraded assets walk means a graph we could not read might carry more of this package's
 		// namespaces, so its set cannot be treated as complete.
-		pn := ports.NuGetPackageNamespaces{Complete: pa.Complete && assetsComplete}
+		pn := ports.NuGetPackageNamespaces{Complete: pa.Complete && assetsComplete, HasDependents: unseen || dependents[id]}
 		set := map[string]bool{}
 		for _, path := range pa.Paths {
 			if assembliesRead >= maxAssembliesLU {
@@ -124,11 +146,17 @@ func readAssemblyNamespaces(path string) ([]string, bool, error) {
 	return ExportedNamespaces(data)
 }
 
+// assetsGraph is one project.assets.json and its path below the scan root.
+type assetsGraph struct {
+	path    string
+	content []byte
+}
+
 // readAssetsFiles walks dir (confined) collecting the bytes of every project.assets.json under it, bounded.
 // complete is false when the walk could not read every restore graph (a budget was exhausted, the walk was
 // cancelled, or a project.assets.json was unreadable or oversized), so the caller degrades coverage rather
 // than trust a possibly-partial set of graphs.
-func readAssetsFiles(ctx context.Context, dir string) (blobs [][]byte, complete bool, err error) {
+func readAssetsFiles(ctx context.Context, dir string) (graphs []assetsGraph, complete bool, err error) {
 	trimmed := strings.TrimSpace(dir)
 	if trimmed == "" {
 		return nil, false, shared.ErrValidation
@@ -154,7 +182,7 @@ func readAssetsFiles(ctx context.Context, dir string) (blobs [][]byte, complete 
 			return nil
 		}
 		entries++
-		if entries > maxWalkEntries || len(blobs) >= maxAssetsFiles {
+		if entries > maxWalkEntries || len(graphs) >= maxAssetsFiles {
 			complete = false
 			return fs.SkipAll
 		}
@@ -172,10 +200,10 @@ func readAssetsFiles(ctx context.Context, dir string) (blobs [][]byte, complete 
 			complete = false // an unreadable or oversized restore graph we cannot account for
 			return nil
 		}
-		blobs = append(blobs, content)
+		graphs = append(graphs, assetsGraph{path: p, content: content})
 		return nil
 	})
-	return blobs, complete, nil
+	return graphs, complete, nil
 }
 
 // readThroughRoot reads a file through a confined root handle, bounded by maxBytes.

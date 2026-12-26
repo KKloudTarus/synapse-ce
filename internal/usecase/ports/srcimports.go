@@ -64,9 +64,14 @@ type RustSymbolScanner interface {
 // that set is fully known. Complete is false when any of the package's assemblies could not be located or
 // fully read; a package with an incompletely known namespace set, or an empty one, must never be concluded
 // unreachable (build-aware reachability fails closed).
+//
+// HasDependents is true when something that first-party source does not show can use the package: another restored
+// package, or a project that the scan cannot follow. Without a reference in source the package must then not be concluded
+// unreachable. A reference that is there still counts.
 type NuGetPackageNamespaces struct {
-	Namespaces []string
-	Complete   bool
+	Namespaces    []string
+	Complete      bool
+	HasDependents bool
 }
 
 // NuGetReachabilityData maps requested NuGet packages to the REAL namespaces their restored assemblies

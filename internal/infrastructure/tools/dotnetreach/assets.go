@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -19,6 +20,11 @@ import (
 
 // maxAssetsBytes bounds the project.assets.json we will parse (a hostile or generated file can be enormous).
 const maxAssetsBytes = 64 << 20
+
+const (
+	maxPath       = 4096 // length of a path in project.assets.json
+	maxCacheRoots = 16   // package folders to search. NuGet writes one, and the fallback folders.
+)
 
 // PackageAssemblies is a resolved NuGet package and the on-disk assemblies it ships across every target
 // framework in the restore graph. Complete is false when any of its compile/runtime assemblies could not be
@@ -39,10 +45,19 @@ type assetsFile struct {
 	Targets        map[string]map[string]assetsTarget `json:"targets"`
 	Libraries      map[string]assetsLibrary           `json:"libraries"`
 	PackageFolders map[string]json.RawMessage         `json:"packageFolders"`
+	Project        struct {
+		Restore struct {
+			ProjectPath string `json:"projectPath"` // absolute, on the machine that ran the restore
+		} `json:"restore"`
+		Frameworks map[string]struct {
+			PackagesToPrune map[string]json.RawMessage `json:"packagesToPrune"`
+		} `json:"frameworks"`
+	} `json:"project"`
 }
 
 type assetsTarget struct {
 	Type           string                     `json:"type"` // package | project | ...
+	Dependencies   map[string]json.RawMessage `json:"dependencies"`
 	Compile        map[string]json.RawMessage `json:"compile"`
 	Runtime        map[string]json.RawMessage `json:"runtime"`
 	RuntimeTargets map[string]json.RawMessage `json:"runtimeTargets"` // RID-specific managed assemblies
@@ -61,21 +76,86 @@ type assetsLibrary struct {
 // returns the packages keyed by lowercased id, the coverage reasons that degrade the observation, and an
 // error only when the input itself is unusable.
 func ResolveAssembliesFromAssets(content []byte, cacheFallbacks ...string) (map[string]PackageAssemblies, []string, error) {
+	assets, err := parseAssets(content)
+	if err != nil {
+		return nil, nil, err
+	}
+	resolved, reasons := assets.resolveAssemblies(cacheFallbacks)
+	return resolved, reasons, nil
+}
+
+func parseAssets(content []byte) (assetsFile, error) {
+	var assets assetsFile
 	if len(content) == 0 {
-		return nil, nil, fmt.Errorf("%w: empty project.assets.json", shared.ErrValidation)
+		return assets, fmt.Errorf("%w: empty project.assets.json", shared.ErrValidation)
 	}
 	if len(content) > maxAssetsBytes {
-		return nil, nil, fmt.Errorf("%w: project.assets.json exceeds %d bytes", shared.ErrValidation, maxAssetsBytes)
+		return assets, fmt.Errorf("%w: project.assets.json exceeds %d bytes", shared.ErrValidation, maxAssetsBytes)
 	}
-	var assets assetsFile
 	if err := json.Unmarshal(content, &assets); err != nil {
-		return nil, nil, fmt.Errorf("parse project.assets.json: %w", err)
+		return assets, fmt.Errorf("parse project.assets.json: %w", err)
 	}
+	for key, library := range assets.Libraries {
+		if len(library.Path) > maxPath {
+			library.Path = "" // unknown. Each target can name the library again, so a long path would cost much more than its size.
+			assets.Libraries[key] = library
+		}
+	}
+	return assets, nil
+}
 
+// addDependents records in ids the lowercased id of every package that something other than a scanned project depends
+// on, in any target framework. The import scan reads the source of a scanned project, so its use is no secret.
+// dir is the directory of the project that was restored, and scanned holds lowercased paths of project files. unscanned
+// is true when a project outside of scanned is referenced: NuGet does not list all of its packages here.
+func (assets assetsFile) addDependents(ids map[string]bool, dir string, scanned map[string]bool) (unscanned bool) {
+	for _, entries := range assets.Targets {
+		for key, entry := range entries {
+			if strings.EqualFold(entry.Type, "project") {
+				project := strings.ReplaceAll(assets.Libraries[key].Path, `\`, "/")
+				if project != "" && scanned[strings.ToLower(path.Join(dir, project))] {
+					continue
+				}
+				unscanned = true
+			}
+			for id := range entry.Dependencies {
+				ids[strings.ToLower(id)] = true
+			}
+		}
+	}
+	for _, framework := range assets.Project.Frameworks {
+		// NuGet leaves these out of the dependencies above, because the framework has them as well.
+		for id := range framework.PackagesToPrune {
+			ids[strings.ToLower(id)] = true
+		}
+	}
+	return unscanned
+}
+
+// projectIn returns the lowercased path in projects of the project that was restored, or "" when it is not there. file
+// is the path of the assets file, which lies in obj/ beside the project unless the build puts it elsewhere.
+func (assets assetsFile) projectIn(projects map[string]bool, file string) string {
+	restored := strings.ToLower(strings.ReplaceAll(assets.Project.Restore.ProjectPath, `\`, "/"))
+	if len(restored) > maxPath {
+		return ""
+	}
+	if beside := strings.ToLower(path.Join(path.Dir(path.Dir(file)), path.Base(restored))); projects[beside] {
+		return beside
+	}
+	// The path is absolute on the machine that ran the restore, and that can have the scan root in another place.
+	for rest, ok := restored, true; ok; _, rest, ok = strings.Cut(rest, "/") {
+		if projects[rest] {
+			return rest
+		}
+	}
+	return ""
+}
+
+func (assets assetsFile) resolveAssemblies(cacheFallbacks []string) (map[string]PackageAssemblies, []string) {
 	roots := cacheRoots(assets.PackageFolders, cacheFallbacks)
 	if len(roots) == 0 {
 		// With no cache root, no assembly can be resolved, so nothing can be concluded unreachable.
-		return map[string]PackageAssemblies{}, []string{"no NuGet package-folder cache root is known, so package assemblies cannot be located"}, nil
+		return map[string]PackageAssemblies{}, []string{"no NuGet package-folder cache root is known, so package assemblies cannot be located"}
 	}
 
 	// Collect, per package key "Name/Version", the union of compile+runtime relative assembly paths across
@@ -133,7 +213,7 @@ func ResolveAssembliesFromAssets(content []byte, cacheFallbacks ...string) (map[
 		pa.Paths = sortedKeys(paths)
 		mergePackage(out, name, pa)
 	}
-	return out, reasons, nil
+	return out, reasons
 }
 
 // mergePackage records pa under its lowercased id, unioning assemblies when the same id resolved at more
@@ -178,6 +258,7 @@ func cacheRoots(folders map[string]json.RawMessage, fallbacks []string) []string
 		add(folder)
 	}
 	sort.Strings(roots) // deterministic order among packageFolders (usually one)
+	roots = roots[:min(len(roots), maxCacheRoots)]
 	for _, f := range fallbacks {
 		add(f)
 	}
