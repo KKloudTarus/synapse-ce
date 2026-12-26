@@ -611,6 +611,100 @@ func TestMSBuildCancelledDuringLookup(t *testing.T) {
 	}
 }
 
+// A long condition can take a multiple of its length to evaluate, and that has to count as work. A usual one is free.
+func TestMSBuildConditionsCostWork(t *testing.T) {
+	const framework = "'$(TargetFramework)' == 'net6.0'"
+	var many []string
+	for i := range 60 {
+		many = append(many, fmt.Sprintf("net8.0-windows%d", i))
+	}
+	for name, tc := range map[string]struct {
+		text       string
+		frameworks []string
+		never      bool
+		least      int
+		most       int
+	}{
+		"usual":              {framework + " And '$(MSBuildProjectName)' != 'web'", []string{"net8.0"}, true, 0, 0},
+		"some parentheses":   {strings.Repeat("(", 9) + framework + strings.Repeat(")", 9), []string{"net8.0"}, true, 0, 0},
+		"nested parentheses": {strings.Repeat("(", 480) + framework + strings.Repeat(")", 480), []string{"net8.0"}, true, 3, 20},
+		"nested mixed terms": {strings.Repeat("(x and (false or ", 45) + "false" + strings.Repeat("))", 45), []string{"net8.0"}, true, 20, 45},
+		"nested unknown":     {strings.Repeat("(false or ", 80) + "x" + strings.Repeat(")", 80), []string{"net8.0"}, false, 18, 45},
+		"prefix comparisons": {"$(TargetFramework.StartsWith('net6'))", many, true, 25, 35},
+		"quoted parentheses": {"'(' == ')' or false", many, false, 0, 0},
+		"unbalanced":         {"(false and (false)", many, false, 0, 0},
+		"many terms":         {strings.Repeat("x and ", 160) + "x", []string{"net8.0"}, false, 30, 100},
+		"many comparisons":   {strings.Repeat(framework+" or ", 25) + "false", many, true, 700, 2_000},
+	} {
+		b := msbuildReader{cancelled: func() bool { return false }}
+		project := msbuildProject{name: "app.csproj", frameworks: tc.frameworks, falsehoods: map[*msbuildCondition]bool{}, evaluated: &b.evaluated}
+		condition := &msbuildCondition{text: tc.text}
+		if got := project.never(condition); got != tc.never {
+			t.Errorf("%s: %v, want %v", name, got, tc.never)
+		}
+		if b.spend(0); b.work < tc.least || b.work > tc.most {
+			t.Errorf("%s: %d steps, want %d to %d", name, b.work, tc.least, tc.most)
+		}
+		work := b.work
+		if project.never(condition); !b.spend(0) || b.work != work {
+			t.Errorf("%s: a known condition must cost nothing", name)
+		}
+	}
+}
+
+// Compare similar lengths without using the per-project condition cache.
+func BenchmarkMSBuildCondition(b *testing.B) {
+	for name, text := range map[string]string{
+		"flat":        "'" + strings.Repeat("x", 997) + "'",
+		"nested":      strings.Repeat("(", 497) + "false" + strings.Repeat(")", 497),
+		"alternating": strings.Repeat("(x and (false or ", 52) + "false" + strings.Repeat("))", 52),
+	} {
+		b.Run(name, func(b *testing.B) {
+			var project msbuildProject
+			for b.Loop() {
+				project.evaluate(text, false)
+			}
+		})
+	}
+}
+
+// Even a condition that skips an import or a framework must stop the reader
+// when evaluating it exhausts the budget. The final reference has no next item
+// to collect deferred work.
+func TestMSBuildConditionBudgetStopsReader(t *testing.T) {
+	text := strings.Repeat(" ", 900) + "false"
+	for _, kind := range []string{"imports", "frameworks", "last reference"} {
+		t.Run(kind, func(t *testing.T) {
+			file := &msbuildFile{name: "app.csproj"}
+			b := msbuildReader{cancelled: func() bool { return false }, work: maxMSBuildWork}
+			project := &msbuildProject{read: []*msbuildFile{file}, asked: map[string]AskedPackages{}, evaluated: &b.evaluated}
+			switch kind {
+			case "imports":
+				b.own = newOwnPackages(t.TempDir(), defaultScanLimits())
+				defer b.own.close()
+				b.files = map[string]*msbuildFile{file.name: file}
+				for range 100 {
+					file.imports = append(file.imports, msbuildItem{condition: &msbuildCondition{text: text}})
+				}
+				b.readProject(&DotNetProject{Path: file.name})
+			case "frameworks":
+				for range 100 {
+					file.frameworkSets = append(file.frameworkSets, frameworkSet{condition: &msbuildCondition{text: text}})
+				}
+				b.frameworks(project)
+			case "last reference":
+				file.frameworkSets = []frameworkSet{{text: "net8.0"}}
+				b.work -= 1 + len(text)/16
+				project.references = []projectReference{{condition: &msbuildCondition{text: text}}}
+				b.addAsked(project)
+			}
+			if !b.unclear || b.work > maxMSBuildWork+20 || len(project.asked) != 0 {
+				t.Fatalf("unclear=%v, work=%d, partial frameworks=%v", b.unclear, b.work, project.asked)
+			}
+		})
+	}
+}
+
 func TestMSBuildPropertyWorkBudget(t *testing.T) {
 	dir := t.TempDir()
 	limits := defaultScanLimits()

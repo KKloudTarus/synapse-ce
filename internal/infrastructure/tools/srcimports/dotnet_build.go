@@ -122,6 +122,7 @@ type msbuildReader struct {
 	work        int
 	sourceBytes int64
 	unclear     bool // a project can use code that is out of sight
+	evaluated   int  // characters of long conditions that spend has not charged yet
 }
 
 // msbuildProject is one project with everything it imports.
@@ -144,6 +145,7 @@ type msbuildProject struct {
 	noCentral   bool                    // whether the central versions can be off
 	early       *msbuildProject         // the project with all of its frameworks, when this one has a single one
 	falsehoods  map[*msbuildCondition]bool
+	evaluated   *int // of the reader
 }
 
 type projectReference struct {
@@ -170,7 +172,7 @@ type projectChange struct {
 func (b *msbuildReader) readProject(result *DotNetProject) {
 	p := result.Path
 	result.Packages, result.Asked = map[string]bool{}, map[string]AskedPackages{}
-	project := msbuildProject{packages: result.Packages, asked: result.Asked, expanded: map[string]string{}, dir: path.Dir(p), name: path.Base(p), files: map[string]bool{p: true}, unsure: map[string]bool{}, excluded: map[*msbuildReference]map[string]bool{}, importers: map[string][]string{}, removed: map[string]*msbuildFile{}, falsehoods: map[*msbuildCondition]bool{}}
+	project := msbuildProject{packages: result.Packages, asked: result.Asked, expanded: map[string]string{}, dir: path.Dir(p), name: path.Base(p), files: map[string]bool{p: true}, unsure: map[string]bool{}, excluded: map[*msbuildReference]map[string]bool{}, importers: map[string][]string{}, removed: map[string]*msbuildFile{}, falsehoods: map[*msbuildCondition]bool{}, evaluated: &b.evaluated}
 	open := []string{p}
 	add := func(file string) {
 		if !project.files[file] {
@@ -193,7 +195,7 @@ func (b *msbuildReader) readProject(result *DotNetProject) {
 		file      *msbuildFile
 	}
 	// Import conditions see the framework at the import site, not the final project settings.
-	discovery := msbuildProject{name: project.name, unknown: true, falsehoods: map[*msbuildCondition]bool{}}
+	discovery := msbuildProject{name: project.name, unknown: true, falsehoods: map[*msbuildCondition]bool{}, evaluated: &b.evaluated}
 	var waiting, resolved []pendingImport
 	last := false
 	for !b.unclear && len(open)+len(waiting) > 0 {
@@ -239,7 +241,11 @@ func (b *msbuildReader) readProject(result *DotNetProject) {
 		}
 		project.unknown = project.unknown || file.unknownFramework
 		for _, reference := range file.imports {
-			if discovery.never(reference.condition) {
+			skip := discovery.never(reference.condition)
+			if !b.spend(0) {
+				return
+			}
+			if skip {
 				continue
 			}
 			waiting = append(waiting, pendingImport{reference, file})
@@ -281,10 +287,14 @@ func (b *msbuildReader) frameworks(project *msbuildProject) map[string]struct{} 
 		files = files[:1]
 	}
 	frameworks := map[string]struct{}{}
-	independent := msbuildProject{name: project.name, unknown: true, falsehoods: map[*msbuildCondition]bool{}}
+	independent := msbuildProject{name: project.name, unknown: true, falsehoods: map[*msbuildCondition]bool{}, evaluated: &b.evaluated}
 	for _, file := range files {
 		for _, set := range file.frameworkSets {
-			if independent.never(set.condition) {
+			skip := independent.never(set.condition)
+			if !b.spend(0) {
+				return nil
+			}
+			if skip {
 				continue
 			}
 			for part := range strings.SplitSeq(set.text, ";") {
@@ -370,7 +380,7 @@ func (b *msbuildReader) sureProperty(name string, project *msbuildProject) (stri
 // addAsked adds what the project asks for, for each framework.
 func (b *msbuildReader) addAsked(project *msbuildProject) {
 	defer func() {
-		if b.unclear {
+		if !b.spend(0) {
 			clear(project.asked)
 		}
 	}()
@@ -526,7 +536,8 @@ var (
 )
 
 func (b *msbuildReader) spend(n int) bool {
-	b.work += n
+	b.work += n + b.evaluated/charactersPerStep
+	b.evaluated %= charactersPerStep
 	b.unclear = b.unclear || b.work > maxMSBuildWork || b.cancelled()
 	return !b.unclear
 }
@@ -778,8 +789,8 @@ func (p *msbuildProject) always(condition *msbuildCondition) bool {
 		if negated == condition.text {
 			negated = strings.Replace(condition.text, "!=", "==", 1)
 		}
-		alternatives, ok := splitCondition(negated)
-		if !ok || negated == condition.text || len(alternatives) != 1 || len(alternatives[0]) != 1 || strings.HasPrefix(strings.TrimLeft(alternatives[0][0], "! "), "(") || !p.isFalse(negated, false) {
+		scan := conditionScan{text: negated}
+		if negated == condition.text || !scan.evaluate(p, false, true) {
 			return false
 		}
 	}
@@ -1186,7 +1197,7 @@ func (p *msbuildProject) never(condition *msbuildCondition) bool {
 	}
 	never, known := p.falsehoods[condition]
 	if !known {
-		never = p.never(condition.parent) || len(condition.text) <= maxMSBuildCondition && p.isFalse(condition.text, condition.early)
+		never = p.never(condition.parent) || len(condition.text) <= maxMSBuildCondition && p.evaluate(condition.text, condition.early)
 		p.falsehoods[condition] = never
 	}
 	return never
@@ -1200,61 +1211,139 @@ var (
 	standardFrameworkRE = regexp.MustCompile(`^netstandard\d`)
 )
 
-// isFalse reports whether text is known to be false. It knows the literal and the comparisons with the framework.
-func (p *msbuildProject) isFalse(text string, early bool) bool {
-	alternatives, ok := splitCondition(text)
-	if !ok {
-		return false
-	}
-	for _, terms := range alternatives {
-		if !slices.ContainsFunc(terms, func(term string) bool {
-			if strings.HasPrefix(term, "(") && strings.HasSuffix(term, ")") {
-				return p.isFalse(term[1:len(term)-1], early)
-			}
-			return p.isFalseTerm(term, early)
-		}) {
-			return false
-		}
-	}
-	return true
+// Charge long conditions and comparisons beyond the cost of a usual condition.
+const (
+	usualCondition         = 512 // characters
+	charactersPerStep      = 128
+	charactersPerTerm      = 32
+	charactersPerFramework = 64
+)
+
+// Index each quoted string and group once so that looking for an operator
+// skips nested terms without rescanning their contents. Offsets fit in int16
+// because a condition is limited to 1,000 bytes.
+type conditionScan struct {
+	text  string
+	close [maxMSBuildCondition]int16
 }
 
-// splitCondition returns the terms of a condition that "and" connects, for each part that "or" connects. It returns
-// false when the parentheses do not match.
-func splitCondition(text string) (alternatives [][]string, ok bool) {
-	word := func(i int) bool {
-		return i >= 0 && i < len(text) && (text[i] == '_' || text[i] == '.' || text[i] >= '0' && text[i] <= '9' || text[i]|0x20 >= 'a' && text[i]|0x20 <= 'z')
+func (c *conditionScan) index() bool {
+	if len(c.text) > len(c.close) {
+		return false
 	}
-	var terms []string
-	start, depth, quoted := 0, 0, false
-	for i := 0; i < len(text); i++ {
-		switch c := text[i]; {
-		case c == '\'':
-			quoted = !quoted
-		case quoted:
-		case c == '(':
-			depth++
-		case c == ')':
-			if depth--; depth < 0 {
-				return nil, false
+	var stack [maxMSBuildCondition / 2]int16
+	depth, quote := 0, -1
+	for i := 0; i < len(c.text); i++ {
+		if quote >= 0 {
+			if c.text[i] == '\'' {
+				c.close[quote] = int16(i)
+				quote = -1
 			}
-		case depth == 0 && !word(i-1):
-			for _, operator := range []string{"and", "or"} {
-				end := i + len(operator)
-				if end > len(text) || !strings.EqualFold(text[i:end], operator) || word(end) {
-					continue
+			continue
+		}
+		switch c.text[i] {
+		case '\'':
+			quote = i
+		case '(':
+			if depth == len(stack) {
+				return false
+			}
+			stack[depth] = int16(i)
+			depth++
+		case ')':
+			if depth == 0 {
+				return false
+			}
+			depth--
+			c.close[stack[depth]] = int16(i)
+		}
+	}
+	return depth == 0 && quote < 0
+}
+
+// next returns the position and name of the next top-level operator.
+func (c *conditionScan) next(start, end int) (int, string) {
+	text := c.text[:end]
+	word := func(i int) bool {
+		return i >= start && i < len(text) && (text[i] == '_' || text[i] == '.' || text[i] >= '0' && text[i] <= '9' || text[i]|0x20 >= 'a' && text[i]|0x20 <= 'z')
+	}
+	for i := start; i < end; i++ {
+		if text[i] == '(' || text[i] == '\'' {
+			i = int(c.close[i])
+			continue
+		}
+		if !word(i - 1) {
+			for _, op := range []string{"and", "or"} {
+				if j := i + len(op); j <= end && strings.EqualFold(text[i:j], op) && !word(j) {
+					return i, op
 				}
-				terms = append(terms, strings.TrimSpace(text[start:i]))
-				start, i = end, end-1
-				if operator == "or" {
-					alternatives, terms = append(alternatives, terms), nil
-				}
-				break
 			}
 		}
 	}
-	terms = append(terms, strings.TrimSpace(text[start:]))
-	return append(alternatives, terms), depth == 0 && !quoted
+	return end, ""
+}
+
+func (p *msbuildProject) evaluate(text string, early bool) bool {
+	c := conditionScan{text: text}
+	return c.evaluate(p, early, false)
+}
+
+func (c *conditionScan) evaluate(p *msbuildProject, early, single bool) bool {
+	if p.evaluated == nil {
+		p.evaluated = new(int)
+	}
+	before := *p.evaluated
+	// One pass to pair delimiters and one to visit the terms.
+	*p.evaluated += 2 * len(c.text)
+	holdsNot := false
+	if c.index() {
+		if single {
+			_, op := c.next(0, len(c.text))
+			term := strings.TrimSpace(c.text)
+			if op == "" && !strings.HasPrefix(strings.TrimLeft(term, "! "), "(") {
+				*p.evaluated += charactersPerTerm
+				holdsNot = p.isFalseTerm(term, early)
+			}
+		} else {
+			holdsNot = c.isFalse(p, 0, len(c.text), early)
+		}
+	}
+	*p.evaluated = max(before, *p.evaluated-usualCondition)
+	return holdsNot
+}
+
+// Each alternative separated by "or" needs at least one known false term.
+func (c *conditionScan) isFalse(p *msbuildProject, start, end int, early bool) bool {
+	for start < end && c.text[start] == '(' && int(c.close[start]) == end-1 {
+		start++
+		end--
+	}
+	found := false
+	for {
+		at, op := c.next(start, end)
+		if !found {
+			raw := c.text[start:at]
+			term := strings.TrimSpace(raw)
+			if strings.HasPrefix(term, "(") && strings.HasSuffix(term, ")") {
+				left := start + strings.IndexByte(raw, '(')
+				right := left + len(term) - 1
+				found = int(c.close[left]) == right && c.isFalse(p, left+1, right, early)
+			} else {
+				*p.evaluated += charactersPerTerm
+				found = p.isFalseTerm(term, early)
+			}
+		}
+		switch op {
+		case "":
+			return found
+		case "or":
+			if !found {
+				return false
+			}
+			found = false
+		}
+		start = at + len(op)
+	}
 }
 
 func (p *msbuildProject) isFalseTerm(term string, early bool) bool {
@@ -1264,6 +1353,7 @@ func (p *msbuildProject) isFalseTerm(term string, early bool) bool {
 	if holds, known := p.nameTerm(term); known {
 		return !holds
 	}
+	evaluated := p.evaluated
 	if early && p.early != nil {
 		p = p.early
 	}
@@ -1271,12 +1361,15 @@ func (p *msbuildProject) isFalseTerm(term string, early bool) bool {
 		return false
 	}
 	if m := frameworkStartRE.FindStringSubmatch(term); m != nil {
-		return !slices.ContainsFunc(p.frameworks, func(f string) bool { return strings.HasPrefix(f, strings.ToLower(m[1])) })
+		*evaluated += charactersPerFramework * len(p.frameworks)
+		prefix := strings.ToLower(m[1])
+		return !slices.ContainsFunc(p.frameworks, func(f string) bool { return strings.HasPrefix(f, prefix) })
 	}
 	m := frameworkEqualsRE.FindStringSubmatch(term)
 	if m == nil {
 		return false
 	}
+	*evaluated += charactersPerFramework * len(p.frameworks)
 	want, equal := strings.ToLower(m[3]), m[2] == "=="
 	if early && !equal {
 		return false

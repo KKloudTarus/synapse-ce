@@ -649,6 +649,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   When a project reference was added or removed after the restore, or only the referenced project was restored again, no
   package gets a `not_reachable` verdict.
 
+- **Long MSBuild conditions no longer slow the .NET scan down (#2658).** The time to evaluate a condition with many nested
+  parentheses or comparisons counts against the work limit of the scan. When the limit is reached, packages that no
+  source uses stay unknown.
+
 - **A checksum that lockfiles disagree on stays out of the inventory for every lockfile type (#2481).**
   When two folders pinned one package version with different digests, the owned producer dropped the digest,
   and the step that fills in missing digests then took it from the first `package-lock.json`,
