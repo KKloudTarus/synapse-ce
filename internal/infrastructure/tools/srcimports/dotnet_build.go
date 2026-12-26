@@ -23,6 +23,7 @@ const (
 	maxMSBuildCondition = 1_000     // length of a condition that is evaluated
 	maxConditionDepth   = 64        // nested conditions that are evaluated
 	maxVersionLength    = 256       // length of a package version
+	maxTagLength        = 20        // length of a tag that is kept, longer than ItemDefinitionGroup
 	maxVersionTexts     = 4         // versions kept from one element
 )
 
@@ -50,25 +51,41 @@ type DotNetBuild struct {
 // AskedPackages are the packages and projects that a project asks for when it builds for one framework.
 type AskedPackages struct {
 	Packages map[string]AskedVersion // by lowercased id
-	// Projects has the references to scanned projects that take part in the restore. Each has the lowercased paths that it
-	// can name, which are several when a property is not known, or none when it is not certain what the project references.
-	Projects [][]string
+	Projects []AskedProject          // the scanned projects that take part in the restore
+	// Changed has sets with the lowercased ids of packages whose PrivateAssets something other than a reference sets, or
+	// "" when that can be each package. The SDK also adds packages, which are not in Packages.
+	Changed []map[string]bool
+}
+
+// AskedProject is a reference to a project.
+type AskedProject struct {
+	// Paths has the lowercased paths that the reference can name. They are several when a property is not known, and none
+	// when it is not certain what the project references.
+	Paths   []string
+	Privacy Privacy
 }
 
 // AskedVersion is the version that a project asks for of a package.
 type AskedVersion struct {
 	Version string // or a range, and "" when it is not certain
+	Privacy Privacy
 }
 
 // ReadDotNetBuild reads the projects below dir, without those in directories that the import scan leaves out, and the
 // files that MSBuild imports into them.
 func ReadDotNetBuild(ctx context.Context, dir string) DotNetBuild {
+	build, _ := readDotNetBuild(ctx, dir)
+	return build
+}
+
+// readDotNetBuild also returns the work that it took, see spend.
+func readDotNetBuild(ctx context.Context, dir string) (DotNetBuild, int) {
 	limits := defaultScanLimits()
 	own := newOwnPackages(dir, limits)
 	defer own.close()
 	build := DotNetBuild{Packages: map[string]bool{}, OtherCode: true}
 	if own.root == nil {
-		return build
+		return build, 0
 	}
 	b := msbuildReader{
 		own: own, limits: limits, build: &build, cancelled: func() bool { return ctx.Err() != nil },
@@ -81,6 +98,7 @@ func ReadDotNetBuild(ctx context.Context, dir string) DotNetBuild {
 			return
 		}
 		lower := strings.ToLower(p)
+		b.unclear = b.unclear || b.paths[lower] != "" // the file system decides which of the two MSBuild reads
 		b.paths[lower] = p
 		b.byName[path.Base(lower)] = append(b.byName[path.Base(lower)], lower)
 		if dotnetSkip.manifest(path.Base(p)) {
@@ -95,7 +113,7 @@ func ReadDotNetBuild(ctx context.Context, dir string) DotNetBuild {
 		b.readProject(&build.Projects[i])
 	}
 	build.OtherCode = b.unclear || !complete || ctx.Err() != nil
-	return build
+	return build, b.work
 }
 
 func isMSBuildInput(name string) bool {
@@ -127,25 +145,29 @@ type msbuildReader struct {
 
 // msbuildProject is one project with everything it imports.
 type msbuildProject struct {
-	dir, name   string // of the project file
-	packages    map[string]bool
-	asked       map[string]AskedPackages
-	references  []projectReference
-	changes     []projectChange
-	expanded    map[string]string // the versions that expressions stand for
-	lateImports bool
-	files       map[string]bool
-	unsure      map[string]bool // those that MSBuild may leave out
-	read        []*msbuildFile
-	excluded    map[*msbuildReference]map[string]bool
-	importers   map[string][]string     // the files that import a file, by path
-	removed     map[string]*msbuildFile // the file that takes a package away again
-	frameworks  []string                // lowercased
-	unknown     bool                    // whether an expression can name another framework
-	noCentral   bool                    // whether the central versions can be off
-	early       *msbuildProject         // the project with all of its frameworks, when this one has a single one
-	falsehoods  map[*msbuildCondition]bool
-	evaluated   *int // of the reader
+	dir, name     string // of the project file
+	packages      map[string]bool
+	asked         map[string]AskedPackages
+	references    []projectReference
+	changes       []projectChange
+	expanded      map[string]string // the versions that expressions stand for
+	lateImports   bool
+	files         map[string]bool
+	unsure        map[string]bool // those that MSBuild may leave out
+	read          []*msbuildFile
+	excluded      map[*msbuildReference]map[string]bool
+	phases        map[*msbuildFile]int    // when MSBuild reads a file, see readPhases
+	usual         bool                    // whether MSBuild reads the files in the usual order
+	hidesProjects bool                    // whether a file does
+	defaults      []*msbuildFile          // those with projectDefaults
+	importers     map[string][]string     // the files that import a file, by path
+	removed       map[string]*msbuildFile // the file that takes a package away again
+	frameworks    []string                // lowercased
+	unknown       bool                    // whether an expression can name another framework
+	noCentral     bool                    // whether the central versions can be off
+	early         *msbuildProject         // the project with all of its frameworks, when this one has a single one
+	falsehoods    map[*msbuildCondition]bool
+	evaluated     *int // of the reader
 }
 
 type projectReference struct {
@@ -184,8 +206,9 @@ func (b *msbuildReader) readProject(result *DotNetProject) {
 	if _, err := b.own.root.Lstat(p + ".user"); err == nil {
 		add(p + ".user")
 	}
-	for _, name := range []string{"directory.build.props", "directory.build.targets", "directory.packages.props", "packages.props"} {
+	for _, name := range []string{"Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props", "Packages.props"} {
 		if file := b.above(name, project.dir); file != "" {
+			project.unsure[file] = path.Base(file) != name && name != "Packages.props" // it depends on the file system
 			add(file)
 		}
 	}
@@ -207,7 +230,9 @@ func (b *msbuildReader) readProject(result *DotNetProject) {
 					continue
 				}
 				unsure := !b.surelyImported(pending.reference, pending.file, &project)
-				for _, imported := range b.imported(pending.reference, pending.file, &project) {
+				found, folded := b.imported(pending.reference, pending.file, &project)
+				unsure = unsure || folded
+				for _, imported := range found {
 					project.unsure[imported] = unsure && (!project.files[imported] || project.unsure[imported])
 					project.importers[imported] = append(project.importers[imported], pending.file.path())
 					add(imported)
@@ -257,7 +282,8 @@ func (b *msbuildReader) readProject(result *DotNetProject) {
 	}
 	// A file that was read later can have set a property once more.
 	for _, pending := range resolved {
-		for _, imported := range b.imported(pending.reference, pending.file, &project) {
+		found, _ := b.imported(pending.reference, pending.file, &project)
+		for _, imported := range found {
 			b.unclear = b.unclear || !project.files[imported]
 		}
 	}
@@ -394,7 +420,7 @@ func (b *msbuildReader) addAsked(project *msbuildProject) {
 	}
 	ids := maps.Clone(project.packages)
 	for _, file := range project.read {
-		if len(file.versions) > 0 {
+		if len(file.versions) > 0 || file.hidesPackages {
 			files = append(files, file)
 		}
 		for _, id := range file.addedByTargets {
@@ -403,6 +429,14 @@ func (b *msbuildReader) addAsked(project *msbuildProject) {
 		// A central version then counts for packages that no project references.
 		pins = pins || !only(file, "centralpackagetransitivepinningenabled", "false")
 		project.noCentral = project.noCentral || !only(file, "managepackageversionscentrally", "true")
+	}
+	project.phases = b.readPhases(project)
+	project.usual = !slices.ContainsFunc(project.read, func(file *msbuildFile) bool { return !file.usual })
+	for _, file := range project.read {
+		project.hidesProjects = project.hidesProjects || file.hidesProjects
+		if len(file.projectDefaults) > 0 {
+			project.defaults = append(project.defaults, file)
+		}
 	}
 	b.orderChanges(project)
 	frameworks := b.frameworks(project)
@@ -441,11 +475,24 @@ func (b *msbuildReader) addAsked(project *msbuildProject) {
 			}
 		}
 		asked := AskedPackages{Packages: packages}
+		for _, file := range files {
+			for condition, ids := range file.changed {
+				never := one.never(condition)
+				if !b.spend(1) {
+					return
+				}
+				if !never {
+					asked.Changed = append(asked.Changed, ids)
+				}
+			}
+		}
 		references := b.changedReferences(project, &one)
 		if b.unclear {
 			return
 		}
-		for _, reference := range references {
+		defaults := b.defaults(project, &one)
+		for i := range references {
+			reference := &references[i]
 			cost := 1
 			if reference.condition != nil {
 				cost += len(reference.condition.text) / 16
@@ -454,7 +501,7 @@ func (b *msbuildReader) addAsked(project *msbuildProject) {
 				return
 			}
 			if !one.never(reference.condition) {
-				asked.Projects = append(asked.Projects, reference.paths)
+				asked.Projects = append(asked.Projects, AskedProject{reference.paths, project.projectPrivacy(reference, &one, defaults)})
 			}
 		}
 		project.asked[framework] = asked
@@ -467,8 +514,11 @@ func (b *msbuildReader) addAsked(project *msbuildProject) {
 func (b *msbuildReader) version(id string, files []*msbuildFile, project *msbuildProject) (version AskedVersion, asked bool) {
 	var all []string
 	var reference *msbuildVersion
+	var statements []assetsStatement
+	hidden := false
 	references := 0
 	for _, file := range files {
+		hidden = hidden || file.hidesPackages
 		for _, id := range []string{id, anyPackage} {
 			for _, element := range file.versions[id] {
 				if !b.spend(1 + len(element.texts)) {
@@ -480,6 +530,9 @@ func (b *msbuildReader) version(id string, files []*msbuildFile, project *msbuil
 				if !element.central {
 					references, reference = references+1, element
 					asked = asked || element.includes
+					if element.includes || element.assets.value != privacyUnset {
+						statements = append(statements, assetsStatement{&element.assets, file, element.includes})
+					}
 				}
 				for _, text := range element.texts {
 					all = append(all, b.expand(text, project))
@@ -499,6 +552,9 @@ func (b *msbuildReader) version(id string, files []*msbuildFile, project *msbuil
 	}
 	if slices.Sort(all); len(slices.Compact(all)) == 1 {
 		version.Version = all[0]
+	}
+	if version.Privacy = PrivacyUnknown; !hidden && !(asked && project.changedBySDK(id, statements)) {
+		version.Privacy = project.privacy(statements)
 	}
 	return version, asked
 }
@@ -613,7 +669,7 @@ func (b *msbuildReader) findsBinary(pattern string, file *msbuildFile, project *
 			return true
 		}
 	}
-	expression := b.glob(p)
+	expression := b.glob(strings.ToLower(p))
 	if expression == nil {
 		return true
 	}
@@ -646,6 +702,7 @@ func (b *msbuildReader) file(p string) *msbuildFile {
 
 // above returns the path of the nearest file called name in dir or a directory above it.
 func (b *msbuildReader) above(name, dir string) string {
+	written, folded := name, ""
 	name = strings.ToLower(name)
 	if len(b.byName[name]) == 0 && isMSBuildInput(name) {
 		return ""
@@ -653,7 +710,13 @@ func (b *msbuildReader) above(name, dir string) string {
 	for ; !outside(dir) && b.spend(1+len(dir)/32); dir = path.Dir(dir) {
 		p := path.Join(dir, name)
 		if file, ok := b.paths[strings.ToLower(p)]; ok {
-			return file
+			exact := path.Base(file) == written
+			if folded != "" && exact {
+				b.unclear = true // the file system decides which of the two MSBuild reads
+			}
+			if folded = cmp.Or(folded, file); exact {
+				return folded
+			}
 		}
 		if !isMSBuildInput(name) { // a file that marks a directory, such as global.json
 			if !b.spend(100) {
@@ -667,7 +730,7 @@ func (b *msbuildReader) above(name, dir string) string {
 			break
 		}
 	}
-	return ""
+	return folded
 }
 
 // endingWith returns the lowercased paths that end with what stands after the last property of value.
@@ -742,15 +805,15 @@ func (b *msbuildReader) addReference(item msbuildItem, file *msbuildFile, projec
 
 const unknownPhase = 3
 
-// phases returns when MSBuild reads the files of the project, by path: 0 for those before the project file, 1 for the
+// readPhases returns when MSBuild reads the files of the project: 0 for those before the project file, 1 for the
 // project file, and 2 for those after it. The order of the other files is not known.
-func (b *msbuildReader) phases(project *msbuildProject) map[string]int {
+func (b *msbuildReader) readPhases(project *msbuildProject) map[*msbuildFile]int {
 	root := project.read[0].path()
 	phases := map[string]int{root: 1}
 	ownSDK := slices.ContainsFunc(project.read, func(file *msbuildFile) bool { return file.ownSDK })
-	for name, phase := range map[string]int{"directory.build.props": 0, "directory.build.targets": 2} {
+	for name, phase := range map[string]int{"Directory.Build.props": 0, "Directory.Build.targets": 2} {
 		off := slices.ContainsFunc(project.read, func(file *msbuildFile) bool {
-			return len(file.properties["import"+strings.ReplaceAll(name, ".", "")]) > 0
+			return len(file.properties["import"+strings.ToLower(strings.ReplaceAll(name, ".", ""))]) > 0
 		})
 		if p := b.above(name, project.dir); p != "" && !off && !ownSDK {
 			phases[p] = phase
@@ -770,7 +833,15 @@ func (b *msbuildReader) phases(project *msbuildProject) map[string]int {
 			phases[p] = phase
 		}
 	}
-	return phases
+	byFile := make(map[*msbuildFile]int, len(project.read))
+	for _, file := range project.read {
+		phase, known := phases[file.path()]
+		if !known {
+			phase = unknownPhase
+		}
+		byFile[file] = phase
+	}
+	return byFile
 }
 
 // always reports whether the condition surely holds. It knows conditions with one comparison.
@@ -802,20 +873,11 @@ func (b *msbuildReader) orderChanges(project *msbuildProject) {
 	if len(project.changes) == 0 {
 		return
 	}
-	phases := map[*msbuildFile]int{}
-	byPath := b.phases(project)
-	for _, file := range project.read {
-		phase, known := byPath[file.path()]
-		if !known {
-			phase = unknownPhase
-		}
-		phases[file] = phase
-	}
 	for i := range project.references {
-		project.references[i].phase = phases[project.references[i].file]
+		project.references[i].phase = project.phases[project.references[i].file]
 	}
 	for i := range project.changes {
-		project.changes[i].phase = phases[project.changes[i].file]
+		project.changes[i].phase = project.phases[project.changes[i].file]
 	}
 	slices.SortStableFunc(project.changes, func(x, y projectChange) int { return cmp.Compare(x.phase, y.phase) })
 }
@@ -910,7 +972,7 @@ func (b *msbuildReader) referencedProjects(value string, file *msbuildFile, proj
 	case known != pathKnown:
 		return nil, false
 	case strings.ContainsAny(p, "*?"):
-		pattern := b.glob(p)
+		pattern := b.glob(strings.ToLower(p))
 		if pattern == nil {
 			return nil, false
 		}
@@ -948,25 +1010,25 @@ func (b *msbuildReader) scanned(value string, file *msbuildFile, project *msbuil
 }
 
 // toolchainImportRE matches the imports of what comes with MSBuild, Visual Studio and NuGet.
-var toolchainImportRE = regexp.MustCompile(`(?i)^\$\((?:MSBuild\w*(?:Extensions|Tools|Bin|SDKs)Path\w*|MSBuildFrameworkToolsPath|VSToolsPath|VCTargetsPath|UserRootDir)\)`)
+var toolchainImportRE = regexp.MustCompile(`(?i)^\$\((?:MSBuild\w*(?:Extensions|Tools|Bin|SDKs)Path\w*|MSBuildFrameworkToolsPath|VSToolsPath|VCTargetsPath|UserRootDir|RoslynTargetsPath)\)`)
 
-// imported returns the files that an import names. What it cannot find makes the build unclear.
-func (b *msbuildReader) imported(reference msbuildItem, file *msbuildFile, project *msbuildProject) []string {
+// imported returns the files that an import names, and whether a pattern matches one of them only where the file system
+// ignores the case. What it cannot find makes the build unclear.
+func (b *msbuildReader) imported(reference msbuildItem, file *msbuildFile, project *msbuildProject) (found []string, folded bool) {
 	value := reference.value
 	if toolchainImportRE.MatchString(value) || !b.spend(1+len(project.dir)/32) {
-		return nil
+		return nil, false
 	}
 	// Such a condition is there for the case that the file does not exist.
 	optional := reference.condition != nil && reference.condition.exists
 	p, known := b.resolve(value, file, project, file.dir)
-	var found []string
 	switch {
 	case known == pathUnset:
 		for _, lower := range b.endingWith(value) {
 			found = append(found, b.paths[lower])
 		}
 		if len(found) == 0 && optional {
-			return nil
+			return nil, false
 		}
 	case known == pathUnclear || outside(p):
 	case strings.ContainsAny(p, "*?"):
@@ -979,9 +1041,9 @@ func (b *msbuildReader) imported(reference msbuildItem, file *msbuildFile, proje
 		if strings.Contains("/"+p, "/.") {
 			break
 		}
-		pattern := b.glob(p)
+		pattern := b.glob(strings.ToLower(p))
 		if pattern == nil {
-			return nil
+			return nil, false
 		}
 		for lower, file := range b.paths {
 			if !b.spend(1 + len(p)*len(lower)/128) {
@@ -991,6 +1053,10 @@ func (b *msbuildReader) imported(reference msbuildItem, file *msbuildFile, proje
 				found = append(found, file)
 			}
 		}
+		if len(found) > 0 {
+			exact := b.glob(p)
+			folded = exact == nil || slices.ContainsFunc(found, func(file string) bool { return !exact.MatchString(file) })
+		}
 	case b.paths[strings.ToLower(p)] != "":
 		found = append(found, b.paths[strings.ToLower(p)])
 	default:
@@ -998,11 +1064,11 @@ func (b *msbuildReader) imported(reference msbuildItem, file *msbuildFile, proje
 		if err == nil {
 			found = append(found, p)
 		} else if errors.Is(err, fs.ErrNotExist) && optional {
-			return nil
+			return nil, false
 		}
 	}
 	b.unclear = b.unclear || len(found) == 0
-	return found
+	return found, folded
 }
 
 type pathState int
@@ -1142,7 +1208,7 @@ func (b *msbuildReader) glob(p string) *regexp.Regexp {
 	if !b.spend(1 + len(p)/2) {
 		return nil
 	}
-	expression := regexp.QuoteMeta(strings.ToLower(p))
+	expression := regexp.QuoteMeta(p)
 	expression = strings.NewReplacer(`\*\*/`, `(?:.*/)?`, `\*\*`, `.*`, `\*\.\*`, `[^/]*`, `\*`, `[^/]*`, `\?`, `[^/]`).Replace(expression)
 	pattern, err := regexp.Compile(`^` + expression + `$`)
 	if err != nil {
@@ -1173,11 +1239,18 @@ type msbuildItem struct {
 
 // msbuildReference has the metadata of a ProjectReference element.
 type msbuildReference struct {
+	assets   privateAssets
 	removes  bool
 	adds     bool // in a target, which can run before the restore
 	exclude  string
 	output   string // ReferenceOutputAssembly, or "?" when a condition decides
 	resource string // IsAspireProjectResource, likewise
+}
+
+// projectDefault is the metadata that all project references have unless they set it.
+type projectDefault struct {
+	*msbuildReference
+	condition *msbuildCondition
 }
 
 // msbuildCondition is a condition within another one.
@@ -1255,7 +1328,7 @@ func (c *conditionScan) index() bool {
 				return false
 			}
 			depth--
-			c.close[stack[depth]] = int16(i)
+			c.close[stack[depth]] = int16(i) //nolint:gosec // depth is below len(stack), see the case above
 		}
 	}
 	return depth == 0 && quote < 0
@@ -1430,6 +1503,7 @@ func (p *msbuildProject) nameTerm(term string) (holds, known bool) {
 
 // msbuildVersion is an element that can set the version of a package.
 type msbuildVersion struct {
+	assets    privateAssets
 	central   bool     // it names no reference
 	includes  bool     // it adds the reference, and does not only change another one
 	texts     []string // each version on it
@@ -1456,19 +1530,27 @@ type msbuildFile struct {
 	frameworks       []string // lowercased
 	unknownFramework bool
 	frameworkSets    []frameworkSet
-	ownSDK           bool                         // whether it says when the files of the SDK are read
-	aspire           bool                         // whether it is for the host of an Aspire application
-	addedByTargets   []string                     // lowercased package ids
-	setsFramework    string                       // the lowercased name of the property that sets them, or anything else when that is not certain
-	properties       map[string][]string          // by lowercased name, with slashes
-	conditional      map[string]bool              // the names of those that have a value only at times
-	removed          map[string]bool              // lowercased ids of packages that another file includes
-	versions         map[string][]*msbuildVersion // by lowercased package id
+	elements         int                                   // how many can set PrivateAssets
+	usual            bool                                  // see usualLayout
+	changed          map[*msbuildCondition]map[string]bool // see changedPackages
+	hidesPackages    bool                                  // whether PrivateAssets of packages can change in a way that is not read
+	hidesProjects    bool                                  // the same for projects
+	projectDefaults  []projectDefault                      // of all project references
+	ownSDK           bool                                  // whether it says when the files of the SDK are read
+	aspire           bool                                  // whether it is for the host of an Aspire application
+	addedByTargets   []string                              // lowercased package ids
+	setsFramework    string                                // the lowercased name of the property that sets them, or anything else when that is not certain
+	properties       map[string][]string                   // by lowercased name, with slashes
+	conditional      map[string]bool                       // the names of those that have a value only at times
+	removed          map[string]bool                       // lowercased ids of packages that another file includes
+	versions         map[string][]*msbuildVersion          // by lowercased package id
 	limit            int
 }
 
-// importPropertyRE matches the properties that name a file to import.
-var importPropertyRE = regexp.MustCompile(`^(?:directory(?:buildprops|buildtargets|packagesprops)path|custom(?:before|after)\w+|(?:before|after)microsoftnetsdktargets)$`)
+// importPropertyRE matches the properties that name a file to import. They stand in the files of MSBuild and the SDKs.
+var importPropertyRE = regexp.MustCompile(`^(?:directory(?:buildprops|buildtargets|packagesprops)path|custom(?:before|after)\w+|(?:before|after)(?:microsoftnetsdk|targetframeworkinference)targets|` +
+	`alternatecommonprops|(?:codeanalysis|language|nugetrestore|nugetbuildtaskspack|vstest|msappxpackage|mstesttools|reportingservices|microsoftnetbuildextensions)targets|` +
+	`(?:csharp|visualbasic|fsharp)\w*(?:targetspath|shim)|(?:common|illink|ilcompiler)targetspath|netframework(?:props|targets)path|netcoresdkbundled\w+props|webpublishprofilefile)$`)
 
 // readMSBuildFile returns nil when content is no well-formed XML, or has more references than limit.
 func readMSBuildFile(content []byte, p string, limit int) *msbuildFile {
@@ -1480,6 +1562,8 @@ func readMSBuildFile(content []byte, p string, limit int) *msbuildFile {
 	type openElement struct {
 		name      string
 		condition *msbuildCondition
+		tag       string          // the name as written
+		place     string          // the tags around it, from the root
 		inTarget  bool            // it runs after the restore
 		version   *msbuildVersion // when it can set one
 		reference *msbuildReference
@@ -1487,6 +1571,7 @@ func readMSBuildFile(content []byte, p string, limit int) *msbuildFile {
 	var open []openElement
 	var text []byte  // of the open property
 	property := 0    // depth of that property, or 0
+	var start int64  // of its content
 	inReference := 0 // depth of the open Reference, or 0
 	for file.limit >= 0 {
 		token, err := decoder.Token()
@@ -1496,6 +1581,10 @@ func readMSBuildFile(content []byte, p string, limit int) *msbuildFile {
 					delete(file.removed, item.value) // the file can include the package again
 				}
 			}
+			if file.hidesImports() {
+				file.hidesPackages, file.hidesProjects = true, true
+			}
+			file.changed, file.usual = file.changedPackages(), file.usualLayout()
 			return file
 		}
 		if err != nil {
@@ -1503,9 +1592,12 @@ func readMSBuildFile(content []byte, p string, limit int) *msbuildFile {
 		}
 		switch token := token.(type) {
 		case xml.StartElement:
-			element := openElement{name: strings.ToLower(token.Name.Local)}
+			element := openElement{name: strings.ToLower(token.Name.Local), tag: token.Name.Local[:min(len(token.Name.Local), maxTagLength)]}
 			if len(open) > 0 {
 				element.condition, element.inTarget = open[len(open)-1].condition, open[len(open)-1].inTarget
+				if element.place = open[len(open)-1].place; len(open) < 16 {
+					element.place += "/" + open[len(open)-1].tag
+				}
 			}
 			element.inTarget = element.inTarget || element.name == "target"
 			if condition := strings.TrimSpace(attribute(token, "Condition")); condition != "" || element.name == "otherwise" {
@@ -1521,6 +1613,27 @@ func readMSBuildFile(content []byte, p string, limit int) *msbuildFile {
 				element.condition = inner
 			}
 			open = append(open, element)
+			var assets privateAssets
+			definition := strings.HasSuffix(element.place, "/ItemDefinitionGroup")
+			switch element.name {
+			case "packagereference", "globalpackagereference", "projectreference":
+				assets = file.newPrivateAssets(token, element.name, element.condition, definition)
+				if !placeRE.MatchString(element.place) && slices.ContainsFunc(token.Attr, func(a xml.Attr) bool { return assetsAttributeRE.MatchString(a.Name.Local) }) {
+					file.hidesAssets(element.name)
+				}
+			case "privateassets":
+				if parent := open[max(len(open)-2, 0)]; !placeRE.MatchString(parent.place) {
+					file.hidesAssets(parent.name)
+				}
+			case "_restoregraphentry": // what NuGet reads after the references
+				file.hidesPackages, file.hidesProjects = true, true
+			case "output":
+				if name := strings.TrimSpace(attribute(token, "ItemName")); strings.ContainsAny(name, "$%@") {
+					file.hidesPackages, file.hidesProjects = true, true
+				} else {
+					file.hidesAssets(name)
+				}
+			}
 			if element.name == "reference" && inReference == 0 {
 				inReference = len(open)
 			}
@@ -1529,11 +1642,12 @@ func readMSBuildFile(content []byte, p string, limit int) *msbuildFile {
 			}
 			if !(len(open) > 1 && open[len(open)-2].name == "propertygroup") && (strings.HasSuffix(element.name, "packagereference") || element.name == "packageversion") {
 				open[len(open)-1].version = file.version(element.name, token, element.condition, element.inTarget)
+				open[len(open)-1].version.assets = assets
 			}
 			if property == 0 && len(open) > 1 {
 				parent := open[len(open)-2]
-				if parent.name == "propertygroup" || parent.reference != nil && (element.name == "referenceoutputassembly" || element.name == "isaspireprojectresource") || parent.version != nil && (element.name == "version" || element.name == "versionoverride") {
-					property, text = len(open), nil
+				if parent.name == "propertygroup" || parent.reference != nil && (element.name == "referenceoutputassembly" || element.name == "isaspireprojectresource" || element.name == "privateassets") || parent.version != nil && (element.name == "version" || element.name == "versionoverride" || element.name == "privateassets") {
+					property, text, start = len(open), nil, decoder.InputOffset()
 				}
 			}
 			if sdk := strings.ToLower(attribute(token, "Sdk")); element.name == "import" && sdk != "" && !strings.HasPrefix(sdk, "aspire.") {
@@ -1571,6 +1685,7 @@ func readMSBuildFile(content []byte, p string, limit int) *msbuildFile {
 					}
 				}
 				reference := &msbuildReference{
+					assets:   assets,
 					removes:  removed != "",
 					exclude:  attribute(token, "Exclude"),
 					output:   metadata(token, "ReferenceOutputAssembly"),
@@ -1580,6 +1695,9 @@ func readMSBuildFile(content []byte, p string, limit int) *msbuildFile {
 					file.items[i].reference = reference
 				}
 				open[len(open)-1].reference = reference
+				if definition {
+					file.projectDefaults = append(file.projectDefaults, projectDefault{reference, element.condition})
+				}
 			}
 			if element.condition == nil && !element.inTarget {
 				file.aspire = file.aspire || strings.Contains(strings.ToLower(attribute(token, "Sdk")), "aspire.apphost.sdk") || element.name == "sdk" && strings.EqualFold(attribute(token, "Name"), "Aspire.AppHost.Sdk")
@@ -1591,7 +1709,20 @@ func readMSBuildFile(content []byte, p string, limit int) *msbuildFile {
 		case xml.EndElement:
 			if property == len(open) {
 				element, parent := open[property-1], open[property-2]
-				if parent.reference != nil {
+				if element.name == "privateassets" && parent.name != "propertygroup" {
+					var assets *privateAssets
+					switch parent.name {
+					case "projectreference":
+						assets = &parent.reference.assets
+					case "packagereference":
+						assets = &parent.version.assets
+					}
+					if assets != nil {
+						if assets.value = PrivacyUnknown; element.condition == parent.condition {
+							assets.value = privacyOfElement(content[start:decoder.InputOffset()])
+						}
+					}
+				} else if parent.reference != nil {
 					value := cmp.Or(strings.TrimSpace(string(text)), "?")
 					if element.condition != parent.condition {
 						value = "?"
@@ -1653,6 +1784,9 @@ func (f *msbuildFile) version(name string, element xml.StartElement, condition *
 		version.add(unclearVersion) // a target can run before the restore
 	}
 	ids := cmp.Or(include, update, attribute(element, "Remove"), "*")
+	if include == "" && strings.ContainsAny(ids, `%/\`) {
+		ids = "*" // MSBuild compares paths that it completes, and splits before it unescapes
+	}
 	for id := range strings.SplitSeq(strings.ToLower(msbuildText(ids)), ";") {
 		if id = strings.TrimSpace(id); id == "" {
 			continue
@@ -1701,6 +1835,9 @@ func (f *msbuildFile) property(name, value string, condition *msbuildCondition, 
 		}
 		if len(value) > maxMSBuildValue {
 			value = "$(...)" // unclear
+		}
+		if name == "targetframework" && value != strings.TrimSpace(value) {
+			value = "$(...)" // MSBuild keeps the space, so conditions on the framework do not hold
 		}
 		if f.limit--; strings.Trim(value, "; \t\r\n") != "" {
 			f.frameworkSets = append(f.frameworkSets, frameworkSet{value, condition})

@@ -85,7 +85,7 @@ func (Loader) LoadReachabilityData(ctx context.Context, dir string, packages []s
 		if project != "" {
 			references := views.projectReferences(assets, project)
 			unseen = unseen || !assets.restored(byPath[project].Asked, references, views)
-			views.add(assets, project, references)
+			views.add(assets, project, references, byPath[project].Asked)
 		}
 		for id, pa := range resolved {
 			prev, ok := merged[id]

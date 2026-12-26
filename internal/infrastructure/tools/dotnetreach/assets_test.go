@@ -217,12 +217,12 @@ func TestProjectViewsAreBounded(t *testing.T) {
 	const core = "core/core.csproj"
 	assets := graph(20, 500)
 	views := newProjectViews([]srcimports.DotNetProject{{Path: core}})
-	views.add(assets, core, nil)
+	views.add(assets, core, nil, nil)
 	if !views.agree() {
 		t.Error("one graph is within the limit")
 	}
 	views.kept = maxViewKept - 100
-	views.add(assets, core, nil)
+	views.add(assets, core, nil, nil)
 	if views.agree() {
 		t.Error("more is kept than the limit")
 	}
@@ -233,7 +233,7 @@ func TestProjectViewsAreBounded(t *testing.T) {
 	// but stop comparing when their product exceeds the linear work budget.
 	for _, n := range []int{20, 40, 80, 90, 200, 400, 800} {
 		views = newProjectViews([]srcimports.DotNetProject{{Path: core}})
-		views.add(graph(n, 0), core, nil)
+		views.add(graph(n, 0), core, nil, nil)
 		if views.kept < 24*n {
 			t.Errorf("%d kept for %d exports and views", views.kept, n)
 		}
@@ -251,7 +251,7 @@ func TestProjectViewsAreBounded(t *testing.T) {
 	}
 	views = newProjectViews([]srcimports.DotNetProject{{Path: core}})
 	views.work = maxViewWork - 100
-	views.add(assets, core, nil)
+	views.add(assets, core, nil, nil)
 	if views.agree() {
 		t.Error("more work is done than the limit")
 	}
@@ -270,7 +270,7 @@ func TestLongPathsInGraphsAreBounded(t *testing.T) {
 		t.Fatal(err)
 	}
 	views := newProjectViews([]srcimports.DotNetProject{{Path: deep}})
-	views.add(assets, deep, views.projectReferences(assets, deep))
+	views.add(assets, deep, views.projectReferences(assets, deep), nil)
 	if work := 2 * 5_000 * len(deep) / 16; views.work < work {
 		t.Errorf("%d steps, want at least %d", views.work, work)
 	}

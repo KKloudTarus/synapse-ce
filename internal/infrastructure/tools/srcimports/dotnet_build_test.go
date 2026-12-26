@@ -370,7 +370,7 @@ func TestReadDotNetBuildAskedOfUncertainImports(t *testing.T) {
 		packages := map[string]AskedVersion{}
 		want := map[string]AskedPackages{"net8.0": {Packages: packages}}
 		if project.Path == "app.csproj" {
-			packages["a"] = AskedVersion{Version: "1.0"}
+			packages["a"] = AskedVersion{Version: "1.0", Privacy: Shared}
 			want["net5.0"], want["net6.0"] = AskedPackages{Packages: packages}, AskedPackages{Packages: packages}
 		}
 		if !reflect.DeepEqual(project.Asked, want) {

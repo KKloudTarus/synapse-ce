@@ -644,6 +644,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   they differ, or a version or framework is not certain, no package gets a `not_reachable` verdict. The same holds when central
   transitive pinning is on.
 
+- **A changed `PrivateAssets` no longer hides the use of a NuGet package (#2656).** `PrivateAssets` decides whether a
+  package or project reference reaches the projects that reference this one. The .NET scan took it from the restore graph
+  alone and now compares it with the project files. When a reference in a referenced project became private or public
+  after the restore, or its `PrivateAssets` is not certain, packages that no source uses stay unknown instead of
+  `not_reachable`.
+
 - **A changed project reference no longer hides the use of a NuGet package (#2651).** The .NET scan also compares the
   projects that a project references with its restore graph, and what that graph shows of them with their own graphs.
   When a project reference was added or removed after the restore, or only the referenced project was restored again, no

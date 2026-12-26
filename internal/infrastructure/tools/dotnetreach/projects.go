@@ -51,6 +51,7 @@ type exportedUse struct {
 type export struct {
 	framework targetFramework
 	uses      []exportedUse // sorted: a package and its range, or a project
+	unsure    bool          // whether the project files ask for something else
 	pruned    []uint64      // sorted
 }
 
@@ -148,14 +149,14 @@ func (v *projectViews) projectReferences(assets assetsFile, project string) map[
 }
 
 // sameProjects reports whether the restore had the projects that the project references now.
-func (v *projectViews) sameProjects(asked [][]string, recorded map[uint32]bool) bool {
+func (v *projectViews) sameProjects(asked []srcimports.AskedProject, recorded map[uint32]bool) bool {
 	seen := make(map[uint32]bool, len(recorded))
-	for _, paths := range asked {
-		if !v.spend(1+len(paths), 0) {
-			return false
-		}
+	for _, reference := range asked {
 		found := false
-		for _, p := range paths {
+		for _, p := range reference.Paths {
+			if !v.spend(1+len(p)/16, 0) {
+				return false
+			}
 			if _, ok := recorded[v.paths[p]]; ok {
 				found, seen[v.paths[p]] = true, true
 			}
@@ -172,8 +173,15 @@ func (v *projectViews) sameProjects(asked [][]string, recorded map[uint32]bool) 
 	return true
 }
 
-// add records the graph of the project at the lowercased path project.
-func (v *projectViews) add(assets assetsFile, project string, references map[string]map[uint32]bool) {
+func privacyOf(recorded string) srcimports.Privacy {
+	if strings.EqualFold(recorded, "All") {
+		return srcimports.Private
+	}
+	return srcimports.Shared
+}
+
+// add records the graph of the project at the lowercased path project, for which its files ask now.
+func (v *projectViews) add(assets assetsFile, project string, references map[string]map[uint32]bool, asked map[string]srcimports.AskedPackages) {
 	if v.stale {
 		return
 	}
@@ -187,19 +195,55 @@ func (v *projectViews) add(assets assetsFile, project string, references map[str
 			return
 		}
 		own := export{framework: v.target(name)}
+		alias := strings.ToLower(cmp.Or(framework.TargetAlias, name))
+		now, unclear := asked[""]
+		if !unclear {
+			now = asked[alias]
+		}
 		for id, dependency := range framework.Dependencies {
-			if !strings.EqualFold(dependency.SuppressParent, "All") {
+			id = strings.ToLower(id)
+			recorded := privacyOf(dependency.SuppressParent)
+			if version, known := now.Packages[id]; known {
+				own.unsure = own.unsure || version.Privacy != recorded
+			} else {
+				if !v.spend(len(now.Changed), 0) {
+					return
+				}
+				own.unsure = own.unsure || slices.ContainsFunc(now.Changed, func(ids map[string]bool) bool { return ids[id] || ids[""] })
+			}
+			if recorded == srcimports.Shared {
 				request := cmp.Or(dependency.Override, dependency.Version)
-				key := packageUse(v.text(strings.ToLower(id)), v.text(normalRange(lowestVersion(request))))
+				key := packageUse(v.text(id), v.text(normalRange(lowestVersion(request))))
 				if len(request) > maxVersionLength {
 					request = ""
 				}
 				own.uses = append(own.uses, exportedUse{key: key, request: request})
 			}
 		}
-		for n, reaches := range references[strings.ToLower(cmp.Or(framework.TargetAlias, name))] {
+		privacy := map[uint32]srcimports.Privacy{}
+		for _, reference := range now.Projects {
+			for _, p := range reference.Paths {
+				if !v.spend(1+len(p)/16, 0) {
+					return
+				}
+				n := v.paths[p]
+				if known, twice := privacy[n]; twice && known != reference.Privacy {
+					privacy[n] = srcimports.PrivacyUnknown
+				} else {
+					privacy[n] = reference.Privacy
+				}
+			}
+		}
+		for n, reaches := range references[alias] {
 			if !v.spend(1, 3) {
 				return
+			}
+			recorded := srcimports.Private
+			if reaches {
+				recorded = srcimports.Shared
+			}
+			if now, known := privacy[n]; known {
+				own.unsure = own.unsure || now != recorded
 			}
 			if reaches {
 				own.uses = append(own.uses, exportedUse{key: projectUse | uint64(n)})
@@ -364,15 +408,22 @@ func (v *projectViews) current(seen view, exports []export) bool {
 			chosen = chosen.max(n)
 		}
 	}
-	return chosen == nearest && slices.ContainsFunc(exports, func(own export) bool {
+	found := false
+	for _, own := range exports {
 		// Two zero scores do not establish compatibility. Keep the fallback for
 		// unknown frameworks, including a project with no restore information.
 		if chosen == (nearness{}) && seen.consumer.family != unknownFamily && own.framework.family != unknownFamily {
-			return false
+			continue
 		}
-		// The graph leaves the platform of the chosen framework out.
-		return own.framework.is(seen.framework) && own.framework.nearness(seen.consumer) == chosen && v.same(seen, own)
-	})
+		// The graph leaves the platform of the chosen framework out, so each of these can be it.
+		if own.framework.is(seen.framework) && own.framework.nearness(seen.consumer) == chosen {
+			if own.unsure {
+				return false
+			}
+			found = found || v.same(seen, own)
+		}
+	}
+	return found && chosen == nearest
 }
 
 func (v *projectViews) same(seen view, own export) bool {
