@@ -69,6 +69,8 @@ func (s CheckStatus) Valid() bool {
 const (
 	CheckStaticAnalysis = "static_analysis" // the security rule engine
 	CheckCodeQuality    = "code_quality"    // the code-quality rule engine and its measurement walk
+	CheckSecretScan     = "secret_scan"     // the secret scanner
+	CheckMisconfigScan  = "misconfig_scan"  // the configuration (IaC) scanner
 )
 
 // ReasonChangedLines is the reason of a CheckStaticAnalysis outcome whose findings were kept only on the
@@ -128,8 +130,14 @@ func Qualify(rep Report, outcomes []CheckOutcome) Report {
 	return rep
 }
 
-// AddGap returns a copy of gaps in which dim also lacks the check outcome describes.
+// AddGap returns a copy of gaps in which dim also lacks the check outcome describes. An outcome dim already
+// lacks is not added twice.
 func AddGap(gaps []Gap, dim Dimension, outcome CheckOutcome) []Gap {
+	for _, g := range gaps {
+		if g.Dimension == dim && slices.Contains(g.Missing, outcome) {
+			return gaps
+		}
+	}
 	out := make([]Gap, 0, len(gaps)+1)
 	added := false
 	for _, g := range gaps {
