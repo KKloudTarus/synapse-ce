@@ -326,6 +326,40 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A Go module replaced in `go.work` no longer keeps the checksum of the original module (#2175).** The SBOM
+  took the content checksum of a Go dependency from `go.sum` by the replace directives of `go.mod` only, so a
+  replacement declared in the workspace file left the checksum of the module it replaces. A `go.work` above a
+  module now applies its replacements to the modules it uses, also for the version that the build selects. A
+  `go.work` that does not parse leaves the checksum of each module it names unknown. `go.work` is part of the
+  cache identity, and the producer version is now `ownsbom/0.41.0`, so cached SBOMs are built again.
+
+- **Scan output names unscanned image platforms in SARIF and marks imported image digests as declared (#2551).**
+  An image index with platforms that were not scanned now adds a `toolExecutionNotifications` warning to SARIF.
+  An image configuration that states only its OS, architecture or variant is compared on those fields against
+  the index platform, and its warning names the fields it stated. A CycloneDX export of an imported SBOM marks
+  `synapse:image:digest` and `synapse:image:index_digest` with a `:source` property saying they are
+  `imported SBOM (declared, not verified)`.
+
+- **A Kubernetes object that gives its `kind` or `apiVersion` twice is reported as unassessed (#2550).** When a
+  manifest repeated one of those keys, the object was judged by its first value and a Pod hidden behind a
+  ConfigMap was skipped without a word. Any repeated value that names a built-in kind the rules cover, on an
+  object or an item of a `List`, now counts as an unassessed input and makes IaC coverage partial. A manifest
+  without a repeated identity key is unchanged.
+
+- **A pushed scan with secret or configuration scanning off reports an incomplete gate when a condition reads that scanner (#2553).**
+  A runner with `SYNAPSE_SECRET_SCAN_ENABLED=false` or `SYNAPSE_MISCONFIG_ENABLED=false` used to push an
+  analysis that passed managed gate conditions counting secret or misconfiguration findings. The analysis now
+  names `secret_scan` or `misconfig_scan` as unavailable, keeps those conditions incomplete, names the scanner
+  in the CLI output, and leaves conditions that do not read that scanner
+  settled. A server scan with a scanner switched off is unchanged.
+
+- **Ruby `return(foo rescue 1)` now counts the rescue modifier (#2449).** The tree-sitter Ruby grammar
+  reads this form as a call to `foo` with a bare `rescue` argument, so the cognitive and cyclomatic scores
+  missed the handler and disagreed with the block form and other languages. The metrics walk now recognizes
+  that parse shape, including nesting inside its fallback, while a real `foo.rescue` method call and every
+  other language stays unchanged. The code quality guide also records that `return(foo() rescue 1)` still
+  fails to parse cleanly and leaves its method unmeasured.
+
 - **`gate` and `rating` report the files static analysis skipped (#2560).** A vendored, minified or generated
   file is left out by pattern SAST, and `scan` already warned how many were skipped. `gate` and `rating` now
   print the same warning on stderr, including for an oversized generated file or a file under `deps`. The exit
@@ -540,6 +574,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 - **The console serves its own fonts.** It asked Google Fonts for Inter and JetBrains Mono on every page
   load, its own security policy refused the request, and the browser logged an error and used fallback
   fonts. Both fonts now ship with the console, so a page load makes no request to another host. (#2479)
+
+- **The OpenAPI specification describes a privacy policy that the server accepts.** It named the field categories
+  `process_env` and `file_path` where the server knows `process.env` and `file.path`, said that zero turns a limit off,
+  and did not say that `process.env` must be dropped, so every policy written from it was rejected with 400. Without
+  an active policy an agent starts no detection sensor. The specification now has the server's names and limits and a
+  working example.
 
 - **The project Activity page shows whole gate values and readable chart labels.** Between 1280 and
   1440 px the gate cards cut off the threshold, so `100.0% (>= 80.0%)` read as `100.0% (>= 8`. The cards
