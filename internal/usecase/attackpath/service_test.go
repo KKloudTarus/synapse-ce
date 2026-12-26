@@ -3,6 +3,7 @@ package attackpath
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -291,5 +292,13 @@ func TestServiceExcludesUnpromotableCanonicalFindings(t *testing.T) {
 				t.Fatalf("paths = %#v, want path %v", got.Paths, tc.wantPath)
 			}
 		})
+	}
+}
+
+func TestReachabilityInputIgnoresAnUndecidedClaim(t *testing.T) {
+	f := finding.Finding{ID: "finding", EngagementID: "eng", Reachability: string(judgment.Reachable)}
+	undecided := judgment.Judgment{ID: "undecided", EngagementID: "eng", Capability: judgment.CapReachability, SubjectKind: judgment.SubjectFinding, SubjectID: "finding", Claim: judgment.ReachabilityClaim{Reachable: judgment.ReachUnknown, Tier: judgment.Tier2}, State: judgment.StateConfirmed, EvidenceScore: 100}
+	if got, want := reachabilityInput(f, []judgment.Judgment{undecided}), reachabilityInput(f, nil); !reflect.DeepEqual(got, want) {
+		t.Fatalf("an undecided claim moved the path input: %#v, want %#v", got, want)
 	}
 }

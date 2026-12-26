@@ -46,7 +46,7 @@ func (s *RustScanner) ScanImports(ctx context.Context, dir string) (ports.Source
 	walker := newSourceWalker(s.limits, []string{".rs"}, rustSkipDir)
 	scan, err := walker.walk(ctx, dir, func(path string, content []byte, out *scanAccumulator) {
 		raw := string(content)
-		body := stripLineComments(raw, "//")
+		body := stripRustComments(raw)
 		for _, name := range rustCrateReferences(body) {
 			out.addPackage(name)
 		}

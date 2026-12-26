@@ -362,3 +362,28 @@ func TestNewServiceRejectsNilDeps(t *testing.T) {
 		t.Fatalf("want ErrValidation, got %v", err)
 	}
 }
+
+// The finding's own label stays: "reachable" raises its rank, and "high" is what the dependency graph gives.
+func TestUndecidedJudgmentKeepsTheFindingLabel(t *testing.T) {
+	for _, label := range []string{string(judgment.Reachable), "high"} {
+		undecidedKeepsLabel(t, label)
+	}
+}
+
+func undecidedKeepsLabel(t *testing.T, label string) {
+	t.Helper()
+	a, f, b, j, d := fixture()
+	f.byEng[engID][0].Reachability = label
+	j.byEng[engID][0].Claim = judgment.ReachabilityClaim{Reachable: judgment.ReachUnknown, Tier: judgment.Tier2}
+	svc, err := NewService(a, f, b, j, d, time.Hour, fixedNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	story, err := svc.StoryForAsset(ctxTenant(tenantA), engID, "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(story.Findings) != 1 || story.Findings[0].Reachability != label || story.Findings[0].Reachable != (label == string(judgment.Reachable)) {
+		t.Fatalf("elements = %+v", story.Findings)
+	}
+}

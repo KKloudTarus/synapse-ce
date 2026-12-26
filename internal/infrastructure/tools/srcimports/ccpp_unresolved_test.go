@@ -3,6 +3,7 @@ package srcimports
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -362,5 +363,83 @@ func TestCppScannerCastCallUnderUsingDirective(t *testing.T) {
 	want := []symreach.UnresolvedReference{{Member: "perform", Namespaces: []string{"curl"}, Reason: symreach.UnresolvedUsingNamespace, ModulePath: "a.cpp", Line: 3}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("unresolved = %+v, want %+v", got, want)
+	}
+}
+
+// A call that a partial scan did not see may still be there, so the scanner says when it left a file out.
+func TestCppScanSaysWhetherItReadEveryFile(t *testing.T) {
+	for _, tc := range []struct {
+		name, file, body string
+		complete         bool
+	}{
+		{"parser limit", "b.cpp", strings.Repeat("{", cppMaxNesting+1) + strings.Repeat("}", cppMaxNesting+1), false},
+		{"every file", "b.cpp", "int b;\n", true},
+		{"a file of another language", "b.py", "\xe9", true},
+		{"not UTF-8", "b.cpp", "// caf\xe9\nint b;\n", false},
+		{"too large", "b.cpp", strings.Repeat("//\n", int(defaultScanLimits().maxFileBytes)/3+1), false},
+		{"in an excluded directory", "out/b.cpp", "int b;\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, body := range map[string]string{"a.cpp": "void f() { auto p = make(); p.close(); }\n", tc.file: tc.body} {
+				path := filepath.Join(dir, filepath.FromSlash(name))
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, unresolved, complete, err := NewCppSymbolScanner().ScanSymbolRefsWithCoverage(context.Background(), dir)
+			if err != nil || complete != tc.complete || len(unresolved) == 0 {
+				t.Fatalf("complete = %v, want %v (%d unresolved, err %v)", complete, tc.complete, len(unresolved), err)
+			}
+		})
+	}
+}
+
+// The walk stops at the nesting bound. A call after it stays visible as unresolved.
+func TestCppCallsAfterTheNestingBoundStayUnresolved(t *testing.T) {
+	deep := strings.Repeat("{", cppMaxNesting) + strings.Repeat("}", cppMaxNesting)
+	misses := map[string]string{}
+	const calls = " int r = deflateEnd(0); z.close(); return crc32(0); }\nint inflateEnd(z_stream *s);\nstatic int adler32(int s) { return s; }\nint * adler32(int);\nBox<int> inflateEnd(int);\n"
+	complete := cppFileRefs("void f() { "+deep+calls, func(string, int) {}, func(member, reason string, _ []string, _ int) {
+		misses[member] = reason
+	})
+	want := map[string]string{"deflateEnd": symreach.UnresolvedUnqualifiedCall, "crc32": symreach.UnresolvedUnqualifiedCall, "close": symreach.UnresolvedUnknownReceiver}
+	if complete || !maps.Equal(misses, want) {
+		t.Fatalf("complete=%t misses=%v, want a partial scan with %v", complete, misses, want)
+	}
+}
+
+func TestCppUsingCallAfterTheNestingBoundStaysUnresolved(t *testing.T) {
+	deep := strings.Repeat("{", cppMaxNesting) + strings.Repeat("}", cppMaxNesting)
+	body := "using lib::process;\nvoid f() { " + deep + " process(0); }\nint process(int);\nint process(int n) { return n; }\n"
+	misses := map[string]string{}
+	count := 0
+	complete := cppFileRefs(body, func(string, int) {}, func(member, reason string, _ []string, _ int) {
+		misses[member] = reason
+		count++
+	})
+	want := map[string]string{"process": symreach.UnresolvedUnqualifiedCall}
+	if complete || count != 1 || !maps.Equal(misses, want) {
+		t.Fatalf("complete=%t misses=%v, want a partial scan with %v", complete, misses, want)
+	}
+}
+
+func TestCppCallsAfterNestingBoundAcrossScopes(t *testing.T) {
+	deep := strings.Repeat("{", cppMaxNesting) + strings.Repeat("}", cppMaxNesting)
+	body := "namespace n { void first() { " + deep + " mask * firstCall(); } int * prototype(int); Box<int> other(int); auto v = initializer(); void next() { mask * secondCall(); } }"
+	misses := map[string]string{}
+	cppFileRefs(body, func(string, int) {}, func(member, reason string, _ []string, _ int) { misses[member] = reason })
+	for _, name := range []string{"firstCall", "initializer", "secondCall"} {
+		if misses[name] != symreach.UnresolvedUnqualifiedCall {
+			t.Errorf("missing %s: %v", name, misses)
+		}
+	}
+	for _, name := range []string{"prototype", "other"} {
+		if _, ok := misses[name]; ok {
+			t.Errorf("prototype %s reported: %v", name, misses)
+		}
 	}
 }
