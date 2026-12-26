@@ -14,6 +14,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/memory"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/analysis"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/reachproof"
 )
 
 type withdrawSealer struct{}
@@ -141,6 +142,102 @@ func TestTheTwoSymbolProversLeaveEachOtherAlone(t *testing.T) {
 				}
 				if rows, negative := state(); rows != 1 || !negative {
 					t.Errorf("scan %d: %d judgments, negative = %v, want 1 and true", scan+1, rows, negative)
+				}
+			}
+		})
+	}
+}
+
+func TestLegacyCallgraphNegativeWithdrawnBySymbolRecorder(t *testing.T) {
+	doc := &sbom.SBOM{Components: []sbom.Component{{Name: "lodash", Version: "4.17.15", PURL: lodashPURL}}}
+	graph, result := graphWith("src/a.ts", []modulegraph.Edge{namedEdge("src/a.ts", "chunk")}, nil)
+	result.Complete, result.DeclaredDependencies = true, []string{"lodash"}
+	at := jsprogram.Position{File: "app.js", Line: 1}
+	facts := jsprogram.Document{
+		SchemaVersion: jsprogram.SchemaVersion,
+		Modules:       []jsprogram.Module{{Name: "app", File: "app.js", Pos: at}},
+		Symbols:       []jsprogram.Symbol{{ID: jsprogram.CanonicalSymbolID("app", "<module>"), Module: "app", QualifiedName: "<module>", Name: "app", Kind: jsprogram.SymbolModule, Pos: at}},
+		FilesSeen:     1, FilesParsed: 1,
+	}
+	for name, missingDoc := range map[string]bool{"missing symbols": false, "missing SBOM": true} {
+		t.Run(name, func(t *testing.T) {
+			service, state := stored(t)
+			analyzer, err := NewInterprocAnalyzer(fakeFactsProvider{doc: facts, available: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			old, err := reachproof.NewCoordinatorForLanguage(analyzer, service, fakeAudit{}, fixedClock{}, judgment.Tier2, reachproof.LanguageJavaScript)
+			if err != nil {
+				t.Fatal(err)
+			}
+			encoded := []ports.ReachabilitySubject{{FindingID: "f", Symbols: []string{mustSubject(t, lodashPURL, "template")}}}
+			if _, err := old.Record(t.Context(), "eng", "/ws", encoded); err != nil {
+				t.Fatal(err)
+			}
+			if rows, negative := state(); rows != 1 || !negative {
+				t.Fatalf("legacy result: rows=%d negative=%t", rows, negative)
+			}
+
+			calls, err := NewInterprocRecorder(fakeFactsProvider{doc: facts, available: true}, service, fakeAudit{}, fixedClock{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			bindings, err := NewSymbolRecorder(fakeScanner{graph: graph}, fakeResolver{result: result}, service, fakeAudit{}, fixedClock{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for scan := range 2 {
+				raw := []ports.ReachabilitySubject{{FindingID: "f", PackagePURL: lodashPURL}}
+				if _, err := calls.Record(t.Context(), "eng", "/ws", raw); err != nil {
+					t.Fatal(err)
+				}
+				currentDoc := doc
+				if missingDoc {
+					currentDoc = nil
+				}
+				_, err := bindings.RecordWithSBOM(t.Context(), "eng", "/ws", currentDoc, []ports.ReachabilitySubject{{FindingID: "f"}})
+				if (err != nil) != missingDoc {
+					t.Fatalf("scan %d: %v", scan, err)
+				}
+				if rows, negative := state(); rows != 2 || negative {
+					t.Errorf("scan %d: rows=%d negative=%t", scan, rows, negative)
+				}
+			}
+		})
+	}
+}
+
+func TestPartialAdvisoryKeepsProvenCallWithoutNegative(t *testing.T) {
+	for name, tc := range map[string]struct {
+		symbol   string
+		wantRows int
+		want     judgment.ReachabilityState
+	}{
+		"reachable": {"template", 1, judgment.Reachable},
+		"unreached": {"nonexistent", 0, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			service, _ := stored(t)
+			analyzer := injectEvidence(t, wrapperGraph())
+			coordinator, err := reachproof.NewCoordinatorForLanguage(analyzer, service, fakeAudit{}, fixedClock{}, judgment.Tier2, reachproof.LanguageJSCalls)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw := []ports.ReachabilitySubject{{FindingID: "f", PackagePURL: lodashPURL, Symbols: []string{tc.symbol, "Class.prototype.method"}}}
+			if _, err := coordinator.Record(t.Context(), "eng", "/repo", EncodeNPMSubjects(raw)); err != nil {
+				t.Fatal(err)
+			}
+			rows, err := service.List(t.Context(), "eng")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rows) != tc.wantRows {
+				t.Fatalf("judgments = %+v", rows)
+			}
+			if tc.wantRows > 0 {
+				got := judgment.WinningReachabilityClaims(rows)["f"]
+				if got.Reachable != tc.want {
+					t.Fatalf("claim = %+v", got)
 				}
 			}
 		})

@@ -32,16 +32,18 @@ function isVerdict(claim: Partial<ReachabilityClaim>): boolean {
   return covered && (claim.tier === 'tier-1' || (claim.tier === 'tier-2' && claim.entrypoints_present === true))
 }
 
-/**
- * Drops each "not reachable" that its own analysis has withdrawn with a later undecided result, as the server does.
- * Expects the oldest first.
- */
+// A withdrawal names the exact judgments it replaces, even if timestamps tie or clocks differ.
 function withoutWithdrawn(judgments: Judgment[], claim: (j: Judgment) => Partial<ReachabilityClaim>, publishable: (j: Judgment) => boolean): Judgment[] {
-  const undecidedAt = new Map<string, number>()
-  for (const [index, j] of judgments.entries()) {
-    if (publishable(j) && claim(j).reachable === 'unknown') undecidedAt.set(j.proposedBy, index)
+  const key = (j: Judgment, id: string) => JSON.stringify([j.engagementId, j.subjectId, j.proposedBy, id])
+  const withdrawn = new Set<string>()
+  for (const j of judgments) {
+    if (j.subjectKind !== 'finding' || !publishable(j)) continue
+    const c = claim(j)
+    if (c.reachable !== 'unknown') continue
+    for (const id of c.withdrawn_ids ?? []) withdrawn.add(key(j, id))
   }
-  return judgments.filter((j, index) => !(publishable(j) && claim(j).reachable === 'not_reachable' && (undecidedAt.get(j.proposedBy) ?? -1) > index))
+  if (!withdrawn.size) return judgments
+  return judgments.filter(j => !(j.subjectKind === 'finding' && publishable(j) && claim(j).reachable === 'not_reachable' && withdrawn.has(key(j, j.id))))
 }
 
 /**

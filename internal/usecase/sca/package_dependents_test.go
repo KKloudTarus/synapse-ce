@@ -127,6 +127,11 @@ func dependentsServiceIn(t *testing.T, files map[string]string, dependents ports
 // importVerdicts scans files with the production provers, and returns the verdict of each package.
 func importVerdicts(t *testing.T, files map[string]string, dependents ports.PackageDependents, later ...map[string]string) map[string]judgment.ReachabilityState {
 	t.Helper()
+	return scanImportVerdicts(t, files, dependents, everyComponent{}, later...)
+}
+
+func scanImportVerdicts(t *testing.T, files map[string]string, dependents ports.PackageDependents, source ports.DetectionSource, later ...map[string]string) map[string]judgment.ReachabilityState {
+	t.Helper()
 	must := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -137,7 +142,7 @@ func importVerdicts(t *testing.T, files map[string]string, dependents ports.Pack
 	store := memory.NewJudgmentStore()
 	judgments, err := analysis.NewService(store, dependentsSealer{}, dependentsAudit{}, clock, &dependentsIDs{})
 	must(err)
-	svc, dir := dependentsServiceIn(t, files, dependents, everyComponent{})
+	svc, dir := dependentsServiceIn(t, files, dependents, source)
 	direct := func(ecosystem string) func(context.Context, string) (map[string]bool, bool) {
 		return func(ctx context.Context, dir string) (map[string]bool, bool) {
 			return srcimports.DirectDependencies(ctx, dir, ecosystem)
@@ -424,6 +429,16 @@ func TestReachabilitySubjectsHonorKnownEcosystem(t *testing.T) {
 			}
 			f := finding.Finding{ID: "finding", DedupKey: vulnDedupKey(v)}
 			got := builder([]finding.Finding{f}, []vulnerability.Vulnerability{v}, doc)
+			for _, incomplete := range []*sbom.SBOM{nil, {}} {
+				missing := builder([]finding.Finding{f}, []vulnerability.Vulnerability{v}, incomplete)
+				if actual == eco {
+					if len(missing) != 1 || missing[0].FindingID != f.ID || len(missing[0].Symbols) != 0 {
+						t.Errorf("%s: missing inventory should retain only the finding ID, got %v", eco, missing)
+					}
+				} else if len(missing) != 0 {
+					t.Errorf("%s: unexpected subjects for %q without inventory: %v", eco, actual, missing)
+				}
+			}
 			if (len(got) > 0) != (actual == "" || actual == eco) {
 				t.Errorf("%s builder, %s vulnerability: %v", eco, actual, got)
 			}
@@ -685,6 +700,17 @@ func TestALaterScanWithdrawsANegative(t *testing.T) {
 		"poetry.lock": "[[package]]\nname = \"parent\"\nversion = \"1.0\"\n\n[package.dependencies]\nlib = \"*\"\n\n" +
 			"[[package]]\nname = \"lib\"\nversion = \"1.0\"\n\n[[package]]\nname = \"unused\"\nversion = \"1.0\"\n",
 	}
+	t.Run("finding remains after inventory loses its component", func(t *testing.T) {
+		source := staticVuln{{Source: "static", AdvisoryID: "CVE-2026-0001", Component: "unused", Version: "1.0",
+			PackagePURL: "pkg:pypi/unused@1.0", Severity: shared.SeverityHigh}}
+		if got := scanImportVerdicts(t, files, lockdeps.Reader{}, source); got["unused"] != judgment.NotReachable {
+			t.Fatalf("initial verdicts: %v", got)
+		}
+		missing := map[string]string{"poetry.lock": strings.Replace(files["poetry.lock"], "unused", "other", 1)}
+		if got := scanImportVerdicts(t, files, lockdeps.Reader{}, source, missing); got["unused"] != "" {
+			t.Errorf("stale verdicts: %v", got)
+		}
+	})
 	dynamic := map[string]string{"app.py": "import parent\nimport importlib\nimportlib.import_module(name)\n"}
 	usedByParent := map[string]string{"poetry.lock": strings.Replace(files["poetry.lock"], "lib = \"*\"\n", "lib = \"*\"\nunused = \"*\"\n", 1)}
 	for name, tc := range map[string]struct {

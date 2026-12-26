@@ -434,11 +434,12 @@ func firstPartyWitness(path []string, subject string) []string {
 // OpenVEX not_affected. It satisfies ports.ReachabilityRecorder and composes alongside the other recorders via
 // Service.AddReachabilityRecorder.
 type InterprocRecorder struct {
-	provider  jsFactsProvider
-	judgments recorderPort
-	audit     ports.AuditLogger
-	clock     ports.Clock
-	suppress  bool
+	provider        jsFactsProvider
+	judgments       recorderPort
+	audit           ports.AuditLogger
+	clock           ports.Clock
+	suppress        bool
+	observationLock ports.RunLocker
 }
 
 // NewInterprocRecorder validates and returns the recorder, raise-only by default.
@@ -459,6 +460,12 @@ func (r *InterprocRecorder) WithSuppression(enabled bool) *InterprocRecorder {
 	return r
 }
 
+// WithObservationLock serializes observations for one prover and engagement.
+func (r *InterprocRecorder) WithObservationLock(lock ports.RunLocker) *InterprocRecorder {
+	r.observationLock = lock
+	return r
+}
+
 // Record analyses the target and mints raise-only Tier-2 JavaScript reachability judgments for the subjects
 // whose affected export is proven reached through the first-party call graph.
 //
@@ -469,6 +476,7 @@ func (r *InterprocRecorder) WithSuppression(enabled bool) *InterprocRecorder {
 // parses (keeping the finding id), the same encoding the lexical Tier-2 subject builder uses. A non-npm
 // subject, or a raw symbol that does not normalize to an export, is dropped: raise-only, so a dropped
 // subject only forgoes a positive and never suppresses.
+
 func (r *InterprocRecorder) Record(ctx context.Context, engagementID shared.ID, targetRef string, subjects []ports.ReachabilitySubject) (int, error) {
 	encoded := encodeNPMSubjects(subjects)
 	analyzer, err := NewInterprocAnalyzer(r.provider)
@@ -479,6 +487,7 @@ func (r *InterprocRecorder) Record(ctx context.Context, engagementID shared.ID, 
 	if err != nil {
 		return 0, err
 	}
+	coordinator.WithObservationLock(r.observationLock)
 	if !r.suppress {
 		coordinator = coordinator.WithRaiseOnly()
 	}
@@ -534,20 +543,26 @@ func encodeNPMSubjects(subjects []ports.ReachabilitySubject) []ports.Reachabilit
 		}
 		encoded := make([]string, 0, len(s.Symbols))
 		seen := map[string]bool{}
+		partial := false
 		for _, raw := range s.Symbols {
 			export, ok := jssymbols.NormalizeAffectedSymbol(name, raw)
-			if !ok || seen[export] {
+			if !ok {
+				partial = true
+				continue
+			}
+			if seen[export] {
 				continue
 			}
 			subject, ok := jssymbols.Subject(canonical, export)
 			if !ok {
+				partial = true
 				continue
 			}
 			seen[export] = true
 			encoded = append(encoded, subject)
 		}
 		if len(encoded) > 0 {
-			out = append(out, ports.ReachabilitySubject{FindingID: s.FindingID, Symbols: encoded, UsedByPackages: s.UsedByPackages})
+			out = append(out, ports.ReachabilitySubject{FindingID: s.FindingID, Symbols: encoded, UsedByPackages: s.UsedByPackages || partial})
 		}
 	}
 	return out

@@ -88,10 +88,14 @@ describe('Undecided reachability', () => {
   it('drops a negative that its own analysis has withdrawn', () => {
     const negative = (id: string, proposedBy = 'system:pyimport-scan') =>
       reach(id, { reachable: 'not_reachable', tier: 'tier-1' }, { proposedBy })
-    const withdrawal = reach('withdrawal', { reachable: 'unknown', tier: 'tier-1' }, { proposedBy: 'system:pyimport-scan' })
+    const withdrawal = reach('withdrawal', { reachable: 'unknown', tier: 'tier-1', withdrawn_ids: ['old'] }, { proposedBy: 'system:pyimport-scan' })
     const ids = (list: Judgment[]) => currentJudgments(list).map((j) => j.id)
 
     expect(ids([negative('old'), withdrawal])).toEqual([])
+    expect(ids([withdrawal, negative('old')])).toEqual([])
+    expect(ids([negative('new'), withdrawal, negative('old')])).toEqual(['new'])
+    expect(ids([negative('old'), { ...withdrawal, subjectId: 'another' }])).toEqual(['old'])
+    expect(ids([negative('old'), { ...withdrawal, proposedBy: 'system:callgraph-scan' }])).toEqual(['old'])
     expect(ids([negative('old'), withdrawal, negative('new')])).toEqual(['new'])
     expect(ids([negative('other', 'system:callgraph-scan'), negative('old'), withdrawal])).toEqual(['other'])
     expect(ids([negative('old'), { ...withdrawal, state: 'proposed' }])).toEqual(['old', 'withdrawal'])

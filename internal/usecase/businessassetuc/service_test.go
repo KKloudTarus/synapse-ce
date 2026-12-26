@@ -623,7 +623,11 @@ func TestTheAssetSchemaListsEveryReachabilityValue(t *testing.T) {
 func TestAWithdrawnNegativeIsNoVerdict(t *testing.T) {
 	service, _, _, _, _, judgments, clock := newBusinessAssetService(t)
 	for i, state := range []judgment.ReachabilityState{judgment.NotReachable, judgment.ReachUnknown} {
-		row, err := judgment.New(shared.ID(fmt.Sprint("j", i)), "e1", judgment.CapReachability, judgment.SubjectFinding, "f1", judgment.ReachabilityClaim{Reachable: state, Tier: judgment.Tier1}, "scan", clock.now)
+		claim := judgment.ReachabilityClaim{Reachable: state, Tier: judgment.Tier1}
+		if state == judgment.ReachUnknown {
+			claim.WithdrawnIDs = []shared.ID{"j0"}
+		}
+		row, err := judgment.New(shared.ID(fmt.Sprint("j", i)), "e1", judgment.CapReachability, judgment.SubjectFinding, "f1", claim, "scan", clock.now)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -67,11 +67,15 @@ func TestDeriveReachabilityEvidence(t *testing.T) {
 }
 
 func TestDeriveReachabilityEvidenceIgnoresAWithdrawnNegative(t *testing.T) {
-	rows := []judgment.Judgment{
-		reachJ("f1", judgment.StateConfirmed, judgment.ReachabilityClaim{Reachable: judgment.NotReachable, Tier: judgment.Tier1}),
-		reachJ("f1", judgment.StateConfirmed, judgment.ReachabilityClaim{Reachable: judgment.ReachUnknown, Tier: judgment.Tier1}),
-	}
-	if ev := DeriveReachabilityEvidence(rows, "f1"); ev.Label != LabelNoAnalysis {
-		t.Errorf("label = %q, want %q", ev.Label, LabelNoAnalysis)
+	negative := reachJ("f1", judgment.StateConfirmed, judgment.ReachabilityClaim{Reachable: judgment.NotReachable, Tier: judgment.Tier1})
+	negative.ID, negative.EngagementID, negative.ProposedBy = "negative", "e1", "scan"
+	withdrawal := reachJ("f1", judgment.StateConfirmed, judgment.ReachabilityClaim{
+		Reachable: judgment.ReachUnknown, Tier: judgment.Tier1, WithdrawnIDs: []shared.ID{negative.ID},
+	})
+	withdrawal.ID, withdrawal.EngagementID, withdrawal.ProposedBy = "withdrawal", "e1", "scan"
+	for _, rows := range [][]judgment.Judgment{{negative, withdrawal}, {withdrawal, negative}} {
+		if ev := DeriveReachabilityEvidence(rows, "f1"); ev.Label != LabelNoAnalysis {
+			t.Errorf("label = %q, want %q", ev.Label, LabelNoAnalysis)
+		}
 	}
 }

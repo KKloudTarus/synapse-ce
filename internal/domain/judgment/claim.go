@@ -265,10 +265,11 @@ func (t ReachabilityTier) Valid() bool { return t.Rank() > 0 }
 // ReachabilityClaim is the typed result of a reachability judgment: whether the vulnerable
 // symbol is reachable, by which tier, and along what call path. Confidence is 0..100.
 type ReachabilityClaim struct {
-	Reachable  ReachabilityState `json:"reachable"`
-	Tier       ReachabilityTier  `json:"tier"`
-	Path       []string          `json:"path,omitempty"`
-	Confidence int               `json:"confidence"`
+	WithdrawnIDs []shared.ID       `json:"withdrawn_ids,omitempty"`
+	Reachable    ReachabilityState `json:"reachable"`
+	Tier         ReachabilityTier  `json:"tier"`
+	Path         []string          `json:"path,omitempty"`
+	Confidence   int               `json:"confidence"`
 	// Coverage carries the sound-suppression evidence (EPIC #1042, 0.6): whether the analysis had a
 	// non-empty entry-point set, which of the finding's affected symbols it could NOT answer, and which
 	// reachable-surface constructs it is blind to (reflection, dynamic dispatch, ...). A not_reachable that
@@ -370,27 +371,27 @@ func (c ReachabilityClaim) Supersedes(prior ReachabilityClaim) bool {
 	return cs > ps
 }
 
-// WithoutWithdrawn returns the judgments without the not_reachable ones that their own prover has withdrawn. A prover
-// withdraws such a verdict with a later confirmed claim of the state unknown, because judgments are append-only. Every
-// reader that picks a reachability verdict from a list needs this first. js is in the order in which it was created.
+// WithoutWithdrawn removes explicitly withdrawn negatives from the same finding and prover.
 func WithoutWithdrawn(js []Judgment) []Judgment {
 	type key struct {
-		finding  shared.ID
-		proposer string
+		engagement, finding shared.ID
+		proposer            string
+		id                  shared.ID
 	}
-	withdrawn := map[key]int{} // the index of the last withdrawal
-	for i, j := range js {
-		if claim, ok := findingReachability(j); ok && claim.Reachable == ReachUnknown {
-			withdrawn[key{j.SubjectID, j.ProposedBy}] = i
+	withdrawn := map[key]bool{}
+	for _, j := range js {
+		if c, ok := findingReachability(j); ok && c.Reachable == ReachUnknown {
+			for _, id := range c.WithdrawnIDs {
+				withdrawn[key{j.EngagementID, j.SubjectID, j.ProposedBy, id}] = true
+			}
 		}
 	}
 	if len(withdrawn) == 0 {
 		return js
 	}
 	out := make([]Judgment, 0, len(js))
-	for i, j := range js {
-		claim, ok := findingReachability(j)
-		if last, exists := withdrawn[key{j.SubjectID, j.ProposedBy}]; ok && exists && i < last && claim.Reachable == NotReachable {
+	for _, j := range js {
+		if c, ok := findingReachability(j); ok && c.Reachable == NotReachable && withdrawn[key{j.EngagementID, j.SubjectID, j.ProposedBy, j.ID}] {
 			continue
 		}
 		out = append(out, j)
@@ -462,6 +463,16 @@ func SuppressionResistantFindingIDs(winner map[string]ReachabilityClaim) map[str
 
 // Validate enforces the closed verdict + tier vocabularies and a 0..100 confidence.
 func (c ReachabilityClaim) Validate() error {
+	if len(c.WithdrawnIDs) > 0 {
+		if c.Reachable != ReachUnknown || len(c.WithdrawnIDs) > 4096 {
+			return fmt.Errorf("%w: invalid withdrawn judgments", shared.ErrValidation)
+		}
+		for i, id := range c.WithdrawnIDs {
+			if id.IsZero() || len(id) > 256 || (i > 0 && c.WithdrawnIDs[i-1] >= id) {
+				return fmt.Errorf("%w: withdrawn judgments must be sorted and distinct", shared.ErrValidation)
+			}
+		}
+	}
 	if !c.Reachable.Valid() {
 		return fmt.Errorf("%w: reachability must be reachable|not_reachable|unknown, got %q", shared.ErrValidation, c.Reachable)
 	}

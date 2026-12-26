@@ -336,6 +336,12 @@ func (c *Coordinator) RecordVerdicts(ctx context.Context, engagementID shared.ID
 // left untouched (no churn). Subjects must have DISTINCT FindingIDs (the supersession check reads the
 // stored prior, not in-flight mints) – the post-scan trigger produces one Subject per finding.
 func (c *Coordinator) Record(ctx context.Context, engagementID shared.ID, targetRef string, subjects []ports.ReachabilitySubject) (int, error) {
+	return c.withObservation(ctx, engagementID, func(ctx context.Context) (int, error) {
+		return c.record(ctx, engagementID, targetRef, subjects)
+	})
+}
+
+func (c *Coordinator) withObservation(ctx context.Context, engagementID shared.ID, apply func(context.Context) (int, error)) (int, error) {
 	if engagementID.IsZero() {
 		return 0, fmt.Errorf("%w: engagement id is required", shared.ErrValidation)
 	}
@@ -347,6 +353,10 @@ func (c *Coordinator) Record(ctx context.Context, engagementID shared.ID, target
 		defer release()
 		ctx = leased
 	}
+	return apply(ctx)
+}
+
+func (c *Coordinator) record(ctx context.Context, engagementID shared.ID, targetRef string, subjects []ports.ReachabilitySubject) (int, error) {
 	// One build for the whole engagement: the union of every subject's affected symbols.
 	var allSymbols []string
 	for _, s := range subjects {
@@ -570,14 +580,16 @@ func (s *stringSet) sorted() []string {
 // priorJudgment pairs a stored reachability judgment with its decoded claim (append-only supersession
 // never touches the prior row, so only its id + tier + claim are needed).
 type priorJudgment struct {
-	id        shared.ID
-	tier      judgment.ReachabilityTier
-	claim     judgment.ReachabilityClaim
-	decided   bool           // a publishable verdict exists
-	undecided *priorJudgment // what this coordinator recorded last as undecided
-	negative  *priorJudgment // the not_reachable of this coordinator that suppresses the finding and is not withdrawn
+	id          shared.ID
+	tier        judgment.ReachabilityTier
+	claim       judgment.ReachabilityClaim
+	decided     bool           // a publishable verdict exists
+	undecided   *priorJudgment // what this coordinator recorded last as undecided
+	negativeIDs []shared.ID
+	negative    *priorJudgment // the not_reachable of this coordinator that suppresses the finding and is not withdrawn
 	// unconfirmed holds this coordinator's own proposals whose confirmation failed.
-	unconfirmed []judgment.Judgment
+	unconfirmed            []judgment.Judgment
+	unconfirmedWithdrawals []judgment.Judgment
 }
 
 // mergeSorted returns the distinct values of both lists in order.
@@ -609,12 +621,7 @@ func (c *Coordinator) priorReachability(ctx context.Context, engagementID shared
 			(cur.claim.Reachable != judgment.ReachUnknown || rc.Reachable != judgment.ReachUnknown) {
 			continue // keep the strongest prior, by the order that decides whether a new claim supersedes it
 		}
-		out[j.SubjectID] = priorJudgment{id: j.ID, tier: rc.Tier, claim: rc}
-	}
-	winners := judgment.WinningReachabilityClaims(js)
-	for id, p := range out {
-		p.decided = winners[id.String()].Decided()
-		out[id] = p
+		out[j.SubjectID] = priorJudgment{id: j.ID, tier: rc.Tier, claim: rc, decided: rc.Decided()}
 	}
 	for _, j := range js { // oldest first, so the last one stays
 		claim, ok := j.Claim.(judgment.ReachabilityClaim)
@@ -624,12 +631,17 @@ func (c *Coordinator) priorReachability(ctx context.Context, engagementID shared
 		p := out[j.SubjectID]
 		switch {
 		case j.State == judgment.StateProposed:
-			p.unconfirmed = append(p.unconfirmed, j)
+			if len(claim.WithdrawnIDs) > 0 {
+				p.unconfirmedWithdrawals = append(p.unconfirmedWithdrawals, j)
+			} else {
+				p.unconfirmed = append(p.unconfirmed, j)
+			}
 		case claim.Reachable == judgment.ReachUnknown && j.Publishable():
 			p.undecided = &priorJudgment{id: j.ID, tier: claim.Tier, claim: claim}
 			p.unconfirmed = nil // the last undecided judgment counts, so an older proposal must not follow it
 		case claim.SuppressesFinding() && j.Publishable():
 			p.negative = &priorJudgment{id: j.ID, tier: claim.Tier, claim: claim}
+			p.negativeIDs = append(p.negativeIDs, j.ID)
 			p.unconfirmed = nil // an older proposal could not withdraw this one
 		}
 		out[j.SubjectID] = p
@@ -667,28 +679,31 @@ func (c *Coordinator) withdraw(ctx context.Context, engagementID shared.ID, subj
 
 // withdrawNegative records an undecided judgment after the negative one, and the audit entry names both.
 func (c *Coordinator) withdrawNegative(ctx context.Context, engagementID, findingID shared.ID, p priorJudgment) error {
-	p.negative.unconfirmed = p.unconfirmed
-	return c.mint(ctx, engagementID, findingID, judgment.ReachabilityClaim{Reachable: judgment.ReachUnknown, Tier: c.tier}, *p.negative)
+	p.negative.unconfirmed = p.unconfirmedWithdrawals
+	slices.Sort(p.negativeIDs)
+	return c.mint(ctx, engagementID, findingID, judgment.ReachabilityClaim{Reachable: judgment.ReachUnknown, Tier: c.tier, WithdrawnIDs: slices.Compact(p.negativeIDs)}, *p.negative)
 }
 
 // RecordAnswerable is Record for an analyzer that can answer only some of the subjects. The others lose the negative
 // verdicts that this coordinator gave them in earlier scans, and so do all when err says that the analyzer found none.
 func (c *Coordinator) RecordAnswerable(ctx context.Context, engagementID shared.ID, targetRef string, subjects, answerable []ports.ReachabilitySubject, err error) (int, error) {
-	if err != nil {
-		withdrawn, werr := c.withdraw(ctx, engagementID, subjects)
-		return withdrawn, errors.Join(err, werr)
-	}
-	answered := make(map[shared.ID]bool, len(answerable))
-	for _, sub := range answerable {
-		answered[sub.FindingID] = true
-	}
-	rest := slices.DeleteFunc(slices.Clone(subjects), func(sub ports.ReachabilitySubject) bool { return answered[sub.FindingID] })
-	withdrawn, werr := c.withdraw(ctx, engagementID, rest)
-	if len(answerable) == 0 || ctx.Err() != nil {
-		return withdrawn, werr
-	}
-	minted, err := c.Record(ctx, engagementID, targetRef, answerable) // a failed withdrawal holds no other verdict back
-	return withdrawn + minted, errors.Join(werr, err)
+	return c.withObservation(ctx, engagementID, func(ctx context.Context) (int, error) {
+		if err != nil {
+			withdrawn, werr := c.withdraw(ctx, engagementID, subjects)
+			return withdrawn, errors.Join(err, werr)
+		}
+		answered := make(map[shared.ID]bool, len(answerable))
+		for _, sub := range answerable {
+			answered[sub.FindingID] = true
+		}
+		rest := slices.DeleteFunc(slices.Clone(subjects), func(sub ports.ReachabilitySubject) bool { return answered[sub.FindingID] })
+		withdrawn, werr := c.withdraw(ctx, engagementID, rest)
+		if len(answerable) == 0 || ctx.Err() != nil {
+			return withdrawn, werr
+		}
+		minted, err := c.record(ctx, engagementID, targetRef, answerable) // a failed withdrawal holds no other verdict back
+		return withdrawn + minted, errors.Join(werr, err)
+	})
 }
 
 // Compare the stored form so a claim survives a JSON round trip.

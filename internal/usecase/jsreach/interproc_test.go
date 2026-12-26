@@ -158,6 +158,8 @@ func TestEncodeNPMSubjects(t *testing.T) {
 	subjects := []ports.ReachabilitySubject{
 		// An npm finding with a raw affected symbol: encoded to pkg:npm/...#export, finding id preserved.
 		{FindingID: "f-lodash", PackagePURL: "pkg:npm/lodash@4.17.20", Symbols: []string{"template", "template"}},
+		// A partially unplaceable advisory must not support a negative from only its known export.
+		{FindingID: "f-partial", PackagePURL: "pkg:npm/partial@1.0.0", Symbols: []string{"template", "Class.prototype.method"}},
 		// A non-npm finding (Go): dropped, another recorder answers it.
 		{FindingID: "f-go", PackagePURL: "pkg:golang/github.com/x/y@1.2.3", Symbols: []string{"Foo"}},
 		// No package identity: dropped.
@@ -176,8 +178,8 @@ func TestEncodeNPMSubjects(t *testing.T) {
 	if !reflect.DeepEqual(out, EncodeNPMSubjects(subjects)) {
 		t.Fatalf("encoding is not deterministic: %+v", out)
 	}
-	if len(out) != 1 {
-		t.Fatalf("expected only the npm subject to encode, got %d: %+v", len(out), out)
+	if len(out) != 2 || out[1].FindingID != "f-partial" || !out[1].UsedByPackages || len(out[1].Symbols) != 1 {
+		t.Fatalf("partially placeable subject must retain its valid export without a negative: %+v", out)
 	}
 	if out[0].FindingID != "f-lodash" {
 		t.Fatalf("finding id must be preserved, got %q", out[0].FindingID)

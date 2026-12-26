@@ -71,6 +71,9 @@ func TestAProverWithdrawsItsOwnNegative(t *testing.T) {
 	}
 	no, withdrawal, yes := row("no", "a", NotReachable, Tier1), row("withdrawal", "a", ReachUnknown, Tier1), row("yes", "a", Reachable, Tier1)
 	again, other := row("again", "a", NotReachable, Tier1), row("other", "b", NotReachable, Tier2)
+	withdrawal.Claim = ReachabilityClaim{Reachable: ReachUnknown, Tier: Tier1, WithdrawnIDs: []shared.ID{"no"}}
+	second := withdrawal
+	second.Claim = ReachabilityClaim{Reachable: ReachUnknown, Tier: Tier1, WithdrawnIDs: []shared.ID{"again"}}
 	proposed := withdrawal
 	proposed.State, proposed.EvidenceScore = StateProposed, 0
 	elsewhere := withdrawal
@@ -78,15 +81,15 @@ func TestAProverWithdrawsItsOwnNegative(t *testing.T) {
 	for name, tc := range map[string]struct {
 		rows, want []Judgment
 	}{
-		"nothing withdrawn":       {[]Judgment{no, yes}, []Judgment{no, yes}},
-		"withdrawn":               {[]Judgment{no, withdrawal}, []Judgment{withdrawal}},
-		"given again":             {[]Judgment{no, withdrawal, again}, []Judgment{withdrawal, again}},
-		"withdrawn twice":         {[]Judgment{no, withdrawal, again, withdrawal}, []Judgment{withdrawal, withdrawal}},
-		"another prover":          {[]Judgment{other, no, withdrawal}, []Judgment{other, withdrawal}},
-		"a positive stays":        {[]Judgment{yes, withdrawal}, []Judgment{yes, withdrawal}},
-		"not confirmed":           {[]Judgment{no, proposed}, []Judgment{no, proposed}},
-		"about another finding":   {[]Judgment{no, elsewhere}, []Judgment{no, elsewhere}},
-		"undecided before it all": {[]Judgment{withdrawal, no}, []Judgment{withdrawal, no}},
+		"nothing withdrawn":     {[]Judgment{no, yes}, []Judgment{no, yes}},
+		"withdrawn":             {[]Judgment{no, withdrawal}, []Judgment{withdrawal}},
+		"given again":           {[]Judgment{no, withdrawal, again}, []Judgment{withdrawal, again}},
+		"withdrawn twice":       {[]Judgment{no, withdrawal, again, second}, []Judgment{withdrawal, second}},
+		"another prover":        {[]Judgment{other, no, withdrawal}, []Judgment{other, withdrawal}},
+		"a positive stays":      {[]Judgment{yes, withdrawal}, []Judgment{yes, withdrawal}},
+		"not confirmed":         {[]Judgment{no, proposed}, []Judgment{no, proposed}},
+		"about another finding": {[]Judgment{no, elsewhere}, []Judgment{no, elsewhere}},
+		"reordered withdrawal":  {[]Judgment{withdrawal, no}, []Judgment{withdrawal}},
 	} {
 		if got := WithoutWithdrawn(tc.rows); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s: got %v, want %v", name, got, tc.want)
@@ -94,5 +97,24 @@ func TestAProverWithdrawsItsOwnNegative(t *testing.T) {
 	}
 	if winner := WinningReachabilityClaims([]Judgment{no, withdrawal})["f"]; winner.SuppressesFinding() || winner.Decided() {
 		t.Errorf("a withdrawn negative still wins: %+v", winner)
+	}
+}
+
+func TestWithdrawalClaimRoundTrip(t *testing.T) {
+	claim := ReachabilityClaim{Reachable: ReachUnknown, Tier: Tier1, WithdrawnIDs: []shared.ID{"a", "b"}}
+	data, err := MarshalClaim(claim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := UnmarshalClaim(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, claim) {
+		t.Fatalf("round trip = %+v", got)
+	}
+	claim.WithdrawnIDs = []shared.ID{"b", "a"}
+	if err := claim.Validate(); err == nil {
+		t.Fatal("unsorted ids accepted")
 	}
 }

@@ -659,3 +659,68 @@ func TestEveryProverHasItsOwnIdentity(t *testing.T) {
 		t.Error("the JavaScript call graph cannot support a negative")
 	}
 }
+
+// Pause the proof between reading history and publishing its result.
+type pausedHistory struct {
+	*storedJudgments
+	read, resume chan struct{}
+}
+
+func (p pausedHistory) List(ctx context.Context, engagement shared.ID) ([]judgment.Judgment, error) {
+	rows, err := p.storedJudgments.List(ctx, engagement)
+	close(p.read)
+	select {
+	case <-p.resume:
+		return rows, err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func TestWithdrawalWaitsForConcurrentProof(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	store := &storedJudgments{}
+	paused := pausedHistory{store, make(chan struct{}), make(chan struct{})}
+	lock := observationTestLock{held: make(chan struct{}, 1), blocked: make(chan struct{}, 1)}
+	inconclusive, err := NewCoordinator(fakeAnalyzer{}, store, &fakeAudit{}, fakeClock{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof, err := NewCoordinator(fakeAnalyzer{res: []reachability.Result{{Symbol: "x"}}, complete: true}, paused, &fakeAudit{}, fakeClock{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	subjects := []ports.ReachabilitySubject{{FindingID: "f", Symbols: []string{"x"}}}
+	published, withdrawn := make(chan error, 1), make(chan error, 1)
+	go func() {
+		_, err := proof.WithObservationLock(lock).Record(ctx, "eng", "/src", subjects)
+		published <- err
+	}()
+	select {
+	case <-paused.read:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	go func() {
+		_, err := inconclusive.WithObservationLock(lock).RecordAnswerable(ctx, "eng", "/src", subjects, nil, nil)
+		withdrawn <- err
+	}()
+	select {
+	case <-lock.blocked:
+	case err := <-withdrawn:
+		t.Fatalf("withdrawal did not wait for the proof: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	close(paused.resume)
+	if err := <-published; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-withdrawn; err != nil {
+		t.Fatal(err)
+	}
+	if len(store.rows) != 2 || judgment.WinningReachabilityClaims(store.rows)["f"].SuppressesFinding() {
+		t.Fatalf("overlapping observations: %v", store.rows)
+	}
+}

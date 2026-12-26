@@ -72,7 +72,7 @@ func TestIndexReachabilitySkipsUndecided(t *testing.T) {
 func TestIndexReachabilitySkipsAWithdrawnNegative(t *testing.T) {
 	negative := judgment.Judgment{ID: "n", Capability: judgment.CapReachability, SubjectKind: judgment.SubjectFinding, SubjectID: "f", State: judgment.StateConfirmed, EvidenceScore: 100, ProposedBy: "a", Claim: judgment.ReachabilityClaim{Reachable: judgment.NotReachable, Tier: judgment.Tier1}}
 	withdrawal := negative
-	withdrawal.ID, withdrawal.Claim = "w", judgment.ReachabilityClaim{Reachable: judgment.ReachUnknown, Tier: judgment.Tier1}
+	withdrawal.ID, withdrawal.Claim = "w", judgment.ReachabilityClaim{Reachable: judgment.ReachUnknown, Tier: judgment.Tier1, WithdrawnIDs: []shared.ID{negative.ID}}
 	if got := indexReachability([]judgment.Judgment{negative, withdrawal}); len(got) != 0 {
 		t.Fatalf("index = %+v, want none", got)
 	}

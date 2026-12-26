@@ -641,7 +641,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   The analysis now withdraws its own earlier verdict with a new judgment, and the audit log names both.
   The finding panel hides the withdrawn verdict. The JavaScript call-graph analysis has its own identity,
   `system:jscallgraph-scan`, in the judgments and the audit log. A repeated proof lowers the priority of a finding only
-  once.
+  once. Pause scans and upgrade all judgment readers together before resuming writes. See the
+  [upgrade instructions](docs/guide/deployment.md#upgrading-reachability-judgments) for rollback limits.
 
 - **Assigned keys that contain symbols are detected.** `generic-secret` accepted only letters, digits and
   base64 punctuation, so it missed a Django `SECRET_KEY`, the WordPress keys and salts, and generated

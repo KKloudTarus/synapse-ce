@@ -20,11 +20,12 @@ import (
 // every subject would then miss and be sealed as not-reachable. Handing the document over makes that
 // class of false negative impossible rather than unlikely.
 type Recorder struct {
-	scanner   importScanner
-	resolver  importResolver
-	judgments recorderPort
-	audit     ports.AuditLogger
-	clock     ports.Clock
+	scanner         importScanner
+	resolver        importResolver
+	judgments       recorderPort
+	audit           ports.AuditLogger
+	clock           ports.Clock
+	observationLock ports.RunLocker
 }
 
 // recorderPort is the narrow judgment-lifecycle slice the reachproof coordinator needs.
@@ -42,6 +43,12 @@ func NewRecorder(scanner importScanner, resolver importResolver, judgments recor
 	return &Recorder{scanner: scanner, resolver: resolver, judgments: judgments, audit: audit, clock: clock}, nil
 }
 
+// WithObservationLock serializes observations for one prover and engagement.
+func (r *Recorder) WithObservationLock(lock ports.RunLocker) *Recorder {
+	r.observationLock = lock
+	return r
+}
+
 // RecordWithSBOM analyses the target against doc and mints Tier-1 JavaScript reachability judgments.
 //
 // Subjects the analyzer cannot answer for — a transitive package, or one absent from this document — are
@@ -50,10 +57,8 @@ func NewRecorder(scanner importScanner, resolver importResolver, judgments recor
 //
 // A fresh analyzer is built per call so the handed-over document is never shared between concurrent
 // scans. A no-coverage error aborts the whole pass and mints nothing.
+
 func (r *Recorder) RecordWithSBOM(ctx context.Context, engagementID shared.ID, targetRef string, doc *sbom.SBOM, subjects []ports.ReachabilitySubject) (int, error) {
-	if doc == nil {
-		return 0, fmt.Errorf("%w: jsreach recorder needs the sbom the subjects were minted from", shared.ErrValidation)
-	}
 	analyzer, err := New(r.scanner, r.resolver, staticSBOM{doc: doc})
 	if err != nil {
 		return 0, err
@@ -64,6 +69,11 @@ func (r *Recorder) RecordWithSBOM(ctx context.Context, engagementID shared.ID, t
 	)
 	if err != nil {
 		return 0, err
+	}
+	coordinator.WithObservationLock(r.observationLock)
+	if doc == nil {
+		err := fmt.Errorf("%w: jsreach recorder needs the sbom the subjects were minted from", shared.ErrValidation)
+		return coordinator.RecordAnswerable(ctx, engagementID, targetRef, subjects, nil, err)
 	}
 	answerable, err := analyzer.answerableSubjects(ctx, targetRef, subjects)
 	return coordinator.RecordAnswerable(ctx, engagementID, targetRef, subjects, answerable, err)

@@ -391,7 +391,7 @@ func undecidedKeepsLabel(t *testing.T, label string) {
 func TestAWithdrawnNegativeIsNotCited(t *testing.T) {
 	negative := judgment.Judgment{ID: "j-negative", EngagementID: engID, Capability: judgment.CapReachability, SubjectKind: judgment.SubjectFinding, SubjectID: "F-1", State: judgment.StateConfirmed, EvidenceScore: 90, ProposedBy: "scan", Claim: judgment.ReachabilityClaim{Reachable: judgment.NotReachable, Tier: judgment.Tier1}}
 	withdrawal := negative
-	withdrawal.ID, withdrawal.Claim = "j-withdrawal", judgment.ReachabilityClaim{Reachable: judgment.ReachUnknown, Tier: judgment.Tier1}
+	withdrawal.ID, withdrawal.Claim = "j-withdrawal", judgment.ReachabilityClaim{Reachable: judgment.ReachUnknown, Tier: judgment.Tier1, WithdrawnIDs: []shared.ID{negative.ID}}
 	a, f, b, j, d := fixture()
 	j.byEng[engID] = []judgment.Judgment{negative, withdrawal}
 	svc, err := NewService(a, f, b, j, d, time.Hour, fixedNow)

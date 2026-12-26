@@ -33,7 +33,7 @@ func (s *Service) SetPackageMentions(m ports.PackageMentions, names func(purlTyp
 
 // recordsImportReachability reports whether a recorder is configured that reads UsedByPackages.
 func (s *Service) recordsImportReachability() bool {
-	return s.reachability != nil || s.pyReachability != nil || s.pySymbolReachability != nil || s.jsReachability != nil ||
+	return s.reachability != nil || s.jsCallgraphReachability != nil || s.pyReachability != nil || s.pySymbolReachability != nil || s.jsReachability != nil ||
 		s.jsSymbolReachability != nil || len(s.srcReachability) > 0
 }
 

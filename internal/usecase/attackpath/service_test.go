@@ -78,7 +78,7 @@ func TestServiceTenantScopedQuery(t *testing.T) {
 	}
 	negative := judgment.Judgment{ID: "n", EngagementID: "eng", Capability: judgment.CapReachability, SubjectKind: judgment.SubjectFinding, SubjectID: "f", State: judgment.StateConfirmed, EvidenceScore: 90, ProposedBy: "scan", Claim: judgment.ReachabilityClaim{Reachable: judgment.NotReachable, Tier: judgment.Tier1}}
 	withdrawal := negative
-	withdrawal.ID, withdrawal.Claim = "w", judgment.ReachabilityClaim{Reachable: judgment.ReachUnknown, Tier: judgment.Tier1}
+	withdrawal.ID, withdrawal.Claim = "w", judgment.ReachabilityClaim{Reachable: judgment.ReachUnknown, Tier: judgment.Tier1, WithdrawnIDs: []shared.ID{negative.ID}}
 	for paths, rows := range [][]judgment.Judgment{{negative}, {negative, withdrawal}} { // no path, then one
 		svc, err := NewService(assets, bindings, findings, imported, fixedJudgments{rows: rows}, engagements, ap.Limits{MaxLength: 12, MaxPaths: 100, MaxDuration: time.Second})
 		if err != nil {

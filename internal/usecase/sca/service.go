@@ -112,13 +112,14 @@ type Service struct {
 	strictSources                    bool                            // when true, any detection-source error aborts the scan; default degrades (skip + warn)
 	detectionPriority                string                          // server default detection priority (comprehensive|precise); empty = comprehensive
 	reachability                     ports.ReachabilityRecorder      // optional deterministic Tier-2 reachability proof (Go call-graph)
-	goBinaryReachability             ports.ReachabilityRecorder      // optional raise-only Go binary reachability
-	pyReachability                   ports.ReachabilityRecorder      // optional deterministic Tier-1 Python import-reachability proof
-	pySymbolReachability             ports.ReachabilityRecorder      // optional deterministic Tier-2 Python semantic call-graph proof
-	rustSymbolReachability           ports.ReachabilityRecorder      // optional deterministic Tier-2 Rust affected-symbol reachability (raise-only)
-	jsReachability                   jsSBOMReachabilityRecorder      // optional deterministic Tier-1 JavaScript import-reachability proof
-	jsSymbolReachability             jsSBOMReachabilityRecorder      // optional deterministic Tier-2 JavaScript affected-export proof
-	packageDependents                ports.PackageDependents         // reads which packages other packages use; nil allows no import-based negative
+	jsCallgraphReachability          ports.ReachabilityRecorder
+	goBinaryReachability             ports.ReachabilityRecorder // optional raise-only Go binary reachability
+	pyReachability                   ports.ReachabilityRecorder // optional deterministic Tier-1 Python import-reachability proof
+	pySymbolReachability             ports.ReachabilityRecorder // optional deterministic Tier-2 Python semantic call-graph proof
+	rustSymbolReachability           ports.ReachabilityRecorder // optional deterministic Tier-2 Rust affected-symbol reachability (raise-only)
+	jsReachability                   jsSBOMReachabilityRecorder // optional deterministic Tier-1 JavaScript import-reachability proof
+	jsSymbolReachability             jsSBOMReachabilityRecorder // optional deterministic Tier-2 JavaScript affected-export proof
+	packageDependents                ports.PackageDependents    // reads which packages other packages use; nil allows no import-based negative
 	packageMentions                  ports.PackageMentions
 	packageNames                     func(purlType, pkg string) []string
 	srcReachability                  map[string]ports.ReachabilityRecorder // optional Tier-1 provers keyed by package-URL type
@@ -885,6 +886,11 @@ func (s *Service) attachCompliance(result *ScanResult) {
 // reachability judgments. Best-effort + opt-in: a no-coverage/un-buildable target leaves the prior
 // reachability tier standing (never a false "not reachable"). A setter keeps NewService call sites unchanged.
 func (s *Service) SetReachability(r ports.ReachabilityRecorder) { s.reachability = r }
+
+// SetJSCallgraphReachability configures JavaScript call graph proofs.
+func (s *Service) SetJSCallgraphReachability(r ports.ReachabilityRecorder) {
+	s.jsCallgraphReachability = r
+}
 
 // SetGoBinaryReachability wires the raise-only Go binary reachability recorder.
 func (s *Service) SetGoBinaryReachability(r ports.ReachabilityRecorder) { s.goBinaryReachability = r }
@@ -5527,8 +5533,14 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 		use = s.packageUseIn(ctx, ws.Dir, result.Findings, result.Vulnerabilities, result.SBOM)
 	}
 	if opts.scansVulnerabilities() && s.reachability != nil {
-		if subs := reachabilitySubjects(result.Findings, result.Vulnerabilities); len(subs) > 0 {
+		if subs := goReachabilitySubjects(result.Findings, result.Vulnerabilities); len(subs) > 0 {
 			_, _ = s.reachability.Record(ctx, engagementID, ws.Dir, use.mark(subs))
+		}
+	}
+
+	if opts.scansVulnerabilities() && s.jsCallgraphReachability != nil {
+		if subs := jsCallgraphSubjects(result.Findings, result.Vulnerabilities); len(subs) > 0 {
+			_, _ = s.jsCallgraphReachability.Record(ctx, engagementID, ws.Dir, use.mark(subs))
 		}
 	}
 
