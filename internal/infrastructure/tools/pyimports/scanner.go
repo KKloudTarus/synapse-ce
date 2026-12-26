@@ -51,22 +51,47 @@ var skipDir = map[string]bool{
 // interpreterLibRE names the directory of an interpreter's standard library: lib/python3.12, or Lib on Windows.
 var interpreterLibRE = regexp.MustCompile(`^(?:python\d[\d.]*|Lib)$`)
 
-// skippedDir reports whether the directory at path holds something other than first-party source: an entry of
-// skipDir, an unpacked egg, or the standard library of an interpreter (conda and embedded Python install it as
-// ordinary source). Everything else is read. A virtual environment is no exception, because an application can
-// live in the directory that `python -m venv` was run for; the packages installed there are in site-packages.
-func skippedDir(path, name string) bool {
-	switch {
+// eggsDirRE matches the directory in which buildout unpacks eggs: eggs, or since version 5 eggs/v5 and eggs/v5/cp313.
+var eggsDirRE = regexp.MustCompile(`(?:^|/)eggs(?:/v\d+(?:/[^/]+)?)?$`)
+
+// skippedDir reports whether the directory at rel holds something other than first-party source: an entry of
+// skipDir, an egg that buildout unpacked, or the standard library of an interpreter (conda and embedded Python
+// install it as ordinary source). An egg elsewhere can be the project's own plugin. Everything else is read. A
+// virtual environment is no exception, because an application can live in the directory that `python -m venv` was
+// run for; the packages installed there are in site-packages.
+//
+// The path is relative to the scanned directory, so nothing above that directory affects the answer.
+func (t *tree) skippedDir(rel string) bool {
+	switch name := filepath.Base(rel); {
 	case skipDir[name]:
 		return true
 	case strings.HasSuffix(name, ".egg"):
-		return exists(path, "EGG-INFO")
+		return eggsDirRE.MatchString(filepath.ToSlash(filepath.Dir(rel))) && t.has(rel, "EGG-INFO")
 	}
-	return isInterpreterLib(path)
+	return t.isInterpreterLib(rel)
 }
 
-func isInterpreterLib(path string) bool {
-	return interpreterLibRE.MatchString(filepath.Base(path)) && exists(path, "os.py") && exists(path, "site.py")
+// isInterpreterLib requires the interpreter itself where an installation has it: bin/python3.12 for
+// lib/python3.12, python.exe or Scripts/python.exe for Lib. A project can have a directory with one of these names.
+func (t *tree) isInterpreterLib(rel string) bool {
+	parent, name := filepath.Dir(rel), filepath.Base(rel)
+	if !interpreterLibRE.MatchString(name) || !t.has(rel, "os.py") || !t.has(rel, "site.py") {
+		return false
+	}
+	if name == "Lib" {
+		return t.has(parent, "python.exe") || t.has(parent, "Scripts", "python.exe")
+	}
+	if lib := filepath.Base(parent); lib != "lib" && lib != "lib64" {
+		return false
+	}
+	prefix := filepath.Dir(parent)
+	return t.has(prefix, "bin", name) || t.has(prefix, "bin", name+".exe")
+}
+
+// has reports whether the path that elements join to exists in the scanned directory.
+func (t *tree) has(elements ...string) bool {
+	_, err := t.root.Lstat(filepath.Join(elements...))
+	return err == nil
 }
 
 func exists(dir, name string) bool {
@@ -170,13 +195,15 @@ func (t *tree) hidesSource(path string, maxFiles int) bool {
 		return true
 	}
 	name := filepath.Base(path)
+	script := scriptCandidate(name)
 	switch ext := filepath.Ext(name); {
 	case info.IsDir():
 		state := t.state(rel)
-		return state == dirAbsent || state == dirSkipped && !isInterpreterLib(target) // lib/python3.1 -> python3.11
-	case ext == "" && parent == dirRead && scriptCandidate(target) && info.Mode().IsRegular():
-		return false // the walk reads script candidates under their own names
-	case ext == "" && (parent == dirSkipped || !isPython(target)):
+		return state == dirAbsent || state == dirSkipped && !t.isInterpreterLib(rel) // lib/python3.1 -> python3.11
+	case script && parent == dirRead && scriptCandidate(target) &&
+		(info.Mode().IsRegular() || info.Mode()&fs.ModeSymlink != 0 && !exemptLink(target)):
+		return false // the walk judges script candidates, and links to them, under their own names
+	case script && (parent == dirSkipped || !isPython(target)):
 		if !info.Mode().IsRegular() || t.probed >= maxFiles {
 			return true
 		}
@@ -187,7 +214,7 @@ func (t *tree) hidesSource(path string, maxFiles int) bool {
 	case info.Mode()&fs.ModeSymlink != 0 && exemptLink(target):
 		return true // the walk judges any other link itself
 	default:
-		return isPython(name) && !isPython(target)
+		return (isPython(name) || unreadSource[ext]) && !isPython(target)
 	}
 }
 
@@ -229,7 +256,7 @@ func (t *tree) state(rel string) dirState {
 			switch info, err := os.Lstat(path); {
 			case err != nil || !info.IsDir():
 				state = dirAbsent
-			case skippedDir(path, filepath.Base(rel)):
+			case t.skippedDir(rel):
 				state = dirSkipped
 			}
 		}
@@ -311,7 +338,7 @@ func (s *Scanner) ScanImports(ctx context.Context, dir string) (ports.PyImportGr
 			return ctx.Err()
 		}
 		if d.IsDir() {
-			if path != dir && skippedDir(path, d.Name()) {
+			if rel, err := filepath.Rel(dir, path); path != dir && err == nil && tree.skippedDir(rel) {
 				return fs.SkipDir
 			}
 			return nil

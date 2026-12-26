@@ -454,19 +454,39 @@ var exemptFromCoverage = map[string]bool{
 	"vendor": true, "node_modules": true, ".git": true, ".hg": true, ".svn": true,
 }
 
-// cargoMayReferenceOutput conservatively identifies source path declarations in excluded output.
+// cargoMayReferenceOutput conservatively identifies source path declarations in excluded output. The name counts only
+// as a whole path component, so src/target.rs does not name target.
 func cargoMayReferenceOutput(manifest []byte, output string) bool {
 	for _, line := range strings.Split(string(manifest), "\n") {
-		if strings.Contains(line, `\u`) || strings.Contains(line, `\U`) {
+		if strings.Contains(line, `\u`) || strings.Contains(line, `\U`) || strings.Contains(line, `\x`) { // escapes in TOML 1.1
 			return true
 		}
 		if (strings.Contains(line, "path") || strings.Contains(line, "build")) && strings.Contains(line, "=") {
-			if strings.Contains(line, output) || strings.Contains(line, `"""`) || strings.Contains(line, "'''") {
+			if namesPathComponent(line, output) || strings.Contains(line, `"""`) || strings.Contains(line, "'''") {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// namesPathComponent reports whether name occurs in line between path separators or quotes. It allocates nothing,
+// because a hostile manifest can be one line of maxFileBytes.
+func namesPathComponent(line, name string) bool {
+	const separators = `/\"'`
+	for start := 0; ; {
+		i := strings.Index(line[start:], name)
+		if i < 0 {
+			return false
+		}
+		i += start
+		end := i + len(name)
+		if (i == 0 || strings.IndexByte(separators, line[i-1]) >= 0) &&
+			(end == len(line) || strings.IndexByte(separators, line[end]) >= 0) {
+			return true
+		}
+		start = i + 1
+	}
 }
 
 // directoryHasSource reports whether an excluded directory holds at least one supported or unread file, or a

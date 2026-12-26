@@ -310,10 +310,24 @@ func TestCargoExplicitTargetInOutputIsIncomplete(t *testing.T) {
 	}
 }
 
+func TestCargoLiteralPathInOutputIsIncomplete(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "Cargo.toml"), "[lib]\npath = 'target/lib.rs'\n")
+	writeFile(t, filepath.Join(root, "src", "main.rs"), "use serde::Serialize;\n")
+	writeFile(t, filepath.Join(root, "target", "lib.rs"), "use openssl::ssl;\n")
+	graph, err := NewRustScanner().ScanImports(t.Context(), root)
+	if err != nil || graph.Complete() {
+		t.Fatalf("graph = %+v, err %v, want incomplete", graph, err)
+	}
+}
+
 func TestCargoNormalPathsDoNotDegradeBuildOutput(t *testing.T) {
 	for _, manifest := range []string{
 		"[lib]\npath = \"src/lib.rs\"\n",
 		"[dependencies]\nlocal = { path = \"../local\" }\n",
+		"[lib]\npath = \"src/target.rs\"\n",
+		"[dependencies]\ntarget = { path = \"../target-lib\" }\n",
+		"[target.'cfg(target_os = \"linux\")'.build-dependencies]\ncc = \"1\"\n",
 	} {
 		root := t.TempDir()
 		writeFile(t, filepath.Join(root, "Cargo.toml"), manifest)
@@ -358,10 +372,13 @@ func TestCargoManifestReadsShareAggregateBudget(t *testing.T) {
 }
 
 func TestCargoMemberPathIntoWorkspaceOutputIsIncomplete(t *testing.T) {
-	for _, member := range []string{"app", "zlib"} {
+	for member, declared := range map[string]string{
+		"app": "'../target/lib.rs'", "zlib": "'../target/lib.rs'", "dots": `"./../target/./lib.rs"`, "windows": `'..\target\lib.rs'`,
+		"escaped": `"..\x2ftarget/lib.rs"`, "hidden": `"../\x74arget/lib.rs"`,
+	} {
 		root := t.TempDir()
 		writeFile(t, filepath.Join(root, "Cargo.toml"), "[workspace]\nmembers = ['"+member+"']\n")
-		writeFile(t, filepath.Join(root, member, "Cargo.toml"), "[lib]\npath = '../target/lib.rs'\n")
+		writeFile(t, filepath.Join(root, member, "Cargo.toml"), "[lib]\npath = "+declared+"\n")
 		writeFile(t, filepath.Join(root, member, "src", "main.rs"), "use serde::Serialize;\n")
 		writeFile(t, filepath.Join(root, "target", "lib.rs"), "use openssl::ssl;\n")
 		g, err := NewRustScanner().ScanImports(t.Context(), root)

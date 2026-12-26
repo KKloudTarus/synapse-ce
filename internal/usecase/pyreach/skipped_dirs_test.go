@@ -48,7 +48,18 @@ func TestSkippedDirectoriesHideNoImport(t *testing.T) {
 		"virtualenv 20.25":           {map[string]string{"env/bin/activate": "", "env/bin/activate_this.py": strings.Replace(olderActivation, "}))", "})", 1)}, false},
 		"older virtualenv":           {map[string]string{"env/bin/activate": "", "env/bin/activate_this.py": olderActivation}, false},
 		"import in activate_this.py": {map[string]string{"env/bin/activate": "", "env/bin/activate_this.py": use}, true},
-		"interpreter library":        {map[string]string{"env/lib/python3.12/os.py": "", "env/lib/python3.12/site.py": "", "env/lib/python3.12/x.py": use}, false},
+		"interpreter library":        {map[string]string{"env/lib/python3.12/os.py": "", "env/lib/python3.12/site.py": "", "env/bin/python3.12": "", "env/lib/python3.12/x.py": use}, false},
+		"embedded interpreter":       {map[string]string{"rt/python.exe": "", "rt/Lib/os.py": "", "rt/Lib/site.py": "", "rt/Lib/x.py": use}, false},
+		"own tree named python3.12":  {map[string]string{"lib/python3.12/os.py": "", "lib/python3.12/site.py": "", "lib/python3.12/x.py": use}, true},
+		"own tree named Lib":         {map[string]string{"app/Lib/os.py": "", "app/Lib/site.py": "", "app/Lib/x.py": use}, true},
+		"src/python3.12":             {map[string]string{"bin/python3.12": "", "src/python3.12/os.py": "", "src/python3.12/site.py": "", "src/python3.12/x.py": use}, true},
+		"bin without interpreter":    {map[string]string{"bin/run.sh": "", "lib/python3.12/os.py": "", "lib/python3.12/site.py": "", "lib/python3.12/x.py": use}, true},
+		"MSYS2 interpreter":          {map[string]string{"rt/bin/python3.12.exe": "", "rt/lib/python3.12/os.py": "", "rt/lib/python3.12/site.py": "", "rt/lib/python3.12/x.py": use}, false},
+		"older Windows virtualenv":   {map[string]string{"env/Scripts/python.exe": "", "env/Lib/os.py": "", "env/Lib/site.py": "", "env/Lib/x.py": use}, false},
+		"buildout 5 egg":             {map[string]string{"eggs/v5/requests-2.egg/EGG-INFO/PKG-INFO": "", "eggs/v5/requests-2.egg/x.py": use}, false},
+		"buildout 5 egg with ABI":    {map[string]string{"eggs/v5/cp313/requests-2.egg/EGG-INFO/PKG-INFO": "", "eggs/v5/cp313/requests-2.egg/x.py": use}, false},
+		"egg without EGG-INFO":       {map[string]string{"eggs/foo.egg/x.py": use}, true},
+		"own unpacked egg":           {map[string]string{"plugins/foo.egg/EGG-INFO/PKG-INFO": "", "plugins/foo.egg/x.py": use}, true},
 		"own os.py and site.py":      {map[string]string{"rt/os.py": "", "rt/site.py": "", "rt/app/x.py": use}, true},
 		"script beside conda-meta":   {map[string]string{"conda-meta/history": "", "app/tool": "#!/usr/bin/python3\n" + use}, true},
 		"windowed script":            {map[string]string{"app/x.pyw": use}, true},
@@ -68,6 +79,32 @@ func TestSkippedDirectoriesHideNoImport(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("directories above the scan root", func(t *testing.T) {
+		above := t.TempDir()
+		root := filepath.Join(above, "eggs")
+		tree := project(t, map[string]string{
+			"foo.egg/EGG-INFO/PKG-INFO": "", "foo.egg/x.py": use, "python3.12/os.py": "", "python3.12/site.py": "",
+		})
+		if err := os.Rename(tree, root); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(filepath.Join(above, "bin"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(above, "bin", "python3.12"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if reachable, verdict := analyzeRequests(t, root); !verdict || !reachable {
+			t.Fatalf("egg: reachable = %t, verdict = %t, want reachable", reachable, verdict)
+		}
+		if err := os.Rename(filepath.Join(root, "foo.egg", "x.py"), filepath.Join(root, "python3.12", "x.py")); err != nil {
+			t.Fatal(err)
+		}
+		if reachable, verdict := analyzeRequests(t, root); !verdict || !reachable {
+			t.Fatalf("library: reachable = %t, verdict = %t, want reachable", reachable, verdict)
+		}
+	})
 
 	outside := t.TempDir()
 	for name, tc := range map[string]struct {
@@ -96,6 +133,12 @@ func TestSkippedDirectoriesHideNoImport(t *testing.T) {
 		"tools/npm":               {"../node_modules/npm/cli.js", true},
 		"env/lib/python3.1":       {"python3.12", true},
 		"app/command":             {"../tools/tool.txt", false},
+		"app/command3.12":         {"../tools/tool.txt", false},
+		"app/notes3.12":           {"../tools/NOTES.txt", true},
+		"app/again3.12":           {"../env/bin/pip3.12", true},
+		"app/linked3.12":          {"../tools/pip3.1", true},
+		"app/fast.pyx":            {"../tools/NOTES.txt", false},
+		"app/notebook.ipynb":      {"../tools/NOTES.txt", false},
 		"app/notes":               {"../tools/NOTES.txt", true},
 		"app/command-chain":       {"../tools/chain.txt", false},
 		"env/bin/pip":             {"pip3.12", true},
@@ -111,10 +154,10 @@ func TestSkippedDirectoriesHideNoImport(t *testing.T) {
 			root := project(t, map[string]string{
 				"tools/y.py": "import os\n", "env/bin/pip3.12": "#!/x/python\n", "conda/conda-meta/history": "", "conda/bin/pydoc3.12": "#!/x/python\n",
 				"tools/NOTES": "", "tools/NOTES.txt": "notes\n", "tools/tool.txt": "#!/usr/bin/python3\n" + use, "app/sub/z.py": "", "node_modules/x.py": use, "node_modules/lib.so": "", "node_modules/tool": "#!/usr/bin/python3\n", "node_modules/npm/cli.js": "#!/usr/bin/env node\n",
-				"env/lib/python3.12/os.py": "", "env/lib/python3.12/site.py": "",
+				"env/lib/python3.12/os.py": "", "env/lib/python3.12/site.py": "", "env/bin/python3.12": "",
 				"env/pyvenv.cfg": "", "env/bin/activate": "", "env/lib/python3.12/site-packages/x.py": use,
 			})
-			for link, target := range map[string]string{"link.py": "y.py", "dir": "../app", "venv": "../env", "chain.txt": "tool.txt"} {
+			for link, target := range map[string]string{"link.py": "y.py", "dir": "../app", "venv": "../env", "chain.txt": "tool.txt", "pip3.1": "../env/bin/pip3.12"} {
 				if err := os.Symlink(target, filepath.Join(root, "tools", link)); err != nil {
 					t.Skip("symlinks are not available")
 				}
