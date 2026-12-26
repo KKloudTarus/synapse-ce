@@ -2,6 +2,7 @@ package pkgmentions
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -125,9 +126,9 @@ func TestMentionedFindsSeveral(t *testing.T) {
 
 func TestMentionedAndLinks(t *testing.T) {
 	for target, want := range map[string]bool{
-		"own.sh": true, "missing": true, "vendor/deploy": false, "node_modules/x": false, "../outside": false, "/etc": false,
+		"own.sh": true, "missing": true, "ignored.lock": false, ".venv/start": false, "vendor/deploy": false, "node_modules/x": false, "../outside": false, "/etc": false,
 	} {
-		parent := writeTree(t, map[string]string{"tree/own.sh": "x", "tree/vendor/deploy/a": "x", "tree/node_modules/x/a": "x", "outside/a": "x"})
+		parent := writeTree(t, map[string]string{"tree/own.sh": "x", "tree/ignored.lock": "x", "tree/.venv/start": "x", "tree/.venv/pyvenv.cfg": "", "tree/vendor/deploy/a": "x", "tree/node_modules/x/a": "x", "outside/a": "x"})
 		if err := os.Symlink(target, filepath.Join(parent, "tree", "deploy")); err != nil {
 			t.Skipf("symlinks are not available: %v", err)
 		}
@@ -156,6 +157,59 @@ func TestMentionedReportsWhatItDidNotRead(t *testing.T) {
 				t.Errorf("complete = %v, err = %v, want an incomplete search", complete, err)
 			}
 		})
+	}
+}
+
+func TestMentionedCountsRawBytesBeforeFilteringAndProbing(t *testing.T) {
+	for _, tc := range []struct {
+		name, file, content string
+	}{
+		{"manifest", "package.json", `{"dependencies":{"gunicorn":"1"}}`},
+		{"binary", "tool", "\x7fELF\x02\x01\x01\x00data"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reader := Reader{limits{entries: 100, bytes: 4}}
+			_, complete, err := reader.Mentioned(context.Background(), writeTree(t, map[string]string{tc.file: tc.content}), map[string][]string{"key": {"gunicorn"}})
+			if err != nil || complete {
+				t.Fatalf("complete = %v, err = %v, want incomplete", complete, err)
+			}
+		})
+	}
+}
+
+func TestMentionedSharesRawByteBudgetAcrossFiles(t *testing.T) {
+	files := map[string]string{"package.json": `{"dependencies":{}}`, "run.sh": "echo ok"}
+	total := int64(len(files["package.json"]) + len(files["run.sh"]))
+	for _, tc := range []struct {
+		name     string
+		budget   int64
+		complete bool
+	}{
+		{"exact limit", total, true},
+		{"one byte short", total - 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reader := Reader{limits{entries: 100, bytes: tc.budget}}
+			_, complete, err := reader.Mentioned(context.Background(), writeTree(t, files), map[string][]string{"key": {"gunicorn"}})
+			if err != nil || complete != tc.complete {
+				t.Fatalf("complete = %v, err = %v, want %v", complete, err, tc.complete)
+			}
+		})
+	}
+}
+
+func TestBudgetReaderStopsWhenCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	remaining := int64(8)
+	reader := budgetReader{ctx: ctx, reader: strings.NewReader("data"), remaining: &remaining}
+	buf := make([]byte, 1)
+	if n, err := reader.Read(buf); n != 1 || err != nil {
+		t.Fatalf("first read = %d, %v", n, err)
+	}
+	cancel()
+	if n, err := reader.Read(buf); n != 0 || !errors.Is(err, context.Canceled) || remaining != 7 {
+		t.Fatalf("cancelled read = %d, %v, remaining %d", n, err, remaining)
 	}
 }
 

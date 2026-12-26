@@ -83,7 +83,7 @@ func (r Reader) Mentioned(ctx context.Context, dir string, names map[string][]st
 		if kind == skipped {
 			return nil
 		}
-		if d.Type()&fs.ModeSymlink != 0 && !installed[name] && !caches[name] && !environments[name] {
+		if d.Type()&fs.ModeSymlink != 0 {
 			complete = complete && reads(root, p)
 		}
 		if !d.Type().IsRegular() {
@@ -120,12 +120,17 @@ func reads(root *os.Root, p string) bool {
 	if err != nil {
 		return false
 	}
-	for element := range strings.SplitSeq(path.Join(path.Dir(p), filepath.ToSlash(target)), "/") {
-		if installed[element] || caches[element] {
+	target = path.Join(path.Dir(p), filepath.ToSlash(target))
+	if kindOf(target) != kindOf(p) || manifests[strings.ToLower(path.Base(target))] != nil {
+		return false
+	}
+	for element := range strings.SplitSeq(target, "/") {
+		if installed[element] || caches[element] || environments[element] {
 			return false
 		}
 	}
-	return true
+	info, err := root.Lstat(target)
+	return err == nil && info.Mode().IsRegular()
 }
 
 func isEnvironment(root *os.Root, dir string) bool {
@@ -138,6 +143,27 @@ var errBudget = errors.New("the byte budget is used up")
 // maxSpecialBytes bounds a manifest that is read as a whole.
 const maxSpecialBytes = 4 << 20
 
+type budgetReader struct {
+	ctx       context.Context
+	reader    io.Reader
+	remaining *int64
+}
+
+func (r budgetReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	if int64(len(p)) > *r.remaining {
+		p = p[:min(int64(len(p)), *r.remaining+1)]
+	}
+	n, err := r.reader.Read(p)
+	*r.remaining -= int64(n)
+	if *r.remaining < 0 {
+		return 0, errBudget
+	}
+	return n, err
+}
+
 func (s *search) readFile(ctx context.Context, root *os.Root, p string, kind kind) error {
 	f, err := root.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
@@ -147,15 +173,22 @@ func (s *search) readFile(ctx context.Context, root *os.Root, p string, kind kin
 	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
 		return errors.Join(err, errors.New("not a regular file"))
 	}
+	input := budgetReader{ctx: ctx, reader: f, remaining: &s.remaining}
 	if filter := manifests[strings.ToLower(path.Base(p))]; filter != nil {
-		content, err := io.ReadAll(io.LimitReader(f, maxSpecialBytes+1))
+		content, err := io.ReadAll(io.LimitReader(input, maxSpecialBytes+1))
 		if err != nil || len(content) > maxSpecialBytes {
 			return errors.Join(err, errors.New("the manifest is too large"))
 		}
 		return s.read(ctx, strings.NewReader(filter(content)), config)
 	}
-	reader := bufio.NewReaderSize(f, 64<<10)
-	head, _ := reader.Peek(8 << 10)
+	reader := bufio.NewReaderSize(input, 64<<10)
+	head, err := reader.Peek(8 << 10)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if bytes.HasPrefix(head, []byte{0xff, 0xfe}) || bytes.HasPrefix(head, []byte{0xfe, 0xff}) {
 		return errors.New("the text is in UTF-16")
 	}

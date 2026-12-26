@@ -478,6 +478,13 @@ func TestAPackageThatACommandOrASettingNames(t *testing.T) {
 		"import name":        {poetry("python-slugify"), "app.py", "from slugify import slugify\n", "python-slugify"},
 		"celery setting":     {poetry("django-celery-beat"), "app/celery.py", "SCHEDULER = \"django_celery_beat.schedulers:DatabaseScheduler\"\n", "django-celery-beat"},
 		"pytest plugin":      {poetry("pytest-asyncio"), "", "", "pytest-asyncio"},
+		"ci command":         {poetry("uvicorn"), ".github/workflows/test.yml", "run: uvicorn app:app\n", "uvicorn"},
+		"logging class":      {poetry("python-json-logger"), "logging.py", "CLASS = 'pythonjsonlogger.jsonlogger.JsonFormatter'\n", "python-json-logger"},
+		"attrs alias":        {poetry("attrs"), "app.py", "import attr\n", "attrs"},
+		"git alias":          {poetry("gitpython"), "app.py", "from git import Repo\n", "gitpython"},
+		"escaped command":    {npm("next", `{"next":"next"}`, `{"start":"n\u0065xt start"}`), "", "", "next"},
+		"npm serve":          {npm("pm2", `{"pm2":"bin/pm2"}`, `{"serve":"pm2 start app.js"}`), "", "", "pm2"},
+		"scoped cli":         {npm("@angular/cli", `{"ng":"bin/ng"}`, `{"build":"ng build"}`), "", "", "@angular/cli"},
 		"npm script":         {npm("next", `{"next": "dist/bin/next"}`, `{"start": "next start"}`), "", "", "next"},
 		"other program":      {npm("typescript", `{"tsc": "bin/tsc"}`, `{"build": "tsc -p ."}`), "", "", "typescript"},
 	} {
@@ -495,6 +502,16 @@ func TestAPackageThatACommandOrASettingNames(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("incomplete coverage preserves positive imports", func(t *testing.T) {
+		files := poetry("gunicorn")
+		files["app.py"] = "import gunicorn\n"
+		files["setup.cfg"] = strings.Repeat(" ", (4<<20)+1)
+		got := importVerdicts(t, files, lockdeps.Reader{})
+		if got["gunicorn"] != judgment.Reachable || got["unused"] != "" {
+			t.Fatalf("incomplete mention search: %v", got)
+		}
+	})
 }
 
 func TestSymbolSubjectsRejectDifferentKnownEcosystem(t *testing.T) {

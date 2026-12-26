@@ -7,6 +7,8 @@ var otherNames = map[string]map[string][]string{
 	"pypi": {
 		"ansible-core":    {"ansible"},
 		"apache-airflow":  {"airflow"},
+		"attrs":           {"attr"},
+		"gitpython":       {"git"},
 		"argon2-cffi":     {"argon2PasswordHasher"},
 		"aws-sam-cli":     {"sam"},
 		"awscli":          {"aws"},

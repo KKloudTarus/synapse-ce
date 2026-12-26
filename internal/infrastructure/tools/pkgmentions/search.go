@@ -92,9 +92,6 @@ func (s *search) read(ctx context.Context, r io.Reader, kind kind) error {
 	buffer := make([]byte, 64<<10)
 	for {
 		n, err := reader.Read(buffer)
-		if s.remaining -= int64(n); s.remaining < 0 {
-			return errBudget
-		}
 		if len(s.keys) == 0 {
 			return nil
 		}

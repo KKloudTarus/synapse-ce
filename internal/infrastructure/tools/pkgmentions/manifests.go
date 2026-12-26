@@ -1,6 +1,7 @@
 package pkgmentions
 
 import (
+	"bytes"
 	"encoding/json"
 	"path"
 	"strings"
@@ -45,8 +46,24 @@ func withoutJSONDependencies(content []byte) string {
 	for key, value := range manifest {
 		if !jsonDependencies[key] {
 			out.WriteString(key + " ")
-			out.Write(value)
-			out.WriteByte('\n')
+			if !bytes.ContainsRune(value, '\\') {
+				out.Write(value)
+				out.WriteByte('\n')
+				continue
+			}
+			// Commands can spell program names with JSON escapes.
+			dec := json.NewDecoder(bytes.NewReader(value))
+			dec.UseNumber()
+			for {
+				token, err := dec.Token()
+				if err != nil {
+					break
+				}
+				if text, ok := token.(string); ok {
+					out.WriteString(text)
+					out.WriteByte('\n')
+				}
+			}
 		}
 	}
 	return out.String()
