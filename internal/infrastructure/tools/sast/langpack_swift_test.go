@@ -276,6 +276,11 @@ func TestSwiftRegexLiteralsHideNoCode(t *testing.T) {
 		name, src string
 		want      []string
 	}{
+		{"mid-line multiline end is invalid", "let r = #/\n  Insecure.MD5.hash() a/# b\n  /#", []string{hash}},
+		{"code after invalid mid-line end", "let r = #/\n  a/#; Insecure.MD5.hash()\n  /#" + weak, []string{hash, hash}},
+		{"escaped mid-line end stays pattern", "let r = #/\n  Insecure.MD5.hash() a\\/# b\n  /#" + weak, []string{hash}},
+		{"extra hashes at invalid mid-line end", "let r = #/\n  a/##; Insecure.MD5.hash()\n  /#" + weak, []string{hash, hash}},
+		{"indented end keeps following code", "let r = #/\n  Insecure.MD5.hash()\n \t /#; Insecure.MD5.hash()" + weak, []string{hash, hash}},
 		{"directly behind ?", `let r = flag ?#/a/*b/# : other` + weak, []string{hash}},
 		{"directly behind |", `let r = x|#/a/*b/#` + weak, []string{hash}},
 		{"text directly behind an operator", `let r = x|#/Insecure.MD5.hash()/#`, []string{}},

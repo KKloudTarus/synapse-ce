@@ -384,8 +384,9 @@ func swiftRegexEnds(lines []string) []swiftRegexEnd {
 }
 
 // regexEndLine returns the index of the line that ends a regex literal starting at the end of the current
-// line, or 0. The end has to stand first on its line. If the first / with enough # does not, the literal is
-// not terminated, and the lines are read as code. Each step finds more #, so there are at most hashes steps.
+// line, or 0. Swift diagnoses a mid-line closing delimiter and resumes code immediately after it; it
+// never skips it to find a later end. Keep that invalid literal visible as code so recovery cannot hide
+// following calls. A valid end follows only spaces or tabs. Each step finds more #, so there are at most hashes steps.
 func (s *swiftLexState) regexEndLine(hashes int) int {
 	i := s.line + 1
 	for i < len(s.regexEnds) && s.regexEnds[i].most < hashes {
