@@ -47,7 +47,7 @@ func decodeK8sDoc(steps *nodeSteps, node *yaml.Node, doc *k8sDoc) error {
 	if err := steps.decode(node, doc); err != nil {
 		return err
 	}
-	spec := doc.Spec.podSpec()
+	spec := doc.podSpec()
 	for i, containers := range [][]k8sContainer{spec.Containers, spec.InitContainers} {
 		if len(containers) != len(unread[i]) {
 			continue
@@ -147,7 +147,7 @@ func (c k8sContainer) cannotRead(fields ...string) bool {
 // and the container, as the resource of a finding does. A container without a name is given by its position. A
 // custom resource may use the name ephemeralContainers for something else, so that list gives no note there.
 func unreadContainerFields(doc k8sDoc) []k8sUnreadField {
-	spec := doc.Spec.podSpec()
+	spec := doc.podSpec()
 	ephemeral := spec.EphemeralContainers
 	if doc.Kind == "EphemeralContainers" {
 		ephemeral = doc.EphemeralContainers
@@ -161,7 +161,7 @@ func unreadContainerFields(doc k8sDoc) []k8sUnreadField {
 			for _, u := range c.unread {
 				path := resourceName(doc) + " " + list.class + "=" + cmp.Or(clip(c.Name), fmt.Sprintf("#%d", i+1))
 				if u.list {
-					if !doc.isBuiltinWorkload() && doc.Kind != "EphemeralContainers" {
+					if !doc.isBuiltinWorkload() && doc.Kind != "EphemeralContainers" && !doc.isCorePodTemplate() {
 						continue
 					}
 					path = resourceName(doc) + " ephemeralContainers"

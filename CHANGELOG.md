@@ -326,6 +326,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Kubernetes scanning evaluates ephemeral containers on every pod-bearing manifest and keeps each
+  finding distinct (#2005).** Ephemeral containers keep their class, name and field line on Pods,
+  workload controllers, CronJobs, core `v1` `PodTemplate`s and legacy `EphemeralContainers` objects,
+  while app, init and Job findings keep their identity. Legacy `EphemeralContainers` updates with
+  `runAsNonRoot: false` and no `runAsUser` are reported as unevaluated instead of root, Kustomize JSON
+  6902 `remove` patches name the patch that removed a hardening field, and an ephemeral container
+  that shares a line with another container, as in Helm-rendered, single-line JSON or aliased
+  manifests, keeps its own stored row.
 - **Container images that carry `synapse-ast` now ship `LICENSE` and `NOTICE` (#2555).** The `full` and
   `production` targets of `deploy/Dockerfile` copied `synapse-ast` and the Liberation Sans font license but
   left out `LICENSE` and `NOTICE`, and `Dockerfile.cli` copied `NOTICE` without `LICENSE`. Both `deploy/Dockerfile`

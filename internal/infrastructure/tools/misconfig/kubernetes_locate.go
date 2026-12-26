@@ -48,11 +48,23 @@ func pairContainerLocs(steps *nodeSteps, seq *yaml.Node, n int, docLine int) []k
 	return locs
 }
 
-// podSpecNode returns the mapping node of the pod spec, following the same path k8sSpec.podSpec decodes:
-// spec.jobTemplate.spec.template.spec (CronJob), spec.template.spec (workload controllers), or spec (Pod).
+// podSpecNode returns the mapping node of the pod spec, following the same path k8sDoc.podSpec decodes:
+// template.spec (PodTemplate), spec.jobTemplate.spec.template.spec (CronJob), spec.template.spec (workload
+// controllers), or spec (Pod).
 func podSpecNode(steps *nodeSteps, node *yaml.Node) *yaml.Node {
-	if node != nil && node.Kind == yaml.DocumentNode && len(node.Content) == 1 {
+	if node == nil {
+		return nil
+	}
+	if node.Kind == yaml.DocumentNode && len(node.Content) == 1 {
 		node = node.Content[0]
+	}
+	if scalarValue(steps, node, "kind") == "PodTemplate" {
+		if apiVersion := scalarValue(steps, node, "apiVersion"); apiVersion == "" || apiVersion == "v1" {
+			if tpl := mappingValue(steps, node, "template"); !isNullNode(tpl) {
+				return mappingValue(steps, tpl, "spec")
+			}
+			return nil
+		}
 	}
 	spec := mappingValue(steps, node, "spec")
 	for depth := 0; spec != nil && depth < 4; depth++ {
