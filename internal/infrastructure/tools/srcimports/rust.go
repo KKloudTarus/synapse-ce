@@ -397,7 +397,7 @@ func rustInlinePathRoots(body string) []string {
 		case "crate", "self", "super", "std", "core", "alloc", "Self":
 			continue
 		}
-		if root != "" && !startsUpper(root) {
+		if root != "" && !startsUpper(root) && !rustPrelude[root] && !rustTools[root] {
 			out = append(out, root)
 		}
 	}
@@ -408,5 +408,5 @@ func isRustIdentByte(b byte) bool {
 	return b == '_' || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
 }
 
-// startsUpper reports an identifier in type position (a type or enum name), which is never a crate root.
+// startsUpper reports an identifier that could name a type or enum.
 func startsUpper(s string) bool { return s != "" && s[0] >= 'A' && s[0] <= 'Z' }

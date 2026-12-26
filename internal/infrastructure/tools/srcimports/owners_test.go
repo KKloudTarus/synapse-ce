@@ -47,7 +47,7 @@ func TestPHPPossiblePackages(t *testing.T) {
 }
 
 func TestRustPossiblePackages(t *testing.T) {
-	const manifest = "[package]\nname = \"my-app\"\ndescription = \"\"\"\n[dependencies]\nmd5 = 1\n\"\"\"\n\n[dependencies]\nmd-5 = \"0.10\"\nserde_json.workspace = true\n\"log\" = { version = \"1\" }\n\n[build-dependencies.cc]\nversion = \"1\"\n"
+	const manifest = "[package]\nname = \"my-app\"\ndescription = \"\"\"\n[dependencies]\nmd5 = 1\n\"\"\"\n\n[dependencies]\nmd-5 = \"0.10\"\nvec = \"1\"\nserde_json.workspace = true\n\"log\" = { version = \"1\" }\n\n[build-dependencies.cc]\nversion = \"1\"\n"
 	for name, tc := range map[string]struct {
 		source string
 		want   bool
@@ -57,7 +57,7 @@ func TestRustPossiblePackages(t *testing.T) {
 		"its own name":             {"use md_5::Md5;\n", false},
 		"other dependencies":       {"use serde_json::Value;\nuse log::info;\nfn main() {}\n", false},
 		"build dependency":         {"fn main() { cc::Build::new(); }\n", true},
-		"language":                 {"use std::io;\nuse core::mem;\nfn main() { u32::from_str_radix(a, b); str::from_utf8(c); }\n", false},
+		"language":                 {"use std::io;\nuse core::mem;\nfn main() { u32::from_str_radix(a, b); str::from_utf8(c); }\n", true},
 		"own modules":              {"use crate::x;\nuse super::y;\nuse self::z::{a, b::*};\n", false},
 		"own crate, no library":    {"use my_app::run;\n", true},
 		"type arguments":           {"fn main() { \"1\".parse::<u32>(); a().collect::<Vec<_>>(); size::<A>(); }\n", false},
@@ -109,7 +109,13 @@ func TestRustPossiblePackages(t *testing.T) {
 		"import of all":            {"use md5::*;\n", true},
 		"tool attribute":           {"#[rustfmt::skip]\nfn main() { std::mem::drop(a) }\n", false},
 		"root after a keyword":     {"fn main() { if ::std::fs::a() { return ::core::b() } }\n", false},
-		"prelude":                  {"struct A;\nimpl A { fn a() -> Self { Self::b(Vec::new(), String::new(), Default::default()) } }\n", false},
+		"prelude":                  {"struct A;\nimpl A { fn a() -> Self { Self::b(Vec::new(), String::new(), Default::default()) } }\n", true},
+		"ambiguous type":           {"fn main(){ Vec::new().push(1u8); }", true},
+		"explicit std":             {"fn main(){ std::vec::Vec::new().push(1u8); }", false},
+		"imported std":             {"use std::vec::Vec; fn main(){ Vec::new().push(1u8); }", false},
+		"other module imports std": {"mod x { use std::vec::Vec; } fn main(){ Vec::new(); }", true},
+		"local String":             {"struct String; fn main(){ String::new(); }", false},
+		"tool name in expression":  {"fn main(){ clippy::new(); }", true},
 		"import like the prelude":  {"use Vec::a;\n", true},
 		"type parameter":           {"fn a<'a, T: B<C>, const N: usize, U>() -> T { T::default(); { U::new() } }\nimpl<V> A<V> { fn b() { V::c() } }\n", false},
 		"in the bounds":            {"fn a<T: B<T::C>>(b: impl D) -> T::E where T::F: G { b }\n", false},
