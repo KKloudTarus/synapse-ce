@@ -326,6 +326,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Engagement lists refresh while scans are waiting or executing.** Queued and retried scans now move
+  to their recorded execution and final status without reloading the list. A failed refresh keeps the
+  last recorded state and the existing warning until a later read succeeds.
+
 - **Kustomize patch findings keep authored patch and base lines across list and namespace patches (#2365).**
   Strategic-merge patches that only touch an existing prefix of a built-in workload list no longer invalidate
   JSON 6902 list indices, and indexed JSON 6902 edits keep their item names across later list reorders while

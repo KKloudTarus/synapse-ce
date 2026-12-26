@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type FC } from 'react'
+import { useEffect, useMemo, useRef, useState, type FC } from 'react'
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   Plus,
@@ -70,6 +70,13 @@ export const EngagementsPage: FC = () => {
 
   const rawList = data?.list ?? []
   const assetNames = data?.assetNames ?? {}
+  const hasRunningScan = rawList.some((engagement) => engagement.lastScanStatus === 'running')
+  useEffect(() => {
+    if (!hasRunningScan || loading) return
+    const timer = setInterval(refetch, 3000)
+    return () => clearInterval(timer)
+  }, [hasRunningScan, loading, refetch])
+
   // A failed request with nothing loaded yet says nothing about how many engagements exist, so
   // the page must not render zero totals or the empty state for it. A failed refresh keeps the
   // list that last loaded and says it may be out of date.
