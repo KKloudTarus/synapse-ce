@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/srcreach"
@@ -449,6 +450,36 @@ func TestCargoReferencesIntoOutputMakeTheScanPartial(t *testing.T) {
 		"module beside":         {"lib.rs", "pub mod vendor;\n", true},
 		"module with a body":    {"lib.rs", "mod vendor { pub mod foo; }\n", true},
 		"module in src":         {"src/lib.rs", "mod vendor;\n", false},
+
+		"output is a member":       {"Cargo.toml", "[workspace]\nmembers = [\"vendor\"]\n", true},
+		"member with backslash":    {"Cargo.toml", "[workspace]\nmembers = ['vendor\\foo']\n", true},
+		"quoted key":               {"Cargo.toml", "[workspace]\n\"members\" = [\"vendor/foo\"]\n", true},
+		"member in several lines":  {"Cargo.toml", "[workspace]\nmembers = [\"\"\"\nvendor/foo\"\"\"]\n", true},
+		"unreadable pattern":       {"Cargo.toml", "[workspace]\nmembers = [\"[/x\"]\n", true},
+		"negated class":            {"Cargo.toml", "[workspace]\nmembers = [\"[!a]endor/foo\"]\n", true},
+		"escaped quotes":           {"Cargo.toml", "[workspace]\nmembers = [\"a\\\"b\", \"vendor/foo\", \"c\\\"d\"]\n", true},
+		"every directory":          {"Cargo.toml", "[workspace]\nmembers = [\"**\"]\n", true},
+		"member outside":           {"Cargo.toml", "[workspace]\nmembers = [\"../app/vendor/foo\"]\n", true},
+		"hash in a string":         {"Cargo.toml", pkg + "[dependencies]\nx = { version = \"a\\\"#\", path = \"vendor/foo\" }\n", true},
+		"member of a member":       {"tools/Cargo.toml", "[workspace]\nmembers = [\"../vendor/foo\"]\n", true},
+		"single quotes escape not": {"Cargo.toml", "[workspace]\nmembers = ['a\\x']\n", false},
+		"nested pattern":           {"Cargo.toml", "[workspace]\nmembers = [\"crates/*/*\", \"crates/*/derive\"]\n", false},
+		"member above output":      {"Cargo.toml", "[workspace]\nmembers = [\"tools/target/x\", \".\"]\n", false},
+		"packaged files":           {"Cargo.toml", pkg + "include = [\"src/**/*\", \"build.rs\", \"vendor/**\"]\nexclude = [\"build\", \"target\"] # path\n", false},
+		"commented path":           {"Cargo.toml", pkg + "build = \"build.rs\" # writes into 'target'\n# x = { path = \"vendor/foo\" }\n", false},
+
+		"module of two paths":   {"src/lib.rs", "#[cfg_attr(a, cfg_attr(unix, path = \"../vendor/a.rs\"), cfg_attr(windows, path = \"win.rs\"))]\nmod foo;\n", true},
+		"bracket in a string":   {"src/lib.rs", "#[cfg_attr(feature = \"a]\", path = \"../vendor/a.rs\")]\nmod foo;\n", true},
+		"comments in a module":  {"src/lib.rs", "# [path = /* own */ \"../vendor/a.rs\"]\nmod foo;\n", true},
+		"module inside a path":  {"src/lib.rs", "#[path = \"..\"]\nmod up { pub mod vendor; }\n", true},
+		"target module":         {"lib.rs", "mod target;\n", true},
+		"raw module name":       {"lib.rs", "mod r#vendor;\n", true},
+		"comment behind module": {"lib.rs", "mod/* a */vendor /* b */;\n", true},
+		"module of a file":      {"vendor.rs", "mod vendor;\n", true},
+		"commented module":      {"lib.rs", "// mod vendor;\n/* #[path = \"vendor/a.rs\"] mod a; */\n", false},
+		"longer name":           {"src/lib.rs", "#[path = \"../vendored/x.rs\"]\nmod foo;\n", false},
+		"output that is absent": {"src/lib.rs", "#[path = \"../sub/target.rs\"]\nmod foo;\n", false},
+		"path in a variable":    {"src/lib.rs", "fn f() { let path = \"../vendor/x\"; }\n", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
@@ -466,6 +497,83 @@ func TestCargoReferencesIntoOutputMakeTheScanPartial(t *testing.T) {
 			}
 			if partial := len(graph.CoverageReasons) > 0; partial != tc.partial {
 				t.Fatalf("partial = %t, want %t: %v", partial, tc.partial, graph.CoverageReasons)
+			}
+		})
+	}
+}
+
+// A name in a manifest or a module leads to output beside that file, and to no other output of this name.
+func TestCargoReferencesStartAtTheirFile(t *testing.T) {
+	for name, tc := range map[string]struct {
+		file, body string
+		partial    bool
+	}{
+		"member of a nested workspace": {"tools/Cargo.toml", "[workspace]\nmembers = [\"vendor/foo\"]\n", false},
+		"member of its crate":          {"nested/Cargo.toml", "[workspace]\nmembers = [\"vendor/foo\"]\n", true},
+		"module below a file":          {"nested.rs", "mod vendor;\n", true},
+		"module below another file":    {"other.rs", "mod vendor;\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFile(t, filepath.Join(root, "nested", "Cargo.toml"), "[package]\nname = \"nested\"\n")
+			writeFile(t, filepath.Join(root, "nested", "src", "lib.rs"), "use serde::Value;\n")
+			writeFile(t, filepath.Join(root, "nested", "vendor", "foo", "src", "lib.rs"), "use openssl::ssl;\n")
+			writeFile(t, filepath.Join(root, filepath.FromSlash(tc.file)), tc.body)
+			graph, err := NewRustScanner().ScanImports(t.Context(), root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if partial := len(graph.CoverageReasons) > 0; partial != tc.partial {
+				t.Fatalf("partial = %t, want %t: %v", partial, tc.partial, graph.CoverageReasons)
+			}
+		})
+	}
+}
+
+// A pattern that matches build output takes it for a member only when it is a crate.
+func TestACargoPatternTakesOutputThatIsACrate(t *testing.T) {
+	for _, crate := range []bool{true, false} {
+		root := t.TempDir()
+		writeFile(t, filepath.Join(root, "Cargo.toml"), "[workspace]\nmembers = [\"*\"]\n")
+		writeFile(t, filepath.Join(root, "app", "src", "main.rs"), "use serde::Value;\n")
+		writeFile(t, filepath.Join(root, "vendor", "src", "lib.rs"), "use openssl::ssl;\n")
+		if crate {
+			writeFile(t, filepath.Join(root, "vendor", "Cargo.toml"), "[package]\nname = \"vendor\"\n")
+		}
+		graph, err := NewRustScanner().ScanImports(t.Context(), root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if partial := len(graph.CoverageReasons) > 0; partial != crate {
+			t.Fatalf("crate = %t: partial = %t: %v", crate, partial, graph.CoverageReasons)
+		}
+	}
+}
+
+// Input that repeats the start of a construct must not take quadratic time.
+func TestCargoReferencesTakeLinearTime(t *testing.T) {
+	const size = 1 << 20
+	for name, tc := range map[string]struct{ file, body string }{
+		"open attributes":  {"src/lib.rs", strings.Repeat("#[mod vendor;", size/13)},
+		"open paths":       {"src/lib.rs", strings.Repeat("[path=#", size/7)},
+		"spaces":           {"src/lib.rs", strings.Repeat("(        path  ", size/15)},
+		"open lists":       {"Cargo.toml", strings.Repeat("members=[", size/9)},
+		"open strings":     {"Cargo.toml", strings.Repeat("members=['a\"]", size/14)},
+		"members":          {"Cargo.toml", "members = [" + strings.Repeat("\"a*/*\",", size/7) + "]"},
+		"comment on lines": {"Cargo.toml", strings.Repeat("\"\" # a\n", size/7)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFile(t, filepath.Join(root, "Cargo.toml"), "[workspace]\n")
+			writeFile(t, filepath.Join(root, "src", "main.rs"), "use serde::Value;\n")
+			writeFile(t, filepath.Join(root, "vendor", "lib.rs"), "use openssl::ssl;\n")
+			writeFile(t, filepath.Join(root, filepath.FromSlash(tc.file)), tc.body)
+			start := time.Now()
+			if _, err := NewRustScanner().ScanImports(t.Context(), root); err != nil {
+				t.Fatal(err)
+			}
+			if took := time.Since(start); took > 30*time.Second {
+				t.Fatalf("%d bytes took %s", len(tc.body), took)
 			}
 		})
 	}

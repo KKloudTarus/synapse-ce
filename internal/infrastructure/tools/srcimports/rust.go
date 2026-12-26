@@ -15,6 +15,7 @@ import (
 	"context"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
@@ -61,7 +62,7 @@ func (s *RustScanner) ScanImports(ctx context.Context, dir string) (ports.Source
 		for _, name := range rustConditionalReferences(body) {
 			out.addConditionalPackage(name)
 		}
-		modules.observe(path, raw)
+		modules.observe(path, body)
 		// Detected on the RAW body: over-stripping must never be able to delete an unknown region.
 		out.noteDynamic(raw, rustDynamic, path)
 	})
@@ -86,15 +87,21 @@ type rustOutputModules struct {
 	names map[string]bool // names that occur in the path of a module
 }
 
-// rustModuleRE matches a module that is called like build output, or the path that an attribute gives to a module.
-var rustModuleRE = regexp.MustCompile(`\bmod\s+(target|vendor)\s*[;{]|#!?\[[^\]]*\bpath\s*=\s*r?#*"([^"]*)"`)
+// rustModuleRE matches a module that is called like build output, or the path that an attribute gives to a module. It
+// must not span an attribute, because a match that can grow to the end of the file takes quadratic time.
+var rustModuleRE = regexp.MustCompile(`\bmod\s+(?:r#)?(target|vendor)\s*[;{]|[\[(,]\s*path\s*=\s*r?#*"([^"]*)"`)
 
-// observe reads the raw body, because a stripped one can lack a declaration.
-func (m rustOutputModules) observe(file, raw string) {
-	for _, match := range rustModuleRE.FindAllStringSubmatch(raw, -1) {
+// observe reads a body without comments.
+func (m rustOutputModules) observe(file, body string) {
+	matches := rustModuleRE.FindAllStringSubmatch(body, -1)
+	moved := slices.ContainsFunc(matches, func(match []string) bool { return match[1] == "" })
+	for _, match := range matches {
 		if match[1] != "" {
 			m.dirs[path.Join(path.Dir(file), match[1])] = true
 			m.dirs[path.Join(strings.TrimSuffix(file, ".rs"), match[1])] = true
+			if moved {
+				m.names[match[1]] = true // the path can belong to a module around this one
+			}
 			continue
 		}
 		for name := range rustSkip.output {
