@@ -72,13 +72,19 @@ func (l scannerLimits) validate() error {
 
 // Scanner builds a first-party JavaScript and TypeScript module graph for a repository root.
 type Scanner struct {
-	limits scannerLimits
+	limits          scannerLimits
+	packageMentions bool
 }
 
 var _ ports.JSImportScanner = (*Scanner)(nil)
 
 // New returns a Scanner with production bounds.
 func New() *Scanner { return &Scanner{limits: defaultLimits()} }
+
+// NewWithPackageMentions requires the caller to search documents for package names.
+func NewWithPackageMentions() *Scanner {
+	return &Scanner{limits: defaultLimits(), packageMentions: true}
+}
 
 // SourceImport is one literal module load observed without filesystem resolution.
 type SourceImport struct {
@@ -216,9 +222,10 @@ func (s *Scanner) Scan(ctx context.Context, root string) (modulegraph.Graph, err
 	defer func() { _ = rootDir.Close() }()
 
 	sc := &scanState{
-		limits:   s.limits,
-		rootDir:  rootDir,
-		coverage: newCoverageSink(s.limits.maxCoverage),
+		limits:          s.limits,
+		packageMentions: s.packageMentions,
+		rootDir:         rootDir,
+		coverage:        newCoverageSink(s.limits.maxCoverage),
 	}
 	if err := sc.walk(ctx); err != nil {
 		return modulegraph.Graph{}, err
@@ -260,8 +267,9 @@ type sourceFile struct {
 
 // scanState carries one scan's mutable state.
 type scanState struct {
-	limits  scannerLimits
-	rootDir *os.Root
+	packageMentions bool
+	limits          scannerLimits
+	rootDir         *os.Root
 
 	sources []sourceFile
 	// moduleSet indexes discovered modules by repository-relative path for relative resolution.
@@ -363,13 +371,17 @@ func (sc *scanState) walk(ctx context.Context) error {
 
 		ext := strings.ToLower(path.Ext(p))
 		switch {
+		case !sc.packageMentions && isDocument(ext):
+			sc.codeCarryingSet[p] = true
+			sc.coverage.add(modulegraph.CoverageIssue{Kind: modulegraph.CoverageUnsupportedSyntax, Path: normalizeOrEmpty(p), Detail: "document may contain unparsed imports"})
+			return nil
 		case assetExtensions[ext]:
 			sc.assetSet[p] = true
-			if isPage(ext) && !sc.searchedPath(p) {
+			if isPageOrStyle(ext) && !sc.searchedPath(p) {
 				sc.coverage.add(modulegraph.CoverageIssue{
 					Kind:   modulegraph.CoverageUnsupportedSyntax,
 					Path:   normalizeOrEmpty(p),
-					Detail: "page in an excluded directory is not read",
+					Detail: "asset in an excluded directory is not read",
 				})
 			}
 			return nil
@@ -764,14 +776,18 @@ func (sc *scanState) searched(p string) bool {
 // searchedPath reports whether the search of pkgmentions enters the directories above p.
 func (sc *scanState) searchedPath(p string) bool {
 	for dir := path.Dir(p); dir != "."; dir = path.Dir(dir) {
-		if pkgmentions.SkipsDir(sc.rootDir, dir) {
+		if path.Dir(dir) == dir || pkgmentions.SkipsDir(sc.rootDir, dir) {
 			return false
 		}
 	}
 	return true
 }
 
-func isPage(ext string) bool { return ext == ".html" || ext == ".htm" }
+func isDocument(ext string) bool { return ext == ".md" || ext == ".html" || ext == ".htm" }
+
+func isPageOrStyle(ext string) bool {
+	return loadingExtensions[ext] && ext != ".md" && ext != ".wasm"
+}
 
 // hasShebang reports whether a file begins with "#!", read through the confined root handle. It is a
 // two-byte peek: the file is never parsed, only classified.
@@ -819,7 +835,7 @@ func (sc *scanState) directoryHasSource(dir string) bool {
 			return fs.SkipAll
 		}
 		ext := strings.ToLower(path.Ext(p))
-		if _, module := modulegraph.DialectForPath(p); module || codeCarryingExtensions[ext] || isPage(ext) && !sc.searchedPath(p) ||
+		if _, module := modulegraph.DialectForPath(p); module || codeCarryingExtensions[ext] || !sc.packageMentions && isDocument(ext) || isPageOrStyle(ext) && !sc.searchedPath(p) ||
 			ext == "" && sc.hasShebang(p) {
 			found = true
 			return fs.SkipAll

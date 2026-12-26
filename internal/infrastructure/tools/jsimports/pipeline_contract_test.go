@@ -192,7 +192,7 @@ func TestExcludedDirectoriesHideNoSource(t *testing.T) {
 			} else {
 				write(t, file, tc.body)
 			}
-			analyzer, err := jsreach.New(jsimports.New(), jsresolve.NewResolver(), fixedSBOM{{Name: "left-pad", Version: "1.3.0", PURL: "pkg:npm/left-pad@1.3.0"}})
+			analyzer, err := jsreach.New(jsimports.NewWithPackageMentions(), jsresolve.NewResolver(), fixedSBOM{{Name: "left-pad", Version: "1.3.0", PURL: "pkg:npm/left-pad@1.3.0"}})
 			if err != nil {
 				t.Fatal(err)
 			}

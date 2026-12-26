@@ -137,7 +137,7 @@ func importVerdicts(t *testing.T, files map[string]string, dependents ports.Pack
 	pythonRecorder, err := reachproof.NewCoordinatorForTier(python, judgments, dependentsAudit{}, clock, judgment.Tier1)
 	must(err)
 	svc.SetPyReachability(pythonRecorder)
-	javascript, err := jsreach.NewRecorder(jsimports.New(), jsresolve.NewResolver(), judgments, dependentsAudit{}, clock)
+	javascript, err := jsreach.NewRecorder(jsimports.NewWithPackageMentions(), jsresolve.NewResolver(), judgments, dependentsAudit{}, clock)
 	must(err)
 	svc.SetJSReachability(javascript)
 	for _, lang := range []struct {
@@ -532,6 +532,26 @@ func TestDocumentsAndStyleSheets(t *testing.T) {
 		"readme with an import":    {"docs/a.md", pad + "\n", "", ""},
 		"nested sample":            {"docs/a.md", "- x\n\n    ```jsx\n    " + pad + "\n    ```\n", "", ""},
 		"script in Markdown":       {"docs/a.md", "<script setup>\n" + pad + "\n</script>\n", "", ""},
+		"split dynamic import":     {"index.html", "<script type=module>import\n('left' + '-pad')</script>", "", ""},
+		"commented require":        {"index.html", "<script>require /* load */ ('left' + '-pad')</script>", "", ""},
+		"news dynamic call":        {"news.md", "import('left' + '-pad')", "", ""},
+		"news require":             {"news.md", "require('left-pad')", "", ""},
+		"computed import":          {"index.html", `<script>import('left' + '-pad')</script>`, "", ""},
+		"continued style":          {"src/app.css", "@import \"left\\\n-pad/x.css\";", "", ""},
+		"invalid fence":            {"news.md", "```foo`bar\n" + pad + "\n```\n", "", ""},
+		"long fence":               {"news.md", "````js\n```\n" + pad + "\n````\n", judgment.NotReachable, ""},
+		"news with a tab":          {"docs/news.md", "import\tpad from 'left-pad'\n", "", ""},
+		"news in UTF-16":           {"docs/news.md", "\xff\xfei\x00", "", ""},
+		"news with a null":         {"docs/news.md", "- x\x00\n", "", ""},
+		"page with a late null":    {"index.html", strings.Repeat(" ", 1<<16) + "\x00", "", ""},
+		"data with a null":         {"src/a.jsonc", "{}\x00", "", ""},
+		"page in an environment":   {"a.txt", "", "", "../.venv/page.html"},
+		"HTML entity":              {"index.html", `<script src="/node_modules/left&#45;pad/index.js"></script>`, "", ""},
+		"escaped import map":       {"index.html", `<script type="importmap">{"imports":{"x":"/left\u002dpad/index.js"}}</script>`, "", ""},
+		"escaped style":            {"src/app.css", `@import "left\2d pad/x.css";`, "", ""},
+		"encoded URL":              {"index.htm", `<script src="/left%2Dpad/x.js"></script>`, "", ""},
+		"require in page":          {"index.html", `<script>require('left-pad')</script>`, "", ""},
+		"license":                  {"LICENSE.md", "left-pad", judgment.NotReachable, ""},
 		"inline module":            {"index.html", `<script type="module">` + pad + `</script>`, "", ""},
 		"import map":               {"index.html", `<script type="importmap">{"imports": {"p": "/lib/left-pad.js"}}</script>`, "", ""},
 		"file from node_modules":   {"index.html", `<script src="node_modules/left-pad/index.js"></script>`, "", ""},
@@ -546,18 +566,14 @@ func TestDocumentsAndStyleSheets(t *testing.T) {
 		"parenthesis over lines":   {"src/app.css", "@import url(\n  node_modules/left-pad/x.css\n);", "", ""},
 		"page with a null":         {"index.html", "<p>\x00</p>", "", ""},
 		"style sheet with a null":  {"src/app.css", "a {}\x00", "", ""},
+		"page in venv":             {".venv/page.html", "left-pad", "", ""},
+		"excluded style":           {".yarn/theme.css", "@import 'left-pad';", "", ""},
 		"page in vendor":           {"vendor/x/index.html", `<script type="module">` + pad + `</script>`, "", ""},
 		"page in a cache":          {".yarn/x.html", `<script type="module">` + pad + `</script>`, "", ""},
 		"readme in vendor":         {"vendor/x/README.md", "# x\n", judgment.NotReachable, ""},
 		"news with a script":       {"docs/news.md", "<script setup>\n" + pad + "\n</script>\n", "", ""},
 		"news with an import":      {"docs/news.md", pad + "\n", "", ""},
 		"news with a sample":       {"docs/news.md", "```js\n" + pad + "\n```\n", judgment.NotReachable, ""},
-		"news with a tab":          {"docs/news.md", "import\tpad from 'left-pad'\n", "", ""},
-		"news in UTF-16":           {"docs/news.md", "\xff\xfei\x00", "", ""},
-		"news with a null":         {"docs/news.md", "- x\x00\n", "", ""},
-		"page with a late null":    {"index.html", strings.Repeat(" ", 1<<16) + "\x00", "", ""},
-		"data with a null":         {"src/a.jsonc", "{}\x00", "", ""},
-		"page in an environment":   {"a.txt", "", "", "../.venv/page.html"},
 		"imported picture":         {"src/logo.svg", "<svg></svg>", judgment.NotReachable, ""},
 		"picture with a script":    {"src/logo.svg", `<svg><script href="/node_modules/left-pad/x.js"/></svg>`, "", ""},
 		"imported photo":           {"src/a.png", "\x89PNG\x00left-pad", judgment.NotReachable, ""},
@@ -569,22 +585,38 @@ func TestDocumentsAndStyleSheets(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			files := map[string]string{
-				"package.json": `{"name": "app", "dependencies": {"left-pad": "1.0.0"}}`,
+				"package.json": `{"name": "app", "dependencies": {"left-pad": "1.0.0", "unused": "1.0.0"}}`,
 				"src/index.js": "console.log(1);\n",
 				"package-lock.json": `{"name": "app", "lockfileVersion": 3, "packages": {
-"": {"name": "app", "dependencies": {"left-pad": "1.0.0"}}, "node_modules/left-pad": {"version": "1.0.0"}}}`,
+"": {"name": "app", "dependencies": {"left-pad": "1.0.0", "unused": "1.0.0"}}, "node_modules/left-pad": {"version": "1.0.0"}, "node_modules/unused": {"version":"1.0.0"}}}`,
 				tc.file: tc.content,
-			}
-			if rest, ok := strings.CutPrefix(tc.file, "src/"); ok {
-				files["src/index.js"] = "import './" + rest + "';\n"
 			}
 			if name == "page in an environment" {
 				files[".venv/pyvenv.cfg"], files[".venv/page.html"] = "home = /usr/bin\n", `<script type="module">`+pad+`</script>`
 			}
+			if name == "page in venv" {
+				files[".venv/pyvenv.cfg"] = "home = /usr/bin"
+			}
+			if rest, ok := strings.CutPrefix(tc.file, "src/"); ok {
+				files["src/index.js"] = "import './" + rest + "';\n"
+			}
 			if tc.imports != "" {
 				files["src/index.js"] = "import '" + tc.imports + "';\n"
 			}
-			if got := importVerdicts(t, files, lockdeps.Reader{})["left-pad"]; got != tc.want {
+			verdicts := importVerdicts(t, files, lockdeps.Reader{})
+			switch name {
+			case "HTML entity", "escaped import map", "escaped style", "encoded URL", "require in page", "continued style", "inline module", "import map", "style sheet", "license", "changelog":
+				if verdicts["unused"] != judgment.NotReachable {
+					t.Errorf("unrelated package lost verdict: %v", verdicts)
+				}
+			}
+			if name == "inline module" {
+				files["src/index.js"] = "import pad from 'left-pad'; pad();\n"
+				if got := importVerdicts(t, files, lockdeps.Reader{})["left-pad"]; got != judgment.Reachable {
+					t.Errorf("direct import lost positive verdict: %q", got)
+				}
+			}
+			if got := verdicts["left-pad"]; got != tc.want {
 				t.Errorf("left-pad is %q, want %q", got, tc.want)
 			}
 		})

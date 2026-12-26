@@ -529,3 +529,45 @@ func TestScanCycleIsRepresentable(t *testing.T) {
 		t.Fatalf("expected 3 edges (a→b, b→a, a→pkg), got %d: %+v", len(graph.Edges), graph.Edges)
 	}
 }
+
+func TestUnreadDocumentsAndStylesDegradeCoverage(t *testing.T) {
+	for _, tc := range []struct {
+		name, file, imports    string
+		environment, wantIssue bool
+	}{
+		{"hidden environment page", ".venv/site/index.html", "", true, true},
+		{"environment style", "env/styles/main.css", "", true, true},
+		{"imported environment style", ".venv/theme.css", "import './.venv/theme.css'", true, true},
+		{"cache stylesheet", ".yarn/theme.css", "", false, true},
+		{"vendor stylesheet", "vendor/theme.css", "", false, true},
+		{"ordinary env directory", "env/styles/main.css", "", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFile(t, filepath.Join(root, "app.js"), tc.imports)
+			writeFile(t, filepath.Join(root, filepath.FromSlash(tc.file)), "body {}")
+			if tc.environment {
+				dir := strings.Split(tc.file, "/")[0]
+				writeFile(t, filepath.Join(root, dir, "pyvenv.cfg"), "")
+			}
+			graph := scan(t, root)
+			if got := len(graph.Coverage) > 0; got != tc.wantIssue {
+				t.Errorf("coverage = %+v, want issue %v", graph.Coverage, tc.wantIssue)
+			}
+		})
+	}
+}
+
+func TestDocumentsRequirePackageMentionSearch(t *testing.T) {
+	for _, name := range []string{"README.md", "index.html", "index.htm"} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFile(t, filepath.Join(root, "app.js"), "export const x = 1")
+			writeFile(t, filepath.Join(root, name), "<script>import 'left-pad'</script>")
+			graph := scan(t, root)
+			if len(graph.Coverage) == 0 {
+				t.Fatal("unparsed document reported as complete")
+			}
+		})
+	}
+}

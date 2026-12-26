@@ -78,7 +78,7 @@ func hasScript(content []byte) bool {
 			}
 		case run != "":
 			fence = run
-		case strings.Contains(strings.ToLower(text), "<script"), startsModuleStatement(text):
+		case strings.Contains(strings.ToLower(text), "<script"), startsModuleStatement(text), moduleCall.MatchString(text):
 			return true
 		}
 	}
@@ -102,7 +102,7 @@ func codeFence(line string) (run, info string) {
 
 func startsModuleStatement(text string) bool {
 	for _, keyword := range []string{"import", "export"} {
-		if rest, ok := strings.CutPrefix(text, keyword); ok && strings.TrimLeftFunc(rest, unicode.IsSpace) != rest {
+		if rest, ok := strings.CutPrefix(text, keyword); ok && (strings.TrimLeftFunc(rest, unicode.IsSpace) != rest || len(rest) > 0 && strings.ContainsRune("\"'{}*", rune(rest[0]))) {
 			return true
 		}
 	}

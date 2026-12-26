@@ -203,7 +203,7 @@ func (s *search) readFile(ctx context.Context, root *os.Root, p string, kind kin
 		if !hasScript(content) {
 			return nil
 		}
-		return s.read(ctx, bytes.NewReader(content), config)
+		return s.readDocument(bytes.NewReader(content), config)
 	}
 	reader := bufio.NewReaderSize(input, 64<<10)
 	head, err := reader.Peek(8 << 10)
@@ -231,6 +231,13 @@ func (s *search) readFile(ctx context.Context, root *os.Root, p string, kind kin
 			return errNull
 		}
 		return nil // no text
+	}
+	switch strings.ToLower(path.Ext(p)) {
+	case ".html", ".htm", ".md", ".svg":
+		return s.readDocument(reader, config)
+	}
+	if kind == style {
+		return s.readDocument(reader, style)
 	}
 	if isText(p) {
 		return s.read(ctx, textReader{reader}, kind)
