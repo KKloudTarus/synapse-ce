@@ -1178,19 +1178,21 @@ func writeRateLimited(w http.ResponseWriter) {
 // client IP) with an injectable clock. Its key map is bounded: when it grows past maxKeys, expired
 // windows are pruned so an untrusted key space (client IPs) cannot grow it without bound.
 type keyedLimiter struct {
-	mu      sync.Mutex
-	perMin  int
-	now     func() time.Time
-	windows map[string]*rateWindow
+	mu        sync.Mutex
+	perMin    int
+	now       func() time.Time
+	windows   map[string]*rateWindow
+	lastPrune time.Time
 }
 
 const limiterMaxKeys = 8192
 
 type rateWindow struct {
-	start         time.Time
-	count         int
-	credential    [sha256.Size]byte
-	hasCredential bool
+	start           time.Time
+	count           int
+	credentials     [2][sha256.Size]byte
+	credentialCount int
+	credentialNext  int
 }
 
 func newKeyedLimiter(perMin int, now func() time.Time) *keyedLimiter {
@@ -1213,8 +1215,9 @@ func (l *keyedLimiter) takeLocked(key string) *rateWindow {
 	t := l.now()
 	win, ok := l.windows[key]
 	if !ok || t.Sub(win.start) >= time.Minute {
-		if !ok && len(l.windows) >= limiterMaxKeys {
+		if !ok && len(l.windows) >= limiterMaxKeys && (l.lastPrune.IsZero() || t.Before(l.lastPrune) || t.Sub(l.lastPrune) >= time.Minute) {
 			l.pruneLocked(t)
+			l.lastPrune = t
 		}
 		win = &rateWindow{start: t, count: 1}
 		l.windows[key] = win
@@ -1232,11 +1235,27 @@ func (l *keyedLimiter) allowAuthenticated(key string, fingerprint [sha256.Size]b
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	win := l.takeLocked(key)
-	if win == nil {
-		return false
+	allowed := win != nil
+	if !allowed {
+		win = l.windows[key]
 	}
-	win.credential, win.hasCredential = fingerprint, valid
-	return true
+	if valid && win != nil {
+		found := false
+		for i := 0; i < win.credentialCount; i++ {
+			if win.credentials[i] == fingerprint {
+				found = true
+				break
+			}
+		}
+		if !found {
+			win.credentials[win.credentialNext] = fingerprint
+			win.credentialNext = (win.credentialNext + 1) % len(win.credentials)
+			if win.credentialCount < len(win.credentials) {
+				win.credentialCount++
+			}
+		}
+	}
+	return allowed
 }
 
 func (l *keyedLimiter) exhaustedWithCredential(key string, fingerprint [sha256.Size]byte) bool {
@@ -1244,7 +1263,15 @@ func (l *keyedLimiter) exhaustedWithCredential(key string, fingerprint [sha256.S
 	defer l.mu.Unlock()
 	win, ok := l.windows[key]
 	// shortcut: a recently revoked credential may receive 429 until this window ends; upgrade with cross-instance revocation invalidation.
-	return ok && win.hasCredential && win.credential == fingerprint && win.count >= l.perMin && l.now().Sub(win.start) < time.Minute
+	if !ok || win.count < l.perMin || l.now().Sub(win.start) >= time.Minute {
+		return false
+	}
+	for i := 0; i < win.credentialCount; i++ {
+		if win.credentials[i] == fingerprint {
+			return true
+		}
+	}
+	return false
 }
 
 // exhausted reports whether allow would refuse key now. It does not count a request.

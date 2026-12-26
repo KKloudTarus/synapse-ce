@@ -338,7 +338,7 @@ func TestExhaustedAgentCertificateRequiresMatchingFingerprint(t *testing.T) {
 	}
 	// Even a matching stored fingerprint must not permit early handling of an expired certificate.
 	f.agentLim.mu.Lock()
-	f.agentLim.windows["agent-0"].credential = sha256.Sum256(append([]byte("certificate\x00"), expiredDER...))
+	f.agentLim.windows["agent-0"].credentials[0] = sha256.Sum256(append([]byte("certificate\x00"), expiredDER...))
 	f.agentLim.mu.Unlock()
 	if code := call(expired); code != http.StatusUnauthorized {
 		t.Fatalf("expired: %d", code)
@@ -380,5 +380,42 @@ func TestExhaustedCredentialRevokedDuringWindowRemainsDenied(t *testing.T) {
 	p.now = p.now.Add(time.Minute)
 	if code := p.call(fleetToken("agent-0"), FleetProtoVersion); code != http.StatusForbidden {
 		t.Fatalf("after window: %d", code)
+	}
+}
+
+func TestExhaustedWindowRetainsRotatedCredentials(t *testing.T) {
+	l := newKeyedLimiter(1, func() time.Time { return time.Unix(100, 0) })
+	a := sha256.Sum256([]byte("a"))
+	b := sha256.Sum256([]byte("b"))
+	if !l.allowAuthenticated("agent", a, true) {
+		t.Fatal("first")
+	}
+	if l.allowAuthenticated("agent", b, true) {
+		t.Fatal("rotation exceeded budget")
+	}
+	if !l.exhaustedWithCredential("agent", a) || !l.exhaustedWithCredential("agent", b) {
+		t.Fatal("authenticated rotation not remembered")
+	}
+}
+func TestLimiterPrunesOnlyOncePerMinute(t *testing.T) {
+	now := time.Unix(100, 0)
+	l := newKeyedLimiter(1, func() time.Time { return now })
+	for i := range limiterMaxKeys + 100 {
+		if !l.allow(fmt.Sprint(i)) {
+			t.Fatal(i)
+		}
+	}
+	if l.lastPrune != now {
+		t.Fatal("prune time")
+	}
+	if len(l.windows) != limiterMaxKeys+100 {
+		t.Fatal(len(l.windows))
+	}
+	now = now.Add(time.Minute)
+	if !l.allow("new") {
+		t.Fatal("new key refused")
+	}
+	if len(l.windows) != 1 {
+		t.Fatalf("expired windows retained: %d", len(l.windows))
 	}
 }
