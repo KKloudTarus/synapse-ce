@@ -15,11 +15,12 @@ import (
 // Only a CSAF import reports per-id outcomes, so only it keeps the per-id maps. Every other feed streams
 // with scalar totals: its maps stay nil and its state does not grow with the number of distinct ids.
 type advisoryOutcomes struct {
-	persisted   int
-	skipped     int
-	accepted    map[string]bool // ids with at least one persisted delivery in this run; nil unless tracking ids
-	lastSkipped map[string]bool // ids whose latest delivery in this run was skipped; nil unless tracking ids
-	pendingSkip bool
+	persisted        int
+	skipped          int
+	accepted         map[string]bool // ids with at least one persisted delivery in this run; nil unless tracking ids
+	lastSkipped      map[string]bool // ids whose latest delivery in this run was skipped; nil unless tracking ids
+	pendingSkip      bool
+	pendingSkippedID string
 }
 
 // newAdvisoryOutcomes returns a recorder. trackIDs keeps the per-id state that finalSkipped reads; pass it
@@ -34,7 +35,31 @@ func newAdvisoryOutcomes(trackIDs bool) *advisoryOutcomes {
 func (o *advisoryOutcomes) tracksIDs() bool { return o.lastSkipped != nil }
 
 // markSkipped is called from the writer's skip callback while an Upsert is in progress.
-func (o *advisoryOutcomes) markSkipped() { o.pendingSkip = true }
+func (o *advisoryOutcomes) markSkipped() {
+	o.pendingSkip = true
+	o.pendingSkippedID = ""
+}
+
+// markSkippedFor records which advisory id was skipped or displaced while an Upsert is in progress.
+func (o *advisoryOutcomes) markSkippedFor(id string) {
+	o.pendingSkip = true
+	o.pendingSkippedID = id
+}
+
+func (o *advisoryOutcomes) recordDisplacement(acceptedID, displacedID string) {
+	o.skipped++
+	if !o.tracksIDs() {
+		return
+	}
+	if o.accepted[displacedID] {
+		delete(o.accepted, displacedID)
+		o.persisted--
+	}
+	o.persisted++
+	o.accepted[acceptedID] = true
+	o.lastSkipped[acceptedID] = false
+	o.lastSkipped[displacedID] = true
+}
 
 func (o *advisoryOutcomes) record(id string, skipped bool) {
 	if skipped {
@@ -81,10 +106,16 @@ var _ ports.AdvisoryWriter = outcomeRecordingWriter{}
 
 func (w outcomeRecordingWriter) Upsert(ctx context.Context, a advisory.Advisory) error {
 	w.outcomes.pendingSkip = false
+	w.outcomes.pendingSkippedID = ""
 	if err := w.inner.Upsert(ctx, a); err != nil {
 		return err
 	}
-	w.outcomes.record(a.ID, w.outcomes.pendingSkip)
+	if w.outcomes.pendingSkip && w.outcomes.pendingSkippedID != "" && w.outcomes.pendingSkippedID != a.ID {
+		w.outcomes.recordDisplacement(a.ID, w.outcomes.pendingSkippedID)
+	} else {
+		w.outcomes.record(a.ID, w.outcomes.pendingSkip)
+	}
 	w.outcomes.pendingSkip = false
+	w.outcomes.pendingSkippedID = ""
 	return nil
 }

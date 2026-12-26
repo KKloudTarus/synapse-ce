@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -107,7 +108,8 @@ func (w *MaterializingAdvisoryWriter) Upsert(ctx context.Context, a advisory.Adv
 			Status:     status,
 		},
 	}
-	if _, err := w.materializer.Materialize(ctx, []advisory.ObservationRecord{record}); err != nil {
+	result, err := w.materializer.Materialize(ctx, []advisory.ObservationRecord{record})
+	if err != nil {
 		// A per-record data conflict must not abort the whole bulk ingest (one bad advisory would leave every
 		// later advisory unwritten); skip it and continue. An infrastructure error still aborts.
 		if isSkippableRecord(err) {
@@ -124,6 +126,13 @@ func (w *MaterializingAdvisoryWriter) Upsert(ctx context.Context, a advisory.Adv
 			return nil
 		}
 		return fmt.Errorf("materialize advisory %s: %w", a.ID, err)
+	}
+	if result.Displaced != nil && w.onSkip != nil {
+		displaced := result.Displaced.Advisory
+		if strings.EqualFold(displaced.ID, result.Displaced.RecordID) {
+			displaced.ID = result.Displaced.RecordID
+		}
+		w.onSkip(displaced, advisory.NewConflictError(advisory.ConflictMultipleCVEs, "multiple CVE identities", result.Displaced.Identities...))
 	}
 	return nil
 }

@@ -147,7 +147,7 @@ func (r *AdvisoryMaterializer) Materialize(ctx context.Context, records []adviso
 			return advisory.MaterializationResult{}, fmt.Errorf("lock advisory identity: %w", err)
 		}
 	}
-	result, links, err := r.materializeConnected(ctx, tx, normalized, identityIDs)
+	result, links, err := r.materializeConnected(ctx, tx, normalized, identityIDs, false)
 	if err != nil {
 		return advisory.MaterializationResult{}, err
 	}
@@ -477,8 +477,8 @@ func normalizeSourceSnapshot(records []advisory.ObservationRecord) ([]advisory.O
 	return normalized, identityIDs, nil
 }
 
-func (r *AdvisoryMaterializer) materializeConnected(ctx context.Context, tx pgx.Tx, normalized []advisory.ObservationRecord, identityIDs []string) (advisory.MaterializationResult, []advisoryRevisionSyncRunLink, error) {
-	result, err := r.materializeConnectedResult(ctx, tx, normalized, identityIDs)
+func (r *AdvisoryMaterializer) materializeConnected(ctx context.Context, tx pgx.Tx, normalized []advisory.ObservationRecord, identityIDs []string, snapshot bool) (advisory.MaterializationResult, []advisoryRevisionSyncRunLink, error) {
+	result, err := r.materializeConnectedResult(ctx, tx, normalized, identityIDs, snapshot)
 	if err != nil {
 		return advisory.MaterializationResult{}, nil, err
 	}
@@ -518,7 +518,7 @@ func materializationSyncRunLinks(result advisory.MaterializationResult, runIDs [
 	return links
 }
 
-func (r *AdvisoryMaterializer) materializeConnectedResult(ctx context.Context, tx pgx.Tx, normalized []advisory.ObservationRecord, identityIDs []string) (advisory.MaterializationResult, error) {
+func (r *AdvisoryMaterializer) materializeConnectedResult(ctx context.Context, tx pgx.Tx, normalized []advisory.ObservationRecord, identityIDs []string, snapshot bool) (advisory.MaterializationResult, error) {
 	for _, record := range normalized {
 		if err := r.upsertObservation(ctx, tx, record); err != nil {
 			return advisory.MaterializationResult{}, err
@@ -528,17 +528,59 @@ func (r *AdvisoryMaterializer) materializeConnectedResult(ctx context.Context, t
 	if err != nil {
 		return advisory.MaterializationResult{}, err
 	}
-	canonical, err := advisory.Merge(observations)
+	canonical, displaced, err := advisory.MergeImport(observations, normalized, snapshot)
 	if err != nil {
 		return advisory.MaterializationResult{}, fmt.Errorf("merge advisory observations: %w", err)
+	}
+	var statements advisoryStatementBatch
+	retired := make([]advisory.MaterializationResult, 0, 1)
+	if displaced != nil {
+		if _, err := tx.Exec(ctx, `UPDATE advisory_observations SET is_current=FALSE
+			WHERE source_id=$1 AND record_id=$2 AND is_current`, displaced.SourceID, displaced.RecordID); err != nil {
+			return advisory.MaterializationResult{}, fmt.Errorf("retire displaced advisory observation: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM advisory_aliases WHERE canonical_id=$1`, displaced.CanonicalID); err != nil {
+			return advisory.MaterializationResult{}, fmt.Errorf("release displaced advisory aliases: %w", err)
+		}
+		previous, previousHash, previousRevision, err := loadPreviousCanonical(ctx, tx, displaced.CanonicalID)
+		if err != nil {
+			return advisory.MaterializationResult{}, err
+		}
+		if previousHash == "" {
+			return advisory.MaterializationResult{}, fmt.Errorf("displaced advisory %s: %w", displaced.CanonicalID, shared.ErrNotFound)
+		}
+		retiredCanonical := advisory.Displace(previous)
+		retiredHash, err := retiredCanonical.ContentHash()
+		if err != nil {
+			return advisory.MaterializationResult{}, fmt.Errorf("hash displaced advisory: %w", err)
+		}
+		retiredResult := advisory.MaterializationResult{Canonical: retiredCanonical, ContentHash: retiredHash, Revision: previousRevision, ChangedFields: advisory.Diff(previous, retiredCanonical)}
+		if previousHash != retiredHash {
+			retiredResult.Revision = previousRevision + 1
+			retiredResult.CreatedRevision = true
+		}
+		if err := queueCanonicalWrite(&statements, retiredCanonical, retiredResult, retiredHash, false); err != nil {
+			return advisory.MaterializationResult{}, err
+		}
+		if retiredResult.CreatedRevision {
+			retired = append(retired, retiredResult)
+		}
+		withheld, err := normalizeWithheldAdvisory(ports.WithheldAdvisory{
+			SourceID: displaced.SourceID, RecordID: displaced.RecordID,
+			Reason: string(advisory.ConflictMultipleCVEs), Identities: displaced.Identities, Advisory: displaced.Advisory,
+		})
+		if err != nil {
+			return advisory.MaterializationResult{}, err
+		}
+		if err := recordWithheldAdvisoryTx(ctx, tx, withheld); err != nil {
+			return advisory.MaterializationResult{}, err
+		}
 	}
 	canonicalIDs := append([]string{canonical.Advisory.ID}, canonical.Advisory.Aliases...)
 	subsumed, err := r.validateAliases(ctx, tx, canonical, canonicalIDs)
 	if err != nil {
 		return advisory.MaterializationResult{}, err
 	}
-	var statements advisoryStatementBatch
-	retired := make([]advisory.MaterializationResult, 0, len(subsumed))
 	for _, id := range subsumed {
 		// Retirements are queued before the successor's write: they release the alias rows the
 		// successor is about to claim.
@@ -556,7 +598,7 @@ func (r *AdvisoryMaterializer) materializeConnectedResult(ctx context.Context, t
 			retiredResult.Revision = previousRevision + 1
 			retiredResult.CreatedRevision = true
 		}
-		if err := queueCanonicalWrite(&statements, retiredCanonical, retiredResult, retiredHash); err != nil {
+		if err := queueCanonicalWrite(&statements, retiredCanonical, retiredResult, retiredHash, false); err != nil {
 			return advisory.MaterializationResult{}, err
 		}
 		if retiredResult.CreatedRevision {
@@ -571,7 +613,7 @@ func (r *AdvisoryMaterializer) materializeConnectedResult(ctx context.Context, t
 	if err != nil {
 		return advisory.MaterializationResult{}, err
 	}
-	result := advisory.MaterializationResult{Canonical: canonical, ContentHash: contentHash, Revision: previousRevision}
+	result := advisory.MaterializationResult{Canonical: canonical, ContentHash: contentHash, Revision: previousRevision, Displaced: displaced}
 	if previousHash != "" {
 		result.ChangedFields = advisory.Diff(previous, canonical)
 	}
@@ -582,7 +624,7 @@ func (r *AdvisoryMaterializer) materializeConnectedResult(ctx context.Context, t
 	if len(retired) > 0 {
 		result.Superseded = retired
 	}
-	if err := queueCanonicalWrite(&statements, canonical, result, contentHash); err != nil {
+	if err := queueCanonicalWrite(&statements, canonical, result, contentHash, true); err != nil {
 		return advisory.MaterializationResult{}, err
 	}
 	if err := statements.execute(ctx, tx); err != nil {
@@ -596,7 +638,7 @@ func (r *AdvisoryMaterializer) materializeConnectedResult(ctx context.Context, t
 //
 // Both the per-identity path and the batched snapshot path call this, so the two cannot drift in what
 // they persist. Only the number of round-trips differs between them, never the written state.
-func queueCanonicalWrite(statements *advisoryStatementBatch, canonical advisory.Canonical, result advisory.MaterializationResult, contentHash string) error {
+func queueCanonicalWrite(statements *advisoryStatementBatch, canonical advisory.Canonical, result advisory.MaterializationResult, contentHash string, claimAliases bool) error {
 	projection, err := json.Marshal(canonical.Project())
 	if err != nil {
 		return fmt.Errorf("marshal canonical projection: %w", err)
@@ -674,8 +716,8 @@ func queueCanonicalWrite(statements *advisoryStatementBatch, canonical advisory.
 		`DELETE FROM advisory_aliases WHERE canonical_id=$1`,
 		canonical.Advisory.ID,
 	)
-	if canonical.SupersededBy != "" {
-		// A retired canonical owns no alias: its ids now resolve to the successor.
+	if !claimAliases {
+		// A retired canonical owns no alias: its ids resolve to the successor or stay in its own history.
 		canonicalIDs = nil
 	}
 	for _, id := range canonicalIDs {
@@ -1014,7 +1056,7 @@ func (r *AdvisoryMaterializer) materializeSnapshotChunk(ctx context.Context, tx 
 			identityIDs = append(identityIDs, id)
 		}
 		sort.Strings(identityIDs)
-		result, pendingLinks, err := r.materializeConnected(ctx, tx, records, identityIDs)
+		result, pendingLinks, err := r.materializeConnected(ctx, tx, records, identityIDs, true)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1050,7 +1092,7 @@ func (r *AdvisoryMaterializer) materializeSnapshotChunk(ctx context.Context, tx 
 			result.Revision = previousRevisions[advisoryID] + 1
 			result.CreatedRevision = true
 		}
-		if err := queueCanonicalWrite(&statements, canonical, result, contentHash); err != nil {
+		if err := queueCanonicalWrite(&statements, canonical, result, contentHash, true); err != nil {
 			return nil, nil, err
 		}
 		results[index] = result

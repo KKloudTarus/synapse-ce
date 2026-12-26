@@ -1635,7 +1635,7 @@ func syncAdvisories(args []string) error {
 	csafFeed, isCSAF := feed.(*ownadvisory.CSAFDirFeed)
 	outcomes := newAdvisoryOutcomes(isCSAF)
 	onSkip := func(a advisory.Advisory, cause error) {
-		outcomes.markSkipped()
+		outcomes.markSkippedFor(a.ID)
 		fmt.Fprintf(os.Stderr, "synapse-cli: %s\n", advisoryDisposition(a, cause))
 	}
 	writer, err := postgres.NewMaterializingAdvisoryWriter(ctx, pool, sourceKey, sourceName, bulkAdapter, onSkip)

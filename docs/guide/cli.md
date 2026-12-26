@@ -975,10 +975,11 @@ record names is unchanged. The next import from the same source that merges the 
 withheld entry, and the notice clears. The notice also clears for a package version when catalog
 advisories that match it carry the record's own id and every CVE it names, hold the same affected ranges
 with at least its severity and CVSS score. A record that itself names several CVEs is
-withheld in any input order. When two records each name one CVE and conflict only through a shared alias,
-the one that arrives second is withheld, so the order decides which of the two is a finding and which is
-a notice. An `alias_owned_by_other_canonical`
-conflict withholds whichever of the two records arrives second, and the scan discloses that one. The
+withheld in any input order. When two records each name one CVE and claim the same alias for different
+CVEs, the catalog keeps the record that sorts first by source id, then record id, and withholds the other
+even if it arrived first. Re-importing the withheld record after the conflict is removed merges it and
+clears its notice. An `alias_owned_by_other_canonical` conflict, or a conflict involving a canonical
+already merged from several records, withholds the incoming record and the scan discloses it. The
 scheduled vulnerability-source sync keeps the records it quarantines the same way.
 
 Enable the store at scan time with `SYNAPSE_OWNED_ADVISORY=true`, then it runs alongside the
