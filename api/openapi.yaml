@@ -2787,6 +2787,10 @@ paths:
       - name: include_generated
         in: query
         schema: {type: boolean, default: false}
+      - name: include_withheld
+        in: query
+        description: Also list the changed files that the project does not show, with the reason `withheld`
+        schema: {type: boolean, default: false}
       - name: changed
         in: query
         schema: {type: boolean}
@@ -2851,7 +2855,7 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {description: Source artifact integrity mismatch}
-        "410": {description: Comparison data was not retained or is unavailable}
+        "410": {description: Comparison data was not retained or the file is not source code}
         "413": {description: Diff content exceeds retained limits}
         "415": {description: Binary or unsupported diff content}
         "503": {description: Source artifact storage is temporarily unavailable}
@@ -10995,7 +10999,7 @@ components:
         reassessed: {type: integer, minimum: 0, description: How many of the created or updated incidents were tri-scored.}
         reassess_failed: {type: integer, minimum: 0, description: How many scoring attempts failed; the incidents are still recorded.}
         evicted: {type: integer, minimum: 0, description: Active correlation sessions removed by the deterministic state bound; each eviction remains visible on its incident.}
-        phase: {type: string, enum: ["", source, consume], description: Current bounded correlation phase; empty means that no snapshot is open. has_more is then still true while later detections wait.}
+        phase: {type: string, enum: ["", source, consume], description: Current bounded correlation phase; empty means that no snapshot is open. has_more is then still true while detections stored after that snapshot began wait.}
         has_more: {type: boolean, description: Whether another bounded correlate invocation is required.}
 
     EngagementTransitionRequest:
@@ -12478,8 +12482,8 @@ components:
       required: [judgment_id, state, tier, confidence, status, observed_at]
       properties:
         judgment_id: {type: string}
-        state: {type: string, enum: [reachable, not_reachable, unknown]}
-        tier: {type: string, enum: [tier-0, tier-1, tier-1.5, tier-2]}
+        state: {type: string, enum: [reachable, conditionally_reachable, not_reachable, unknown]}
+        tier: {type: string, enum: [tier-0, tier-1, tier-1.5, tier-2, tier-runtime]}
         confidence: {type: integer, minimum: 0, maximum: 100}
         path: {type: array, items: {type: string}}
         status: {type: string}
@@ -12488,12 +12492,16 @@ components:
       type: object
       required: [state, tier, confidence, source, history]
       properties:
-        state: {type: string, enum: [reachable, not_reachable, unknown]}
-        tier: {type: string, enum: [tier-0, tier-1, tier-1.5, tier-2]}
+        state: {type: string, enum: [reachable, conditionally_reachable, not_reachable, unknown]}
+        tier: {type: string, enum: [tier-0, tier-1, tier-1.5, tier-2, tier-runtime]}
         confidence: {type: integer, minimum: 0, maximum: 100}
         path: {type: array, items: {type: string}}
         status: {type: string}
         source: {type: string, enum: [none, finding_metadata, judgment, external]}
+        reasons:
+          type: array
+          items: {type: string, enum: [chained_member, unknown_receiver_type, unqualified_call, using_namespace_only]}
+          description: Why the state is unknown, when source holds a call that could not be resolved. Absent otherwise.
         history: {type: array, items: {$ref: '#/components/schemas/BusinessAssetReachabilityEvidence'}}
     BusinessAssetFindingProvenance:
       type: object
@@ -12553,7 +12561,7 @@ components:
         available: {type: boolean}
         reason:
           type: string
-          enum: [not_retained, capture_failed, first_analysis, no_comparable_base, unsupported_target, limit_exceeded, binary, non_utf8]
+          enum: [not_retained, capture_failed, first_analysis, no_comparable_base, unsupported_target, limit_exceeded, binary, non_utf8, withheld]
 
     ProjectCodeCapabilities:
       type: object
@@ -13116,11 +13124,13 @@ components:
         source: {type: string, enum: [reachability]}
         label:
           type: string
-          enum: [reachable, conditionally_reachable, present_unreached, no_analysis]
+          enum: [reachable, conditionally_reachable, present_unreached, no_analysis, undecided]
           description: >
             reachable = the vulnerable code is reached (call path in `path`); conditionally_reachable =
             reachable only under a precondition (reserved for the conditional engine); present_unreached =
-            proven present but not reached; no_analysis = no conclusive reachability analysis.
+            proven present but not reached; no_analysis = no conclusive reachability analysis; undecided = the
+            source holds a call that can be the vulnerable code, but it could not be resolved (see `reasons`).
+            `undecided` never means "not reached".
         tier:
           type: string
           enum: [tier-0, tier-1, tier-1.5, tier-2]
@@ -13129,6 +13139,10 @@ components:
           type: array
           items: {type: string}
           description: The call/exploit path (importPath.Symbol frames) for a reachable label.
+        reasons:
+          type: array
+          items: {type: string, enum: [chained_member, unknown_receiver_type, unqualified_call, using_namespace_only]}
+          description: Why the reachability is undecided. Present only for that label.
     Finding:
       allOf:
       - $ref: "#/components/schemas/AttackPathScoreComponents"
