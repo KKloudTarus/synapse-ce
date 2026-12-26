@@ -472,6 +472,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   findings on the changed lines and findings without a line count as new. The server cannot recognize a
   changed-lines result from an older CLI, so upgrade the CLI in pipelines that use `--base`.
 
+- **The Rust import scan notices source in `vendor` and `target` that the project itself names.** A workspace member,
+  a build script in a list, `#[path = "../vendor/x.rs"]` or `mod vendor;` can lead into a directory that the scan
+  leaves out. Crates used only there could become `not_reachable`. The scan is now partial in these cases.
+
 - **A capped static analysis no longer passes the Project gate.** When static analysis stopped at a file,
   source-byte or finding limit, the Project analysis recorded the shortened findings as complete, so the
   managed gate could pass and the overview could show an A for security. The analysis now names static

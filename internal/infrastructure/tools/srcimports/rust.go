@@ -13,6 +13,8 @@ package srcimports
 
 import (
 	"context"
+	"path"
+	"regexp"
 	"strings"
 
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
@@ -44,6 +46,7 @@ var rustDynamic = []dynamicConstruct{
 // ScanImports walks dir and returns the crate references it can observe.
 func (s *RustScanner) ScanImports(ctx context.Context, dir string) (ports.SourceImportGraph, error) {
 	walker := newSourceWalker(s.limits, []string{".rs"}, rustSkip)
+	modules := rustOutputModules{dirs: map[string]bool{}, names: map[string]bool{}}
 	scan, err := walker.walk(ctx, dir, func(path string, content []byte, out *scanAccumulator) {
 		raw := string(content)
 		body := stripRustComments(raw)
@@ -58,16 +61,49 @@ func (s *RustScanner) ScanImports(ctx context.Context, dir string) (ports.Source
 		for _, name := range rustConditionalReferences(body) {
 			out.addConditionalPackage(name)
 		}
+		modules.observe(path, raw)
 		// Detected on the RAW body: over-stripping must never be able to delete an unknown region.
 		out.noteDynamic(raw, rustDynamic, path)
 	})
 	if err != nil {
 		return ports.SourceImportGraph{}, err
 	}
+	for dir := range scan.excluded {
+		if modules.dirs[dir] || modules.names[path.Base(dir)] {
+			scan.addReason("a module can be in an excluded directory (" + dir + ")")
+		}
+	}
 	// Cargo manifests declare the binary and library targets, which are the entrypoints a reader can
 	// check a proof against. Their absence is provenance, not a coverage failure.
 	scan.entrypoints = append(scan.entrypoints, cargoTargets(ctx, dir, s.limits)...)
 	return scan.graph(), nil
+}
+
+// rustOutputModules collects the module declarations that can lead into a directory of rustSkip.output. The walk
+// knows only at its end which of these directories it left out.
+type rustOutputModules struct {
+	dirs  map[string]bool // directories of modules that are called like one
+	names map[string]bool // names that occur in the path of a module
+}
+
+// rustModuleRE matches a module that is called like build output, or the path that an attribute gives to a module.
+var rustModuleRE = regexp.MustCompile(`\bmod\s+(target|vendor)\s*[;{]|#!?\[[^\]]*\bpath\s*=\s*r?#*"([^"]*)"`)
+
+// observe reads the raw body, because a stripped one can lack a declaration.
+func (m rustOutputModules) observe(file, raw string) {
+	for _, match := range rustModuleRE.FindAllStringSubmatch(raw, -1) {
+		if match[1] != "" {
+			m.dirs[path.Join(path.Dir(file), match[1])] = true
+			m.dirs[path.Join(strings.TrimSuffix(file, ".rs"), match[1])] = true
+			continue
+		}
+		for name := range rustSkip.output {
+			// The path starts at a directory that depends on the enclosing modules, so only its elements count.
+			if strings.Contains(match[2], `\`) || strings.Contains("/"+match[2]+"/", "/"+name+"/") {
+				m.names[name] = true
+			}
+		}
+	}
 }
 
 var rustSkip = skipRules{

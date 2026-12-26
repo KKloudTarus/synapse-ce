@@ -422,3 +422,51 @@ func TestCargoMemberPathIntoWorkspaceOutputIsIncomplete(t *testing.T) {
 		}
 	}
 }
+
+// A member, a build script or a module can lie in a directory that is left out. Its imports are not seen then.
+func TestCargoReferencesIntoOutputMakeTheScanPartial(t *testing.T) {
+	const pkg = "[package]\nname = \"app\"\n"
+	for name, tc := range map[string]struct {
+		file, body string
+		partial    bool
+	}{
+		"nothing":               {"Cargo.toml", pkg, false},
+		"member":                {"Cargo.toml", "[workspace]\nmembers = [\"vendor/foo\"]\n", true},
+		"member on its line":    {"Cargo.toml", "[workspace]\nmembers = [\n  \"app\", # own [code]\n  \"vendor/foo\",\n]\n", true},
+		"default member":        {"Cargo.toml", "[workspace]\ndefault-members = ['./vendor/foo']\n", true},
+		"member pattern":        {"Cargo.toml", "[workspace]\nmembers = [\"*/foo\"]\n", true},
+		"pattern in vendor":     {"Cargo.toml", "[workspace]\nmembers = [\"vendor/*\"]\n", true},
+		"escaped member":        {"Cargo.toml", "[workspace]\nmembers = [\"\\x76endor/foo\"]\n", true},
+		"build scripts":         {"Cargo.toml", pkg + "build = [\n  \"build.rs\",\n  \"target/gen.rs\",\n]\n", true},
+		"ordinary members":      {"Cargo.toml", "[workspace]\nmembers = [\"crates/*\", \"app\", \"*\"]\nexclude = [\"vendor/foo\", \"target\"]\n", false},
+		"excluded files":        {"Cargo.toml", pkg + "exclude = [\n  \"target\",\n  \"vendor\",\n]\n", false},
+		"commented member":      {"Cargo.toml", "[workspace]\nmembers = [\n  \"app\",\n  # \"vendor/foo\",\n]\n", false},
+		"module path":           {"src/lib.rs", "#[path = \"../vendor/foo/src/main.rs\"]\nmod foo;\n", true},
+		"module path by escape": {"src/lib.rs", "#[path = \"../\\x76endor/foo/src/main.rs\"]\nmod foo;\n", true},
+		"raw module path":       {"src/lib.rs", "#[path = r\"../vendor/foo/src/main.rs\"]\nmod foo;\n", true},
+		"conditional path":      {"src/lib.rs", "#[cfg_attr(\n    unix,\n    path = \"../target/foo.rs\"\n)]\nmod foo;\n", true},
+		"own module path":       {"src/lib.rs", "#[path = \"os/unix.rs\"]\nmod os;\n", false},
+		"module beside":         {"lib.rs", "pub mod vendor;\n", true},
+		"module with a body":    {"lib.rs", "mod vendor { pub mod foo; }\n", true},
+		"module in src":         {"src/lib.rs", "mod vendor;\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			files := map[string]string{
+				"Cargo.toml": pkg, "src/main.rs": "use serde::Value;\nfn main() {}\n", "src/vendor/mod.rs": "use rand::random;\n",
+				"vendor/foo/src/main.rs": "use openssl::ssl;\nfn main() {}\n", "target/gen.rs": "use openssl::ssl;\n",
+			}
+			files[tc.file] = tc.body
+			for file, body := range files {
+				writeFile(t, filepath.Join(root, filepath.FromSlash(file)), body)
+			}
+			graph, err := NewRustScanner().ScanImports(t.Context(), root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if partial := len(graph.CoverageReasons) > 0; partial != tc.partial {
+				t.Fatalf("partial = %t, want %t: %v", partial, tc.partial, graph.CoverageReasons)
+			}
+		})
+	}
+}

@@ -68,6 +68,7 @@ type scanAccumulator struct {
 	reasons             map[string]bool
 	files               int
 	sourceBytes         int64
+	excluded            map[string]bool // paths of the directories that were left out as build output
 }
 
 func newScanAccumulator() *scanAccumulator {
@@ -75,6 +76,7 @@ func newScanAccumulator() *scanAccumulator {
 		packages:            map[string]bool{},
 		conditionalPackages: map[string]bool{},
 		reasons:             map[string]bool{},
+		excluded:            map[string]bool{},
 	}
 }
 
@@ -288,6 +290,7 @@ func (w *sourceWalker) walk(ctx context.Context, dir string, visit func(path str
 			if output.isOutput(p) {
 				if w.skip.cargoPaths {
 					excluded[path.Base(p)] = true
+					out.excluded[p] = true
 				}
 				return fs.SkipDir
 			}
@@ -462,13 +465,61 @@ var exemptFromCoverage = map[string]bool{
 // the line could have an escaped key of its own.
 var tomlOtherLineRE = regexp.MustCompile(`^\s*(?:#|[A-Za-z0-9_-]+\s*=\s*(?:"[^"]*"|\[[^{}=]*\])\s*(?:#.*)?$)`)
 
+// cargoListRE matches a list of workspace members or build scripts, which can take several lines.
+var cargoListRE = regexp.MustCompile(`\b(?:members|build)["']?\s*=\s*\[((?:[^\]"']|"[^"\n]*"|'[^'\n]*')*)\]`)
+
+// cargoListStartRE matches where such a list starts.
+var cargoListStartRE = regexp.MustCompile(`\b(?:members|build)["']?\s*=\s*\[`)
+
+// tomlStringRE matches a string on one line.
+var tomlStringRE = regexp.MustCompile(`"[^"\n]*"|'[^'\n]*'`)
+
+// tomlCommentRE matches a line that ends in a comment. The group is what stands before it.
+var tomlCommentRE = regexp.MustCompile(`(?m)^((?:[^#"'\n]|"[^"\n]*"|'[^'\n]*')*)#.*$`)
+
+// cargoListsNameOutput reports whether a list of members or build scripts can lead into directories called output.
+// A list that cannot be read may do so.
+func cargoListsNameOutput(manifest []byte, output string) bool {
+	if !cargoListStartRE.Match(manifest) {
+		return false // most manifests have no such list
+	}
+	manifest = tomlCommentRE.ReplaceAll(manifest, []byte("$1"))
+	lists := cargoListRE.FindAllSubmatch(manifest, -1)
+	if len(lists) != len(cargoListStartRE.FindAll(manifest, -1)) {
+		return true
+	}
+	for _, list := range lists {
+		for _, entry := range tomlStringRE.FindAllString(string(list[1]), -1) {
+			if entry[0] == '"' && hasUnicodeEscape(entry) {
+				return true
+			}
+			elements := strings.Split(strings.ReplaceAll(entry[1:len(entry)-1], `\`, "/"), "/")
+			for i, element := range elements {
+				// A pattern at the end names the members themselves, and output is none.
+				match, err := path.Match(element, output)
+				if element == output || i < len(elements)-1 && (match || err != nil) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// hasUnicodeEscape reports whether text holds an escape that can stand for any character. The \x form is TOML 1.1.
+func hasUnicodeEscape(text string) bool {
+	return strings.Contains(text, `\u`) || strings.Contains(text, `\U`) || strings.Contains(text, `\x`)
+}
+
 // cargoMayReferenceOutput conservatively identifies source path declarations in excluded output. The name counts only
 // as a whole path component, so src/target.rs does not name target.
 func cargoMayReferenceOutput(manifest []byte, output string) bool {
+	if cargoListsNameOutput(manifest, output) {
+		return true
+	}
 	for _, line := range strings.Split(string(manifest), "\n") {
 		declares := strings.Contains(line, "path") || strings.Contains(line, "build")
-		escaped := strings.Contains(line, `\u`) || strings.Contains(line, `\U`) || strings.Contains(line, `\x`)
-		if escaped && (declares || !tomlOtherLineRE.MatchString(line)) {
+		if hasUnicodeEscape(line) && (declares || !tomlOtherLineRE.MatchString(line)) {
 			return true // the escape can stand for a part of the path, or of a quoted key
 		}
 		if declares && strings.Contains(line, "=") {
