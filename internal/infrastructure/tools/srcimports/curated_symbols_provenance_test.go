@@ -309,7 +309,7 @@ assigned
 func TestLocalSymbolSecondPassFailurePropagatesWithoutMatches(t *testing.T) {
 	const body = "<?php\n// no declarations or calls\n"
 	dir := writeTemp(t, "x.php", body)
-	walker := newSourceWalker(defaultScanLimits(), []string{".php"}, nil)
+	walker := newSourceWalker(defaultScanLimits(), []string{".php"}, skipRules{})
 	metadata := newLocalSymbolMetadata()
 	metadata.addFile("x.php", []byte(body+"\n")) // one byte more than the file on disk
 	_, err := resolveLocalCalls(context.Background(), dir, walker, metadata, maskPHPSource, phpBareCallRE, phpDynamicNames)
@@ -321,7 +321,7 @@ func TestLocalSymbolSecondPassFailurePropagatesWithoutMatches(t *testing.T) {
 func TestRubyLocalSymbolSecondPassFailurePropagatesWithoutMatches(t *testing.T) {
 	const body = "# no declarations or calls\n"
 	dir := writeTemp(t, "x.rb", body)
-	walker := newSourceWalker(defaultScanLimits(), []string{".rb"}, nil)
+	walker := newSourceWalker(defaultScanLimits(), []string{".rb"}, skipRules{})
 	metadata := newLocalSymbolMetadata()
 	metadata.addFile("x.rb", []byte(body+"\n"))
 	_, err := resolveRubyLocalCalls(context.Background(), dir, walker, metadata, map[string]bool{})

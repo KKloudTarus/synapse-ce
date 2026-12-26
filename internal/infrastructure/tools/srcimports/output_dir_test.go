@@ -1,0 +1,424 @@
+package srcimports
+
+import (
+	"context"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"testing/fstest"
+
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/srcreach"
+)
+
+// A directory is build output because of where it is. The only import of a package is found in a directory that is
+// merely named like one, and real output beside a manifest still allows a verdict.
+func TestADirectoryNameIsNoProofOfBuildOutput(t *testing.T) {
+	languages := map[string]struct {
+		scanner       ports.SourceImportScanner
+		candidates    func(string) []string
+		purlType, pkg string
+		project       map[string]string
+		use           string
+		source        []string // read, so the package is reachable
+		output        []string // left out, and the scan stays complete
+		partial       []string // left out, and the scan says so
+	}{
+		"ruby": {
+			NewRubyScanner(), RubyCandidates, "gem", "nokogiri",
+			map[string]string{"Gemfile": "gem 'nokogiri'\n", "app.rb": "require 'json'\n", "engine/engine.gemspec": "# spec\n"},
+			"require 'nokogiri'\n",
+			[]string{"lib/log/x.rb", "lib/tmp/x.rb", "coverage/x.rb", "lib/vendor/x.rb"},
+			[]string{"log/x.rb", "tmp/cache/x.rb", "vendor/bundle/x.rb", "engine/tmp/x.rb", "lib/node_modules/x.rb", ".git/x.rb"},
+			[]string{".tools/x.rb"},
+		},
+		"php": {
+			NewPHPScanner(), PHPCandidates, "composer", "acme/unused",
+			map[string]string{"composer.json": `{"require":{"acme/unused":"^1"}}`, "app.php": "<?php\nuse Monolog\\Logger;\n"},
+			"<?php\nuse Acme\\Unused\\Client;\n",
+			[]string{"cache/x.php", "src/cache/x.php", "src/var/x.php", "src/vendor/x.php"},
+			[]string{"var/cache/x.php", "vendor/acme/x.php"},
+			[]string{".tools/x.php"},
+		},
+		"rust": {
+			NewRustScanner(), RustCandidates, "cargo", "openssl",
+			map[string]string{"Cargo.toml": "[dependencies]\nopenssl = \"0.10\"\n", "src/main.rs": "use serde::Serialize;\n", "crates/a/Cargo.toml": "[package]\n"},
+			"use openssl::ssl;\n",
+			[]string{"src/target/mod.rs", "src/vendor/mod.rs"},
+			[]string{"target/debug/build/x.rs", "crates/a/target/x.rs", "vendor/openssl/lib.rs"},
+			[]string{".tools/x.rs"},
+		},
+		".net": {
+			NewDotNetScanner(), DotNetCandidates, "nuget", "Dapper",
+			map[string]string{
+				"App.sln":                              "",
+				"app/a.csproj":                         `<Project><ItemGroup><PackageReference Include="Dapper" /></ItemGroup></Project>`,
+				"app/a.cs":                             "using System.Text;\nclass A {}\n",
+				"packages/Dapper.2.0/Dapper.2.0.nupkg": "",
+				"packages/Own/Own.csproj":              "<Project />",
+				"packages/Own/Own.1.0.0.nupkg":         "",
+				"packages/Own/tests/feed/A.1.0.nupkg":  "",
+				"packages/Set/Set.1.0.0.nupkg":         "",
+				"packages/Plain/Plain.nupkg":           "",
+				"packages/Plain/src/Plain.csproj":      "<Project />",
+				"packages/Set/src/Set.csproj":          "<Project />",
+				"packages/dapper/2.0/dapper.2.0.nupkg": "",
+				"app/Data/fake.csproj/notes.txt":       "",
+			},
+			"using Dapper;\nclass B {}\n",
+			[]string{"app/Data/bin/x.cs", "app/Data/obj/x.cs", "bin/Tool/x.cs", "TestResults/x.cs", "packages/Own/x.cs", "packages/Own/tests/feed/x.cs", "packages/Set/src/x.cs", "packages/Plain/src/x.cs", "app/obj/Debug/x.cs"},
+			[]string{"app/bin/Release/x.cs", "packages/Dapper.2.0/contentFiles/x.cs", "packages/dapper/2.0/src/x.cs"},
+			[]string{".tools/x.cs", "app/Data/.vs/x.cs"},
+		},
+	}
+	for language, l := range languages {
+		check := func(file string, verdict, reachable bool) {
+			t.Run(language+"/"+file, func(t *testing.T) {
+				root := t.TempDir()
+				for name, body := range l.project {
+					writeFile(t, filepath.Join(root, filepath.FromSlash(name)), body)
+				}
+				writeFile(t, filepath.Join(root, filepath.FromSlash(file)), l.use)
+				analyzer, err := srcreach.New(l.scanner, l.candidates, func(ctx context.Context, dir string) (map[string]bool, bool) {
+					return DirectDependencies(ctx, dir, l.purlType)
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, err := analyzer.Analyze(t.Context(), root, []string{l.pkg})
+				if (err == nil) != verdict || verdict && (len(got.Results) != 1 || got.Results[0].Reachable != reachable) {
+					t.Fatalf("got %+v, %v, want a verdict: %t, reachable: %t", got, err, verdict, reachable)
+				}
+			})
+		}
+		for _, file := range l.source {
+			check(file, true, true)
+		}
+		for _, file := range l.output {
+			check(file, true, false)
+		}
+		for _, file := range l.partial {
+			check(file, false, false)
+		}
+	}
+}
+
+// A project file in packages/ itself owns the directories below it, also one that looks like an unpacked package.
+func TestAProjectInPackagesOwnsWhatIsBelow(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "packages", "App.csproj"), "<Project />")
+	writeFile(t, filepath.Join(root, "packages", "Lib.1.0", "Lib.1.0.nupkg"), "")
+	writeFile(t, filepath.Join(root, "packages", "Lib.1.0", "Lib.cs"), "using Dapper;\nclass B {}\n")
+	graph, err := NewDotNetScanner().ScanImports(t.Context(), root)
+	if err != nil || !contains(graph.ImportedPackages, "dapper") {
+		t.Fatalf("graph = %+v, %v, want dapper", graph, err)
+	}
+}
+
+// A project that a repository keeps under packages/ declares its dependencies and global usings like any other.
+func TestAProjectUnderPackagesIsRead(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "App.sln"), "")
+	writeFile(t, filepath.Join(root, "packages", "own", "own.csproj"), `<Project><ItemGroup><PackageReference Include="Dapper" /><Using Include="Dapper" /></ItemGroup></Project>`)
+	writeFile(t, filepath.Join(root, "packages", "own", "a.cs"), "using System.Text;\nclass A {}\n")
+	writeFile(t, filepath.Join(root, ".vs", "Tool.csproj"), `<Project><ItemGroup><PackageReference Include="Hidden" /></ItemGroup></Project>`)
+	if deps, ok := DirectDependencies(t.Context(), root, "nuget"); !ok || !deps["dapper"] || deps["hidden"] {
+		t.Fatalf("dependencies = %v, %t", deps, ok)
+	}
+	graph, err := NewDotNetScanner().ScanImports(t.Context(), root)
+	if err != nil || !contains(graph.ImportedPackages, "dapper") {
+		t.Fatalf("graph = %+v, %v, want the global using", graph, err)
+	}
+}
+
+// The source of a package that the repository builds itself is no use of that package. What the source imports counts,
+// and so does the namespace when the project can use another package through it.
+func TestAPackageDoesNotUseItself(t *testing.T) {
+	project := func(rest string) string {
+		return `<Project><PropertyGroup><PackageId>Acme.A</PackageId></PropertyGroup>` + rest + `</Project>`
+	}
+	const reference = `<ItemGroup><PackageReference Include="Acme" /></ItemGroup>`
+	for name, tc := range map[string]struct {
+		file, project string
+		extra         map[string]string
+		used          bool
+	}{
+		"own namespace":         {"packages/A/src/a.cs", project(""), nil, false},
+		"generated source":      {"packages/A/obj/a.cs", project(""), nil, false},
+		"used by the app":       {"packages/A/src/a.cs", project(""), map[string]string{"app/use.cs": "using Acme.A;\n"}, true},
+		"outside of packages":   {"A/a.cs", project(""), nil, true},
+		"other package":         {"packages/A/a.cs", `<Project><PropertyGroup><PackageId>Acme.B</PackageId></PropertyGroup></Project>`, nil, true},
+		"no package ID":         {"packages/A/a.cs", `<Project />`, nil, true},
+		"ID in a comment":       {"packages/A/a.cs", `<Project><!-- <PackageId>Acme.A</PackageId> --></Project>`, nil, true},
+		"references a package":  {"packages/A/a.cs", project(reference), nil, true},
+		"imports a build file":  {"packages/A/a.cs", project(`<Import Project="../common.props" />`), nil, true},
+		"inherits a reference":  {"packages/A/a.cs", project(""), map[string]string{"packages/Directory.Build.props": `<Project>` + reference + `</Project>`}, true},
+		"lower case props":      {"packages/A/a.cs", project(""), map[string]string{"packages/directory.build.props": `<Project>` + reference + `</Project>`}, true},
+		"other SDK":             {"packages/A/a.cs", strings.Replace(project(""), "<Project>", `<Project Sdk="Acme.Build.Sdk/1.0">`, 1), nil, true},
+		"second SDK":            {"packages/A/a.cs", strings.Replace(project(""), "<Project>", `<Project Sdk="Microsoft.NET.Sdk;Acme.Build.Sdk/1.0">`, 1), nil, true},
+		"Microsoft SDK":         {"packages/A/a.cs", strings.Replace(project(""), "<Project>", `<Project Sdk="Microsoft.NET.Sdk.Web">`, 1), nil, false},
+		"SDK element":           {"packages/A/a.cs", project(`<Sdk Name="Acme.Build.Sdk" />`), nil, true},
+		"central packages":      {"packages/A/a.cs", project(""), map[string]string{"Directory.Packages.props": `<Project />`}, true},
+		"packages.config":       {"packages/A/a.cs", project(""), map[string]string{"packages/A/packages.config": `<packages />`}, true},
+		"two projects together": {"packages/A/a.cs", project(""), map[string]string{"packages/A/b.csproj": `<Project>` + reference + `</Project>`}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			write := func(name, body string) { writeFile(t, filepath.Join(root, filepath.FromSlash(name)), body) }
+			write("app/app.csproj", `<Project><ItemGroup><PackageReference Include="Acme.A" /></ItemGroup></Project>`)
+			write("app/p.cs", "using System.Text;\nclass P {}\n")
+			dir, _, _ := strings.Cut(tc.file, "/a.cs")
+			write(strings.TrimSuffix(strings.TrimSuffix(dir, "/src"), "/obj")+"/a.csproj", tc.project)
+			write(tc.file, "namespace Acme.A;\nusing Dapper;\nclass A {}\n")
+			for name, body := range tc.extra {
+				write(name, body)
+			}
+			graph, err := NewDotNetScanner().ScanImports(t.Context(), root)
+			if err != nil || !graph.Complete() || contains(graph.ImportedPackages, "acme.a") != tc.used || !contains(graph.ImportedPackages, "dapper") {
+				t.Fatalf("graph = %+v, %v, want acme.a: %t and dapper", graph, err, tc.used)
+			}
+		})
+	}
+}
+
+// The scan reads no F#, and generated source that is a link is not followed, so neither allows a verdict.
+func TestUnreadDotNetSourceMakesTheScanPartial(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "a", "a.csproj"), "<Project />")
+	writeFile(t, filepath.Join(root, "a", "a.cs"), "using System.Text;\nclass A {}\n")
+	complete := func() bool {
+		t.Helper()
+		graph, err := NewDotNetScanner().ScanImports(t.Context(), root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return graph.Complete()
+	}
+	if !complete() {
+		t.Fatal("a C# project is read completely")
+	}
+	for _, dir := range []string{"packages", ".build"} {
+		project := filepath.Join(root, dir, "F", "F.fsproj")
+		writeFile(t, project, "<Project />")
+		if complete() {
+			t.Fatalf("the F# project in %s was not reported", dir)
+		}
+		if err := os.Remove(project); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(root, "a", "obj"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../a.cs", filepath.Join(root, "a", "obj", "g.cs")); err != nil {
+		t.Skip("symlinks are not available")
+	}
+	if complete() {
+		t.Fatal("the link in obj/ was not reported")
+	}
+}
+
+// Many small projects in one deep tree cost one listing per directory, and the build files above them are looked up
+// once.
+func TestDeepPackageProjectsAreCheckedOnce(t *testing.T) {
+	root := t.TempDir()
+	deep := filepath.Join(append([]string{root, "packages"}, slices.Repeat([]string{"d"}, 60)...)...)
+	for i := range 20 {
+		dir := filepath.Join(deep, fmt.Sprintf("p%d", i))
+		writeFile(t, filepath.Join(dir, "p.csproj"), `<Project><PropertyGroup><PackageId>Acme.A</PackageId></PropertyGroup></Project>`)
+	}
+	own := newOwnPackages(root, defaultScanLimits())
+	defer own.close()
+	for i := range 20 {
+		p := "packages" + strings.Repeat("/d", 60) + fmt.Sprintf("/p%d/a.cs", i)
+		if got := own.packageOf(p); got != "Acme.A" {
+			t.Fatalf("packageOf(%s) = %q", p, got)
+		}
+	}
+	if want := 20 + 62; len(own.inherits) != want {
+		t.Fatalf("looked for build files in %d directories, want %d", len(own.inherits), want)
+	}
+}
+
+// A link in an excluded directory is not followed, so it can hide source there as it can anywhere else.
+func TestASymlinkInAnExcludedDirectoryMakesTheScanPartial(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "Gemfile"), "gem 'nokogiri'\n")
+	writeFile(t, filepath.Join(root, "app.rb"), "require 'json'\n")
+	writeFile(t, filepath.Join(root, ".tools", "notes.txt"), "no source\n")
+	if graph, err := NewRubyScanner().ScanImports(t.Context(), root); err != nil || !graph.Complete() {
+		t.Fatalf("graph = %+v, %v, want a complete scan", graph, err)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(root, ".tools", "ext")); err != nil {
+		t.Skip("symlinks are not available")
+	}
+	if graph, err := NewRubyScanner().ScanImports(t.Context(), root); err != nil || graph.Complete() {
+		t.Fatalf("graph = %+v, %v, want a partial scan", graph, err)
+	}
+}
+
+// countingFS counts how often each directory is listed.
+type countingFS struct {
+	fstest.MapFS
+	listed map[string]int
+}
+
+func (c countingFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	c.listed[name]++
+	return c.MapFS.ReadDir(name)
+}
+
+// Several output names in one project cost one listing of the project directory.
+func TestTheProjectDirectoryIsListedOnce(t *testing.T) {
+	fsys := countingFS{fstest.MapFS{"a/Gemfile": {}, "a/tmp/x.rb": {}, "a/log/x.rb": {}, "a/vendor/x.rb": {}, "b/tmp/x.rb": {}}, map[string]int{}}
+	finder := newOutputFinder(rubySkip, fsys)
+	for dir, want := range map[string]bool{"a/tmp": true, "a/log": true, "a/vendor": true, "a/lib": false, "b/tmp": false} {
+		if got := finder.isOutput(dir); got != want {
+			t.Errorf("isOutput(%s) = %t", dir, got)
+		}
+	}
+	if len(fsys.listed) != 2 || fsys.listed["a"] != 1 || fsys.listed["b"] != 1 {
+		t.Fatalf("listed %v, want each parent once", fsys.listed)
+	}
+}
+
+func TestHiddenProjectDoesNotSupplyDependencies(t *testing.T) {
+	for _, dir := range []string{".vs", ".idea", ".tools"} {
+		t.Run(dir, func(t *testing.T) {
+			root := t.TempDir()
+			writeFile(t, filepath.Join(root, "main.cs"), "using Dapper;\n")
+			writeFile(t, filepath.Join(root, dir, "hidden.csproj"), `<Project><ItemGroup><PackageReference Include="Dapper" /></ItemGroup></Project>`)
+			deps, found := DirectDependencies(t.Context(), root, "nuget")
+			if found || len(deps) != 0 {
+				t.Fatalf("hidden project supplied dependencies %v, found %t", deps, found)
+			}
+			analyzer, err := srcreach.New(NewDotNetScanner(), DotNetCandidates, func(ctx context.Context, dir string) (map[string]bool, bool) {
+				return DirectDependencies(ctx, dir, "nuget")
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result, err := analyzer.Analyze(t.Context(), root, []string{"Dapper"}); err == nil || result != nil {
+				t.Fatalf("analysis = %+v, err %v, want no coverage", result, err)
+			}
+		})
+	}
+}
+
+func TestCargoExplicitTargetInOutputIsIncomplete(t *testing.T) {
+	for _, section := range []string{"[lib]", "[[bin]]", "[[example]]", "[[test]]", "[[bench]]"} {
+		t.Run(section, func(t *testing.T) {
+			root := t.TempDir()
+			writeFile(t, filepath.Join(root, "Cargo.toml"), "[package]\nname = \"app\"\n"+section+"\npath = \"target/lib.rs\"\n[dependencies]\nopenssl = \"1\"\n")
+			writeFile(t, filepath.Join(root, "src", "main.rs"), "use serde::Serialize;\n")
+			writeFile(t, filepath.Join(root, "target", "lib.rs"), "use openssl::ssl;\n")
+			graph, err := NewRustScanner().ScanImports(t.Context(), root)
+			if err != nil || graph.Complete() {
+				t.Fatalf("graph = %+v, err %v, want incomplete", graph, err)
+			}
+		})
+	}
+}
+
+func TestCargoLiteralPathInOutputIsIncomplete(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "Cargo.toml"), "[lib]\npath = 'target/lib.rs'\n")
+	writeFile(t, filepath.Join(root, "src", "main.rs"), "use serde::Serialize;\n")
+	writeFile(t, filepath.Join(root, "target", "lib.rs"), "use openssl::ssl;\n")
+	graph, err := NewRustScanner().ScanImports(t.Context(), root)
+	if err != nil || graph.Complete() {
+		t.Fatalf("graph = %+v, err %v, want incomplete", graph, err)
+	}
+}
+
+func TestCargoNormalPathsDoNotDegradeBuildOutput(t *testing.T) {
+	for _, manifest := range []string{
+		"[lib]\npath = \"src/lib.rs\"\n",
+		"[dependencies]\nlocal = { path = \"../local\" }\n",
+		"[lib]\npath = \"src/target.rs\"\n",
+		"[dependencies]\ntarget = { path = \"../target-lib\" }\n",
+		"[package]\ndescription = \"caf\\u00e9 \\x41\"\n# caf\\u00e9\n",
+		"[target.'cfg(target_os = \"linux\")'.build-dependencies]\ncc = \"1\"\n",
+	} {
+		root := t.TempDir()
+		writeFile(t, filepath.Join(root, "Cargo.toml"), manifest)
+		writeFile(t, filepath.Join(root, "src", "lib.rs"), "use serde::Serialize;\n")
+		writeFile(t, filepath.Join(root, "target", "generated.rs"), "use ignored::Type;\n")
+		graph, err := NewRustScanner().ScanImports(t.Context(), root)
+		if err != nil || !graph.Complete() {
+			t.Fatalf("graph = %+v, err %v, want complete", graph, err)
+		}
+	}
+}
+
+func TestCargoBuildScriptInOutputIsIncomplete(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "Cargo.toml"), "[package]\nname = \"app\"\nbuild = \"target/build.rs\"\n")
+	writeFile(t, filepath.Join(root, "src", "lib.rs"), "use serde::Serialize;\n")
+	writeFile(t, filepath.Join(root, "target", "build.rs"), "use openssl::ssl;\n")
+	graph, err := NewRustScanner().ScanImports(t.Context(), root)
+	if err != nil || graph.Complete() {
+		t.Fatalf("graph = %+v, err %v, want incomplete", graph, err)
+	}
+}
+
+func TestCargoManifestReadsShareAggregateBudget(t *testing.T) {
+	root := t.TempDir()
+	manifest := "[package]\nname = \"app\"\n" + strings.Repeat("#", 64) + "\n"
+	for _, name := range []string{"a", "b"} {
+		writeFile(t, filepath.Join(root, name, "Cargo.toml"), manifest)
+		writeFile(t, filepath.Join(root, name, "target", "generated.rs"), "use serde::Serialize;\n")
+	}
+	writeFile(t, filepath.Join(root, "0.rs"), "use a::b;\n")
+	limits := defaultScanLimits()
+	limits.maxSourceBytes = int64(len(manifest) + 18)
+	walker := newSourceWalker(limits, []string{".rs"}, rustSkip)
+	out, err := walker.walk(t.Context(), root, func(string, []byte, *scanAccumulator) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !out.reasons["aggregate source byte budget exceeded; traversal stopped"] {
+		t.Fatalf("reasons = %v, want aggregate budget exhaustion", out.reasons)
+	}
+}
+
+// An escape can stand for a letter of "path" or of "target", so a line with one counts unless it sets only text.
+func TestCargoEscapedKeysAreIncomplete(t *testing.T) {
+	for manifest, complete := range map[string]bool{
+		"[lib]\n\"p\\u0061th\" = \"target/lib.rs\"\n":                         false,
+		"lib = { \"p\\u0061th\" = \"target/lib.rs\" }\n":                      false,
+		"lib = { \"p\\x61th\" = \"target/lib.rs\" }\n":                        false,
+		"bin = [{ name = \"a\",\n\"p\\u0061th\" = \"target/lib.rs\" }]\n":     false,
+		"[package]\nauthors = [\"Jos\\u00e9\", \"A\"] # \\u00e9\n":            true,
+		"[package]\ndescription = \"caf\\u00e9: a = { b }\"\n# { \\u00e9 }\n": true,
+	} {
+		root := t.TempDir()
+		writeFile(t, filepath.Join(root, "Cargo.toml"), manifest)
+		writeFile(t, filepath.Join(root, "src", "main.rs"), "use serde::Serialize;\n")
+		writeFile(t, filepath.Join(root, "target", "lib.rs"), "use openssl::ssl;\n")
+		if g, err := NewRustScanner().ScanImports(t.Context(), root); err != nil || g.Complete() != complete {
+			t.Errorf("%q: complete = %t, want %t (%v, %v)", manifest, g.Complete(), complete, g.CoverageReasons, err)
+		}
+	}
+}
+
+func TestCargoMemberPathIntoWorkspaceOutputIsIncomplete(t *testing.T) {
+	for member, declared := range map[string]string{
+		"app": "'../target/lib.rs'", "zlib": "'../target/lib.rs'", "dots": `"./../target/./lib.rs"`, "windows": `'..\target\lib.rs'`,
+		"escaped": `"..\x2ftarget/lib.rs"`, "hidden": `"../\x74arget/lib.rs"`,
+	} {
+		root := t.TempDir()
+		writeFile(t, filepath.Join(root, "Cargo.toml"), "[workspace]\nmembers = ['"+member+"']\n")
+		writeFile(t, filepath.Join(root, member, "Cargo.toml"), "[lib]\npath = "+declared+"\n")
+		writeFile(t, filepath.Join(root, member, "src", "main.rs"), "use serde::Serialize;\n")
+		writeFile(t, filepath.Join(root, "target", "lib.rs"), "use openssl::ssl;\n")
+		g, err := NewRustScanner().ScanImports(t.Context(), root)
+		if err != nil || g.Complete() {
+			t.Fatalf("member %s: graph = %+v, err = %v", member, g, err)
+		}
+	}
+}

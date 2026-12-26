@@ -80,6 +80,7 @@ func TestAnUnreadableExcludedDirectoryMakesTheScanPartial(t *testing.T) {
 			return complete
 		},
 		".net": func(t *testing.T, root string) bool {
+			writeFile(t, filepath.Join(root, "a.csproj"), "<Project />")
 			writeFile(t, filepath.Join(root, "a.cs"), "using Newtonsoft.Json;\nclass A {}\n")
 			graph, err := NewDotNetScanner().ScanImports(t.Context(), root)
 			if err != nil {
@@ -113,7 +114,7 @@ func TestAnUnreadableExcludedDirectoryMakesTheScanPartial(t *testing.T) {
 
 func TestUnreadableProjectRootOnSecondPassMakesCoveragePartial(t *testing.T) {
 	out := newScanAccumulator()
-	NewDotNetScanner().observeProjectImports(t.Context(), filepath.Join(t.TempDir(), "removed"), out)
+	NewDotNetScanner().observeProjectImports(t.Context(), filepath.Join(t.TempDir(), "removed"), out, newOwnPackages("absent", defaultScanLimits()))
 	if out.graph().Complete() {
 		t.Fatal("missing project directory reported as complete")
 	}

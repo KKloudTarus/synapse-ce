@@ -675,6 +675,17 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   background in the dark theme, and grade D was faint in both. In the code view, the number of findings on a
   line disappeared in the light theme when the line was selected or under the pointer.
 
+- **Source in a directory that is only named like build output counts for reachability.** The import scans skipped
+  `src/target` (Rust), `lib/log` (Ruby), `src/cache` (PHP), `bin` and `packages` (.NET) or `env` and `build` (Python)
+  wherever they were, without saying so, and a package that only this source imports became `not_reachable`. These
+  directories are now left out only beside a manifest or project file, and `packages` only where a NuGet package is
+  unpacked. In a Python virtual environment only the installed packages and the standard library are left out, hidden
+  directories, scripts without an extension, CGI scripts and `.wsgi` files are read, `try: import x` on one line counts,
+  and a symlink that can lead to unread source makes the scan
+  partial. So does source that no scan reads: notebooks, Cython modules and F# projects. The JavaScript scan checks an
+  excluded directory for components, MDX, HTML and scripts without an extension too. Some
+  findings can lose a `not_reachable` on the next scan.
+
 - **The kill switch works on PostgreSQL.** `POST /api/v1/redteam/halt` answered 500 and left offensive work
   orders in flight. The signed halt command ends between two microseconds, PostgreSQL stores whole ones, and
   the check on every later read then refused the order. Orders stored by earlier releases are readable again

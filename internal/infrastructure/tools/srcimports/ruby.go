@@ -49,7 +49,7 @@ var rubyDynamic = []dynamicConstruct{
 func (s *RubyScanner) ScanImports(ctx context.Context, dir string) (ports.SourceImportGraph, error) {
 	// Views and the extension-less load points carry gem references too: a template writes
 	// `Kaminari.paginate`, and config.ru requires the app's gems.
-	walker := newSourceWalker(s.limits, []string{".rb", ".rake", ".gemspec", ".erb", ".haml", ".slim", ".ru"}, rubySkipDir)
+	walker := newSourceWalker(s.limits, []string{".rb", ".rake", ".gemspec", ".erb", ".haml", ".slim", ".ru"}, rubySkip)
 	walker.extraFiles = []string{"Rakefile", "config.ru", "Gemfile"}
 	scan, err := walker.walk(ctx, dir, func(path string, content []byte, out *scanAccumulator) {
 		raw := string(content)
@@ -70,9 +70,12 @@ func (s *RubyScanner) ScanImports(ctx context.Context, dir string) (ports.Source
 	return scan.graph(), nil
 }
 
-var rubySkipDir = map[string]bool{
-	"vendor": true, "node_modules": true, ".git": true, ".hg": true, ".svn": true,
-	"tmp": true, "log": true, "coverage": true,
+var rubySkip = skipRules{
+	dirs:   map[string]bool{"node_modules": true, ".git": true, ".hg": true, ".svn": true},
+	output: map[string]bool{"vendor": true, "tmp": true, "log": true},
+	manifest: func(name string) bool {
+		return name == "Gemfile" || name == "gems.rb" || strings.HasSuffix(name, ".gemspec")
+	},
 }
 
 // rubyRequireRoots extracts the first path segment of each literal `require`.
