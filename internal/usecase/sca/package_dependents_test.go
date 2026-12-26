@@ -983,6 +983,8 @@ func TestAPackageWithAnotherNameInSource(t *testing.T) {
 		more        string // another file, as name:content
 	}{
 		"PHP namespace":         {php("vlucas/phpdotenv", dotenv, "use Dotenv\\Dotenv;\n"), "vlucas/phpdotenv", "", quiet, ""},
+		"PHP namespace alias":   {php("vlucas/phpdotenv", dotenv, "namespace Demo;\nuse Other\\Thing;\nuse Dotenv as Env;\nnew Env\\Factory();\n"), "vlucas/phpdotenv", "", quiet, ""},
+		"PHP mixed files":       {php("vlucas/phpdotenv", `{"files":["bootstrap.php"],"psr-4":{"Other\\":"src/"}}`, "use Some\\Thing;\n"), "vlucas/phpdotenv", "", quiet, ""},
 		"PHP without use":       {php("vlucas/phpdotenv", dotenv, "use Other\\Thing;\n$env = Dotenv\\Dotenv::createImmutable(__DIR__);\n"), "vlucas/phpdotenv", "", quiet, ""},
 		"PHP class in a string": {php("vlucas/phpdotenv", dotenv, "use Other\\Thing;\n$class = 'Dotenv\\\\Dotenv';\n"), "vlucas/phpdotenv", "", quiet, ""},
 		"PHP list of names":     {php("vlucas/phpdotenv", dotenv, "use Other\\Thing, Dotenv\\Dotenv;\n"), "vlucas/phpdotenv", "", quiet, ""},
@@ -990,11 +992,14 @@ func TestAPackageWithAnotherNameInSource(t *testing.T) {
 		"PHP script":            {php("vlucas/phpdotenv", dotenv, "use Other\\Thing;\n"), "vlucas/phpdotenv", "", quiet, "bin/console:#!/usr/bin/env php\n<?php\nuse Dotenv\\Dotenv;\n"},
 		"PHP class map":         {php("tecnickcom/tcpdf", `{"classmap": ["tcpdf.php"]}`, "use Other\\Thing;\n$pdf = new TCPDF();\n"), "tecnickcom/tcpdf", "", quiet, ""},
 		"unused PHP package":    {php("vlucas/phpdotenv", dotenv, "use Other\\Thing;\n"), "vlucas/phpdotenv", quiet, quiet, ""},
+		"capital expression":    {rust("md-5", "use lib::helper;\nfn main() { MD5::Md5::new(); }\n"), "md-5", "", "", ""},
+		"capital attribute":     {rust("md-5", "use lib::helper;\n#[serde(with = \"MD5::serde\")] struct A;\n"), "md-5", "", "", ""},
+		"capital library":       {rust("md-5", "use MD5::Md5;\nfn main() {}\n"), "md-5", "", "", ""},
 		"type arguments":        {rust("md-5", "use std::env;\nfn main() { env::args().collect::<Vec<_>>(); }\n"), "md-5", quiet, quiet, ""},
 		"library of a crate":    {rust("md-5", "use md5::Md5;\nfn main() {}\n"), "md-5", "", "", ""},
 		"crate with a capital":  {rust("IOKit-sys", "extern crate IOKit_sys;\nmod util;\nfn main() { IOKit_sys::a(); }\n"), "IOKit-sys", judgment.Reachable, quiet, ""},
 		"another library":       {rust("rust-ini", "fn main() { ini::Ini::load_from_file(\"a\"); }\n"), "rust-ini", "", "", ""},
-		"unused crate":          {rust("md-5", "use std::io;\nmod util;\nfn main() { util::run(); }\n"), "md-5", quiet, quiet, ""},
+		"unused crate":          {rust("md-5", "use lib::helper;\nmod util;\nfn main() { util::run(); }\n"), "md-5", quiet, quiet, ""},
 		"crate of its own name": {rust("md-5", "use md_5::Md5;\nfn main() {}\n"), "md-5", judgment.Reachable, quiet, ""},
 	} {
 		t.Run(name, func(t *testing.T) {

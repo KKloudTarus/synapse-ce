@@ -39,12 +39,11 @@ func (s *PHPScanner) ScanImports(ctx context.Context, dir string) (ports.SourceI
 	// Templates and legacy include files are PHP too, and each can reference a package.
 	walker := newSourceWalker(s.limits, []string{".php", ".phtml", ".inc", ".module", ".install", ".theme", ".profile", ".engine", ".php3", ".php4", ".php5", ".php7", ".php8"}, phpSkip)
 	namespaces := map[string]bool{}
+	remaining := 16 * 1024 * 1024 // aggregate budget for names and map entries
 	scan, err := walker.walk(ctx, dir, func(path string, content []byte, out *scanAccumulator) {
 		raw := string(content)
-		for _, m := range phpNamespaceRE.FindAllStringSubmatch(raw, -1) {
-			if name := strings.ToLower(m[1] + m[2]); !namespaces[name] {
-				namespaces[strings.Clone(name)] = true
-			}
+		if remaining >= 0 {
+			remaining = collectPHPNamespaces(raw, namespaces, remaining)
 		}
 		// `#[` opens a PHP 8 ATTRIBUTE, not a comment; stripping it would delete real code and hide the
 		// fully-qualified class names modern Doctrine and Symfony write there.
@@ -66,14 +65,40 @@ func (s *PHPScanner) ScanImports(ctx context.Context, dir string) (ports.SourceI
 		return ports.SourceImportGraph{}, err
 	}
 	scan.entrypoints = append(scan.entrypoints, composerEntrypoints(ctx, dir, s.limits)...)
-	scan.possiblePackages, scan.anyPackage = phpPossiblePackages(ctx, dir, scan.locks, namespaces)
+	if remaining < 0 {
+		scan.anyPackage = true
+	} else {
+		scan.possiblePackages, scan.anyPackage = phpPossiblePackages(ctx, dir, scan.locks, namespaces)
+	}
 	return scan.graph(), nil
 }
 
-// phpNamespaceRE matches each part of a name that a separator follows, also in a string, a comment or a list of imports,
+// phpNamespaceRE matches each part of a name followed by a separator or an alias, also in a string, a comment or a list of imports,
 // and the namespace of the file, because a name in it can do without that part.
 // It decides only which packages get no negative verdict, so a part that is no root does no harm.
-var phpNamespaceRE = regexp.MustCompile(`([\w\x{80}-\x{10ffff}]+)\s*\\|\b(?i:namespace)\s+([\w\x{80}-\x{10ffff}]+)`)
+var phpNamespaceRE = regexp.MustCompile(`([\w\x{80}-\x{10ffff}]+)(?:\s*\\|\s+(?i:as)\b)|\b(?i:namespace)\s+([\w\x{80}-\x{10ffff}]+)`)
+
+func collectPHPNamespaces(source string, names map[string]bool, remaining int) int {
+	for {
+		m := phpNamespaceRE.FindStringSubmatchIndex(source)
+		if m == nil {
+			return remaining
+		}
+		start, end := m[2], m[3]
+		if start < 0 {
+			start, end = m[4], m[5]
+		}
+		name := strings.ToLower(source[start:end])
+		if !names[name] {
+			remaining -= len(name) + 64
+			if remaining < 0 {
+				return remaining
+			}
+			names[strings.Clone(name)] = true
+		}
+		source = source[m[1]:]
+	}
+}
 
 var phpSkip = skipRules{
 	dirs:     map[string]bool{"node_modules": true, ".git": true, ".hg": true, ".svn": true},

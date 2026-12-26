@@ -24,6 +24,7 @@ func TestPHPPossiblePackages(t *testing.T) {
 		"any class":             {`{"psr-4": {"": "src/"}}`, true},
 		"empty path list":       {`{"psr-4": []}`, true},
 		"class map":             {`{"classmap": ["src/"], "psr-4": {"Other\\\\": "src/"}}`, true},
+		"mixed files":           {`{"files":["a.php"],"psr-4":{"Other\\":"src/"}}`, true},
 		"only files":            {`{"files": ["a.php"]}`, true},
 		"nothing":               {`{}`, true},
 		"PHP's empty list":      {`[]`, true},
@@ -87,6 +88,8 @@ func TestRustPossiblePackages(t *testing.T) {
 		"local type":              {"use Color::*;\nenum Color { A }\n", false},
 		"raw name":                {"use r#md5::Md5;\n", true},
 		"macro":                   {"macro_rules! a { ($b:ident) => { $crate::c::d(); $b::e(); use $crate::f; } }\n", false},
+		"capital expression":      {"fn main(){ MD5::compute(b); }", true},
+		"capital attribute":       {"#[serde(with = \"MD5::serde\")] struct A;", true},
 		"crate with a capital":    {"extern crate MD5;\nfn main() { MD5::a(); }\n", true},
 		"such a path":             {"fn main() { ::MD5::a(); }\n", true},
 		"crate named as a type":   {"extern crate f128;\n", true},
@@ -143,16 +146,35 @@ func TestRustPossiblePackagesInAWorkspace(t *testing.T) {
 	}
 }
 
+func TestRustModuleInAnotherCrateDoesNotExplainImport(t *testing.T) {
+	dir := t.TempDir()
+	for file, body := range map[string]string{
+		"Cargo.toml":    "[workspace]\nmembers = [\"a\", \"b\"]\n",
+		"a/Cargo.toml":  "[package]\nname = \"a\"\n[dependencies]\nmd-5 = \"1\"\n",
+		"a/src/main.rs": "use util::md5;\nfn main() { md5(a); md5::Md5::new(); }\nmod util;\n",
+		"b/Cargo.toml":  "[package]\nname = \"b\"\n",
+		"b/src/main.rs": "mod md5 {}\n",
+	} {
+		writeFile(t, filepath.Join(dir, filepath.FromSlash(file)), body)
+	}
+	graph, err := NewRustScanner().ScanImports(t.Context(), dir)
+	if err != nil || graph.AnyPackage || !slices.Contains(graph.PossiblePackages, "md-5") {
+		t.Fatalf("possible = %v, all = %v, err = %v", graph.PossiblePackages, graph.AnyPackage, err)
+	}
+}
+
 func TestRustPossiblePackagesByTheKindOfFile(t *testing.T) {
 	const manifest = "[package]\nname = \"my-app\"\n[dependencies]\nmd-5 = \"1\"\n[build-dependencies]\nmd5 = \"1\"\n"
 	for name, tc := range map[string]struct {
 		files map[string]string
 		want  bool
 	}{
-		"build script":            {map[string]string{"Cargo.toml": manifest, "build.rs": "use md5::Md5;\n"}, false},
-		"other source":            {map[string]string{"Cargo.toml": manifest, "src/main.rs": "use md5::Md5;\n"}, true},
-		"library":                 {map[string]string{"Cargo.toml": manifest, "src/lib.rs": "", "tests/a.rs": "use my_app::A;\n"}, false},
-		"library in the manifest": {map[string]string{"Cargo.toml": manifest + "[lib]\npath = \"a.rs\"\n", "a.rs": "use my_app::A;\n"}, false},
+		"build script":               {map[string]string{"Cargo.toml": manifest, "build.rs": "use md5::Md5;\n"}, false},
+		"target-specific dependency": {map[string]string{"Cargo.toml": "[package]\nname = \"app\"\n[dependencies]\nmd-5 = \"1\"\n[target.'cfg(windows)'.dependencies]\nmd5 = \"1\"\n", "src/main.rs": "use md5::Md5;\n"}, true},
+		"independent binary":         {map[string]string{"Cargo.toml": manifest, "src/main.rs": "mod util {pub fn md5(){}} use util::md5; fn main(){md5(); md5::Md5::new();}", "src/bin/example.rs": "mod md5 {}"}, true},
+		"other source":               {map[string]string{"Cargo.toml": manifest, "src/main.rs": "use md5::Md5;\n"}, true},
+		"library":                    {map[string]string{"Cargo.toml": manifest, "src/lib.rs": "", "tests/a.rs": "use my_app::A;\n"}, false},
+		"library in the manifest":    {map[string]string{"Cargo.toml": manifest + "[lib]\npath = \"a.rs\"\n", "a.rs": "use my_app::A;\n"}, false},
 	} {
 		dir := t.TempDir()
 		for file, body := range tc.files {
@@ -193,6 +215,18 @@ func TestReadRustNamesTakesLinearTime(t *testing.T) {
 	}
 }
 
+func TestPHPDeclaredPackageMissingFromRootLock(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "composer.json"), `{"require":{"a/env":"1","acme/unused":"1"}}`)
+	writeFile(t, filepath.Join(dir, "composer.lock"), unusedLock)
+	writeFile(t, filepath.Join(dir, "api/composer.lock"), `{"packages":[{"name":"a/env","autoload":{"psr-4":{"Other\\":"src/"}}}]}`)
+	writeFile(t, filepath.Join(dir, "index.php"), "<?php\nuse Dotenv\\Dotenv;\n")
+	graph, err := NewPHPScanner().ScanImports(t.Context(), dir)
+	if err != nil || graph.AnyPackage || !slices.Equal(graph.PossiblePackages, []string{"a/env"}) {
+		t.Fatalf("possible = %v, any = %v, err = %v", graph.PossiblePackages, graph.AnyPackage, err)
+	}
+}
+
 func TestPHPPossiblePackagesOfAllLockFiles(t *testing.T) {
 	lock := func(namespace string) string {
 		return `{"packages": [{"name": "a/env", "autoload": {"psr-4": {"` + namespace + `\\\\": "src/"}}}, {"name": "a/quiet", "autoload": {"psr-4": {"Quiet\\\\": "src/"}}}]}`
@@ -203,6 +237,7 @@ func TestPHPPossiblePackagesOfAllLockFiles(t *testing.T) {
 	}{
 		"root":              {"use OldEnv\\A;\n", true},
 		"nested":            {"use Dotenv\\A;\n", true},
+		"namespace alias":   {"namespace Example;\nuse Dotenv as Env;\nnew Env\\Factory();\n", true},
 		"in the namespace":  {"namespace Dotenv;\nuse Other\\A;\nB::run();\n", true},
 		"neither":           {"use Other\\A;\n", false},
 		"installed package": {"use Vendored\\A;\n", false},
@@ -221,5 +256,13 @@ func TestPHPPossiblePackagesOfAllLockFiles(t *testing.T) {
 		if graph.AnyPackage || slices.Contains(graph.PossiblePackages, "a/env") != tc.want || slices.Contains(graph.PossiblePackages, "a/quiet") {
 			t.Errorf("%s: %v, %v, want %v", name, graph.PossiblePackages, graph.AnyPackage, tc.want)
 		}
+	}
+}
+
+func TestPHPNamespaceBudget(t *testing.T) {
+	names := map[string]bool{}
+	left := collectPHPNamespaces(`A\B; A\C;`, names, 65)
+	if left != 0 || len(names) != 1 || collectPHPNamespaces("namespace Other;", names, left) >= 0 {
+		t.Fatalf("remaining = %d, names = %v", left, names)
 	}
 }

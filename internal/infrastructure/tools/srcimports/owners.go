@@ -18,6 +18,7 @@ const maxLocksBytes = 128 << 20
 // rules in the lock files. The keys of psr-4 and psr-0 are namespaces, and named has the parts of the namespaces that
 // source names. all is true when a lock file does not tell, or when there is none.
 func phpPossiblePackages(ctx context.Context, dir string, locks []string, named map[string]bool) (names []string, all bool) {
+	missing, _ := DirectDependencies(ctx, dir, "composer")
 	remaining := int64(maxLocksBytes)
 	for _, file := range locks {
 		content, ok := readBoundedFile(ctx, dir, file, min(maxLockBytes, remaining))
@@ -37,9 +38,18 @@ func phpPossiblePackages(ctx context.Context, dir string, locks []string, named 
 			return nil, true
 		}
 		for _, p := range append(lock.Packages, lock.PackagesDev...) {
+			if file == "composer.lock" {
+				delete(missing, strings.ToLower(p.Name))
+			}
 			if phpMayUse(p.Autoload, named) {
 				names = append(names, p.Name)
 			}
+		}
+	}
+	// A nested project cannot supply missing ownership data for the root manifest.
+	for name := range missing {
+		if strings.Contains(name, "/") {
+			names = append(names, name)
 		}
 	}
 	return names, len(locks) == 0
@@ -47,7 +57,7 @@ func phpPossiblePackages(ctx context.Context, dir string, locks []string, named 
 
 func phpMayUse(autoload json.RawMessage, named map[string]bool) bool {
 	var rules map[string]json.RawMessage
-	if json.Unmarshal(autoload, &rules) != nil || rules["classmap"] != nil {
+	if json.Unmarshal(autoload, &rules) != nil || rules["classmap"] != nil || rules["files"] != nil {
 		return true // the names of its classes are not in the lock file
 	}
 	namespaces := 0
@@ -96,6 +106,9 @@ func readRustCrate(manifest string) rustCrate {
 		key = strings.ToLower(strings.Trim(strings.TrimSpace(key), `"'`))
 		c.keys = append(c.keys, key)
 		switch name := rustCrateNames.Replace(key); {
+		case strings.HasPrefix(table, "target."):
+			// No build target is established for the scanned sources.
+			return
 		case strings.Contains(table, "build-dependencies") || strings.Contains(table, "build_dependencies"):
 			c.build[name] = true
 		case !strings.HasPrefix(table, "workspace"): // a member names what it takes from there
@@ -147,19 +160,20 @@ var rustBuiltin = words(`crate self super std core alloc proc_macro test
 // rustOwners collects over all files what tells to which package an import belongs.
 type rustOwners struct {
 	unknown   map[string]map[string]bool // rustNames.unknown by the directory of the file, or by the path of a build.rs
-	modules   map[string]bool
-	libraries map[string]bool // the directories with a src/lib.rs
+	libraries map[string]bool            // the directories with a src/lib.rs
 }
 
 func newRustOwners() *rustOwners {
-	return &rustOwners{unknown: map[string]map[string]bool{}, modules: map[string]bool{}, libraries: map[string]bool{}}
+	return &rustOwners{unknown: map[string]map[string]bool{}, libraries: map[string]bool{}}
 }
 
 func (o *rustOwners) add(file string, names rustNames) {
-	for _, module := range names.modules {
-		o.modules[module] = true
-	}
 	in := path.Dir(file)
+	// Even files in the same package can belong to separate binary targets.
+	modules := make(map[string]bool, len(names.modules))
+	for _, module := range names.modules {
+		modules[module] = true
+	}
 	if path.Base(file) == "lib.rs" && path.Base(in) == "src" {
 		o.libraries[path.Dir(in)] = true
 	}
@@ -167,12 +181,14 @@ func (o *rustOwners) add(file string, names rustNames) {
 		in = file
 	}
 	for name, module := range names.unknown {
+		if module && modules[name] {
+			continue
+		}
 		if o.unknown[in] == nil {
 			o.unknown[in] = map[string]bool{}
 		}
 		name = strings.ToLower(name)
-		other, ok := o.unknown[in][name]
-		o.unknown[in][strings.Clone(name)] = module && (!ok || other)
+		o.unknown[in][strings.Clone(name)] = true
 	}
 }
 
@@ -202,8 +218,8 @@ func (o *rustOwners) packages(crates map[string]rustCrate) (names []string, all 
 			declared = crate.build
 		}
 		library := crate.library || o.libraries[dir]
-		for name, module := range imports {
-			if !declared[name] && !(library && crate.own[name]) && !(module && o.modules[name]) {
+		for name := range imports {
+			if !declared[name] && !(library && crate.own[name]) {
 				names = append(names, crate.keys...)
 				added[dir] = true
 				break

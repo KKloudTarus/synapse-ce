@@ -75,7 +75,7 @@ func (r *rustNameReader) read() {
 			r.brackets = max(r.brackets-1, 0)
 		case rustString: // #[serde(with = "a::b")]
 			if root, rest, ok := strings.Cut(t.text, "::"); ok && r.brackets > 0 && isRustName(root) && rest != "" {
-				r.uses(root, false)
+				r.uses(root, false, false)
 			}
 		case rustName:
 			afterPath, absolute := inPath, leading
@@ -88,7 +88,7 @@ func (r *rustNameReader) read() {
 			if afterPath || r.previous.kind == '.' || r.previous.kind == '$' || ahead.next().kind != rustSeparator || ahead.next().kind == '<' {
 				break // not the start of a path, or the type arguments of a function
 			}
-			r.uses(t.text, absolute)
+			r.uses(t.text, absolute, false)
 		}
 		inPath, leading = false, false
 		r.previous = t
@@ -99,6 +99,14 @@ func (r *rustNameReader) read() {
 func (r *rustNameReader) item(word string) bool {
 	ahead := r.lexer
 	switch word {
+	case "enum", "struct", "union", "trait", "type":
+		name := ahead.next()
+		if name.kind != rustName {
+			return false
+		}
+		r.declare(name.text, false)
+		r.lexer = ahead
+		return true
 	case "mod":
 		name := ahead.next()
 		if name.kind != rustName {
@@ -214,10 +222,7 @@ func (r *rustNameReader) use() {
 
 // imports records one name of a use statement.
 func (r *rustNameReader) imports(path rustPath, alias string) {
-	if startsUpper(path.first) {
-		r.names.roots = append(r.names.roots, path.first)
-	}
-	r.uses(path.first, path.absolute)
+	r.uses(path.first, path.absolute, true)
 	scope := &r.scopes[len(r.scopes)-1]
 	if path.last == "*" {
 		scope.above = scope.above || path.first == "super" && path.parts == 2
@@ -246,11 +251,14 @@ func (r *rustNameReader) declare(name string, unsure bool) {
 }
 
 // uses records that a path starts with name. An absolute one starts with a crate, whatever is in scope.
-func (r *rustNameReader) uses(name string, absolute bool) {
-	if name == "" || rustBuiltin[name] || startsUpper(name) && !absolute {
+func (r *rustNameReader) uses(name string, absolute, imported bool) {
+	if name == "" || rustBuiltin[name] {
 		return
 	}
-	r.names.roots = append(r.names.roots, name)
+	// Uppercase expressions may name a type. Retain uncertainty without asserting a crate match.
+	if absolute || imported || !startsUpper(name) {
+		r.names.roots = append(r.names.roots, name)
+	}
 	if absolute {
 		r.names.unknown[name] = false
 		return
