@@ -940,11 +940,14 @@ synapse-cli sync-advisories --secdb <dir>
 A `--csaf` import walks the directory in lexical path order and keeps one current record per advisory
 id. When the input holds several different revisions of an id, each change is delivered; an exact repeat
 of the latest revision is not delivered again. The writer may skip a delivery that conflicts with stored
-data and continue, so the current revision of an id is the last one the writer accepted. When revision A
+data and continue, so the current revision of an id is the last one the writer accepted unless a later
+import displaces it. When revision A
 was accepted and a later revision B was skipped, B was delivered and A stays current. The import prints
 the advisory records delivered, the distinct advisory ids among them, and the records the writer
 persisted and skipped as conflicting, so a revised advisory does not read as two stored records. If the
-writer skipped the last delivered revision of at least one id, a second line counts those ids.
+writer skipped the last delivered revision of at least one id, a second line counts those ids. A conflicting
+record displaced by a later winner is counted separately from skipped deliveries. Delivery counts can differ
+with input order even when the final catalog and withheld notices agree.
 
 A `--csaf` import prints a `warning:` line on stderr for each Red Hat platform stream whose package
 bindings it read but could not associate, with the reason and the number of distinct bindings. The
@@ -983,10 +986,11 @@ record names is unchanged. The next import from the same source that merges the 
 withheld entry, and the notice clears. The notice also clears for a package version when catalog
 advisories that match it carry the record's own id and every CVE it names, hold the same affected ranges
 with at least its severity and CVSS score. A record that itself names several CVEs is
-withheld in any input order. When two records each name one CVE and conflict only through a shared alias,
-the one that arrives second is withheld, so the order decides which of the two is a finding and which is
-a notice. An `alias_owned_by_other_canonical`
-conflict withholds whichever of the two records arrives second, and the scan discloses that one. The
+withheld in any input order. When two records each name one CVE and claim the same alias for different
+CVEs, the catalog keeps the record that sorts first by source id, then record id, and withholds the other
+even if it arrived first. Re-importing the withheld record after the conflict is removed merges it and
+clears its notice. An `alias_owned_by_other_canonical` conflict, or a conflict involving a canonical
+already merged from several records, withholds the incoming record and the scan discloses it. The
 scheduled vulnerability-source sync keeps the records it quarantines the same way.
 
 Enable the store at scan time with `SYNAPSE_OWNED_ADVISORY=true`, then it runs alongside the
