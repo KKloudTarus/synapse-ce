@@ -114,6 +114,46 @@ func TestMigration0297KeepsAValidIndexAndTheChainGuards(t *testing.T) {
 	}
 }
 
+func TestMigration0297RejectsConflictingIndexes(t *testing.T) {
+	for _, tc := range []struct {
+		name, setup string
+		down        bool
+	}{
+		{"unique new index", `CREATE UNIQUE INDEX ` + evidenceHeadIndex + ` ON evidence ` + evidenceHeadIndexColumns, false},
+		{"invalid new index on another table", `CREATE TABLE other_index_owner (n int); INSERT INTO other_index_owner VALUES (1),(1)`, false},
+		{"old index on another table", `DROP INDEX idx_evidence_engagement; CREATE TABLE other_index_owner (n int); CREATE INDEX idx_evidence_engagement ON other_index_owner (n)`, false},
+		{"wrong restored index", `CREATE INDEX idx_evidence_engagement ON evidence (kind)`, true},
+		{"new index on another table", `DROP INDEX ` + evidenceHeadIndex + `; CREATE TABLE other_index_owner (n int); CREATE INDEX ` + evidenceHeadIndex + ` ON other_index_owner (n)`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			chain := newMigration0297Chain(t)
+			if tc.down {
+				chain.migrate(297)
+			}
+			chain.exec(tc.setup)
+			if tc.name == "invalid new index on another table" {
+				if _, err := chain.db.Exec(`CREATE UNIQUE INDEX CONCURRENTLY ` + evidenceHeadIndex + ` ON other_index_owner (n)`); err == nil {
+					t.Fatal("expected duplicate values to invalidate the index")
+				}
+			}
+			step, preserved := goose.UpTo, "idx_evidence_engagement"
+			version := int64(297)
+			if tc.down {
+				step, preserved, version = goose.DownTo, evidenceHeadIndex, 296
+			}
+			if err := step(chain.db, ".", version); err == nil {
+				t.Fatal("migration accepted a conflicting index")
+			}
+			if !chain.exists(preserved) {
+				t.Fatalf("migration removed %s", preserved)
+			}
+			if tc.name == "invalid new index on another table" && !chain.exists(evidenceHeadIndex) {
+				t.Fatal("migration removed another table's invalid index")
+			}
+		})
+	}
+}
+
 // Evidence accepts new links while each index statement waits for an older transaction.
 func TestMigration0297DoesNotBlockNewLinks(t *testing.T) {
 	chain := newMigration0297Chain(t)

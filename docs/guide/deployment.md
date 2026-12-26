@@ -1226,10 +1226,14 @@ by an interrupted build is dropped and built again on the next run.
 Migration `0297` replaces an index of the `evidence` table in the same way. The build reads the whole table and
 waits for transactions older than it, so do not run it beside a backup. On a large table, run the
 `CREATE INDEX CONCURRENTLY` statement from `migrations/0297_evidence_chain_head_index.sql` before the upgrade and
-let it finish. Check that `pg_index.indisvalid` is true for `evidence_tenant_engagement_seq_idx`. Plan for about
-100 bytes of disk space per evidence link. A run that has to drop an invalid index waits at most 5 seconds for its
-lock, because new evidence waits behind it. If that run fails, end the long transaction and run the migration
-again.
+let it finish. Allow about 100 bytes of disk space per evidence link. Check `pg_index.indisvalid` and
+`pg_get_indexdef` for `evidence_tenant_engagement_seq_idx`. It must be a valid non-unique B-tree on
+`evidence (tenant_id, engagement_id, seq)`. If either index name conflicts, inspect its table and definition
+before retrying. Leave indexes belonging to other tables intact.
+
+Removing an invalid index can queue writes for up to 5 seconds while waiting for the table lock. If the
+lock times out, retry after the blocking transaction finishes. A downgrade restores the non-unique index on
+`evidence (engagement_id)` before removing the new index.
 
 The distinction is intentional: an API with a stale schema stays running but reports `503` from
 `/readyz`, allowing the orchestrator to remove it from traffic. `synapse-worker` and `synapse-mcp`
