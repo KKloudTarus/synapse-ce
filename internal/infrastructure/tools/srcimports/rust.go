@@ -176,7 +176,7 @@ func (m rustOutputModules) observe(file, body string) (unread bool) {
 		observe(code)
 		brackets.read(code)
 		if brackets.inAttribute() && rustPathKeyRE.MatchString(code) {
-			unread = unread || !rustInlineModuleRE.MatchString(body[end:]) && !scannedRustFile(file, body[i:end])
+			unread = unread || !scannedRustPath(file, body[i:end], rustInlineModuleRE.MatchString(body[end:]))
 		}
 		if rustPathRE.MatchString(code) {
 			literal := body[i:end]
@@ -201,16 +201,16 @@ func (m rustOutputModules) observe(file, body string) (unread bool) {
 	return unread
 }
 
-// scannedRustFile reports whether literal, the path of a module in file, names a file that the walk takes for Rust
-// source: one below the scanned directory, with the extension .rs.
-func scannedRustFile(file, literal string) bool {
+// Inline modules name directories. Other modules must point to a scanned Rust source file.
+func scannedRustPath(file, literal string, inline bool) bool {
 	first, last := strings.IndexByte(literal, '"'), strings.LastIndexByte(literal, '"')
 	if last <= first {
 		return false
 	}
-	name := strings.ReplaceAll(literal[first+1:last], `\`, "/")
-	return strings.HasSuffix(strings.ToLower(name), ".rs") && !path.IsAbs(name) && !strings.Contains(name, ":") &&
-		!strings.HasPrefix(path.Join(path.Dir(file), name), "../")
+	name := literal[first+1 : last]
+	resolved := path.Join(path.Dir(file), name)
+	return (inline || strings.HasSuffix(strings.ToLower(name), ".rs")) && !strings.ContainsAny(name, `\:`) && !path.IsAbs(name) &&
+		resolved != ".." && !strings.HasPrefix(resolved, "../")
 }
 
 var rustSkip = skipRules{
