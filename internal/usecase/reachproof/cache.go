@@ -135,7 +135,7 @@ func (c *InMemoryCache) removeFromOrder(fingerprint string) {
 // cloneAnalysis deep-copies an Analysis (its Results, paths, provenance, blind constructs, and Entrypoints)
 // so no mutable value is shared between a caller and the store.
 func cloneAnalysis(a reachability.Analysis) reachability.Analysis {
-	out := reachability.Analysis{}
+	out := reachability.Analysis{SourceComplete: a.SourceComplete}
 	if a.Results != nil {
 		out.Results = make([]reachability.Result, len(a.Results))
 		for i, r := range a.Results {

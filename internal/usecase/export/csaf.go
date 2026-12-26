@@ -75,12 +75,19 @@ type CSAFVulnerability struct {
 	CVE           string            `json:"cve,omitempty"`
 	IDs           []CSAFVulnID      `json:"ids,omitempty"`
 	Flags         []CSAFFlag        `json:"flags,omitempty"`
+	Notes         []CSAFNote        `json:"notes,omitempty"`
 	ProductStatus CSAFProductStatus `json:"product_status"`
 }
 
 type CSAFVulnID struct {
 	SystemName string `json:"system_name"`
 	Text       string `json:"text"`
+}
+
+type CSAFNote struct {
+	Category string `json:"category"`
+	Title    string `json:"title,omitempty"`
+	Text     string `json:"text"`
 }
 
 type CSAFFlag struct {
@@ -123,6 +130,7 @@ func buildCSAFVEX(engagementID shared.ID, in vexInputData, now time.Time, versio
 	type vulnAgg struct {
 		status CSAFProductStatus
 		flags  map[string][]string // justification label -> product ids
+		notes  []CSAFNote
 	}
 	byAdvisory := map[string]*vulnAgg{}
 	advisoryOrder := make([]string, 0)
@@ -134,6 +142,9 @@ func buildCSAFVEX(engagementID shared.ID, in vexInputData, now time.Time, versio
 			advisoryOrder = append(advisoryOrder, r.advisory)
 		}
 		pid := productID[r.product]
+		if r.notes != "" {
+			agg.notes = append(agg.notes, CSAFNote{Category: "details", Title: r.product, Text: r.notes})
+		}
 		switch r.status {
 		case "not_affected":
 			agg.status.KnownNotAffected = append(agg.status.KnownNotAffected, pid)
@@ -155,7 +166,7 @@ func buildCSAFVEX(engagementID shared.ID, in vexInputData, now time.Time, versio
 	vulns := make([]CSAFVulnerability, 0, len(advisoryOrder))
 	for _, advisory := range advisoryOrder {
 		agg := byAdvisory[advisory]
-		v := CSAFVulnerability{ProductStatus: agg.status}
+		v := CSAFVulnerability{ProductStatus: agg.status, Notes: agg.notes}
 		if strings.HasPrefix(strings.ToUpper(advisory), "CVE-") {
 			v.CVE = advisory
 		} else {
@@ -222,6 +233,7 @@ func csafTrackingID(engagementID shared.ID, records []vexRecord) string {
 		h.Write([]byte{0})
 		h.Write([]byte(r.justification))
 		h.Write([]byte{0})
+		h.Write([]byte(r.notes)) // empty for most records, which keeps their earlier ids
 	}
 	return "SYNAPSE-VEX-" + safeCSAFID(engagementID.String()) + "-" + hex.EncodeToString(h.Sum(nil))[:16]
 }
