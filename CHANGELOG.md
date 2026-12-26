@@ -326,6 +326,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Kustomize patch findings keep authored patch and base lines across list and namespace patches (#2365).**
+  Strategic-merge patches that only touch an existing prefix of a built-in workload list no longer invalidate
+  JSON 6902 list indices, and indexed JSON 6902 edits keep their item names across later list reorders while
+  ancestor writes that omit a reported child fall back to the resource instead of pointing at an unrelated
+  line. Removing `/metadata/namespace` now updates the resource's tracked namespace to `default`, JSON 6902
+  patches that set or remove `/metadata/namespace` own `kubernetes-default-namespace` findings, and unpinned
+  merge patches into container `resources` keep base `resources:` lines when the base already lacked the key.
 - **Terraform open-network attribution checks port bounds and keeps rule blocks separate (#2004).**
   Rules missing one of `from_port`/`to_port` (or setting `null`), inverted or out-of-range ports, mixed literal
   and unresolved port lists such as `["22", var.extra]`, and Azure `protocol = "*"` rules with a concrete port now

@@ -183,6 +183,7 @@ func (a *kustomizeAttribution) markReplaced(ctx context.Context, root, dir strin
 				a.kindChanged = true
 				for _, r := range resources {
 					r.mark(k8sEdits{true, true, true, true}, false)
+					r.nsSetOrder, r.nsOverwritten = a.applied, true
 				}
 				continue
 			}
@@ -200,6 +201,9 @@ func (a *kustomizeAttribution) markReplaced(ctx context.Context, root, dir strin
 			for _, r := range resources {
 				if edits != (k8sEdits{}) && (!ok || selector.mayReplace(r)) && !r.rejectedBy(target.Reject) {
 					r.mark(edits, false)
+					if edits.namespace {
+						r.nsSetOrder, r.nsOverwritten = a.applied, true
+					}
 				}
 			}
 		}
@@ -262,7 +266,7 @@ func (t attrTransformer) changesKind() bool {
 
 // markChanged marks what the transformer may change. The namespace, labels and annotations it certainly sets
 // are applied, since the values are known. It reports false for a transformer whose effect is not known.
-func (t attrTransformer) markChanged(resources []*k8sAttrResource) bool {
+func (t attrTransformer) markChanged(resources []*k8sAttrResource, order int) bool {
 	switch t.Kind {
 	case "NamespaceTransformer", "PrefixTransformer", "SuffixTransformer",
 		"LabelTransformer", "AnnotationsTransformer", "ImageTagTransformer", "ReplicaCountTransformer":
@@ -277,6 +281,9 @@ func (t attrTransformer) markChanged(resources []*k8sAttrResource) bool {
 			edits.namespace = !clusterScopedKinds[r.kind]
 		case moves:
 			r.rename(t.Metadata.Namespace, "", "")
+			if t.Metadata.Namespace != "" && !clusterScopedKinds[r.kind] {
+				r.nsSetOrder = order
+			}
 		}
 		for _, spec := range t.FieldSpecs {
 			certain := spec.Group == "" && spec.Version == ""
@@ -295,6 +302,9 @@ func (t attrTransformer) markChanged(resources []*k8sAttrResource) bool {
 			}
 		}
 		r.mark(edits, true)
+		if edits.namespace {
+			r.nsSetOrder, r.nsOverwritten = order, true
+		}
 	}
 	return true
 }
