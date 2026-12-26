@@ -20,6 +20,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/correlationuc"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/incidentuc"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
 // seedBacklogEngagement stores an engagement of the tenant and one detection per given time, d000 first.
@@ -202,6 +203,11 @@ func TestCorrelationBacklogDoesNotReadCaughtUpDetections(t *testing.T) {
 // newBacklogCorrelation is the correlation service of one process over the fixture's runtime role.
 func newBacklogCorrelation(t *testing.T, f *identityFixture) *correlationuc.Service {
 	t.Helper()
+	return newAuditedCorrelation(t, f, NewAuditLog(f.runtime))
+}
+
+func newAuditedCorrelation(t *testing.T, f *identityFixture, audit ports.AuditLogger) *correlationuc.Service {
+	t.Helper()
 	provenance, err := NewDetectionProvenanceRepository(f.runtime)
 	if err != nil {
 		t.Fatal(err)
@@ -211,7 +217,7 @@ func newBacklogCorrelation(t *testing.T, f *identityFixture) *correlationuc.Serv
 		t.Fatal(err)
 	}
 	svc, err := correlationuc.NewService(NewDetectionRecordRepository(f.runtime), provenance, NewEndpointTimelineRepository(f.runtime), NewCorrelationStateRepository(f.runtime), NewCorrelationStateRepository(f.runtime), incidents, nil,
-		correlation.Config{Window: time.Hour, AllowedLateness: time.Minute, MaxPerIncident: 100, PageSize: 7}, NewAuditLog(f.runtime), func() time.Time { return time.Now().UTC() })
+		correlation.Config{Window: time.Hour, AllowedLateness: time.Minute, MaxPerIncident: 100, PageSize: 7}, audit, func() time.Time { return time.Now().UTC() })
 	if err != nil {
 		t.Fatal(err)
 	}
