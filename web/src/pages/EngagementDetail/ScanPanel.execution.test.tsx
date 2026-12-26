@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { useState } from 'react'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -118,6 +118,21 @@ describe('ScanPanel queued versus executing scans', () => {
     expect(await screen.findByRole('button', { name: /Submitted…/ })).toBeDisabled()
     expect(screen.getByText('Scan submitted; execution status not reported yet')).toBeInTheDocument()
     expect(screen.queryByText('Scanning…')).not.toBeInTheDocument()
+    expect(screen.getByRole('progressbar', { name: 'Scan progress' })).not.toHaveAttribute('aria-valuenow')
+  })
+
+  it('blocks submission after a failed status lookup and retries without implying execution', async () => {
+    vi.mocked(api.scanStatus)
+      .mockRejectedValueOnce(new Error('Read unavailable'))
+      .mockResolvedValue(job({ queueState: 'retry', stage: 'deriving findings', progress: 92 }))
+    render(<Harness />)
+    expect(await screen.findByText('Could not load scan status: Read unavailable')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Run scan' })).toBeDisabled()
+    expect(screen.queryByText('Scanning…')).not.toBeInTheDocument()
+    expect(screen.queryByRole('progressbar', { name: 'Scan progress' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry scan status' }))
+    expect(await screen.findByRole('button', { name: 'Retry queued…' })).toBeDisabled()
+    expect(screen.queryByText(/Could not load scan status/)).not.toBeInTheDocument()
     expect(screen.getByRole('progressbar', { name: 'Scan progress' })).not.toHaveAttribute('aria-valuenow')
   })
 

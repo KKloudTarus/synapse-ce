@@ -80,6 +80,9 @@ export function ScanPanel({
   const [codeQuality, setCodeQuality] = useState(false)
   const [branch, setBranch] = useState('')
   const [error, setError] = useState<string | null>(initialError ?? null)
+  const [statusReadError, setStatusReadError] = useState<string | null>(null)
+  const [statusChecking, setStatusChecking] = useState(true)
+  const [statusLookupKey, setStatusLookupKey] = useState(0)
   const [summary, setSummary] = useState<ScanResult | null>(null)
   const [configOpen, setConfigOpen] = useState(false)
   const [sbomBusy, setSBOMBusy] = useState(false)
@@ -144,6 +147,7 @@ export function ScanPanel({
   useEffect(() => {
     if (!polledJob) return
     if (polledJob.engagementId !== eng.id) return
+    setStatusReadError(null)
     let live = true
     setJob(polledJob)
     if (polledJob.status === 'succeeded') {
@@ -161,10 +165,12 @@ export function ScanPanel({
 
   useEffect(() => {
     let live = true
+    setStatusChecking(true)
     api
       .scanStatus(eng.id)
       .then(async (j) => {
         if (!live) return
+        setStatusReadError(null)
         const own = j && j.engagementId === eng.id ? j : null
         if (own) {
           setJob(own)
@@ -176,11 +182,14 @@ export function ScanPanel({
         const res = await api.latestScan(eng.id).catch(() => null)
         if (live && res) setSummary(res)
       })
-      .catch(() => undefined)
+      .catch((e) => {
+        if (live) setStatusReadError(e instanceof Error ? e.message : 'Scan status unavailable')
+      })
+      .finally(() => { if (live) setStatusChecking(false) })
     return () => {
       live = false
     }
-  }, [eng.id])
+  }, [eng.id, statusLookupKey])
 
   async function run() {
     if (scanBlocked) {
@@ -287,7 +296,7 @@ export function ScanPanel({
             <Button
               onClick={run}
               loading={running}
-              disabled={running || outsideWindow || scanBlocked}
+              disabled={running || outsideWindow || scanBlocked || statusChecking || statusReadError !== null}
               aria-describedby={completed ? 'engagement-completed-note' : archived ? 'engagement-archived-note' : undefined}
               variant="primary"
               className="h-10 px-6 text-sm font-bold rounded-xl shadow-xs transition-transform active:scale-[0.98]"
@@ -414,6 +423,15 @@ export function ScanPanel({
       {error && (
         <div>
           <ErrorState message={error} />
+        </div>
+      )}
+
+      {statusReadError && (
+        <div role="alert" className="rounded-lg border border-error/30 p-3 text-sm text-error-primary">
+          <p>Could not load scan status: {statusReadError}</p>
+          <button type="button" className="mt-2 font-semibold underline" disabled={statusChecking} onClick={() => setStatusLookupKey((key) => key + 1)}>
+            Retry scan status
+          </button>
         </div>
       )}
 
