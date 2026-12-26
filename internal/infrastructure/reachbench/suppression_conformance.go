@@ -181,11 +181,7 @@ func newPythonSemanticSuppressionCoordinator(analyzer staticAnalyzer, lifecycle 
 }
 
 func newDotNetSuppressionCoordinator(analyzer staticAnalyzer, lifecycle captureLifecycle) (*reachproof.Coordinator, error) {
-	coordinator, err := reachproof.NewCoordinatorForLanguage(analyzer, lifecycle.judgments, lifecycle.audit, lifecycle.clock, judgment.Tier1, reachproof.LanguageDotNet)
-	if err != nil {
-		return nil, err
-	}
-	return coordinator.WithSkipUnresolvedSubjects(), nil
+	return reachproof.NewCoordinatorForLanguage(analyzer, lifecycle.judgments, lifecycle.audit, lifecycle.clock, judgment.Tier1, reachproof.LanguageDotNet)
 }
 
 type conformanceReplayAnalyzer struct {

@@ -42,7 +42,6 @@ func NewJVMTier2Coordinator(a analyzer, r recorder, audit ports.AuditLogger, clo
 	c.verifier = jvmTier2Verifier
 	c.proofLabel = "tier-2 jvm bytecode call-graph proof"
 	c.raiseOnly = true
-	c.skipUnresolvedSubjects = true
 	return &JVMTier2Coordinator{inner: c}, nil
 }
 

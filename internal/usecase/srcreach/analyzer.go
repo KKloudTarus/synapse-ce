@@ -40,8 +40,8 @@ type CandidateNamer func(packageName string) []string
 // It is the guard that keeps a TRANSITIVE package out of a Tier-1 answer. A lockfile-derived SBOM is a
 // fully resolved graph, so most of its components are transitive — and first-party source never writes
 // an import for a package it receives through a parent. Answering "not referenced" for those would
-// suppress the majority of real findings, so a subject that is not a declared direct dependency is
-// refused instead.
+// suppress the majority of real findings, so a subject that is not a declared direct dependency gets a
+// positive result or none.
 type DirectDependencyReader func(ctx context.Context, dir string) (map[string]bool, bool)
 
 // Analyzer implements the reachproof analyzer contract over a source import scan.
@@ -115,12 +115,6 @@ func (a *Analyzer) Analyze(ctx context.Context, dir string, subjects []string) (
 			continue
 		}
 		seen[subject] = true
-		if !direct[strings.ToLower(strings.TrimSpace(subject))] {
-			// A transitive package is loaded by its parent, so the absence of a first-party import
-			// proves nothing about it. Refuse rather than answer.
-			return nil, fmt.Errorf("%w: %q is not a declared direct dependency, so a first-party import scan cannot prove it unused (no coverage)",
-				shared.ErrValidation, subject)
-		}
 		result := reachability.Result{Symbol: subject}
 		for _, candidate := range a.candidates(subject) {
 			if referenced[candidate] {
@@ -133,6 +127,9 @@ func (a *Analyzer) Analyze(ctx context.Context, dir string, subjects []string) (
 				}
 				break
 			}
+		}
+		if !result.Reachable && !direct[strings.ToLower(strings.TrimSpace(subject))] {
+			continue // its parent loads a transitive package, so the absence of an import proves nothing about it
 		}
 		results = append(results, result)
 	}

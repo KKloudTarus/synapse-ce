@@ -6,9 +6,9 @@
 //
 // SAFETY: a not-reachable verdict must never be a false negative (it can suppress a real vuln downstream).
 // So the analyzer REFUSES a conclusion (returns a no-coverage error → the coordinator mints nothing and the
-// prior tier stands) when the target has no Python source, uses an unresolved DYNAMIC import target under
-// which a package could be imported invisibly, or when a queried package is NOT a declared direct dependency
-// (a transitive package is loaded by its parent, so a first-party import scan cannot prove it unused).
+// prior tier stands) when the target has no Python source, or uses an unresolved DYNAMIC import target under
+// which a package could be imported invisibly. It leaves out a queried package that is NOT a declared direct
+// dependency and is not imported (a transitive package is loaded by its parent, so the scan cannot prove it unused).
 // Candidate import names are generous (a package matches on any plausible name), biasing an uncertain case
 // toward the safe "reachable".
 package pyreach
@@ -32,8 +32,8 @@ type importScanner interface {
 // whether such a manifest was found. It is the guard that keeps a TRANSITIVE package out of a Tier-1 answer:
 // a lockfile-resolved SBOM is a fully-resolved graph, so most PyPI components are transitive, and first-party
 // source never writes an import for a package it receives through a parent. Marking those unreferenced would
-// suppress the majority of real findings, so a subject that is not a declared direct dependency is refused
-// (a no-coverage abort) rather than answered.
+// suppress the majority of real findings, so a subject that is not a declared direct dependency gets a positive
+// result or none.
 type DirectDependencyReader func(ctx context.Context, dir string) (map[string]bool, bool)
 
 // Analyzer implements the reachproof analyzer contract (Analyze → *reachability.Analysis) over a Python
@@ -106,12 +106,6 @@ func (a *Analyzer) Analyze(ctx context.Context, dir string, symbols []string) (*
 			continue
 		}
 		seen[sym] = true
-		if !directNorm[normalizeDistribution(sym)] {
-			// A transitive package is loaded by its parent, so the absence of a first-party import proves
-			// nothing about it. Refuse the whole analysis rather than mint a false not-reachable — matching
-			// the srcreach (Rust/PHP/Ruby) guard.
-			return nil, fmt.Errorf("%w: %q is not a declared direct dependency, so a first-party import scan cannot prove it unused (no coverage)", shared.ErrValidation, sym)
-		}
 		r := reachability.Result{Symbol: sym}
 		candidates := ImportCandidates(sym)
 		for _, cand := range candidates { // reachable iff ANY plausible import name is imported
@@ -130,6 +124,9 @@ func (a *Analyzer) Analyze(ctx context.Context, dir string, symbols []string) (*
 					break
 				}
 			}
+		}
+		if !r.Reachable && !directNorm[normalizeDistribution(sym)] {
+			continue // its parent loads a transitive package, so the absence of an import proves nothing about it
 		}
 		out = append(out, r)
 	}
