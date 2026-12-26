@@ -501,6 +501,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `SYNAPSE_SAST_MAX_FINDINGS_PER_FILE`, up to 2000, when a Project reaches them. A source file that does not parse
   completely, such as a test fixture with a syntax error, no longer makes the analysis incomplete.
 
+- **A correlation step no longer commits without its audit entry.** When the API stopped during a step, or the
+  audit write failed, the step stayed and its `fleet.correlate_engagement` entry was missing. With PostgreSQL
+  both are now stored together, or the next run repeats the step.
+
 - **The JavaScript import scan finishes on a comparison that looks like an element.** In `x = <a>b < 3` the scan stopped
   advancing at the second `<` and never returned. Minified files can hold such text. It now goes on and calls the graph
   partial. The check for a generic arrow function also no longer copies the rest of the file at each `<`.

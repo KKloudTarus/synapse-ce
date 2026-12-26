@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"sort"
-	"sync"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/incident"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
@@ -16,7 +15,7 @@ const maxCanonicalHops = 1024
 
 // IncidentEventStore is the in-memory twin of the append-only incident log and immutable merge index.
 type IncidentEventStore struct {
-	mu    sync.Mutex
+	mu    correlationMutex
 	logs  map[shared.ID]map[shared.ID][]incident.IncidentEvent
 	edges map[shared.ID]map[shared.ID]incident.MergeEdge // tenant -> source -> edge
 }
@@ -29,6 +28,7 @@ func NewIncidentEventStore() *IncidentEventStore {
 
 func requireIncidentTenant(ctx context.Context) (shared.ID, error) {
 	if t, ok := shared.TenantFrom(ctx); ok && t != "" {
+
 		return t, nil
 	}
 	return "", fmt.Errorf("%w: incident store operation requires a tenant in context", shared.ErrValidation)
@@ -53,7 +53,10 @@ func (s *IncidentEventStore) AppendEvents(ctx context.Context, incidentID shared
 			return fmt.Errorf("%w: event belongs to %s, not %s", shared.ErrValidation, e.IncidentID, incidentID)
 		}
 	}
-	s.mu.Lock()
+	step, err := s.mu.lock(ctx, tenant)
+	if err != nil {
+		return err
+	}
 	defer s.mu.Unlock()
 	registerTenantCheckpoint(ctx, s, func(transactionTenant shared.ID) func() {
 		logs := cloneIncidentLogs(s.logs[transactionTenant])
@@ -112,10 +115,12 @@ func (s *IncidentEventStore) AppendEvents(ctx context.Context, incidentID shared
 		}
 		pending = append(pending, incident.MergeEdge{SourceID: incidentID, CanonicalID: root, BridgeKey: e.CorrelationKey, SourceEventSeq: expectedRevision + i + 1, Actor: e.Actor, At: e.At})
 	}
+	rememberCorrelation(step, byInc, incidentID)
 	for _, e := range events {
 		byInc[incidentID] = append(byInc[incidentID], cloneIncidentEvent(e))
 	}
 	for _, edge := range pending {
+		rememberCorrelation(step, byEdge, edge.SourceID)
 		byEdge[edge.SourceID] = edge
 	}
 	return nil
@@ -159,7 +164,10 @@ func (s *IncidentEventStore) LoadEvents(ctx context.Context, incidentID shared.I
 	if err != nil {
 		return nil, err
 	}
-	s.mu.Lock()
+	_, err = s.mu.lock(ctx, tenant)
+	if err != nil {
+		return nil, err
+	}
 	defer s.mu.Unlock()
 	log := s.logs[tenant][incidentID]
 	out := make([]incident.IncidentEvent, len(log))
@@ -174,7 +182,10 @@ func (s *IncidentEventStore) ListIncidentIDs(ctx context.Context, q ports.Incide
 	if err != nil {
 		return nil, err
 	}
-	s.mu.Lock()
+	_, err = s.mu.lock(ctx, tenant)
+	if err != nil {
+		return nil, err
+	}
 	var ids []shared.ID
 	for id, log := range s.logs[tenant] {
 		if len(log) > 0 && (q.AssetID.IsZero() || log[0].AssetID == q.AssetID) {
@@ -197,7 +208,10 @@ func (s *IncidentEventStore) ResolveCanonicalID(ctx context.Context, id shared.I
 	if err != nil {
 		return "", err
 	}
-	s.mu.Lock()
+	_, err = s.mu.lock(ctx, tenant)
+	if err != nil {
+		return "", err
+	}
 	defer s.mu.Unlock()
 	return resolveMemory(s.edges[tenant], id)
 }
@@ -221,7 +235,10 @@ func (s *IncidentEventStore) ListMergeEdges(ctx context.Context, canonicalID sha
 	if err != nil {
 		return nil, err
 	}
-	s.mu.Lock()
+	_, err = s.mu.lock(ctx, tenant)
+	if err != nil {
+		return nil, err
+	}
 	defer s.mu.Unlock()
 	var out []incident.MergeEdge
 	for _, edge := range s.edges[tenant] {
@@ -242,7 +259,10 @@ func (s *IncidentEventStore) ListPendingResponseLinks(ctx context.Context) ([]in
 	if err != nil {
 		return nil, err
 	}
-	s.mu.Lock()
+	_, err = s.mu.lock(ctx, tenant)
+	if err != nil {
+		return nil, err
+	}
 	logs := make(map[shared.ID][]incident.IncidentEvent, len(s.logs[tenant]))
 	for id, events := range s.logs[tenant] {
 		logs[id] = append([]incident.IncidentEvent(nil), events...)
