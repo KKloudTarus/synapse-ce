@@ -41,6 +41,10 @@ const (
 	// cppMaxScopeSteps bounds the recorded blocks one lookup walks, including the blocks it climbs to find
 	// the innermost one that encloses a position.
 	cppMaxScopeSteps = 64
+	// cppMaxName bounds the qualified names that the scan builds, in bytes. An alias or a nested namespace puts a
+	// long text into every name that uses it, so without a bound the names of a file can take the square of its
+	// size. Past the bound a name is not resolved, and the file counts as not completely read.
+	cppMaxName = 256
 	// cppMaxAliasDecls bounds the declarations of one name a lookup considers.
 	cppMaxAliasDecls = 32
 )
@@ -77,7 +81,7 @@ type cppBlock struct {
 type cppAlias struct {
 	pos   int
 	block int      // index of the innermost recorded block that declares it, -1 for file scope
-	segs  []string // the qualified target
+	segs  []string // the qualified target, nil when it is longer than cppMaxName
 	space bool     // a namespace alias, which applies only as the leading segment of a longer name
 }
 
@@ -88,6 +92,7 @@ type cppNames struct {
 	types  map[string]bool       // qualified targets of alias declarations and typedefs, which name types
 	opened []string              // namespaces a `using namespace` directive opens, aliases expanded, sorted
 	deep   bool                  // nesting passed cppMaxNesting, so no scope is trusted for a bound name
+	long   *bool                 // set when a name passed cppMaxName
 	based  map[string]bool       // class names with a base clause in some head of that name
 }
 
@@ -464,13 +469,17 @@ func cppSkipTemplateHead(head string, lt int) string {
 
 // collectCppNames records the file's name bindings and the scopes that declare them.
 func collectCppNames(body string) cppNames {
-	n := cppNames{byName: map[string][]cppAlias{}, types: map[string]bool{}, based: map[string]bool{}}
+	n := cppNames{byName: map[string][]cppAlias{}, types: map[string]bool{}, based: map[string]bool{}, long: new(bool)}
 	var decls []struct {
 		pos  int
 		name string
 		a    cppAlias
 	}
 	add := func(pos int, name string, segs []string, space bool) {
+		if cppNameLen(segs) > cppMaxName {
+			*n.long = true
+			segs = nil
+		}
 		decls = append(decls, struct {
 			pos  int
 			name string
@@ -487,12 +496,16 @@ func collectCppNames(body string) cppNames {
 	for _, m := range cppUsingAliasRE.FindAllStringSubmatchIndex(body, -1) {
 		segs := splitCppName(body[m[4]:m[5]])
 		add(m[0], body[m[2]:m[3]], segs, false)
-		n.types[strings.Join(segs, "::")] = true
+		if cppNameLen(segs) <= cppMaxName {
+			n.types[strings.Join(segs, "::")] = true
+		}
 	}
 	for _, m := range cppTypedefRE.FindAllStringSubmatchIndex(body, -1) {
 		segs := splitCppName(body[m[2]:m[3]])
 		add(m[0], body[m[4]:m[5]], segs, false)
-		n.types[strings.Join(segs, "::")] = true
+		if cppNameLen(segs) <= cppMaxName {
+			n.types[strings.Join(segs, "::")] = true
+		}
 	}
 	sort.SliceStable(decls, func(a, b int) bool { return decls[a].pos < decls[b].pos })
 
@@ -566,7 +579,12 @@ func collectCppNames(body string) cppNames {
 					b := cppBlock{open: i, close: len(body), parent: parent.nearest, kind: kind}
 					switch kind {
 					case cppBlockNamespace:
-						f.ns = parent.ns + "::" + name
+						if len(parent.ns)+len("::")+len(name) > cppMaxName {
+							n.deep, *n.long = true, true
+							name, f.ns = "", parent.ns
+						} else {
+							f.ns = parent.ns + "::" + name
+						}
 						b.key = f.ns
 						segs := strings.Split(name, "::")
 						b.name = segs[len(segs)-1]
@@ -601,9 +619,11 @@ func collectCppNames(body string) cppNames {
 	for _, m := range cppUsingNamespaceRE.FindAllStringSubmatchIndex(body, -1) {
 		segs := splitCppName(body[m[2]:m[3]])
 		if a, ok, _ := n.lookup(segs[0], true, m[0]); ok {
-			segs = append(append([]string(nil), a.segs...), segs[1:]...)
+			segs = cppExpand(a, segs)
 		}
-		opened[strings.Join(segs, "::")] = true
+		if name, ok := n.joined(segs); ok {
+			opened[name] = true
+		}
 	}
 	n.opened = sortedKeys(opened)
 	return n
@@ -777,12 +797,39 @@ func (n cppNames) resolveAt(name string, pos int) (string, bool) {
 		return "", false
 	}
 	if found {
-		segs = append(append([]string(nil), a.segs...), segs[1:]...)
+		segs = cppExpand(a, segs)
 	}
 	if len(segs) < 2 {
 		return "", false
 	}
-	return strings.Join(segs, "::"), true
+	return n.joined(segs)
+}
+
+// cppExpand replaces the leading segment, which a binds, with its target. The result is nil when the target is too
+// long to be used.
+func cppExpand(a cppAlias, segs []string) []string {
+	if a.segs == nil {
+		return nil
+	}
+	return append(append([]string(nil), a.segs...), segs[1:]...)
+}
+
+// joined spells a qualified name, unless it is empty or longer than cppMaxName.
+func (n cppNames) joined(segs []string) (string, bool) {
+	if cppNameLen(segs) > cppMaxName {
+		*n.long = true
+		return "", false
+	}
+	return strings.Join(segs, "::"), len(segs) > 0
+}
+
+// cppNameLen returns the length of the segments joined with "::".
+func cppNameLen(segs []string) int {
+	size := 2 * max(len(segs)-1, 0)
+	for _, seg := range segs {
+		size += len(seg)
+	}
+	return size
 }
 
 // declaredAt reports whether a binding of the single name applies at pos (bound), and whether some scope

@@ -66,14 +66,15 @@ func TestAdvisoryDispositionIsOrderIndependent(t *testing.T) {
 
 func TestAdvisorySyncSummaryStatus(t *testing.T) {
 	for _, tc := range []struct {
-		ingested, unparseable, unresolved int
-		want                              string
+		ingested, unparseable, unresolved, displaced int
+		want                                         string
 	}{
+		{ingested: 1, displaced: 1, want: "synapse-cli: ingested 1 advisories, skipped 0 unparseable, 0 conflicting; displaced 1 previously stored (from dump); status: partial"},
 		{ingested: 3, want: "synapse-cli: ingested 3 advisories, skipped 0 unparseable, 0 conflicting (from dump); status: complete"},
 		{ingested: 2, unresolved: 1, want: "synapse-cli: ingested 2 advisories, skipped 0 unparseable, 1 conflicting (from dump); status: partial"},
 		{ingested: 2, unparseable: 1, want: "synapse-cli: ingested 2 advisories, skipped 1 unparseable, 0 conflicting (from dump); status: partial"},
 	} {
-		if got := advisorySyncSummary(tc.ingested, tc.unparseable, tc.unresolved, "dump"); got != tc.want {
+		if got := advisorySyncSummary(tc.ingested, tc.unparseable, tc.unresolved, tc.displaced, "dump"); got != tc.want {
 			t.Fatalf("summary = %q, want %q", got, tc.want)
 		}
 	}
