@@ -335,3 +335,23 @@ func TestCargoBuildScriptInOutputIsIncomplete(t *testing.T) {
 		t.Fatalf("graph = %+v, err %v, want incomplete", graph, err)
 	}
 }
+
+func TestCargoManifestReadsShareAggregateBudget(t *testing.T) {
+	root := t.TempDir()
+	manifest := "[package]\nname = \"app\"\n" + strings.Repeat("#", 64) + "\n"
+	for _, name := range []string{"a", "b"} {
+		writeFile(t, filepath.Join(root, name, "Cargo.toml"), manifest)
+		writeFile(t, filepath.Join(root, name, "target", "generated.rs"), "use serde::Serialize;\n")
+	}
+	writeFile(t, filepath.Join(root, "0.rs"), "use a::b;\n")
+	limits := defaultScanLimits()
+	limits.maxSourceBytes = int64(len(manifest) + 18)
+	walker := newSourceWalker(limits, []string{".rs"}, rustSkip)
+	out, err := walker.walk(t.Context(), root, func(string, []byte, *scanAccumulator) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !out.reasons["aggregate source byte budget exceeded; traversal stopped"] {
+		t.Fatalf("reasons = %v, want aggregate budget exhaustion", out.reasons)
+	}
+}

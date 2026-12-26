@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 	"unicode/utf8"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
@@ -279,7 +280,22 @@ func (w *sourceWalker) walk(ctx context.Context, dir string, visit func(path str
 			}
 			if output.isOutput(p) {
 				if w.skip.cargoPaths {
-					manifest, ok := readThroughRoot(rootDir, path.Join(path.Dir(p), "Cargo.toml"), w.limits.maxFileBytes)
+					remaining := w.limits.maxSourceBytes - out.sourceBytes
+					if remaining <= 0 {
+						out.addReason("aggregate source byte budget exceeded; traversal stopped")
+						return fs.SkipAll
+					}
+					manifest, ok := readThroughRoot(rootDir, path.Join(path.Dir(p), "Cargo.toml"), min(w.limits.maxFileBytes, remaining))
+					if !ok && remaining < w.limits.maxFileBytes {
+						out.addReason("aggregate source byte budget exceeded; traversal stopped")
+						return fs.SkipAll
+					}
+					if ok {
+						out.sourceBytes += int64(len(manifest))
+					} else {
+						// An oversized manifest can consume the whole read limit without returning data.
+						out.sourceBytes += w.limits.maxFileBytes
+					}
 					if (!ok || cargoMayReferenceOutput(manifest, path.Base(p))) && w.directoryHasSource(rootDir, p) {
 						out.addReason("a Cargo path may name source in an excluded directory (" + p + ")")
 					}
@@ -468,7 +484,7 @@ func (w *sourceWalker) directoryHasSource(rootDir *os.Root, dir string) bool {
 
 // readThroughRoot reads a file through the confined root handle, bounded by the per-file budget.
 func readThroughRoot(rootDir *os.Root, rel string, maxBytes int64) ([]byte, bool) {
-	f, err := rootDir.Open(rel)
+	f, err := rootDir.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, false
 	}

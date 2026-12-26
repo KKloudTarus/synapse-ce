@@ -350,3 +350,11 @@ func TestEntryLimitMarksIncompleteCoverage(t *testing.T) {
 		t.Fatalf("entry limit: graph = %+v, err = %v", g, err)
 	}
 }
+
+func TestVirtualenvDoesNotHideFirstPartyBinScript(t *testing.T) {
+	dir := writeTree(t, map[string]string{"pyvenv.cfg": "", "bin/activate": "", "main.py": "import os\n", "bin/tool": "#!/usr/bin/env python3\nimport requests\n"})
+	g, err := New().ScanImports(t.Context(), dir)
+	if err != nil || !has(g.ImportedModules, "requests") {
+		t.Fatalf("graph = %+v, err = %v", g, err)
+	}
+}

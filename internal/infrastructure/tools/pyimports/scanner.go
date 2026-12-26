@@ -94,27 +94,15 @@ const (
 
 // tree answers questions about the scanned directory that the walk asks for many entries.
 type tree struct {
-	dir     string
-	root    *os.Root
-	dirs    map[string]dirState // per path relative to dir
-	probed  int                 // files without an extension that isPythonScript looked at
-	scripts struct {            // of the last directory that isPythonScript was asked about
-		dir       string
-		installed bool
-	}
+	dir    string
+	root   *os.Root
+	dirs   map[string]dirState // per path relative to dir
+	probed int                 // files without an extension that isPythonScript looked at
+
 }
 
-// isPythonScript reports whether the file at path, whose name has no extension, is a first-party Python script.
-// The scripts beside `activate` or in a conda environment start installed packages.
+// isPythonScript reports whether an extensionless file is run by Python.
 func (t *tree) isPythonScript(path string) bool {
-	parent := filepath.Dir(path)
-	if parent != t.scripts.dir {
-		t.scripts.dir = parent
-		t.scripts.installed = (filepath.Base(parent) == "bin" || filepath.Base(parent) == "Scripts") && (exists(filepath.Dir(parent), "pyvenv.cfg") || exists(filepath.Dir(parent), "conda-meta"))
-	}
-	if t.scripts.installed {
-		return false
-	}
 	t.probed++
 	return t.hasPythonShebang(path)
 }
