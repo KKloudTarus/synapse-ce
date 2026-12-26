@@ -110,3 +110,11 @@ func TestAnUnreadableExcludedDirectoryMakesTheScanPartial(t *testing.T) {
 		})
 	}
 }
+
+func TestUnreadableProjectRootOnSecondPassMakesCoveragePartial(t *testing.T) {
+	out := newScanAccumulator()
+	NewDotNetScanner().observeProjectImports(t.Context(), filepath.Join(t.TempDir(), "removed"), out)
+	if out.graph().Complete() {
+		t.Fatal("missing project directory reported as complete")
+	}
+}

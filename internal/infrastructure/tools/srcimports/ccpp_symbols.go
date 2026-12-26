@@ -669,6 +669,7 @@ const (
 	cppBare                // `name(` for a using-declared name
 	cppUsing               // a using-declaration, alias declaration or typedef, bound in its own scope
 	cppFree                // `name(` for a name no using-declaration or alias binds
+	cppUncertain           // `name(` whose binding exceeded the scope limit
 	cppTemplateCall        // `ns::Class<T>::method(`
 	cppIndex               // `recv[i].method(` or `recv[i]->method(`
 )
@@ -832,8 +833,12 @@ func cppScopeRefs(body string, names cppNames, bare [][]int, add func(string, in
 		bound, declared := names.declaredAt(name, m[2])
 		if bound && cppStandsAlone(body, m[2]) && !cppDeclaresName(body, m[2]) {
 			events = append(events, cppEvent{pos: m[2], kind: cppBare, name: name})
-		} else if !declared && !cppParenKeywords[name] && cppFreeCallee(body, m[2]) {
-			events = append(events, cppEvent{pos: m[2], kind: cppFree, name: name, index: i})
+		} else if !cppParenKeywords[name] && cppFreeCallee(body, m[2]) {
+			if !declared {
+				events = append(events, cppEvent{pos: m[2], kind: cppFree, name: name, index: i})
+			} else if names.deep && !cppDeclaresName(body, m[2]) {
+				events = append(events, cppEvent{pos: m[2], kind: cppUncertain, name: name})
+			}
 		}
 	}
 	for _, m := range cppTemplateCallRE.FindAllStringSubmatchIndex(body, -1) {
@@ -1070,12 +1075,45 @@ func cppScopeRefs(body string, names cppNames, bare [][]int, add func(string, in
 			}
 		}
 		if len(frames) > cppMaxNesting || len(parens) > cppMaxNesting {
-			// Past the bound no scope is trusted: member calls and calls to an unknown name are unresolved.
+			// Track enclosing function depth without retaining additional scope frames.
+			depth, callDepth := len(frames)-1, -1
+			for n := 1; n < len(frames); n++ {
+				if frames[n].calls {
+					callDepth = n
+					break
+				}
+			}
+			lastDeclaration, pos := -1, i+1
 			for ; k < len(events); k++ {
-				switch ev := events[k]; {
+				ev := events[k]
+				for ; pos < ev.pos; pos++ {
+					switch body[pos] {
+					case '{':
+						depth++
+						if callDepth < 0 && cppCallScope(body, pos, false, false) {
+							callDepth = depth
+						}
+					case '}':
+						if depth == callDepth {
+							callDepth = -1
+						}
+						depth = max(0, depth-1)
+					}
+				}
+				switch {
+				case ev.kind == cppDecl && ev.term == '(':
+					lastDeclaration = ev.pos
 				case ev.kind == cppIndex || ev.kind == cppCall && ev.name != "this":
 					miss(ev.method, symreach.UnresolvedUnknownReceiver, nil, ev.pos)
+				case ev.kind == cppBare || ev.kind == cppUncertain:
+					if callDepth < 0 && lastDeclaration == ev.pos {
+						continue
+					}
+					miss(ev.name, symreach.UnresolvedUnqualifiedCall, nil, ev.pos)
 				case ev.kind == cppFree:
+					if callDepth < 0 && lastDeclaration == ev.pos {
+						continue
+					}
 					operand := !cppDeclaresName(body, ev.pos)
 					if !operand {
 						operand, _ = cppOperandCall(body, ev.pos)

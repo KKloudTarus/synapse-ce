@@ -105,6 +105,9 @@ func (s *DotNetScanner) ScanImports(ctx context.Context, dir string) (ports.Sour
 	// global-using set, and generated source under obj/. Runs on the same accumulator so its observations
 	// join the source ones.
 	s.observeProjectImports(ctx, dir, scan)
+	if err := ctx.Err(); err != nil {
+		return ports.SourceImportGraph{}, err
+	}
 	return scan.graph(), nil
 }
 
@@ -405,13 +408,14 @@ func hasObjSegment(p string) bool {
 // files for declared global usings and root namespaces, reads generated source under obj/ (the global-using
 // set and any source-generator output), and, per project, records a coverage reason when implicit usings
 // are enabled but that project's generated global-using set is absent. It mutates out in place and never
-// fails the scan; an unreadable tree simply contributes nothing.
+// fails the scan; an unreadable tree makes coverage partial.
 func (s *DotNetScanner) observeProjectImports(ctx context.Context, dir string, out *scanAccumulator) {
 	if ctx == nil || ctx.Err() != nil {
 		return
 	}
 	rootDir, err := os.OpenRoot(strings.TrimSpace(dir))
 	if err != nil {
+		out.addReason("the project directory could not be reopened to observe project imports")
 		return
 	}
 	defer func() { _ = rootDir.Close() }()
