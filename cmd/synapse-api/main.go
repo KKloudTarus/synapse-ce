@@ -602,6 +602,7 @@ func main() {
 	var vulnerabilityActions ports.VulnerabilityActionStore
 	var vulnerabilityReconcileRuns ports.VulnerabilityReconcileRunStore
 	var vulnerabilityTransactions ports.TenantTransactionRunner
+	var correlationTransactions ports.TenantTransactionRunner
 	var integrationStore ports.IntegrationStore
 	var integrationMatcher ports.IntegrationAnalysisMatcher
 	var assessmentCycleStore interface {
@@ -850,6 +851,7 @@ func main() {
 		vulnerabilityActions = postgres.NewVulnerabilityActionStore(pool)
 		vulnerabilityReconcileRuns = postgres.NewVulnerabilityReconcileRunStore(pool, ids)
 		vulnerabilityTransactions = postgres.NewTenantTransactionRunner(pool)
+		correlationTransactions = vulnerabilityTransactions
 		scanRunTransactions = vulnerabilityTransactions
 		slaStore = postgres.NewSLAStore(pool)
 		// Shared by recon AND the in-process SCA worker, so the base lease TTL must cover the
@@ -926,6 +928,7 @@ func main() {
 		memoryCorrelation := memory.NewCorrelationStateStore()
 		incidentEventStore = memoryIncidents
 		correlationStateStore = memoryCorrelation
+		correlationTransactions = memory.NewCorrelationTransactionRunner(memoryCorrelation, memoryIncidents)
 
 		memoryFindings, ok := findingRepo.(*memory.FindingRepository)
 		if !ok {
@@ -3177,7 +3180,7 @@ func main() {
 			corr, cerr := detectioncompose.NewCorrelator(cfg, detectioncompose.CorrelatorDeps{
 				Detections: detectionRecordStore, Provenance: detectionProvenanceStore, Timeline: endpointTimelineStore,
 				State: correlationStateStore, Incidents: incidentSvc, Reassessor: triScore,
-				Transactions: vulnerabilityTransactions, Audit: auditLog, Clock: clock, Log: log,
+				Transactions: correlationTransactions, Audit: auditLog, Clock: clock, Log: log,
 			})
 			if cerr != nil {
 				log.Error("correlation service init failed", "err", cerr)

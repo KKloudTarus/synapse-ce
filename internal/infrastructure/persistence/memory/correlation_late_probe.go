@@ -35,7 +35,9 @@ func (p *correlationLateProbe) HasLateCorrelationDetection(ctx context.Context, 
 	// All code that needs both stores must take the record lock before the state lock.
 	p.records.mu.Lock()
 	defer p.records.mu.Unlock()
-	p.state.mu.Lock()
+	if _, err := p.state.mu.lock(ctx, tenant); err != nil {
+		return false, err
+	}
 	defer p.state.mu.Unlock()
 	cacheKey := expiredKey{tenant, engagementID}
 	cache := p.records.expired[cacheKey]
