@@ -3,9 +3,12 @@ package main
 import (
 	"fmt"
 	"slices"
+	"strings"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/scanrun"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/acquire"
 	exportuc "github.com/KKloudTarus/synapse-ce/internal/usecase/export"
 	scauc "github.com/KKloudTarus/synapse-ce/internal/usecase/sca"
 )
@@ -56,6 +59,33 @@ func sastRequired(res *scauc.ScanResult) bool {
 	return slices.ContainsFunc(res.EngineOutcomes, func(o scanrun.EngineOutcome) bool { return o.Engine == "sast" && o.Required })
 }
 
+// The index labels are bounded and sanitized during acquisition. Only include the config's own
+// platform if it is a valid platform argument too.
+func unscannedPlatformsNotification(img *sbom.ImageInfo) string {
+	if img == nil {
+		return ""
+	}
+	var platforms []string
+	for _, p := range img.UnscannedPlatforms {
+		if p = strings.TrimSpace(p); p != "" {
+			platforms = append(platforms, p)
+		}
+	}
+	if len(platforms) == 0 {
+		return ""
+	}
+	prefix := "image index"
+	if idx := strings.TrimSpace(img.IndexDigest); idx != "" {
+		prefix += " " + idx
+	}
+	msg := fmt.Sprintf("%s has platforms that were not scanned: %s", prefix, strings.Join(platforms, ", "))
+	scanned := img.PlatformString()
+	if _, explicit, err := acquire.ParseImagePlatform(scanned); err == nil && explicit {
+		msg += "; only " + scanned + " was scanned"
+	}
+	return msg
+}
+
 // sarifNotifications says what the results of a SARIF document do not show. It never copies a source warning,
 // which can hold a path of the runner or the text of a tool error.
 func sarifNotifications(res *scauc.ScanResult, filters resultFilters) []exportuc.SARIFNotification {
@@ -70,6 +100,9 @@ func sarifNotifications(res *scauc.ScanResult, filters resultFilters) []exportuc
 		if !a.Complete {
 			add("warning", resultAccountingLabel(a.Engine)+" "+a.Summary())
 		}
+	}
+	if note := unscannedPlatformsNotification(res.Image); note != "" {
+		add("warning", note)
 	}
 	if note := severityFloorNote(res); note != "" {
 		add("note", note)

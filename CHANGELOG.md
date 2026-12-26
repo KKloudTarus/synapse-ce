@@ -326,6 +326,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Scan output names unscanned image platforms in SARIF and marks imported image digests as declared (#2551).**
+  An image index with platforms that were not scanned now adds a `toolExecutionNotifications` warning to SARIF.
+  An image configuration that states only its OS, architecture or variant is compared on those fields against
+  the index platform, and its warning names the fields it stated. A CycloneDX export of an imported SBOM marks
+  `synapse:image:digest` and `synapse:image:index_digest` with a `:source` property saying they are
+  `imported SBOM (declared, not verified)`.
+
 - **A Kubernetes object that gives its `kind` or `apiVersion` twice is reported as unassessed (#2550).** When a
   manifest repeated one of those keys, the object was judged by its first value and a Pod hidden behind a
   ConfigMap was skipped without a word. Any repeated value that names a built-in kind the rules cover, on an
