@@ -61,7 +61,9 @@ func (s *RustScanner) ScanImports(ctx context.Context, dir string) (ports.Source
 		for _, name := range rustConditionalReferences(body) {
 			out.addConditionalPackage(name)
 		}
-		modules.observe(path, body)
+		if modules.observe(path, body) {
+			out.addReason("a module path names a file that is not scanned (" + path + ")")
+		}
 		// Detected on the RAW body: over-stripping must never be able to delete an unknown region.
 		out.noteDynamic(raw, rustDynamic, path)
 	})
@@ -94,11 +96,58 @@ var rustPathRE = regexp.MustCompile(`[\[(,]\s*(?:r#)?path\s*=\s*$`)
 // A path on an inline module names a directory even when it ends in .rs.
 var rustFileModuleRE = regexp.MustCompile(`^\s*\]\s*(?:pub(?:\s*\([\w\s:]+\))?\s+)?mod\s+(?:r#)?\w+\s*;`)
 
+// rustInlineModuleRE matches what follows the path of an inline module. Other attributes can stand between them.
+var rustInlineModuleRE = regexp.MustCompile(`^\s*\)?\s*\]\s*(?:#\s*\[[^\[\]"'{;]*\]\s*)*(?:pub(?:\s*\([\w\s:]+\))?\s+)?mod\s+(?:r#)?\w+\s*\{`)
+
+// rustSpaces are the characters that Rust takes for white space.
+const rustSpaces = " \t\n\v\f\r\u0085\u200e\u200f\u2028\u2029"
+
+var rustPathKeyRE = regexp.MustCompile(`(?:^|[^\w#])(?:r#)?path[` + rustSpaces + `]*=[` + rustSpaces + `]*$`)
+
+// rustBrackets follows the brackets that are open in Rust code. A path belongs to a module only directly in an
+// attribute, or in a cfg_attr there. Other attributes have a path too, such as #[template(path = "a.html")].
+type rustBrackets []bool // whether each one holds attributes
+
+func (s *rustBrackets) read(code string) {
+	for i := 0; i < len(code); i++ {
+		switch code[i] {
+		case '[':
+			*s = append(*s, startsRustAttribute(code[:i]))
+		case '(':
+			*s = append(*s, s.inAttribute() && endsInCfgAttr(code[:i]))
+		case '{':
+			*s = append(*s, false)
+		case ']', ')', '}':
+			*s = (*s)[:max(len(*s)-1, 0)]
+		}
+	}
+}
+
+func (s *rustBrackets) inAttribute() bool { return len(*s) > 0 && (*s)[len(*s)-1] }
+
+// startsRustAttribute reports whether a square bracket after code opens an attribute.
+func startsRustAttribute(code string) bool {
+	code = strings.TrimRight(code, rustSpaces)
+	if inner, ok := strings.CutSuffix(code, "!"); ok {
+		code = strings.TrimRight(inner, rustSpaces)
+	}
+	return strings.HasSuffix(code, "#")
+}
+
+func endsInCfgAttr(code string) bool {
+	before, ok := strings.CutSuffix(strings.TrimRight(code, rustSpaces), "cfg_attr")
+	return ok && (before == "" || !isRustIdentByte(before[len(before)-1]))
+}
+
+// observe records the module declarations in body that can lead into excluded output. It reports whether a module can
+// be in a file that the walk does not take for Rust source.
+//
 // Only look for declarations outside literals, keeping the string value of a path attribute.
-func (m rustOutputModules) observe(file, body string) {
+func (m rustOutputModules) observe(file, body string) (unread bool) {
 	b := []byte(body)
 	start := 0
 	moved := false
+	var brackets rustBrackets
 	modules := map[string]bool{}
 	observe := func(code string) {
 		for _, match := range rustModuleRE.FindAllStringSubmatch(code, -1) {
@@ -125,6 +174,10 @@ func (m rustOutputModules) observe(file, body string) {
 		}
 		code := body[start:i]
 		observe(code)
+		brackets.read(code)
+		if brackets.inAttribute() && rustPathKeyRE.MatchString(code) {
+			unread = unread || !scannedRustPath(file, body[i:end], rustInlineModuleRE.MatchString(body[end:]))
+		}
 		if rustPathRE.MatchString(code) {
 			literal := body[i:end]
 			first, last := strings.IndexByte(literal, '"'), strings.LastIndexByte(literal, '"')
@@ -145,6 +198,19 @@ func (m rustOutputModules) observe(file, body string) {
 			m.names[name] = true // the path can belong to a module around this one
 		}
 	}
+	return unread
+}
+
+// Inline modules name directories. Other modules must point to a scanned Rust source file.
+func scannedRustPath(file, literal string, inline bool) bool {
+	first, last := strings.IndexByte(literal, '"'), strings.LastIndexByte(literal, '"')
+	if last <= first {
+		return false
+	}
+	name := literal[first+1 : last]
+	resolved := path.Join(path.Dir(file), name)
+	return (inline || strings.HasSuffix(strings.ToLower(name), ".rs")) && !strings.ContainsAny(name, `\:`) && !path.IsAbs(name) &&
+		resolved != ".." && !strings.HasPrefix(resolved, "../")
 }
 
 var rustSkip = skipRules{

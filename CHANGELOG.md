@@ -516,6 +516,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   another branch was scanned later. Security Hotspots, Dependencies and Source findings cannot be
   limited to a branch and now say what they show. (#2476)
 
+- **A Rust module in a file that is not scanned no longer hides the use of a crate.** The import scan reads only
+  `.rs` files below the scanned directory. With `#[path = "tls.rs.in"] mod tls;`, or a path that leads out of the
+  directory, a crate that only this file uses could become `not_reachable`. Such a module now makes the scan partial,
+  and the scan gives no negative verdict.
+
 - **A Python command call is reported when its arguments start on the next line (#2482).**
   `generic-command-injection-sink` read only the line of the call, so `subprocess.run(` with every argument
   on the lines below, the way Black writes a long call, was not reported. A Python command call is now read
