@@ -976,6 +976,7 @@ export interface ReachabilityClaim {
   path: string[] // "importPath.Symbol" chain – the call path from an entrypoint to the vulnerable symbol
   confidence: number // 0..100
   entrypoints_present?: boolean
+  withdrawn_ids?: string[]
   unknown_symbols?: string[]
   blind_constructs?: string[] // "<language>:unresolved_reference:<reason>" says why the verdict is unknown
 }

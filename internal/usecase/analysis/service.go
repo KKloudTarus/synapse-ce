@@ -193,6 +193,32 @@ func (s *Service) verify(ctx context.Context, verifier string, engagementID, jud
 		}
 		return cur, nil
 	}
+	var withdrawn []shared.ID
+	if claim, ok := cur.Claim.(judgment.ReachabilityClaim); ok && len(claim.WithdrawnIDs) > 0 {
+		if cur.Capability != judgment.CapReachability || cur.SubjectKind != judgment.SubjectFinding {
+			return judgment.Judgment{}, fmt.Errorf("%w: invalid withdrawal subject", shared.ErrValidation)
+		}
+		history, err := s.store.ListBySubject(ctx, engagementID, cur.SubjectID)
+		if err != nil {
+			return judgment.Judgment{}, fmt.Errorf("list withdrawal targets: %w", err)
+		}
+		remaining := make(map[shared.ID]bool, len(claim.WithdrawnIDs))
+		for _, id := range claim.WithdrawnIDs {
+			remaining[id] = true
+		}
+		for _, prior := range history {
+			old, ok := prior.Claim.(judgment.ReachabilityClaim)
+			if ok && prior.Publishable() && old.SuppressesFinding() && prior.Capability == judgment.CapReachability &&
+				prior.SubjectKind == judgment.SubjectFinding && prior.EngagementID == cur.EngagementID &&
+				prior.SubjectID == cur.SubjectID && prior.ProposedBy == cur.ProposedBy {
+				delete(remaining, prior.ID)
+			}
+		}
+		if len(remaining) != 0 {
+			return judgment.Judgment{}, fmt.Errorf("%w: invalid withdrawn judgment", shared.ErrValidation)
+		}
+		withdrawn = claim.WithdrawnIDs
+	}
 	// Pure transition first: re-asserts gated + self-confirm + proposed-state, so an ineligible
 	// judgment is rejected WITHOUT writing a spurious evidence link.
 	updated, err := cur.ApplyVerdict(v, s.clock.Now())
@@ -217,6 +243,17 @@ func (s *Service) verify(ctx context.Context, verifier string, engagementID, jud
 		Actor: verifier, Action: "judgment.verdict", Target: judgmentID.String(),
 		Metadata: map[string]string{"idempotency_key": "judgment.verdict:" + judgmentID.String() + ":" + strconv.Itoa(expectedVersion+1), "engagement": engagementID.String(), "score": strconv.Itoa(v.Score), "state": string(updated.State), "publishable": strconv.FormatBool(updated.Publishable())},
 		At:       s.clock.Now(),
+	}
+	// The outbox preserves the linkage even when the supplemental supersession event fails.
+	if len(withdrawn) > 0 {
+		encoded, err := json.Marshal(withdrawn)
+		if err != nil {
+			return judgment.Judgment{}, fmt.Errorf("marshal withdrawn ids: %w", err)
+		}
+		entry.Metadata["withdrawn_ids"] = string(encoded)
+		if len(withdrawn) == 1 {
+			entry.Metadata["superseded_id"] = withdrawn[0].String()
+		}
 	}
 	saved, err := s.store.SetVerdictStateWithAudit(ctx, engagementID, judgmentID, updated.EvidenceScore, updated.State, updated.VerifiedBy, updated.VerdictRationale, expectedVersion, entry)
 	if err != nil {

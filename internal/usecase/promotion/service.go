@@ -503,8 +503,14 @@ func (e *Evaluator) loadLatestEvents(
 				}
 			}
 			out[f.ID] = promotion.PriorEscalation{EventID: evt.ID, BeforePriority: evt.BeforePriority, InputsActive: inputsActive, InputsMatch: inputsMatch}
-		} else if latestDeescalation != nil {
-			out[f.ID] = promotion.PriorEscalation{DeescalationInputsMatch: deescalationInputsMatch(*latestDeescalation, f.ID, reachability)}
+		}
+		if latestDeescalation != nil && deescalationInputsMatch(*latestDeescalation, f.ID, reachability) {
+			prior, exists := out[f.ID]
+			if !exists {
+				prior.InputsActive = true // there is no escalation to take back
+			}
+			prior.DeescalationInputsMatch = true
+			out[f.ID] = prior
 		}
 	}
 	return out, taintApplied, runtimeApplied, nil
@@ -646,21 +652,12 @@ func escalationInputsMatch(ctx context.Context, evt promotion.PromotionEvent, fi
 	return false, nil
 }
 
-// deescalationInputsMatch reports whether a deterministic unreachability event
-// was applied from the same reachability judgment as the current snapshot.
+// deescalationInputsMatch reports whether the priority already reflects that a
+// deterministic proof says unreachable. A proof that was withdrawn and given
+// again is another judgment, and it must not lower the priority once more.
 func deescalationInputsMatch(evt promotion.PromotionEvent, findingID shared.ID, reachability map[shared.ID]reachInfo) bool {
-	if evt.Rule != judgment.RuleDeterministicUnreachable {
-		return false
-	}
-	var reachabilityID shared.ID
-	for _, input := range evt.Inputs {
-		if input.Kind != judgment.PromotionInputReachability || !reachabilityID.IsZero() {
-			return false
-		}
-		reachabilityID = input.ID
-	}
 	ri, ok := reachability[findingID]
-	return ok && ri.publishable && ri.deterministic && ri.state == judgment.NotReachable && ri.judgmentID == reachabilityID
+	return evt.Rule == judgment.RuleDeterministicUnreachable && ok && ri.publishable && ri.deterministic && ri.state == judgment.NotReachable
 }
 
 // ---------------------------------------------------------------------------
@@ -1095,7 +1092,7 @@ func indexRuntimeLibraryLoads(judgments []judgment.Judgment) map[shared.ID]promo
 // chronology wins so a contradictory later proof replaces the earlier state.
 func indexReachability(judgments []judgment.Judgment) map[shared.ID]reachInfo {
 	out := make(map[shared.ID]reachInfo)
-	for _, j := range judgments {
+	for _, j := range judgment.WithoutWithdrawn(judgments) {
 		if j.Capability != judgment.CapReachability || j.SubjectKind != judgment.SubjectFinding || !j.Publishable() {
 			continue
 		}

@@ -67,9 +67,9 @@ type PriorEscalation struct {
 	// exactly matches this applied escalation. Matching evidence is already
 	// reflected in priority and must not cascade another escalation.
 	InputsMatch bool
-	// DeescalationInputsMatch reports that the current deterministic
-	// unreachability evidence exactly matches the latest applied de-escalation.
-	// Matching evidence is already reflected in priority and must not cascade.
+	// DeescalationInputsMatch reports that the latest applied de-escalation came
+	// from a deterministic unreachability proof, and that such a proof stands now.
+	// It is already reflected in priority and must not cascade.
 	DeescalationInputsMatch bool
 }
 

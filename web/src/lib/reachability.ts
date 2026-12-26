@@ -32,16 +32,31 @@ function isVerdict(claim: Partial<ReachabilityClaim>): boolean {
   return covered && (claim.tier === 'tier-1' || (claim.tier === 'tier-2' && claim.entrypoints_present === true))
 }
 
+// A withdrawal names the exact judgments it replaces, even if timestamps tie or clocks differ.
+function withoutWithdrawn(judgments: Judgment[], claim: (j: Judgment) => Partial<ReachabilityClaim>, publishable: (j: Judgment) => boolean): Judgment[] {
+  const key = (j: Judgment, id: string) => JSON.stringify([j.engagementId, j.subjectId, j.proposedBy, id])
+  const withdrawn = new Set<string>()
+  for (const j of judgments) {
+    if (j.subjectKind !== 'finding' || !publishable(j)) continue
+    const c = claim(j)
+    if (c.reachable !== 'unknown') continue
+    for (const id of c.withdrawn_ids ?? []) withdrawn.add(key(j, id))
+  }
+  if (!withdrawn.size) return judgments
+  return judgments.filter(j => !(j.subjectKind === 'finding' && publishable(j) && claim(j).reachable === 'not_reachable' && withdrawn.has(key(j, j.id))))
+}
+
 /**
  * Drops an undecided result that a verdict or a later run of the same analysis has replaced, by the rule that the
  * server applies: only a publishable judgment replaces another. Expects the oldest first. A scan that no longer finds
  * the call records an unknown result without a reason, which has nothing to show.
  */
-export function currentJudgments(judgments: Judgment[]): Judgment[] {
+export function currentJudgments(all: Judgment[]): Judgment[] {
   const claim = (j: Judgment) => (j.capability === 'reachability' ? (j.claim as Partial<ReachabilityClaim>) : {})
   const undecided = (j: Judgment) => claim(j).reachable === 'unknown'
   // Reachability judgments use the server's evidence threshold for publication.
   const publishable = (j: Judgment) => j.state === 'confirmed' && j.evidenceScore >= 75
+  const judgments = withoutWithdrawn(all, claim, publishable)
   const latest = new Map<string, number>()
   let decided = false
   for (const [index, j] of judgments.entries()) {

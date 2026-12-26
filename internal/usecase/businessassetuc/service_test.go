@@ -618,3 +618,26 @@ func TestTheAssetSchemaListsEveryReachabilityValue(t *testing.T) {
 		}
 	}
 }
+
+// The history still lists the verdict that was taken back.
+func TestAWithdrawnNegativeIsNoVerdict(t *testing.T) {
+	service, _, _, _, _, judgments, clock := newBusinessAssetService(t)
+	for i, state := range []judgment.ReachabilityState{judgment.NotReachable, judgment.ReachUnknown} {
+		claim := judgment.ReachabilityClaim{Reachable: state, Tier: judgment.Tier1}
+		if state == judgment.ReachUnknown {
+			claim.WithdrawnIDs = []shared.ID{"j0"}
+		}
+		row, err := judgment.New(shared.ID(fmt.Sprint("j", i)), "e1", judgment.CapReachability, judgment.SubjectFinding, "f1", claim, "scan", clock.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row.State, row.EvidenceScore = judgment.StateConfirmed, 90
+		if err := judgments.Save(context.Background(), row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := service.findingReachability(context.Background(), "e1", finding.Finding{ID: "f1"})
+	if err != nil || got.State != judgment.ReachUnknown || len(got.History) != 2 {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+}

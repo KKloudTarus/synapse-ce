@@ -126,3 +126,27 @@ func TestTier2RecorderGivesNoNegativeForAPackageThatOthersUse(t *testing.T) {
 		t.Fatalf("judgments = %+v", judgments)
 	}
 }
+
+func TestTier2RecorderWithdrawsWhatItCannotAnswer(t *testing.T) {
+	store := memory.NewJudgmentStore()
+	service, err := analysis.NewService(store, tier2Sealer{}, tier2Auditor{}, tier2Clock{}, &tier2IDs{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for scan, incomplete := range []bool{false, true, true} {
+		recorder, err := NewTier2Recorder(&fakePythonFactsProvider{document: pythonTier2Fixture(incomplete), available: true}, service, tier2Auditor{}, tier2Clock{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := recorder.Record(t.Context(), "eng", "/workspace", []ports.ReachabilitySubject{{FindingID: "f", Symbols: []string{mustPythonSubject(t, "requests.sessions.safe")}}}); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := store.ListByEngagement(t.Context(), "eng")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if negative := judgment.WinningReachabilityClaims(rows)["f"].SuppressesFinding(); negative == incomplete || len(rows) != min(scan+1, 2) {
+			t.Errorf("scan %d: %d judgments, negative = %v", scan+1, len(rows), negative)
+		}
+	}
+}

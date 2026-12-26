@@ -61,7 +61,7 @@ func DeriveReachabilityEvidence(judgments []judgment.Judgment, findingID string)
 	var winner judgment.ReachabilityClaim
 	have := false
 	var own []judgment.Judgment
-	for _, j := range judgments {
+	for _, j := range judgment.WithoutWithdrawn(judgments) {
 		if !j.Publishable() || j.Capability != judgment.CapReachability || j.SubjectKind != judgment.SubjectFinding {
 			continue
 		}
