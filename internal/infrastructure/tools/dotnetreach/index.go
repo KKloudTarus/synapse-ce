@@ -85,7 +85,7 @@ func (Loader) LoadReachabilityData(ctx context.Context, dir string, packages []s
 		if project != "" {
 			references := views.projectReferences(assets, project)
 			unseen = unseen || !assets.restored(byPath[project].Asked, references, views)
-			views.add(assets, project, references)
+			views.add(assets, project, references, byPath[project].Asked)
 		}
 		for id, pa := range resolved {
 			prev, ok := merged[id]
@@ -108,8 +108,8 @@ func (Loader) LoadReachabilityData(ctx context.Context, dir string, packages []s
 
 	unseen = unseen || !views.agree()
 	// Nothing tells what a project without a restore graph uses through other packages.
-	for _, project := range build.Projects {
-		unseen = unseen || !project.ReferencesNone && !restored[strings.ToLower(project.Path)]
+	for p := range byPath {
+		unseen = unseen || !restored[p] && !views.empty[views.paths[p]]
 	}
 	// A package that no graph has was added after the last restore, so nothing tells what it depends on.
 	for id := range build.Packages {

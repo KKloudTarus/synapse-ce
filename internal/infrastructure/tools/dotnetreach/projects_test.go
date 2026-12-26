@@ -73,6 +73,46 @@ func TestStaleProjectReferencesGiveNoNegativeVerdict(t *testing.T) {
 			"app/obj/project.assets.json":  consumer,
 		}
 	}
+	// private gives core a reference to Dapper with the attributes. Its graph has recorded, and the graph of the app shows
+	// the package when shown is set.
+	private := func(attributes, recorded string, shown bool) map[string]string {
+		files := map[string]string{
+			"core/Core.csproj":             coreFile(jsonReference + strings.Replace(dapperReference, " />", attributes+" />", 1) + toBase),
+			"core/obj/project.assets.json": coreNow(json+`,"Dapper":{"version":"[2.0.0, )","suppressParent":"`+recorded+`"}`, baseAt),
+		}
+		if shown {
+			files["app/obj/project.assets.json"] = graph("app", strings.Replace(app, coreUses, coreUses+`,"Dapper":"2.0.0"`, 1))
+		}
+		return files
+	}
+	// ofSDK gives core only the package that the SDK adds, and the change.
+	ofSDK := func(change string) map[string]string {
+		const at = `"Dapper/2.0.0":{`
+		const entry = `"NETStandard.Library/2.0.3":{"type":"package"},` + at
+		return map[string]string{
+			"core/Core.csproj":             coreFile(toBase + change),
+			"core/obj/project.assets.json": strings.Replace(coreNow(`"NETStandard.Library":{"version":"[2.0.3, )","autoReferenced":true}`, baseAt), at, entry, 1),
+			"app/obj/project.assets.json":  strings.Replace(graph("app", strings.Replace(app, `"Json":"1.2.0"`, `"NETStandard.Library":"2.0.3"`, 1)), at, entry, 1),
+		}
+	}
+	// privateProject does the same for the reference of core to base.
+	privateProject := func(attributes string, recorded, shown bool) map[string]string {
+		at, end := baseAt, " />"
+		if strings.HasSuffix(attributes, "<!--") {
+			end = "-->"
+		}
+		if recorded {
+			at = strings.Replace(baseAt, `{"p`, `{"privateAssets":"all","p`, 1)
+		}
+		files := map[string]string{
+			"core/Core.csproj":             coreFile(jsonReference + strings.Replace(toBase, " />", attributes+end, 1)),
+			"core/obj/project.assets.json": coreNow(json, at),
+		}
+		if !shown {
+			files["app/obj/project.assets.json"] = graph("app", "net8.0|"+core(`"Json":"1.2.0"`)+"|"+dapper+"|"+coreAt)
+		}
+		return files
+	}
 	solution := func(references string) map[string]string {
 		return map[string]string{"app/app.csproj": file("net8.0", dapperReference+references)}
 	}
@@ -105,6 +145,34 @@ func TestStaleProjectReferencesGiveNoNegativeVerdict(t *testing.T) {
 		current bool
 	}{
 		"current": {nil, true},
+		"user file references missing from consumer target": {func() map[string]string {
+			files := private("", "All", false)
+			files["core/Core.csproj"] = coreFile("")
+			files["core/Core.csproj.user"] = "<Project><ItemGroup>" + jsonReference + dapperReference + toBase + "</ItemGroup></Project>"
+			files["app/obj/project.assets.json"] = graph("app", "net8.0||"+dapper+"|"+coreAt)
+			return files
+		}(), false},
+		"user file package without a restore": {map[string]string{
+			"tool/tool.csproj":      file("net8.0", ""),
+			"tool/tool.csproj.user": "<Project><ItemGroup>" + dapperReference + "</ItemGroup></Project>",
+		}, false},
+		"user file project without a restore": {map[string]string{
+			"tool/tool.csproj":      file("net8.0", ""),
+			"tool/tool.csproj.user": "<Project><ItemGroup>" + toCore + "</ItemGroup></Project>",
+		}, false},
+		"distinct unknown consumer frameworks": {map[string]string{
+			"app/app.csproj":              file("uap10.0;monoandroid13.0", dapperReference+`<ProjectReference Include="../core/Core.csproj" Condition="'$(TargetFramework)' == 'uap10.0'" />`),
+			"app/obj/project.assets.json": graph("app", strings.Replace(app, "net8.0|", "uap10.0|", 1), "monoandroid13.0||"+dapper+"|"),
+		}, true},
+		"stale privacy with a missing consumer target": {func() map[string]string {
+			files := private("", "All", false)
+			files["app/obj/project.assets.json"] = graph("app", "net8.0||"+dapper+"|"+coreAt)
+			return files
+		}(), false},
+		"direct project missing from just one target": {map[string]string{
+			"app/app.csproj":              file("net8.0;net9.0", dapperReference+toCore),
+			"app/obj/project.assets.json": graph("app", app, "net9.0||"+dapper+"|"+coreAt),
+		}, false},
 		"framework added to a project without packages": {map[string]string{"tool/tool.csproj": file("net6.0;net8.0", toCore),
 			"tool/obj/project.assets.json": graph("tool", "net6.0|"+core(coreUses)+","+base+"||"+coreAt)}, false},
 		"framework of such a project not known": {map[string]string{"tool/tool.csproj": file("$(Tfm)", toCore),
@@ -210,13 +278,40 @@ func TestStaleProjectReferencesGiveNoNegativeVerdict(t *testing.T) {
 		"package removed from it":              {map[string]string{"core/Core.csproj": coreFile(toBase), "core/obj/project.assets.json": coreNow(``, baseAt)}, false},
 		"project removed from it":              {map[string]string{"core/Core.csproj": coreFile(jsonReference), "core/obj/project.assets.json": coreNow(json, ``)}, false},
 		"project added to it":                  {map[string]string{"app/obj/project.assets.json": graph("app", "net8.0|"+core(`"Json":"1.2.0"`)+"|"+dapper+"|"+coreAt)}, false},
-		"private package": {map[string]string{"core/Core.csproj": coreFile(jsonReference + dapperReference + toBase),
-			"core/obj/project.assets.json": coreNow(json+`,"Dapper":{"version":"[2.0.0, )","suppressParent":"All"}`, baseAt)}, true},
-		"partly private package": {map[string]string{"core/Core.csproj": coreFile(jsonReference + dapperReference + toBase),
-			"core/obj/project.assets.json": coreNow(json+`,"Dapper":{"version":"[2.0.0, )","suppressParent":"Compile"}`, baseAt)}, false},
-		"private project": {map[string]string{"app/obj/project.assets.json": graph("app", "net8.0|"+core(`"Json":"1.2.0"`)+"|"+dapper+"|"+coreAt),
-			"core/obj/project.assets.json": coreNow(json, strings.Replace(baseAt, `{"p`, `{"privateAssets":"all","p`, 1))}, true},
-		"pruned package": {map[string]string{"core/Core.csproj": coreFile(jsonReference + dapperReference + toBase + `<PackageReference Include="System.Memory" Version="4.0.0" />`),
+		// PrivateAssets keeps a reference of core from the projects that reference core.
+		"private package":                      {private(` PrivateAssets="all"`, "All", false), true},
+		"private package, restored before":     {private(` PrivateAssets="all"`, "", true), false},
+		"no longer private package":            {private("", "All", false), false},
+		"no longer private package, restored":  {private("", "", true), true},
+		"package that can be private":          {private(` PrivateAssets="$(Assets)"`, "All", false), false},
+		"package that can be private, visible": {private(` PrivateAssets="$(Assets)"`, "", true), false},
+		"partly private package":               {private(` PrivateAssets="compile"`, "Compile", false), false},
+		// The SDK adds this package, so the project files do not reference it.
+		"package of the SDK":                      {ofSDK(""), true},
+		"package of the SDK, changed":             {ofSDK(`<PackageReference Update="NETStandard.Library" PrivateAssets="all" />`), false},
+		"package of the SDK, maybe changed":       {ofSDK(`</ItemGroup><ItemDefinitionGroup><PackageReference PrivateAssets="all" /></ItemDefinitionGroup><ItemGroup>`), false},
+		"package of the SDK, by a target":         {ofSDK(`</ItemGroup><Target Name="T"><ItemGroup><PackageReference><PrivateAssets>all</PrivateAssets></PackageReference></ItemGroup></Target><ItemGroup>`), false},
+		"package of the SDK, by a task":           {ofSDK(`</ItemGroup><Target Name="T"><MakeDir><Output TaskParameter="X" ItemName="PackageReference" /></MakeDir></Target><ItemGroup>`), false},
+		"package of the SDK, for another project": {ofSDK(`</ItemGroup><ItemDefinitionGroup Condition="'$(MSBuildProjectName)' == 'other'"><PackageReference PrivateAssets="all" /></ItemDefinitionGroup><ItemGroup>`), true},
+		"other package than that of the SDK":      {ofSDK(`<PackageReference Update="Other" PrivateAssets="all" />`), true},
+		// NuGet can take either framework, and Dapper is private for one of them only.
+		"unknown frameworks, one unsure": {map[string]string{
+			"app/app.csproj":               file("uap10.0", dapperReference+toCore),
+			"core/Core.csproj":             file("uap10.0;monoandroid13.0", jsonReference+strings.Replace(dapperReference, " />", ` PrivateAssets="all" Condition="'$(TargetFramework)' == 'monoandroid13.0'" />`, 1)+strings.Replace(dapperReference, " />", ` Condition="'$(TargetFramework)' == 'uap10.0'" />`, 1)+toBase),
+			"core/obj/project.assets.json": graph("core", "uap10.0|"+base+"|"+json+`,"Dapper":{"version":"[2.0.0, )","suppressParent":"All"}|`+baseAt, "monoandroid13.0|"+base+"|"+json+`,"Dapper":{"version":"[2.0.0, )","suppressParent":"All"}|`+baseAt),
+			"app/obj/project.assets.json":  strings.ReplaceAll(graph("app", strings.Replace(app, "net8.0|", "uap10.0|", 1)), ".NETStandard,Version=v2.0", "UAP,Version=v10.0"),
+		}, false},
+		"private project":                        {privateProject(` PrivateAssets="all"`, true, false), true},
+		"private project, restored before":       {privateProject(` PrivateAssets="all"`, false, true), false},
+		"private project, only core restored":    {privateProject(` PrivateAssets="all"`, true, true), false},
+		"no longer private project":              {privateProject("", true, false), false},
+		"no longer private project, restored":    {privateProject("", false, true), true},
+		"no longer private, only app restored":   {privateProject("", true, true), false},
+		"private and public project":             {privateProject(` /><ProjectReference Include="../base/base.csproj" PrivateAssets="all"`, false, true), false},
+		"public and private project":             {privateProject(` PrivateAssets="all" /><ProjectReference Include="../base/base.csproj"`, false, true), false},
+		"project that can be private":            {privateProject(` PrivateAssets="$(Assets)"`, true, false), false},
+		"project that a condition makes private": {privateProject(`><PrivateAssets Condition="'$(CI)' == 'true'">all</PrivateAssets></ProjectReference><!--`, false, true), false},
+		"pruned package": {map[string]string{"core/Core.csproj": coreFile(jsonReference + strings.Replace(dapperReference, " />", ` PrivateAssets="all" />`, 1) + toBase + `<PackageReference Include="System.Memory" Version="4.0.0" />`),
 			"core/obj/project.assets.json": strings.Replace(coreNow(json+`,"Dapper":{"version":"[2.0.0, )","suppressParent":"All"},"System.Memory":{"version":"[4.0.0, )"}`, baseAt), `"Dapper/2.0.0":{`, `"System.Memory/4.0.0":{"type":"package"},"Dapper/2.0.0":{`, 1)}, true},
 		"floating version": {map[string]string{"core/Core.csproj": coreFile(`<PackageReference Include="Json" Version="1.2.*" />` + toBase), "core/obj/project.assets.json": coreNow(`"Json":{"version":"[1.2.*, )"}`, baseAt)}, true},
 		"one of its frameworks": {map[string]string{"core/Core.csproj": file("net9.0;netstandard2.0", jsonReference+`<ProjectReference Include="../base/base.csproj" Condition="'$(TargetFramework)' != 'net9.0'" />`),

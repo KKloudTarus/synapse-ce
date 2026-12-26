@@ -24,6 +24,7 @@ const (
 type projectViews struct {
 	paths   map[string]uint32 // projects by lowercased path, from 1. The scanned ones come first.
 	scanned uint32
+	empty   map[uint32]bool   // scanned projects known to have no references
 	texts   map[string]uint32 // ids and ranges, from 1
 	entries map[string][]use  // by the JSON that the graphs repeat for a project
 	sets    map[[sha256.Size]byte]uint32
@@ -51,6 +52,7 @@ type exportedUse struct {
 type export struct {
 	framework targetFramework
 	uses      []exportedUse // sorted: a package and its range, or a project
+	unsure    bool          // whether the project files ask for something else
 	pruned    []uint64      // sorted
 }
 
@@ -66,11 +68,30 @@ const projectUse = 1 << 63
 
 func packageUse(id, version uint32) uint64 { return uint64(id)<<32 | uint64(version) }
 
+// ReferencesNone describes the project before imports such as .csproj.user
+// are evaluated. The final build can still request dependencies or change
+// the privacy of implicit SDK packages.
+func noReferences(project srcimports.DotNetProject) bool {
+	if !project.ReferencesNone || len(project.Packages) != 0 {
+		return false
+	}
+	for _, asked := range project.Asked {
+		if len(asked.Packages) != 0 || len(asked.Projects) != 0 || len(asked.Changed) != 0 {
+			return false
+		}
+	}
+	return true
+}
+
 func newProjectViews(projects []srcimports.DotNetProject) *projectViews {
 	v := &projectViews{limits: map[uint32]string{}, paths: make(map[string]uint32, len(projects)), texts: map[string]uint32{}, entries: map[string][]use{}, sets: map[[sha256.Size]byte]uint32{}, targets: map[string]targetFramework{}, exports: map[uint32][]export{}, views: map[uint32]map[[sha256.Size]byte]view{}}
+	v.empty = make(map[uint32]bool)
 	for _, project := range projects {
 		if p := strings.ToLower(project.Path); v.paths[p] == 0 {
 			v.paths[p] = uint32(len(v.paths) + 1)
+			if noReferences(project) {
+				v.empty[v.paths[p]] = true
+			}
 		}
 	}
 	v.scanned = uint32(len(v.paths))
@@ -148,14 +169,14 @@ func (v *projectViews) projectReferences(assets assetsFile, project string) map[
 }
 
 // sameProjects reports whether the restore had the projects that the project references now.
-func (v *projectViews) sameProjects(asked [][]string, recorded map[uint32]bool) bool {
+func (v *projectViews) sameProjects(asked []srcimports.AskedProject, recorded map[uint32]bool) bool {
 	seen := make(map[uint32]bool, len(recorded))
-	for _, paths := range asked {
-		if !v.spend(1+len(paths), 0) {
-			return false
-		}
+	for _, reference := range asked {
 		found := false
-		for _, p := range paths {
+		for _, p := range reference.Paths {
+			if !v.spend(1+len(p)/16, 0) {
+				return false
+			}
 			if _, ok := recorded[v.paths[p]]; ok {
 				found, seen[v.paths[p]] = true, true
 			}
@@ -172,8 +193,15 @@ func (v *projectViews) sameProjects(asked [][]string, recorded map[uint32]bool) 
 	return true
 }
 
-// add records the graph of the project at the lowercased path project.
-func (v *projectViews) add(assets assetsFile, project string, references map[string]map[uint32]bool) {
+func privacyOf(recorded string) srcimports.Privacy {
+	if strings.EqualFold(recorded, "All") {
+		return srcimports.Private
+	}
+	return srcimports.Shared
+}
+
+// add records the graph of the project at the lowercased path project, for which its files ask now.
+func (v *projectViews) add(assets assetsFile, project string, references map[string]map[uint32]bool, asked map[string]srcimports.AskedPackages) {
 	if v.stale {
 		return
 	}
@@ -181,25 +209,89 @@ func (v *projectViews) add(assets assetsFile, project string, references map[str
 	// A package pruned in one target may still be required in another. NuGet
 	// uses both long and short names for the same framework across graph sections.
 	pruned := make(map[targetFramework]uint32)
+	// A scanned project with possible dependencies needs a view for each
+	// direct consumer. Without one, current never checks its privacy.
+	type consumerKey struct {
+		framework targetFramework
+		unknown   uint32
+	}
+	keyFor := func(f targetFramework, name string) consumerKey {
+		key := consumerKey{framework: f}
+		if f.family == unknownFamily {
+			// Keep distinct unsupported frameworks apart, ignoring the runtime.
+			name, _, _ = strings.Cut(name, "/")
+			key.unknown = v.text(strings.ToLower(name))
+		}
+		return key
+	}
+	direct := make(map[consumerKey][]uint32)
+	pending := make(map[consumerKey]bool)
 	empty := v.set(nil)
 	for name, framework := range assets.Project.Frameworks {
 		if !v.spend(1, 12+3*len(framework.Dependencies)+len(framework.PackagesToPrune)) {
 			return
 		}
 		own := export{framework: v.target(name)}
+		key := keyFor(own.framework, name)
+		alias := strings.ToLower(cmp.Or(framework.TargetAlias, name))
+		now, unclear := asked[""]
+		if !unclear {
+			now = asked[alias]
+		}
 		for id, dependency := range framework.Dependencies {
-			if !strings.EqualFold(dependency.SuppressParent, "All") {
+			id = strings.ToLower(id)
+			recorded := privacyOf(dependency.SuppressParent)
+			if version, known := now.Packages[id]; known {
+				own.unsure = own.unsure || version.Privacy != recorded
+			} else {
+				if !v.spend(len(now.Changed), 0) {
+					return
+				}
+				own.unsure = own.unsure || slices.ContainsFunc(now.Changed, func(ids map[string]bool) bool { return ids[id] || ids[""] })
+			}
+			if recorded == srcimports.Shared {
 				request := cmp.Or(dependency.Override, dependency.Version)
-				key := packageUse(v.text(strings.ToLower(id)), v.text(normalRange(lowestVersion(request))))
+				key := packageUse(v.text(id), v.text(normalRange(lowestVersion(request))))
 				if len(request) > maxVersionLength {
 					request = ""
 				}
 				own.uses = append(own.uses, exportedUse{key: key, request: request})
 			}
 		}
-		for n, reaches := range references[strings.ToLower(cmp.Or(framework.TargetAlias, name))] {
+		privacy := map[uint32]srcimports.Privacy{}
+		for _, reference := range now.Projects {
+			if len(reference.Paths) == 0 {
+				// An unresolved reference cannot match a restore. Stop before
+				// replaying the same list for every possible framework.
+				v.stale = true
+				return
+			}
+			for _, p := range reference.Paths {
+				if !v.spend(1+len(p)/16, 0) {
+					return
+				}
+				n := v.paths[p]
+				if known, twice := privacy[n]; twice && known != reference.Privacy {
+					privacy[n] = srcimports.PrivacyUnknown
+				} else {
+					privacy[n] = reference.Privacy
+				}
+			}
+		}
+		for n, reaches := range references[alias] {
 			if !v.spend(1, 3) {
 				return
+			}
+			if n <= v.scanned && !v.empty[n] {
+				direct[key] = append(direct[key], n)
+				pending[key] = true
+			}
+			recorded := srcimports.Private
+			if reaches {
+				recorded = srcimports.Shared
+			}
+			if now, known := privacy[n]; known {
+				own.unsure = own.unsure || now != recorded
 			}
 			if reaches {
 				own.uses = append(own.uses, exportedUse{key: projectUse | uint64(n)})
@@ -239,6 +331,8 @@ func (v *projectViews) add(assets assetsFile, project string, references map[str
 	var uses []uint64
 	for target, entries := range assets.Targets {
 		consumer := v.target(target)
+		consumerID := keyFor(consumer, target)
+		present := make(map[uint32]bool)
 		set, ok := pruned[consumer]
 		if !ok {
 			set = empty
@@ -246,6 +340,9 @@ func (v *projectViews) add(assets assetsFile, project string, references map[str
 		for key, entry := range entries {
 			if numbers[key] == 0 {
 				continue
+			}
+			if strings.EqualFold(entry.Type, "project") {
+				present[numbers[key]] = true
 			}
 			dependencies := v.dependencies(entry.Dependencies)
 			if !v.spend(1+len(dependencies)/4, 0) {
@@ -262,6 +359,17 @@ func (v *projectViews) add(assets assetsFile, project string, references map[str
 			slices.Sort(uses)
 			v.see(numbers[key], view{framework: v.target(entry.Framework), consumer: consumer, uses: uses, pruned: set})
 		}
+		// Check each runtime target before accepting this framework.
+		for _, n := range direct[consumerID] {
+			if !v.spend(1, 0) || !present[n] {
+				v.stale = true
+				return
+			}
+		}
+		delete(pending, consumerID)
+	}
+	if len(pending) != 0 {
+		v.stale = true
 	}
 }
 
@@ -364,15 +472,22 @@ func (v *projectViews) current(seen view, exports []export) bool {
 			chosen = chosen.max(n)
 		}
 	}
-	return chosen == nearest && slices.ContainsFunc(exports, func(own export) bool {
+	found := false
+	for _, own := range exports {
 		// Two zero scores do not establish compatibility. Keep the fallback for
 		// unknown frameworks, including a project with no restore information.
 		if chosen == (nearness{}) && seen.consumer.family != unknownFamily && own.framework.family != unknownFamily {
-			return false
+			continue
 		}
-		// The graph leaves the platform of the chosen framework out.
-		return own.framework.is(seen.framework) && own.framework.nearness(seen.consumer) == chosen && v.same(seen, own)
-	})
+		// The graph leaves the platform of the chosen framework out, so each of these can be it.
+		if own.framework.is(seen.framework) && own.framework.nearness(seen.consumer) == chosen {
+			if own.unsure {
+				return false
+			}
+			found = found || v.same(seen, own)
+		}
+	}
+	return found && chosen == nearest
 }
 
 func (v *projectViews) same(seen view, own export) bool {
