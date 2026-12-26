@@ -212,6 +212,8 @@ func buildCycloneDXWithImage(doc *sbom.SBOM, target string, created time.Time, i
 }
 
 // The metadata.component properties that identify a scanned image. The import reads the same names.
+// Digests taken from an imported SBOM are paired with :source properties saying they are declared,
+// not verified by Synapse.
 const (
 	cdxImageDigestProperty        = "synapse:image:digest"
 	cdxImageIndexDigestProperty   = "synapse:image:index_digest"
@@ -219,7 +221,7 @@ const (
 	cdxImagePlatformProperty      = "synapse:image:platform"
 )
 
-func cdxImageProperties(img sbom.DeclaredImage) []cdxOutProperty {
+func cdxImageProperties(img sbom.DeclaredImage, declared bool) []cdxOutProperty {
 	var props []cdxOutProperty
 	for _, p := range []cdxOutProperty{
 		{Name: cdxImageDigestProperty, Value: img.Digest},
@@ -229,6 +231,9 @@ func cdxImageProperties(img sbom.DeclaredImage) []cdxOutProperty {
 	} {
 		if p.Value != "" {
 			props = append(props, p)
+			if declared && (p.Name == cdxImageDigestProperty || p.Name == cdxImageIndexDigestProperty) {
+				props = append(props, cdxOutProperty{Name: p.Name + ":source", Value: "imported SBOM (declared, not verified)"})
+			}
 		}
 	}
 	return props
@@ -252,7 +257,7 @@ func annotateCycloneDXImage(out *cdxOutDoc, defaultRoot bool, img *sbom.ImageInf
 	}
 	c.Properties = append(c.Properties, cdxImageProperties(sbom.DeclaredImage{
 		Platform: img.PlatformString(), Digest: img.Digest, IndexDigest: img.IndexDigest, IndexPlatform: img.IndexPlatform,
-	})...)
+	}, false)...)
 }
 
 // A tool can point forward to another package. Bind after every bom-ref is
@@ -382,7 +387,7 @@ func cdxEvidence(c sbom.Component) *cdxOutEvidence {
 func cdxProperties(c sbom.Component) []cdxOutProperty {
 	var props []cdxOutProperty
 	if c.DeclaredImage != nil {
-		props = cdxImageProperties(*c.DeclaredImage)
+		props = cdxImageProperties(*c.DeclaredImage, true)
 	}
 	if r := strings.TrimSpace(c.Reachability); r != "" {
 		props = append(props, cdxOutProperty{Name: "synapse:reachability", Value: r})
