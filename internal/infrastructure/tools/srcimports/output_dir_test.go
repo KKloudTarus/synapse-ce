@@ -451,22 +451,31 @@ func TestCargoReferencesIntoOutputMakeTheScanPartial(t *testing.T) {
 		"module with a body":    {"lib.rs", "mod vendor { pub mod foo; }\n", true},
 		"module in src":         {"src/lib.rs", "mod vendor;\n", false},
 
-		"output is a member":       {"Cargo.toml", "[workspace]\nmembers = [\"vendor\"]\n", true},
-		"member with backslash":    {"Cargo.toml", "[workspace]\nmembers = ['vendor\\foo']\n", true},
-		"quoted key":               {"Cargo.toml", "[workspace]\n\"members\" = [\"vendor/foo\"]\n", true},
-		"member in several lines":  {"Cargo.toml", "[workspace]\nmembers = [\"\"\"\nvendor/foo\"\"\"]\n", true},
-		"unreadable pattern":       {"Cargo.toml", "[workspace]\nmembers = [\"[/x\"]\n", true},
-		"negated class":            {"Cargo.toml", "[workspace]\nmembers = [\"[!a]endor/foo\"]\n", true},
-		"escaped quotes":           {"Cargo.toml", "[workspace]\nmembers = [\"a\\\"b\", \"vendor/foo\", \"c\\\"d\"]\n", true},
-		"every directory":          {"Cargo.toml", "[workspace]\nmembers = [\"**\"]\n", true},
-		"member outside":           {"Cargo.toml", "[workspace]\nmembers = [\"../app/vendor/foo\"]\n", true},
-		"hash in a string":         {"Cargo.toml", pkg + "[dependencies]\nx = { version = \"a\\\"#\", path = \"vendor/foo\" }\n", true},
-		"member of a member":       {"tools/Cargo.toml", "[workspace]\nmembers = [\"../vendor/foo\"]\n", true},
-		"single quotes escape not": {"Cargo.toml", "[workspace]\nmembers = ['a\\x']\n", false},
-		"nested pattern":           {"Cargo.toml", "[workspace]\nmembers = [\"crates/*/*\", \"crates/*/derive\"]\n", false},
-		"member above output":      {"Cargo.toml", "[workspace]\nmembers = [\"tools/target/x\", \".\"]\n", false},
-		"packaged files":           {"Cargo.toml", pkg + "include = [\"src/**/*\", \"build.rs\", \"vendor/**\"]\nexclude = [\"build\", \"target\"] # path\n", false},
-		"commented path":           {"Cargo.toml", pkg + "build = \"build.rs\" # writes into 'target'\n# x = { path = \"vendor/foo\" }\n", false},
+		"output is a member":        {"Cargo.toml", "[workspace]\nmembers = [\"vendor\"]\n", true},
+		"member with backslash":     {"Cargo.toml", "[workspace]\nmembers = ['vendor\\foo']\n", true},
+		"quoted key":                {"Cargo.toml", "[workspace]\n\"members\" = [\"vendor/foo\"]\n", true},
+		"member in several lines":   {"Cargo.toml", "[workspace]\nmembers = [\"\"\"\nvendor/foo\"\"\"]\n", true},
+		"unreadable pattern":        {"Cargo.toml", "[workspace]\nmembers = [\"[/x\"]\n", true},
+		"negated class":             {"Cargo.toml", "[workspace]\nmembers = [\"[!a]endor/foo\"]\n", true},
+		"escaped quotes":            {"Cargo.toml", "[workspace]\nmembers = [\"a\\\"b\", \"vendor/foo\", \"c\\\"d\"]\n", true},
+		"every directory":           {"Cargo.toml", "[workspace]\nmembers = [\"**\"]\n", true},
+		"member outside":            {"Cargo.toml", "[workspace]\nmembers = [\"../app/vendor/foo\"]\n", true},
+		"hash in a string":          {"Cargo.toml", pkg + "[dependencies]\nx = { version = \"a\\\"#\", path = \"vendor/foo\" }\n", true},
+		"member of a member":        {"tools/Cargo.toml", "[workspace]\nmembers = [\"../vendor/foo\"]\n", true},
+		"bracket in a comment":      {"Cargo.toml", pkg + "description = \"\"\"\nAn app # one\n\"\"\"\n[workspace]\nmembers = [\n  \"app\", # it's own [code]\n  \"vendor/foo\",\n]\n", true},
+		"quote before the end":      {"Cargo.toml", pkg + "[dependencies]\nx = { a = \"\"\"b\"\"\"\", c = \"#\", path = \"vendor/foo\" }\n", true},
+		"bracket in long member":    {"Cargo.toml", "[workspace]\nmembers = [\"\"\"crates/a\"]b\"\"\", \"vendor/foo\"]\n", true},
+		"list in a string":          {"Cargo.toml", "[workspace]\nmembers = [\"members = [\", \"vendor/foo\"]\n", true},
+		"parent of every directory": {"Cargo.toml", "[workspace]\nmembers = [\"a/**/../vendor/foo\"]\n", true},
+		"class with a caret":        {"Cargo.toml", "[workspace]\nmembers = [\"[^v]endor/foo\"]\n", true},
+		"too many members":          {"Cargo.toml", "[workspace]\nmembers = [" + manyMembers(8000) + "]\n", true},
+		"many members":              {"Cargo.toml", "[workspace]\nmembers = [" + manyMembers(1000) + "]\n", false},
+		"comments and long strings": {"Cargo.toml", pkg + "description = '''\nIt's # one\n'''\n# x = { path = \"vendor/foo\" }\n[workspace]\nmembers = [\n  \"app\", # it's ours\n]\n", false},
+		"single quotes escape not":  {"Cargo.toml", "[workspace]\nmembers = ['a\\x']\n", false},
+		"nested pattern":            {"Cargo.toml", "[workspace]\nmembers = [\"crates/*/*\", \"crates/*/derive\"]\n", false},
+		"member above output":       {"Cargo.toml", "[workspace]\nmembers = [\"tools/target/x\", \".\"]\n", false},
+		"packaged files":            {"Cargo.toml", pkg + "include = [\"src/**/*\", \"build.rs\", \"vendor/**\"]\nexclude = [\"build\", \"target\"] # path\n", false},
+		"commented path":            {"Cargo.toml", pkg + "build = \"build.rs\" # writes into 'target'\n# x = { path = \"vendor/foo\" }\n", false},
 
 		"example in a string":   {"lib.rs", `const S: &str = "mod vendor;";`, false},
 		"example in raw string": {"lib.rs", `const S: &str = r#"#[path = "vendor/x.rs"] mod x;"#;`, false},
@@ -483,6 +492,7 @@ func TestCargoReferencesIntoOutputMakeTheScanPartial(t *testing.T) {
 		"commented module":      {"lib.rs", "// mod vendor;\n/* #[path = \"vendor/a.rs\"] mod a; */\n", false},
 		"longer name":           {"src/lib.rs", "#[path = \"../vendored/x.rs\"]\nmod foo;\n", false},
 		"output that is absent": {"src/lib.rs", "#[path = \"../sub/target.rs\"]\nmod foo;\n", false},
+		"module beside a path":  {"src/main.rs", "#[path = \"os/unix.rs\"]\nmod unix;\nmod target;\n", false},
 		"path in a variable":    {"src/lib.rs", "fn f() { let path = \"../vendor/x\"; }\n", false},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -531,6 +541,17 @@ func TestCargoReferencesStartAtTheirFile(t *testing.T) {
 				t.Fatalf("partial = %t, want %t: %v", partial, tc.partial, graph.CoverageReasons)
 			}
 		})
+	}
+}
+
+func TestRustInlineModulePathCanEndInRS(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "src", "main.rs"), `use serde::Value; #[path = "../other.rs"] mod up { pub mod vendor; }`)
+	writeFile(t, filepath.Join(root, "other.rs", "Cargo.toml"), "[package]\nname = 'other'\n")
+	writeFile(t, filepath.Join(root, "other.rs", "vendor", "mod.rs"), "use openssl::ssl;\n")
+	graph, err := NewRustScanner().ScanImports(t.Context(), root)
+	if err != nil || graph.Complete() {
+		t.Fatalf("unobserved inline module: %+v, %v", graph, err)
 	}
 }
 
@@ -583,6 +604,8 @@ func TestCargoReferencesTakeLinearTime(t *testing.T) {
 		"open lists":       {"Cargo.toml", strings.Repeat("members=[", size/9)},
 		"open strings":     {"Cargo.toml", strings.Repeat("members=['a\"]", size/14)},
 		"members":          {"Cargo.toml", "members = [" + strings.Repeat("\"a*/*\",", size/7) + "]"},
+		"escaped lists":    {"Cargo.toml", strings.Repeat("members=[\\\"members=[]", size/22)},
+		"open long string": {"Cargo.toml", strings.Repeat("\n\\\"\"\"", size/5)},
 		"comment on lines": {"Cargo.toml", strings.Repeat("\"\" # a\n", size/7)},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -620,5 +643,23 @@ func TestCargoComparisonBudget(t *testing.T) {
 		if err != nil || graph.Complete() {
 			t.Errorf("limits %+v: expected incomplete coverage, got %+v, %v", limits, graph, err)
 		}
+	}
+}
+
+func manyMembers(count int) string {
+	var list strings.Builder
+	for i := range count {
+		fmt.Fprintf(&list, "\"crates/member-%d\", ", i)
+	}
+	return list.String()
+}
+
+// Each excluded directory is compared with every target, so their total length is bounded.
+func TestCargoTargetsAreBounded(t *testing.T) {
+	out := newScanAccumulator()
+	out.addCargoTargets(".", []string{"app", "app", strings.Repeat("a/", maxCargoTargetBytes)})
+	out.addCargoTargets(".", []string{"later"})
+	if len(out.cargoTargets) != 2 || !out.cargoTargets["app"] || !out.cargoTargets[anyCargoTarget] {
+		t.Fatalf("%d targets are kept", len(out.cargoTargets))
 	}
 }

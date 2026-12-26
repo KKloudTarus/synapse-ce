@@ -91,6 +91,9 @@ var rustModuleRE = regexp.MustCompile(`\bmod\s+(?:r#)?(target|vendor)\s*[;{]`)
 // A path follows the opening bracket or a comma in cfg_attr. Its condition can contain a quoted bracket.
 var rustPathRE = regexp.MustCompile(`[\[(,]\s*(?:r#)?path\s*=\s*$`)
 
+// A path on an inline module names a directory even when it ends in .rs.
+var rustFileModuleRE = regexp.MustCompile(`^\s*\]\s*(?:pub(?:\s*\([\w\s:]+\))?\s+)?mod\s+(?:r#)?\w+\s*;`)
+
 // Only look for declarations outside literals, keeping the string value of a path attribute.
 func (m rustOutputModules) observe(file, body string) {
 	b := []byte(body)
@@ -123,9 +126,9 @@ func (m rustOutputModules) observe(file, body string) {
 		code := body[start:i]
 		observe(code)
 		if rustPathRE.MatchString(code) {
-			moved = true
 			literal := body[i:end]
 			first, last := strings.IndexByte(literal, '"'), strings.LastIndexByte(literal, '"')
+			moved = moved || !rustFileModuleRE.MatchString(body[end:])
 			for name := range rustSkip.output {
 				if last <= first || strings.Contains(literal, `\`) || strings.Contains("/"+literal[first+1:last]+"/", "/"+name+"/") {
 					m.names[name] = true
