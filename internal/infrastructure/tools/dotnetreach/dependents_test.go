@@ -18,7 +18,7 @@ const (
 	wrapper = `"Wrapper/1.0.0":{"type":"package","dependencies":{"dapper":"2.0.0"}}`
 	core    = `"Core/1.0.0":{"type":"project","dependencies":{"Dapper":"2.0.0"}}`
 	bare    = `"Core/1.0.0":{"type":"project"}`
-	project = `<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><PackageReference Include="Dapper" /></ItemGroup></Project>`
+	project = `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net6.0</TargetFramework></PropertyGroup><ItemGroup><PackageReference Include="Dapper" Version="2.0.0" /></ItemGroup></Project>`
 	none    = `<Project Sdk="Microsoft.NET.Sdk" />`
 )
 
@@ -31,16 +31,18 @@ func TestAPackageThatOthersUseGetsNoNegativeVerdict(t *testing.T) {
 		"XmlnsDefinitionAttribute\x01\x00\x10http://dapper/ui\x09Dapper.UI\x00\x00\x01\x00\xc0\x00\x40\x00"+largeURI+"\x09Dapper.UI\x00\x00")
 	// assets describes the restore of the project at projectPath. Each target is one framework.
 	assets := func(projectPath, corePath string, targets ...string) string {
-		var frameworks []string
+		var frameworks, asked []string
 		for i, target := range targets {
-			frameworks = append(frameworks, `"net`+string(rune('6'+i))+`.0":{`+target+`}`)
+			name := `"net` + string(rune('6'+i)) + `.0":{`
+			frameworks = append(frameworks, name+target+`}`)
+			asked = append(asked, name+`"dependencies":{"Dapper":{"target":"Package","version":"[2.0.0, )"}}}`)
 		}
 		quoted, _ := json.Marshal(corePath)
 		return `{"version":3,"targets":{` + strings.Join(frameworks, ",") + `},
 		  "libraries":{"Dapper/2.0.0":{"type":"package","path":"dapper/2.0.0"},"Wrapper/1.0.0":{"type":"package","path":"wrapper/1.0.0"},
 		    "Core/1.0.0":{"type":"project","path":` + string(quoted) + `}},
 		  "packageFolders":{"` + filepath.ToSlash(cache) + `":{}},
-		  "project":{"restore":{"projectPath":"` + projectPath + `"}}}`
+		  "project":{"restore":{"projectPath":"` + projectPath + `"},"frameworks":{` + strings.Join(asked, ",") + `}}}`
 	}
 	type verdict string
 	const (
@@ -51,10 +53,40 @@ func TestAPackageThatOthersUseGetsNoNegativeVerdict(t *testing.T) {
 	with := func(item string) string {
 		return strings.Replace(project, "</ItemGroup>", item+"</ItemGroup>", 1)
 	}
+	versioned := func(version string) string {
+		return strings.Replace(project, "2.0.0", version, 1)
+	}
+	// asked is the restore of a project that asks for 1.9.0 and gets 2.0.0.
+	asked := func(projectPath string) string {
+		return strings.Replace(assets(projectPath, "", dapper), "[2.0.0, )", "[1.9.0, )", 1)
+	}
+	unversioned := strings.Replace(project, ` Version="2.0.0"`, "", 1)
+	// two is a project for two frameworks that asks for 2.0.0 in the first and for later in the second, and its restore.
+	two := func(later string) string {
+		return `<Project><PropertyGroup><TargetFrameworks>net6.0;net7.0</TargetFrameworks></PropertyGroup><ItemGroup>
+			<PackageReference Include="Dapper" Version="2.0.0" Condition="'$(TargetFramework)' == 'net6.0'" />
+			<PackageReference Include="Dapper" Version="` + later + `" Condition="'$(TargetFramework)' == 'net7.0'" /></ItemGroup></Project>`
+	}
+	twoAssets := strings.Replace(assets("/src/a/a.csproj", "", dapper, dapper), `"net7.0":{"dependencies":{"Dapper":{"target":"Package","version":"[2.0.0, )"`, `"net7.0":{"dependencies":{"Dapper":{"target":"Package","version":"[1.9.0, )"`, 1)
+	recordedAlso := func(other string) string {
+		return strings.Replace(plain, `"dependencies":{"Dapper"`, `"dependencies":{"Other":`+other+`,"Dapper"`, 1)
+	}
+	manyFrameworks := func(names string) string {
+		return strings.NewReplacer("TargetFramework>", "TargetFrameworks>", "net6.0", names).Replace(project)
+	}
+	const pins = `<Project><PropertyGroup><CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled></PropertyGroup></Project>`
 	for name, tc := range map[string]struct {
 		files map[string]string // a/a.csproj is always there
 		want  verdict
 	}{
+		"conditional transitive version changed": {map[string]string{
+			"a/obj/project.assets.json": assets("/src/a/a.csproj", "", dapper+`,"Wrapper/1.0.0":{"type":"package"}`),
+			"a/a.csproj":                with(`<PackageReference Include="Wrapper" Version="2.0.0" Condition="'$(CI)' == 'true'" />`),
+		}, unknown},
+		"inactive transitive reference": {map[string]string{
+			"a/obj/project.assets.json": assets("/src/a/a.csproj", "", dapper+`,"Wrapper/1.0.0":{"type":"package"}`),
+			"a/a.csproj":                with(`<PackageReference Include="Wrapper" Version="2.0.0" Condition="'$(TargetFramework)' == 'net7.0'" />`),
+		}, unused},
 		"nothing uses it": {map[string]string{"a/obj/project.assets.json": plain}, unused},
 		"other package in the project": {map[string]string{
 			"a/obj/project.assets.json": assets("/src/a/a.csproj", "", dapper+","+wrapper),
@@ -67,7 +99,7 @@ func TestAPackageThatOthersUseGetsNoNegativeVerdict(t *testing.T) {
 			"b/b.csproj":                project, "b/obj/project.assets.json": assets("/src/b/b.csproj", "", dapper+","+wrapper),
 		}, unknown},
 		"pruned dependency": {map[string]string{
-			"a/obj/project.assets.json": strings.Replace(plain, `"project":{`, `"project":{"frameworks":{"net10.0":{"packagesToPrune":{"Dapper":"(,2.0.32767]"}}},`, 1),
+			"a/obj/project.assets.json": strings.Replace(plain, `"net6.0":{"dependencies"`, `"net6.0":{"packagesToPrune":{"Dapper":"(,2.0.32767]"},"dependencies"`, 1),
 		}, unknown},
 		"scanned project": {map[string]string{
 			"a/obj/project.assets.json": assets(`C:\\src\\a\\a.csproj`, `..\Core\core.csproj`, dapper+","+core),
@@ -141,6 +173,63 @@ func TestAPackageThatOthersUseGetsNoNegativeVerdict(t *testing.T) {
 		"package added after the restore": {map[string]string{"a/obj/project.assets.json": plain, "a/a.csproj": with(`<PackageReference Include="Wrapper" Version="1.0.0" />`)}, unknown},
 		"such a package with a condition": {map[string]string{"a/obj/project.assets.json": plain, "a/a.csproj": with(`<PackageReference Include="Wrapper" Condition="false" />`)}, unused},
 		"such a package in shared file":   {map[string]string{"a/obj/project.assets.json": plain, "build/common.props": with(`<PackageReference Include="Wrapper" />`), "a/a.csproj": with(`</ItemGroup><Import Project="../build/common.props" /><ItemGroup>`)}, unknown},
+		"changed version":                 {map[string]string{"a/obj/project.assets.json": plain, "a/a.csproj": versioned("3.0")}, unknown},
+		"version of another project": {map[string]string{"a/obj/project.assets.json": plain, "a/a.csproj": versioned("1.9.0"),
+			"b/b.csproj": versioned("1.9.0"), "b/obj/project.assets.json": asked("/src/b/b.csproj")}, unknown},
+		"another version for each project": {map[string]string{"a/obj/project.assets.json": plain, "a/a.csproj": versioned("2.0.0"),
+			"b/b.csproj": versioned("1.9.0"), "b/obj/project.assets.json": asked("/src/b/b.csproj")}, unused},
+		"same version": {map[string]string{"a/obj/project.assets.json": plain, "a/a.csproj": versioned("2.0")}, unused},
+		"range of the graph": {map[string]string{"a/a.csproj": versioned("1.9.0"),
+			"a/obj/project.assets.json": asked("/src/a/a.csproj")}, unused},
+		"changed range":                {map[string]string{"a/obj/project.assets.json": plain, "a/a.csproj": versioned("[2.0.0, 3.0.0)")}, unknown},
+		"range that excludes":          {map[string]string{"a/obj/project.assets.json": strings.Replace(plain, "[2.0.0, )", "(2.0.0, )", 1), "a/a.csproj": versioned("2.0.0")}, unknown},
+		"wildcard":                     {map[string]string{"a/obj/project.assets.json": strings.Replace(plain, "[2.0.0, )", "[2.*, )", 1), "a/a.csproj": versioned("2.*")}, unused},
+		"version as text":              {map[string]string{"a/obj/project.assets.json": strings.Replace(plain, `{"target":"Package","version":"[2.0.0, )"}`, `"[2.0.0, )"`, 1)}, unused},
+		"no asked versions":            {map[string]string{"a/obj/project.assets.json": strings.Replace(plain, `"dependencies":{"Dapper"`, `"other":{"Dapper"`, 1)}, unknown},
+		"unclear version":              {map[string]string{"a/obj/project.assets.json": plain, "a/a.csproj": unversioned}, unknown},
+		"two frameworks":               {map[string]string{"a/obj/project.assets.json": twoAssets, "a/a.csproj": two("1.9.0")}, unused},
+		"version of another framework": {map[string]string{"a/obj/project.assets.json": twoAssets, "a/a.csproj": two("2.0.0")}, unknown},
+		"framework by its alias": {map[string]string{"a/a.csproj": strings.Replace(project, "net6.0", "net6.0-Windows", 1),
+			"a/obj/project.assets.json": strings.Replace(plain, `"net6.0":{"dependencies"`, `"net6.0-windows7.0":{"targetAlias":"net6.0-Windows","dependencies"`, 1)}, unused},
+		"changed framework": {map[string]string{"a/obj/project.assets.json": plain,
+			"a/a.csproj": strings.Replace(project, "net6.0", "net8.0", 1)}, unknown},
+		"pinned versions":           {map[string]string{"a/obj/project.assets.json": plain, "Directory.Packages.props": pins}, unknown},
+		"versions no longer pinned": {map[string]string{"a/obj/project.assets.json": strings.Replace(plain, `"restore":{`, `"restore":{"CentralPackageTransitivePinningEnabled":true,`, 1)}, unknown},
+		"framework added":           {map[string]string{"a/obj/project.assets.json": plain, "a/a.csproj": manyFrameworks("net6.0;net7.0")}, unknown},
+		"framework removed":         {map[string]string{"a/obj/project.assets.json": assets("/src/a/a.csproj", "", dapper, dapper)}, unknown},
+		"conditional framework changed after restore": {map[string]string{
+			"a/obj/project.assets.json": plain,
+			"a/a.csproj":                strings.Replace(two("3.0.0"), "<TargetFrameworks>net6.0;net7.0</TargetFrameworks>", `<TargetFramework>net6.0</TargetFramework><TargetFramework Condition="'$(CI)' == 'true'">net7.0</TargetFramework>`, 1),
+		}, unknown},
+		"inactive framework": {map[string]string{
+			"a/obj/project.assets.json": plain,
+			"a/a.csproj":                strings.Replace(two("3.0.0"), "<TargetFrameworks>net6.0;net7.0</TargetFrameworks>", `<TargetFramework>net6.0</TargetFramework><TargetFramework Condition="false">net7.0</TargetFramework>`, 1),
+		}, unused},
+		"framework that a system adds": {map[string]string{"a/obj/project.assets.json": plain,
+			"a/a.csproj": strings.Replace(project, "</PropertyGroup>", `<TargetFramework Condition="'$(OS)' == 'Windows_NT'">net6.0-windows</TargetFramework></PropertyGroup>`, 1)}, unknown},
+		"framework from a property": {map[string]string{"a/obj/project.assets.json": plain, "Directory.Build.props": `<Project><PropertyGroup><Tfm>net6.0</Tfm></PropertyGroup></Project>`,
+			"a/a.csproj": strings.Replace(project, "net6.0", "$(Tfm)", 1)}, unused},
+		"changed framework in a property": {map[string]string{"a/obj/project.assets.json": plain, "Directory.Build.props": `<Project><PropertyGroup><Tfm>net8.0</Tfm></PropertyGroup></Project>`,
+			"a/a.csproj": strings.Replace(project, "net6.0", "$(Tfm)", 1)}, unknown},
+		"unknown framework": {map[string]string{"a/obj/project.assets.json": plain, "a/a.csproj": strings.Replace(project, "net6.0", "$(Tfm)", 1)}, unknown},
+		"unknown framework, no packages": {map[string]string{"a/obj/project.assets.json": plain, "b/b.csproj": strings.Replace(none, " />", ">"+`<PropertyGroup><TargetFramework>$(Tfm)</TargetFramework></PropertyGroup></Project>`, 1),
+			"b/obj/project.assets.json": `{"targets":{"net8.0":{"NETStandard.Library/2.0.3":{"type":"package"}}},"project":{"restore":{"projectPath":"/src/b/b.csproj"},"frameworks":{"net8.0":{"dependencies":{"NETStandard.Library":{"version":"[2.0.3, )","autoReferenced":true}}}}}}`}, unused},
+		"reference for one framework": {map[string]string{"a/obj/project.assets.json": strings.Replace(assets("/src/a/a.csproj", "", dapper+`,"Other/1.0.0":{"type":"package"}`, dapper), `"dependencies":{"Dapper":{"t`, `"dependencies":{"Other":{"version":"[1.0.0, )"},"Dapper":{"t`, 1),
+			"a/a.csproj": strings.Replace(manyFrameworks("net6.0;net7.0"), "</ItemGroup>", `<PackageReference Include="Other" Version="1.0.0" Condition="$([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net8.0'))" /></ItemGroup>`, 1)}, unknown},
+		"no frameworks": {map[string]string{"a/obj/project.assets.json": strings.Replace(plain, `"frameworks":`, `"other":`, 1)}, unknown},
+		"framework of the shared file": {map[string]string{"a/obj/project.assets.json": plain, "Directory.Build.props": "<Project><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>",
+			"a/a.csproj": project}, unused},
+		"removed reference":         {map[string]string{"a/obj/project.assets.json": recordedAlso(`{"target":"Package","version":"[1.0.0, )"}`)}, unknown},
+		"package of the SDK":        {map[string]string{"a/obj/project.assets.json": recordedAlso(`{"target":"Package","version":"[1.0.0, )","autoReferenced":true}`)}, unused},
+		"unreadable asked version":  {map[string]string{"a/obj/project.assets.json": strings.Replace(plain, `"version":"[2.0.0, )"`, `"version":7`, 1)}, unknown},
+		"override":                  {map[string]string{"a/obj/project.assets.json": strings.Replace(plain, `"version":"[2.0.0, )"`, `"version":"[1.0.0, )","versionOverride":"[2.0.0, )"`, 1)}, unused},
+		"invalid version":           {map[string]string{"a/obj/project.assets.json": strings.Replace(plain, "[2.0.0, )", "[]", 1), "a/a.csproj": versioned("[]")}, unknown},
+		"one alias twice":           {map[string]string{"a/obj/project.assets.json": strings.Replace(assets("/src/a/a.csproj", "", dapper, dapper), `{"dependencies"`, `{"targetAlias":"net6.0","dependencies"`, 2)}, unknown},
+		"names that differ in case": {map[string]string{"a/obj/project.assets.json": plain, "A/a.csproj": versioned("3.0.0")}, unknown},
+		"changed central version": {map[string]string{"a/obj/project.assets.json": plain, "a/a.csproj": unversioned,
+			"Directory.Packages.props": `<Project><ItemGroup><PackageVersion Include="Dapper" Version="3.0.0" /></ItemGroup></Project>`}, unknown},
+		"unused central version": {map[string]string{"a/obj/project.assets.json": plain, "a/a.csproj": unversioned,
+			"Directory.Packages.props": `<Project><ItemGroup><PackageVersion Include="Dapper" Version="2.0.0" /><PackageVersion Include="Other" Version="3.0.0" /></ItemGroup></Project>`}, unused},
 		"such a project":                  {map[string]string{"a/obj/project.assets.json": plain, "a/a.csproj": with(`<ProjectReference Include="..\..\core\Core.csproj" />`)}, unknown},
 		"such a project in the scan":      {map[string]string{"a/obj/project.assets.json": plain, "core/Core.csproj": none, "a/a.csproj": with(`<ProjectReference Include="..\Core\core.csproj" />`)}, unused},
 		"binary":                          {map[string]string{"a/obj/project.assets.json": plain, "a/a.csproj": with(`<Reference Include="Acme"><HintPath>lib/Acme.dll</HintPath></Reference>`)}, unknown},
