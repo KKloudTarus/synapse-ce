@@ -73,10 +73,37 @@ var sourceAssignmentPattern = regexp.MustCompile(`(?i)\b(?:const|let|var)?\s*([A
 
 var assignmentPattern = regexp.MustCompile(`(?i)\b(?:const|let|var)?\s*([A-Za-z_$][\w$]*)\s*(?::=|=)\s*(.+)$`)
 
+// openArrowBody returns the start of the innermost arrow body still open at the
+// line break. Match closing braces from the right so a later block cannot reopen
+// a callback whose declarations have already gone out of scope.
+func openArrowBody(line string) int {
+	var lex jsLexState
+	masked := maskQuotedText(lex.codeOnly(line))
+	closed := 0
+	for i := len(masked) - 1; i >= 0; i-- {
+		switch masked[i] {
+		case '}':
+			closed++
+		case '{':
+			if closed > 0 {
+				closed--
+			} else if strings.HasSuffix(strings.TrimRight(masked[:i], " \t\r\f"), "=>") {
+				return i + 1
+			}
+		}
+	}
+	return 0
+}
+
 // assignmentMatch returns the assignmentPattern match for line, or nil when the matched name is a
 // keyword argument inside a call (validate(name=debug)) or a default parameter: those bind nothing in
 // the enclosing scope. An assignment expression (check(name := value)) still binds the name.
 func assignmentMatch(line string) []string {
+	// In router.get(..., (req, res) => { const q = req.query, the call's open parenthesis
+	// belongs outside the handler. A callback closed on this line keeps its locals to itself.
+	if strings.Contains(line, "=>") {
+		line = line[openArrowBody(line):]
+	}
 	loc := assignmentPattern.FindStringSubmatchIndex(line)
 	if loc == nil {
 		return nil

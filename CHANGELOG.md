@@ -343,6 +343,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   line. Removing `/metadata/namespace` now updates the resource's tracked namespace to `default`, JSON 6902
   patches that set or remove `/metadata/namespace` own `kubernetes-default-namespace` findings, and unpinned
   merge patches into container `resources` keep base `resources:` lines when the base already lacked the key.
+
+- **A sink in an arrow handler sees a declaration on its opening line (#2363).** Static analysis ignored
+  an assignment such as `const q = req.query` when it sat on the same line as the opening
+  `router.get("/p", async (req, res) => {`, because the call's opening parenthesis was still unclosed.
+  It now treats the start of the handler body as a new statement, so a guard on the same property or on
+  the whole container still marks the finding `guarded`, while a guard on a sibling property or another
+  variable leaves it `propagated`. The findings and split-line handlers are unchanged.
 - **Terraform open-network attribution checks port bounds and keeps rule blocks separate (#2004).**
   Rules missing one of `from_port`/`to_port` (or setting `null`), inverted or out-of-range ports, mixed literal
   and unresolved port lists such as `["22", var.extra]`, and Azure `protocol = "*"` rules with a concrete port now
