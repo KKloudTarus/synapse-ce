@@ -16,7 +16,9 @@ func unscannedPlatformsWarning(img *sbom.ImageInfo) string {
 	w := fmt.Sprintf("image index %s lists other runnable platform(s) that were NOT scanned: %s",
 		img.IndexDigest, strings.Join(img.UnscannedPlatforms, ", "))
 	if scanned := imageConfigPlatform(img); scanned != "" {
-		w += "; only " + scanned + " was analyzed"
+		// Escape registry data while keeping ordinary platform names unquoted.
+		quoted := fmt.Sprintf("%.64q", scanned)
+		w += "; only " + quoted[1:len(quoted)-1] + " was analyzed"
 	}
 	return w
 }

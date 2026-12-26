@@ -95,6 +95,15 @@ func TestAcquireImagePartialConfigPlatformMismatch(t *testing.T) {
 			entry: plat("linux", "amd64", ""), config: v1.Platform{Architecture: "arm64"},
 			want: "linux/amd64",
 		},
+		"os only disagrees on default pull when index omits platform": {
+			entry: nil, config: v1.Platform{OS: "windows"}, want: "linux/amd64",
+		},
+		"os only disagrees under platform all when index omits platform": {
+			entry: nil, config: v1.Platform{OS: "windows"}, pin: true, want: "linux/amd64",
+		},
+		"os only agrees under platform all when index omits platform": {
+			entry: nil, config: v1.Platform{OS: "linux"}, pin: true, want: "",
+		},
 		"os only disagrees when index omits platform and linux/amd64 requested": {
 			entry: nil, config: v1.Platform{OS: "windows"},
 			platform: "linux/amd64", want: "linux/amd64",

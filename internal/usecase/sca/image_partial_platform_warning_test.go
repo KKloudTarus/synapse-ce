@@ -102,3 +102,14 @@ func TestUnscannedPlatformsWarningPartialConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestUnscannedPlatformsWarningEscapesConfig(t *testing.T) {
+	for _, osName := range []string{"", "linux"} {
+		img := &sbom.ImageInfo{OS: osName, Architecture: "arm\n\x1b[31m" + strings.Repeat("x", 1000),
+			IndexDigest: "sha256:idx", UnscannedPlatforms: []string{"linux/amd64"}}
+		got := unscannedPlatformsWarning(img)
+		if strings.ContainsAny(got, "\n\x1b") || !strings.Contains(got, "arm\\n\\x1b") || strings.Contains(got, strings.Repeat("x", 65)) {
+			t.Fatalf("unsafe platform warning: %.150q", got)
+		}
+	}
+}

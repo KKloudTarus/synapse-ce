@@ -341,11 +341,16 @@ func mislabeledPlatform(img v1.Image, listed []v1.Platform) string {
 	return platformString(listed[0])
 }
 
-// declaredPlatforms returns every platform the index itself states for digest.
+// declaredPlatforms returns each platform for digest, using the index default when it is omitted.
 func declaredPlatforms(manifests []v1.Descriptor, digest v1.Hash) []v1.Platform {
 	var out []v1.Platform
 	for _, d := range manifests {
-		if d.Digest == digest && d.Platform != nil {
+		if d.Digest != digest {
+			continue
+		}
+		if d.Platform == nil {
+			out = append(out, defaultImagePlatform)
+		} else {
 			out = append(out, *d.Platform)
 		}
 	}
