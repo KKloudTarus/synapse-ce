@@ -78,6 +78,18 @@ func tomlPackages(content []byte) []tomlPackage {
 	return packages
 }
 
+// cutOff reports whether a generated lock file ends inside a list, so that it misses dependencies of its last package.
+func cutOff(content []byte) bool {
+	text := strings.TrimRight(string(content[max(0, len(content)-maxLastLine):]), " \t\r\n,")
+	line := strings.TrimSpace(text[strings.LastIndexByte(text, '\n')+1:])
+	_, value, _ := strings.Cut(line, "=")
+	return strings.HasPrefix(line, `"`) || strings.HasPrefix(line, "{") ||
+		strings.HasPrefix(strings.TrimSpace(value), "[") && !strings.HasSuffix(line, "]")
+}
+
+// maxLastLine bounds the end of a file that cutOff reads.
+const maxLastLine = 64 << 10
+
 func firstString(text string) string {
 	for first := range tomlStrings(text) {
 		return first
@@ -118,7 +130,7 @@ func readCargo(content []byte, _ func(string) bool, out *found) bool {
 			out.unplaced = append(out.unplaced, p)
 		}
 	}
-	return true
+	return !cutOff(content)
 }
 
 // readCrate records the name of a crate whose source is in the tree. A name in another form is not found, and then the
@@ -144,7 +156,7 @@ func readPDM(content []byte, local func(string) bool, out *found) bool {
 			p.listedRequirements(out.depend)
 		}
 	}
-	return true
+	return !cutOff(content)
 }
 
 var (
@@ -178,7 +190,7 @@ func readUV(content []byte, local func(string) bool, out *found) bool {
 			}
 		}
 	}
-	return true
+	return !cutOff(content)
 }
 
 // tomlKeyRE matches a key at the start of a line.
@@ -203,7 +215,7 @@ func readPoetry(content []byte, local func(string) bool, out *found) bool {
 			}
 		}
 	}
-	return true
+	return !cutOff(content)
 }
 
 // readGemfile reads the specs of every source. Only a gem below the project itself is its own source.
@@ -239,7 +251,6 @@ func readComposer(content []byte, _ func(string) bool, out *found) bool {
 		Require looseMap
 		Provide looseMap
 		Replace looseMap
-		Dist    struct{ Type string }
 	}
 	var lock struct {
 		Packages    []pkg `json:"packages"`
@@ -330,6 +341,7 @@ func readNPM(content []byte, local func(string) bool, out *found) bool {
 			Dependencies         looseMap
 			OptionalDependencies looseMap
 			PeerDependencies     looseMap
+			DevDependencies      looseMap // only of a workspace
 		}
 		Dependencies map[string]npmV1
 	}
@@ -346,6 +358,8 @@ func readNPM(content []byte, local func(string) bool, out *found) bool {
 			}
 		} else if slot == "" || local(slot) {
 			continue // the project and its workspaces
+		} else {
+			out.dependNPMSets(p.DevDependencies)
 		}
 		out.dependNPMSets(p.Dependencies, p.OptionalDependencies, p.PeerDependencies)
 	}
@@ -360,7 +374,7 @@ func readNPM(content []byte, local func(string) bool, out *found) bool {
 var yarnEntryRE = regexp.MustCompile(`^"?(@?[^"@\s:][^"@\s:]*)"?:?\s+"?([^"]*)"?$`)
 
 // readYarn is complete only for the format of Yarn 2 and later. The first one leaves out the peers of a package.
-func readYarn(content []byte, _ func(string) bool, out *found) bool {
+func readYarn(content []byte, local func(string) bool, out *found) bool {
 	own, section, base := false, "", 0
 	peers := false
 	var names []string // of the entry
@@ -371,10 +385,13 @@ func readYarn(content []byte, _ func(string) bool, out *found) bool {
 		switch {
 		case text == "" || text[0] == '#':
 		case indent == 0:
-			own, section, base, names = strings.Contains(text, "@workspace:"), "", 0, nil
+			own, section, base, names = false, "", 0, nil
 			peers = peers || text == "__metadata:"
 			for descriptor := range strings.SplitSeq(strings.Trim(text, `":`), ",") {
 				descriptor = strings.Trim(descriptor, `" `)
+				if _, dir, ok := strings.Cut(descriptor, "@workspace:"); ok && (dir == "." || local(dir)) {
+					own = true
+				}
 				if i := strings.Index(descriptor[min(1, len(descriptor)):], "@"); i >= 0 {
 					names = append(names, descriptor[:i+1])
 					if target := npmTarget(descriptor[i+2:]); target != "" {
@@ -463,7 +480,7 @@ func pnpmVersion(text string) string {
 const maxPnpmDocuments = 2
 
 func pnpmDepends(p *yaml.Node, out *found) {
-	for _, field := range []string{"dependencies", "optionalDependencies", "peerDependencies"} {
+	for _, field := range []string{"dependencies", "optionalDependencies", "peerDependencies", "devDependencies"} {
 		for name, version := range yamlFields(yamlField(p, field)) {
 			if nested := yamlField(version, "version"); nested != nil {
 				version = nested
@@ -547,13 +564,28 @@ func bunName(slot string) string {
 	return parts[len(parts)-1]
 }
 
-func readBun(content []byte, _ func(string) bool, out *found) bool {
+func readBun(content []byte, local func(string) bool, out *found) bool {
 	content = withoutTrailingCommas(content)
+	type dependencies struct {
+		Dependencies         looseMap `json:"dependencies"`
+		OptionalDependencies looseMap `json:"optionalDependencies"`
+		PeerDependencies     looseMap `json:"peerDependencies"`
+		DevDependencies      looseMap `json:"devDependencies"` // only of a workspace
+	}
 	var lock struct {
-		Packages map[string][]json.RawMessage `json:"packages"`
+		Workspaces map[string]dependencies      `json:"workspaces"`
+		Packages   map[string][]json.RawMessage `json:"packages"`
 	}
 	if json.Unmarshal(content, &lock) != nil {
 		return false
+	}
+	depend := func(d dependencies) {
+		out.dependNPMSets(d.Dependencies, d.OptionalDependencies, d.PeerDependencies, d.DevDependencies)
+	}
+	for dir, d := range lock.Workspaces {
+		if dir != "" && !local(dir) {
+			depend(d)
+		}
 	}
 	for slot, p := range lock.Packages {
 		var id string
@@ -568,13 +600,9 @@ func readBun(content []byte, _ func(string) bool, out *found) bool {
 			continue
 		}
 		for _, field := range p[1:] {
-			var deps struct {
-				Dependencies         looseMap `json:"dependencies"`
-				OptionalDependencies looseMap `json:"optionalDependencies"`
-				PeerDependencies     looseMap `json:"peerDependencies"`
-			}
+			var deps dependencies
 			if field[0] == '{' && json.Unmarshal(field, &deps) == nil {
-				out.dependNPMSets(deps.Dependencies, deps.OptionalDependencies, deps.PeerDependencies)
+				depend(deps)
 			}
 		}
 	}

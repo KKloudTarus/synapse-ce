@@ -168,7 +168,7 @@ func (l localPaths) has(dir, rel string) bool {
 	}
 	p := path.Join(dir, rel)
 	for element := range strings.SplitSeq(p, "/") {
-		if element == "node_modules" || element == "vendor" || element == "target" || p != "." && strings.HasPrefix(element, ".") {
+		if element == "node_modules" || element == "vendor" || element == "target" || element == "site-packages" || element == "eggs" || p != "." && strings.HasPrefix(element, ".") {
 			return false
 		}
 	}

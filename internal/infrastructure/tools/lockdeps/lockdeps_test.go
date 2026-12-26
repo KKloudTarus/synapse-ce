@@ -506,3 +506,85 @@ func TestDependentsTakesLinearTime(t *testing.T) {
 		})
 	}
 }
+
+// The import scans do not read a workspace that is not checked out.
+func TestAWorkspaceWithoutSourceCounts(t *testing.T) {
+	for name, tc := range map[string]struct{ file, content string }{
+		"yarn": {"yarn.lock", `__metadata:
+  version: 8
+
+"own@workspace:packages/own":
+  version: 0.0.0-use.local
+  resolution: "own@workspace:packages/own"
+  dependencies:
+    child: "npm:^1"
+  languageName: unknown
+  linkType: soft
+`},
+		"bun": {"bun.lock", `{"lockfileVersion": 1, "workspaces": {"": {"dependencies": {"unused": "1"}},
+"packages/own": {"name": "own", "devDependencies": {"child": "1"}}}, "packages": {"own": ["own@workspace:packages/own"]}}`},
+		"npm": {"package-lock.json", `{"lockfileVersion": 3, "packages": {"": {"dependencies": {"unused": "1"}},
+"node_modules/own": {"resolved": "packages/own", "link": true}, "packages/own": {"devDependencies": {"child": "1"}}}}`},
+		"pnpm": {"pnpm-lock.yaml", `lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    dependencies:
+      unused: {specifier: '1', version: 1.0.0}
+
+  packages/own:
+    devDependencies:
+      child: {specifier: '1', version: 1.0.0}
+`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			write(t, dir, map[string]string{"package.json": "{}", tc.file: tc.content})
+			for _, checkedOut := range []bool{false, true} {
+				if checkedOut {
+					write(t, dir, map[string]string{"packages/own/package.json": "{}"})
+				}
+				got, err := Reader{}.Dependents(context.Background(), dir, "npm")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got.Depended["child"] == checkedOut || got.Depended["unused"] {
+					t.Errorf("checked out = %v: depended = %v", checkedOut, got.Depended)
+				}
+			}
+		})
+	}
+}
+
+func TestAPythonPackageWhereNoScanLooksCounts(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, map[string]string{
+		"lib/site-packages/parent/pyproject.toml": "",
+		"uv.lock": "[[package]]\nname = \"parent\"\nversion = \"1\"\nsource = { editable = \"lib/site-packages/parent\" }\ndependencies = [\n    { name = \"child\" },\n]\n",
+	})
+	got, err := Reader{}.Dependents(context.Background(), dir, "pypi")
+	if err != nil || !got.Depended["child"] {
+		t.Errorf("depended = %v, err = %v, want child", got.Depended, err)
+	}
+}
+
+func TestACutOffLockFileIsIncomplete(t *testing.T) {
+	const cargo = "[[package]]\nname = \"parent\"\nversion = \"1.0.0\"\nsource = \"registry+x\"\n"
+	for content, want := range map[string]bool{
+		cargo: true,
+		cargo + "dependencies = [\n \"child\",\n]\n":  true,
+		cargo + "dependencies = [\n \"child\",\n]":    true,
+		cargo + "dependencies = [\n \"chi":            false,
+		cargo + "dependencies = [\n \"child\",\n":     false,
+		cargo + "dependencies = [\n":                  false,
+		cargo + "dependencies = [\n \"a\",\n \"b\"\n": false,
+	} {
+		dir := t.TempDir()
+		write(t, dir, map[string]string{"Cargo.lock": content})
+		got, err := Reader{}.Dependents(context.Background(), dir, "cargo")
+		if err != nil || got.Complete != want {
+			t.Errorf("complete = %v, err = %v, want %v for %q", got.Complete, err, want, content)
+		}
+	}
+}
