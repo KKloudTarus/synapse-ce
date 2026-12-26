@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/measure"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/project"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/projectanalysis"
@@ -128,6 +129,10 @@ func TestPublishSourceIsServedThroughReadCodeFileAndExcludesSecrets(t *testing.T
 			{Path: ".env", Kind: measure.NodeFile},
 			{Path: "deploy/private.pem", Kind: measure.NodeFile},
 		}},
+		Annotations: []projectanalysis.Annotation{
+			{FindingKey: "pod", RuleKey: "kubernetes-privileged", Kind: finding.KindMisconfig, Severity: shared.SeverityHigh, Status: finding.StatusOpen, Location: finding.SourceLocation{File: "deploy/pod.yaml", StartLine: 2, EndLine: 2}},
+			{FindingKey: "token", RuleKey: "secret", Kind: finding.KindSecret, Severity: shared.SeverityHigh, Status: finding.StatusOpen, Location: finding.SourceLocation{File: "deploy/token.yaml", StartLine: 1, EndLine: 1}},
+		},
 	}
 	if err := analyses.Save(ctx, analysis); err != nil {
 		t.Fatal(err)
@@ -140,6 +145,8 @@ func TestPublishSourceIsServedThroughReadCodeFileAndExcludesSecrets(t *testing.T
 			".env":               "fixture-blocked-by-path\n",
 			"deploy/private.pem": "fixture-blocked-by-path\n",
 			"outside.txt":        "not part of scanner inventory\n",
+			"deploy/pod.yaml":    "kind: Pod\nprivileged: true\n",
+			"deploy/token.yaml":  "fixture-blocked-by-secret-finding\n",
 		}),
 	})
 	if err != nil {
@@ -164,7 +171,8 @@ func TestPublishSourceIsServedThroughReadCodeFileAndExcludesSecrets(t *testing.T
 	if !caps.Source.Available || view.File.Path != "src/main.go" || len(view.Lines) != 3 || view.Lines[0].Content != "package main" {
 		t.Fatalf("view=%+v caps=%+v", view, caps)
 	}
-	for _, forbidden := range []string{".env", "deploy/private.pem", "outside.txt"} {
+	// An annotation alone cannot authorize retaining an uploaded file outside the snapshot.
+	for _, forbidden := range []string{".env", "deploy/private.pem", "outside.txt", "deploy/pod.yaml", "deploy/token.yaml"} {
 		if _, _, err := artifacts.Load(ctx, p.TenantID, p.ID, analysis.ID, forbidden); !errors.Is(err, projectanalysis.ErrSourceNotRetained) {
 			t.Fatalf("%s load error=%v, want not retained", forbidden, err)
 		}

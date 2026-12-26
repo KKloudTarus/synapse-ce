@@ -181,6 +181,8 @@ type SARIFOptions struct {
 	Manifest func(finding.Finding) string
 	// Fix returns the version that remediates a dependency finding. "" when there is no fix or it is unknown.
 	Fix func(finding.Finding) string
+	// Undecided returns the reason codes of a finding whose reachability could not be decided, or none.
+	Undecided func(finding.Finding) []string
 	// AIGateExemption returns policy metadata only when the finding's exemption has already passed the
 	// server-owned authorization re-check. SARIF renders it as an external accepted suppression while
 	// retaining the result. Advisory or review-required opinions must return false.
@@ -563,6 +565,12 @@ func buildSARIF(findings []finding.Finding, version string, opts SARIFOptions) *
 			// Coarse JVM class-reachability: "reachable" | "unreferenced". Advisory – lets a
 			// consumer separate/deprioritize deps the app never references (priority already reflects it).
 			res.Properties["componentReachability"] = f.ClassReachability
+		}
+		if opts.Undecided != nil {
+			if reasons := opts.Undecided(f); len(reasons) > 0 {
+				res.Properties["reachability"] = string(LabelUndecided)
+				res.Properties["reachabilityReasons"] = reasons
+			}
 		}
 		if !structuredRule && p.component != "" && opts.Fix != nil {
 			// Only dependency (SCA) findings have a fix version; the p.component gate makes that structural

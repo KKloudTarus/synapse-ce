@@ -346,7 +346,8 @@ func (s *Service) findingElements(a *asset.Asset, c *correlated, now time.Time, 
 
 		// Reachability verdict (a strictly stronger proof tier supersedes; here we only read a confirmed
 		// verdict). Unknown is carried as a qualifier, never flattened to reachable/not-reachable.
-		if v, has := c.reachBySubj[f.ID]; has {
+		// An undecided judgment does not replace what the finding itself records.
+		if v, has := c.reachBySubj[f.ID]; has && (v.claim.Reachable != judgment.ReachUnknown || f.Reachability == "") {
 			el.Reachability = string(v.claim.Reachable)
 			el.Reachable = v.claim.Reachable == judgment.Reachable
 			if v.claim.Reachable == judgment.ReachUnknown {

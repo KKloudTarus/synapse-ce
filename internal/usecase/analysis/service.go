@@ -36,6 +36,8 @@ const (
 type Store interface {
 	ports.JudgmentStore
 	ports.JudgmentAuditStore
+	// GetByID returns shared.ErrNotFound for an id outside the engagement.
+	GetByID(ctx context.Context, engagementID, id shared.ID) (judgment.Judgment, error)
 }
 
 // evidenceSealer seals one link into the engagement's hash-chained evidence ledger.
@@ -468,19 +470,14 @@ func (s *Service) List(ctx context.Context, engagementID shared.ID) ([]judgment.
 	return s.store.ListByEngagement(ctx, engagementID)
 }
 
-// load returns one judgment scoped to its engagement (the store lists by engagement, so a single
-// get is a scan-and-match – mirrors the exploitation use case).
+// load returns one judgment scoped to its engagement. A scan verifies each judgment that it records, so this must
+// not read the others.
 func (s *Service) load(ctx context.Context, engagementID, id shared.ID) (judgment.Judgment, error) {
-	all, err := s.store.ListByEngagement(ctx, engagementID)
+	j, err := s.store.GetByID(ctx, engagementID, id)
 	if err != nil {
-		return judgment.Judgment{}, fmt.Errorf("load judgment: %w", err)
+		return judgment.Judgment{}, fmt.Errorf("load judgment %s: %w", id, err)
 	}
-	for _, j := range all {
-		if j.ID == id {
-			return j, nil
-		}
-	}
-	return judgment.Judgment{}, fmt.Errorf("judgment %s: %w", id, shared.ErrNotFound)
+	return j, nil
 }
 
 // GovernanceReconciler retries immutable judgment audit outboxes. It has no

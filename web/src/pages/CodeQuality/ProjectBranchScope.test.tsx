@@ -20,6 +20,7 @@ vi.mock('../../lib/api', () => ({
     projectMeasures: vi.fn(),
     listProjectIssues: vi.fn(),
     getProjectIssueHistory: vi.fn(),
+    projectCodeFile: vi.fn(),
     listProjectHotspots: vi.fn(),
     projectDependencyGraph: vi.fn(),
     listProjectSourceFindings: vi.fn(),
@@ -75,6 +76,7 @@ describe('project pages follow the chosen branch', () => {
     } as any)
     vi.mocked(api.projectAnalysisStatus).mockResolvedValue(null)
     vi.mocked(api.getProjectIssueHistory).mockResolvedValue([])
+    vi.mocked(api.projectCodeFile).mockRejectedValue(new Error('source not retained'))
     vi.mocked(api.listQualityGates).mockResolvedValue([])
     vi.mocked(api.projectBranches).mockResolvedValue([{ name: 'main', kind: 'long_lived' }, { name: 'dev', kind: 'short_lived' }])
     vi.mocked(api.listProjectIssues).mockImplementation(async (_key, filter) => page([issue(`on-${filter.branch}`, `Issue on ${filter.branch}`)]))
@@ -101,7 +103,7 @@ describe('project pages follow the chosen branch', () => {
     expect(search.get('branch')).toBe('dev')
     expect(search.get('status')).toBe('open')
     expect(search.get('id')).toBeNull()
-    expect(screen.getByRole('link', { name: 'Open' })).toHaveAttribute('href', `${BASE}/code?branch=dev`)
+    expect(screen.queryByRole('link', { name: 'Open' })).not.toBeInTheDocument()
   })
 
   it('does not add a late page of the previous branch to the new one', async () => {

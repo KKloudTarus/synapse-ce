@@ -5,6 +5,9 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/hotspot"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/issue"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/rule"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 )
@@ -46,5 +49,20 @@ func TestProjectIssueListParams(t *testing.T) {
 				t.Fatalf("want ErrValidation, got %v", err)
 			}
 		})
+	}
+}
+
+func TestSourceMarkerIdentity(t *testing.T) {
+	const id = "rule:main.go:3"
+	for _, loc := range []*finding.SourceLocation{nil, {File: "main.go", StartLine: 3, EndLine: 3}} {
+		want := ""
+		if loc != nil {
+			want = id
+		}
+		i := projectIssueDTO(issue.Issue{SourceLocation: loc, FindingIdentity: id}, "")
+		h := new(Router).projectHotspotDTO(hotspot.Hotspot{SourceLocation: loc, FindingIdentity: id}, "")
+		if i.FindingIdentity != want || h.FindingIdentity != want {
+			t.Fatalf("unexpected source marker identities: issue=%q hotspot=%q", i.FindingIdentity, h.FindingIdentity)
+		}
 	}
 }
