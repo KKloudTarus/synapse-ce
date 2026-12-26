@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -523,6 +525,84 @@ func TestOnlyAConfirmedJudgmentDecidesTheReachability(t *testing.T) {
 						}
 					})
 				}
+			}
+		}
+	}
+}
+
+// A not_reachable that does not prove absence decides nothing. The history shows it as it was recorded.
+func TestAnUnprovenNegativeIsNoVerdict(t *testing.T) {
+	unproven := map[string]judgment.ReachabilityClaim{
+		"blind construct":  {Reachable: judgment.NotReachable, Tier: judgment.Tier2, Confidence: 90, EntrypointsPresent: true, BlindConstructs: []string{"reflection"}},
+		"unknown symbol":   {Reachable: judgment.NotReachable, Tier: judgment.Tier1, Confidence: 90, UnknownSymbols: []string{"dep.vuln"}},
+		"no entry points":  {Reachable: judgment.NotReachable, Tier: judgment.Tier2, Confidence: 90},
+		"bounded analysis": {Reachable: judgment.NotReachable, Tier: judgment.Tier1_5, Confidence: 90},
+	}
+	undecided := judgment.ReachabilityClaim{Reachable: judgment.ReachUnknown, Tier: judgment.Tier1, Confidence: 40, BlindConstructs: []string{"cpp:unresolved_reference:chained_member"}}
+	proven := judgment.ReachabilityClaim{Reachable: judgment.NotReachable, Tier: judgment.Tier2, Confidence: 90, EntrypointsPresent: true}
+	reachable := judgment.ReachabilityClaim{Reachable: judgment.Reachable, Tier: judgment.Tier1, Confidence: 70}
+	for name, claim := range unproven {
+		for _, tc := range []struct {
+			name, label string
+			claims      []judgment.ReachabilityClaim
+			want        judgment.ReachabilityState
+			confidence  int
+			reasons     int
+		}{
+			{"alone", "", []judgment.ReachabilityClaim{claim}, judgment.ReachUnknown, 0, 0},
+			{"finding says reachable", "reachable", []judgment.ReachabilityClaim{claim}, judgment.Reachable, 0, 0},
+			{"before an undecided claim", "", []judgment.ReachabilityClaim{claim, undecided}, judgment.ReachUnknown, 0, 1},
+			{"after an undecided claim", "", []judgment.ReachabilityClaim{undecided, claim}, judgment.ReachUnknown, 0, 1},
+			{"before a proven negative", "", []judgment.ReachabilityClaim{claim, proven}, judgment.NotReachable, 90, 0},
+			{"after a proven negative", "", []judgment.ReachabilityClaim{proven, claim}, judgment.NotReachable, 90, 0},
+			{"before a reachable claim", "", []judgment.ReachabilityClaim{claim, reachable}, judgment.Reachable, 70, 0},
+			{"after a reachable claim", "", []judgment.ReachabilityClaim{reachable, claim}, judgment.Reachable, 70, 0},
+		} {
+			t.Run(name+"/"+tc.name, func(t *testing.T) {
+				service, _, _, _, _, judgments, clock := newBusinessAssetService(t)
+				for i, c := range tc.claims {
+					row, err := judgment.New(shared.ID(fmt.Sprintf("j%d", i)), "e1", judgment.CapReachability, judgment.SubjectFinding, "f1", c, "agent", clock.now.Add(time.Duration(i)*time.Second))
+					if err != nil {
+						t.Fatal(err)
+					}
+					row.State, row.EvidenceScore = judgment.StateConfirmed, 90
+					if err := judgments.Save(context.Background(), row); err != nil {
+						t.Fatal(err)
+					}
+				}
+				got, err := service.findingReachability(context.Background(), "e1", finding.Finding{ID: "f1", Reachability: tc.label})
+				if err != nil || got.State != tc.want || got.Confidence != tc.confidence || len(got.Reasons) != tc.reasons || len(got.History) != len(tc.claims) {
+					t.Fatalf("got %+v, %v, want %s at %d with %d reasons", got, err, tc.want, tc.confidence, tc.reasons)
+				}
+				for i, c := range tc.claims {
+					if h := got.History[i]; h.State != c.Reachable || h.Tier != c.Tier || h.Confidence != c.Confidence {
+						t.Fatalf("history %d = %+v, want %+v as recorded", i, h, c)
+					}
+				}
+			})
+		}
+	}
+}
+
+// The schema of the endpoint names every state and tier that a claim can have.
+func TestTheAssetSchemaListsEveryReachabilityValue(t *testing.T) {
+	spec, err := os.ReadFile(filepath.Join("..", "..", "..", "api", "openapi.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"BusinessAssetReachability", "BusinessAssetReachabilityEvidence"} {
+		_, schema, ok := strings.Cut(string(spec), "\n    "+name+":\n")
+		if !ok {
+			t.Fatalf("no schema %s", name)
+		}
+		for property, values := range map[string][]string{
+			"state": {string(judgment.Reachable), string(judgment.ConditionallyReachable), string(judgment.NotReachable), string(judgment.ReachUnknown)},
+			"tier":  {string(judgment.Tier0), string(judgment.Tier1), string(judgment.Tier1_5), string(judgment.Tier2), string(judgment.TierRuntime)},
+		} {
+			_, rest, _ := strings.Cut(schema, "\n        "+property+": ")
+			line, _, _ := strings.Cut(rest, "\n")
+			if want := "{type: string, enum: [" + strings.Join(values, ", ") + "]}"; line != want {
+				t.Errorf("%s.%s = %s, want %s", name, property, line, want)
 			}
 		}
 	}

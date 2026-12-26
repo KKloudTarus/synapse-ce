@@ -965,8 +965,8 @@ export interface CritiqueClaim {
   confidence: number // 0..100
 }
 
-export type ReachabilityState = 'reachable' | 'not_reachable' | 'unknown'
-export type ReachabilityTier = 'tier-0' | 'tier-1' | 'tier-1.5' | 'tier-2'
+export type ReachabilityState = 'reachable' | 'conditionally_reachable' | 'not_reachable' | 'unknown'
+export type ReachabilityTier = 'tier-0' | 'tier-1' | 'tier-1.5' | 'tier-2' | 'tier-runtime'
 
 // ReachabilityClaim (gated): whether the vulnerable symbol is reachable, at what tier (a
 // deterministic Tier-2 call-graph proof supersedes an LLM Tier-1.5), and the call-path proof chain.

@@ -372,6 +372,12 @@ func (s *Service) findingReachability(ctx context.Context, engagementID shared.I
 		// The history lists every claim. Only a confirmed one says what the finding's reachability is.
 		if row.Publishable() && (selected == nil || claim.Supersedes(selectedClaim)) {
 			selectedCopy := evidence
+			if claim.Reachable == judgment.NotReachable && !claim.SuppressesFinding() {
+				selectedCopy.State = judgment.ReachUnknown // it does not prove absence
+			}
+			if selectedCopy.State == judgment.ReachUnknown {
+				selectedCopy.Confidence = 0 // no verdict to be confident in, whichever claim came first
+			}
 			selected = &selectedCopy
 			selectedClaim = claim
 		}

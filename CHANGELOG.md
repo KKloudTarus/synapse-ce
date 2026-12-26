@@ -550,6 +550,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   its own line. An item that cannot be read makes the `iac` coverage partial, and the warning names the file.
   Exported manifests can show new findings on the next scan.
 
+- **Asset findings no longer show an unproven `not_reachable` as a verdict.** A claim that hit reflection, left a
+  symbol unanswered or had no recorded entry points proves no absence. It now reads as `unknown`, as in the
+  exports, and a finding recorded as `reachable` stays so. The API schema of the asset findings also lists
+  `conditionally_reachable` and `tier-runtime`.
+
 - **A Kubernetes manifest that repeats itself through YAML aliases no longer holds up a scan.** The work on
   objects that use aliases is limited in proportion to the size of the file. An object that passes the limit is
   not checked, makes the `iac` coverage partial, and its file is named in the warning. All other objects keep their
