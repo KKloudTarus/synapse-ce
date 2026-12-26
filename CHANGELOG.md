@@ -326,6 +326,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Sanitized DAST response records keep HSTS and cookie policy uncertainty (#2020).** Two valid
+  `Strict-Transport-Security` headers that disagree on `max-age` or a directive, and the same cookie
+  set twice with different `Secure`, `HttpOnly` or `SameSite` flags, are now recorded as `conflicting`
+  instead of collapsing to `supported`. A cookie header without a non-empty name and `=` pair is
+  recorded as `malformed`, and a bare, redacted or unrecognized header token reads as `unassessable`
+  rather than weak. Merging responses for one endpoint keeps those states, and repeated serialization
+  of sealed HEAD, session and scan policy evidence keeps them without storing raw header or cookie values.
 - **Container images that carry `synapse-ast` now ship `LICENSE` and `NOTICE` (#2555).** The `full` and
   `production` targets of `deploy/Dockerfile` copied `synapse-ast` and the Liberation Sans font license but
   left out `LICENSE` and `NOTICE`, and `Dockerfile.cli` copied `NOTICE` without `LICENSE`. Both `deploy/Dockerfile`
