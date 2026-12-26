@@ -532,6 +532,9 @@ func stripTomlComments(manifest string) string {
 				}
 			}
 			end = min(end+len(delimiter), len(manifest))
+			for extra := 0; len(delimiter) == 3 && extra < 2 && end < len(manifest) && manifest[end] == c; extra++ {
+				end++ // the string can end in two quotes of its own
+			}
 		}
 		out.WriteString(manifest[i:end])
 		i = end

@@ -463,6 +463,7 @@ func TestCargoReferencesIntoOutputMakeTheScanPartial(t *testing.T) {
 		"hash in a string":          {"Cargo.toml", pkg + "[dependencies]\nx = { version = \"a\\\"#\", path = \"vendor/foo\" }\n", true},
 		"member of a member":        {"tools/Cargo.toml", "[workspace]\nmembers = [\"../vendor/foo\"]\n", true},
 		"bracket in a comment":      {"Cargo.toml", pkg + "description = \"\"\"\nAn app # one\n\"\"\"\n[workspace]\nmembers = [\n  \"app\", # it's own [code]\n  \"vendor/foo\",\n]\n", true},
+		"quote before the end":      {"Cargo.toml", pkg + "[dependencies]\nx = { a = \"\"\"b\"\"\"\", c = \"#\", path = \"vendor/foo\" }\n", true},
 		"list in a string":          {"Cargo.toml", "[workspace]\nmembers = [\"members = [\", \"vendor/foo\"]\n", true},
 		"parent of every directory": {"Cargo.toml", "[workspace]\nmembers = [\"a/**/../vendor/foo\"]\n", true},
 		"class with a caret":        {"Cargo.toml", "[workspace]\nmembers = [\"[^v]endor/foo\"]\n", true},
