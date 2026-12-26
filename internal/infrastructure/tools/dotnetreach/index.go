@@ -52,10 +52,10 @@ func (Loader) LoadReachabilityData(ctx context.Context, dir string, packages []s
 	merged := map[string]PackageAssemblies{}
 	dependents := map[string]bool{}
 	restored := map[string]bool{}
-	found, allFound := srcimports.DotNetProjects(ctx, dir)
-	unseen := !allFound
-	projects := make(map[string]bool, len(found)) // by lowercased path, because on Windows a reference can differ in case
-	for _, project := range found {
+	build := srcimports.ReadDotNetBuild(ctx, dir)
+	unseen := build.OtherCode
+	projects := make(map[string]bool, len(build.Projects)) // by lowercased path, because on Windows a reference can differ in case
+	for _, project := range build.Projects {
 		projects[strings.ToLower(project.Path)] = true
 	}
 	for _, graph := range graphs {
@@ -91,8 +91,15 @@ func (Loader) LoadReachabilityData(ctx context.Context, dir string, packages []s
 	}
 
 	// Nothing tells what a project without a restore graph uses through other packages.
-	for _, project := range found {
+	for _, project := range build.Projects {
 		unseen = unseen || !project.ReferencesNone && !restored[strings.ToLower(project.Path)]
+	}
+	// A package that no graph has was added after the last restore, so nothing tells what it depends on.
+	for id := range build.Packages {
+		if _, ok := merged[id]; !ok {
+			unseen = true
+			break
+		}
 	}
 
 	out := map[string]ports.NuGetPackageNamespaces{}
@@ -112,14 +119,16 @@ func (Loader) LoadReachabilityData(ctx context.Context, dir string, packages []s
 		// A degraded assets walk means a graph we could not read might carry more of this package's
 		// namespaces, so its set cannot be treated as complete.
 		pn := ports.NuGetPackageNamespaces{Complete: pa.Complete && assetsComplete, HasDependents: unseen || dependents[id]}
-		set := map[string]bool{}
+		set, assemblies, urls := map[string]bool{}, map[string]bool{}, map[string]bool{}
 		for _, path := range pa.Paths {
 			if assembliesRead >= maxAssembliesLU {
 				pn.Complete = false
 				break
 			}
 			assembliesRead++
-			names, complete, err := readAssemblyNamespaces(path)
+			base := strings.ToLower(filepath.Base(path))
+			assemblies[strings.TrimSuffix(base, filepath.Ext(base))] = true
+			names, complete, err := readAssemblyNamespaces(path, urls)
 			if err != nil || !complete {
 				pn.Complete = false // fail closed: an unreadable or forwarder-bearing assembly hides namespaces
 			}
@@ -127,14 +136,15 @@ func (Loader) LoadReachabilityData(ctx context.Context, dir string, packages []s
 				set[ns] = true
 			}
 		}
-		pn.Namespaces = sortedKeys(set)
+		pn.Namespaces, pn.Assemblies, pn.XMLNamespaces = sortedKeys(set), sortedKeys(assemblies), sortedKeys(urls)
 		out[id] = pn
 	}
 	return out, true, nil
 }
 
-// readAssemblyNamespaces reads one assembly file (bounded) and returns its exported namespaces.
-func readAssemblyNamespaces(path string) ([]string, bool, error) {
+// readAssemblyNamespaces reads one assembly file (bounded) and returns its exported namespaces. It adds the XML namespaces
+// to urls.
+func readAssemblyNamespaces(path string, urls map[string]bool) ([]string, bool, error) {
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() || info.Size() > maxAssemblyBytes {
 		return nil, false, os.ErrInvalid
@@ -143,6 +153,7 @@ func readAssemblyNamespaces(path string) ([]string, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
+	addXMLNamespaces(urls, data)
 	return ExportedNamespaces(data)
 }
 

@@ -87,6 +87,7 @@ var csharpNamespaceRe = regexp.MustCompile(`(?im)^\s*namespace\s+([A-Za-z_][A-Za
 // dotnetSkip leaves out build output beside a project, and each unpacked package below packages/. A packages/
 // directory itself is read, because a repository can keep its own projects there.
 var dotnetSkip = skipRules{
+	markup: isXAML,
 	dirs:   map[string]bool{".git": true, "node_modules": true},
 	unread: []string{".fsproj"},
 	output: map[string]bool{"bin": true, "obj": true},
@@ -105,13 +106,19 @@ var dotnetSkip = skipRules{
 
 // ScanImports walks dir and returns the namespace references it can observe.
 func (s *DotNetScanner) ScanImports(ctx context.Context, dir string) (ports.SourceImportGraph, error) {
-	walker := newSourceWalker(s.limits, []string{".cs", ".vb", ".cshtml", ".razor"}, dotnetSkip)
+	walker := newSourceWalker(s.limits, []string{".cs", ".vb", ".cshtml", ".razor", ".xaml", ".axaml"}, dotnetSkip)
 	own := newOwnPackages(dir, s.limits)
 	defer own.close()
 	scan, err := walker.walk(ctx, dir, func(p string, content []byte, out *scanAccumulator) {
+		if isXAML(p) {
+			emitXAMLReferences(out, string(content))
+			return
+		}
 		raw := stripDotNetSourceComments(p, string(content))
 		emitDotNetReferences(out, raw, own.packageOf(p))
 		emitDotNetReflection(out, raw, p)
+		emitXMLNamespaceDefinitions(out, raw)
+		emitXAMLResources(out, raw)
 	})
 	if err != nil {
 		return ports.SourceImportGraph{}, err
@@ -228,29 +235,6 @@ func (o *ownPackages) inheritsMSBuild(dir string) bool {
 		o.inherits[dir] = inherits
 	}
 	return inherits
-}
-
-// DotNetProject is a C#, VB or F# project that the import scan covers.
-type DotNetProject struct {
-	Path           string // of the project file, relative to the scan root and with slashes
-	ReferencesNone bool   // no package, project or file. False when that is unclear.
-}
-
-// DotNetProjects lists the projects below dir, without those in directories that the import scan leaves out. complete is
-// false when some may be missing.
-func DotNetProjects(ctx context.Context, dir string) (projects []DotNetProject, complete bool) {
-	limits := defaultScanLimits()
-	own := newOwnPackages(dir, limits)
-	defer own.close()
-	if own.root == nil {
-		return nil, false
-	}
-	complete = walkNuGetManifests(ctx, own.root, limits, func(p string) {
-		if dotnetSkip.manifest(path.Base(p)) {
-			projects = append(projects, DotNetProject{Path: p, ReferencesNone: own.project(path.Dir(p)).referencesNone})
-		}
-	})
-	return projects, complete
 }
 
 // holdsFile reports whether entries has one of the names, in any case, as MSBuild finds them on Windows.
