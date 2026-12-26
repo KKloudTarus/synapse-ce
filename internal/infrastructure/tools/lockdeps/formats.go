@@ -373,6 +373,12 @@ func readComposer(content []byte, local func(string) bool, out *found) bool {
 		if p.Type == "composer-plugin" || p.Extra["laravel"] != nil || p.Autoload["files"] != nil {
 			out.program(p.Name, "") // it is loaded without being named
 		}
+		for _, standard := range []string{"psr-4", "psr-0"} { // a setting or a script can name a class
+			namespaces, _ := p.Autoload[standard].(map[string]any)
+			for namespace := range namespaces {
+				out.program(p.Name, strings.Trim(namespace, `\`))
+			}
+		}
 		if p.Dist.Type == "path" && local(p.Dist.URL) {
 			continue
 		}

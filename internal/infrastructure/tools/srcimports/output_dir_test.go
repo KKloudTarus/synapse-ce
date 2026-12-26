@@ -39,7 +39,7 @@ func TestADirectoryNameIsNoProofOfBuildOutput(t *testing.T) {
 		},
 		"php": {
 			NewPHPScanner(), PHPCandidates, "composer", "acme/unused",
-			map[string]string{"composer.json": `{"require":{"acme/unused":"^1"}}`, "app.php": "<?php\nuse Monolog\\Logger;\n"},
+			map[string]string{"composer.json": `{"require":{"acme/unused":"^1"}}`, "composer.lock": unusedLock, "app.php": "<?php\nuse Monolog\\Logger;\n"},
 			"<?php\nuse Acme\\Unused\\Client;\n",
 			[]string{"cache/x.php", "src/cache/x.php", "src/var/x.php", "src/vendor/x.php"},
 			[]string{"var/cache/x.php", "vendor/acme/x.php"},
@@ -47,7 +47,7 @@ func TestADirectoryNameIsNoProofOfBuildOutput(t *testing.T) {
 		},
 		"rust": {
 			NewRustScanner(), RustCandidates, "cargo", "openssl",
-			map[string]string{"Cargo.toml": "[dependencies]\nopenssl = \"0.10\"\n", "src/main.rs": "use serde::Serialize;\n", "crates/a/Cargo.toml": "[package]\n"},
+			map[string]string{"Cargo.toml": "[dependencies]\nopenssl = \"0.10\"\nserde = \"1\"\n", "src/main.rs": "use serde::Serialize;\n", "crates/a/Cargo.toml": "[package]\n"},
 			"use openssl::ssl;\n",
 			[]string{"src/target/mod.rs", "src/vendor/mod.rs"},
 			[]string{"target/debug/build/x.rs", "crates/a/target/x.rs", "vendor/openssl/lib.rs"},

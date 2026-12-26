@@ -14,6 +14,10 @@ type SourceImportGraph struct {
 	// It is affirmative evidence, but consumers must keep its result partial rather than treating the
 	// observation as an unconditional proof path.
 	ConditionalPackages []string
+	// PossiblePackages are packages, lowercased, that source can use under a name that this scan cannot tie to them.
+	// They get no negative conclusion, and neither does any package when AnyPackage is set.
+	PossiblePackages []string
+	AnyPackage       bool
 	// Entrypoints are the discovered entrypoints, kept as provenance for the sealed proof. They are
 	// discovered structurally, not verified to execute.
 	Entrypoints []string

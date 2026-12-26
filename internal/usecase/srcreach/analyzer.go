@@ -108,6 +108,11 @@ func (a *Analyzer) Analyze(ctx context.Context, dir string, subjects []string) (
 		conditional[strings.ToLower(strings.TrimSpace(name))] = true
 	}
 
+	possible := make(map[string]bool, len(graph.PossiblePackages))
+	for _, name := range graph.PossiblePackages {
+		possible[strings.ToLower(name)] = true
+	}
+
 	results := make([]reachability.Result, 0, len(subjects))
 	seen := make(map[string]bool, len(subjects))
 	for _, subject := range subjects {
@@ -128,8 +133,13 @@ func (a *Analyzer) Analyze(ctx context.Context, dir string, subjects []string) (
 				break
 			}
 		}
-		if !result.Reachable && !direct[strings.ToLower(strings.TrimSpace(subject))] {
-			continue // its parent loads a transitive package, so the absence of an import proves nothing about it
+		if name := strings.ToLower(strings.TrimSpace(subject)); !result.Reachable {
+			if !direct[name] {
+				continue // its parent loads a transitive package, so the absence of an import proves nothing about it
+			}
+			if graph.AnyPackage || possible[name] {
+				continue // source can use it under another name
+			}
 		}
 		results = append(results, result)
 	}

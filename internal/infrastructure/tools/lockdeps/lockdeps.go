@@ -37,6 +37,7 @@ type found struct {
 	locked          map[string]bool     // by name and version
 	depended        map[string]bool
 	programs        map[string][]string
+	known           map[[2]string]bool   // the entries of programs
 	aliases         map[string][]string  // the packages that are installed under another name
 	dir             string               // directory of the current lock or manifest
 	crates          map[string][2]string // crate identity by manifest directory
@@ -51,7 +52,8 @@ func (f *found) lock(name, version string) {
 // program records a command that the package name installs. An empty command has an unknown name.
 func (f *found) program(name, command string) {
 	key := f.name(name)
-	if !slices.Contains(f.programs[key], command) {
+	if entry := [2]string{key, command}; !f.known[entry] {
+		f.known[entry] = true
 		f.programs[key] = append(f.programs[key], command)
 	}
 }
@@ -125,7 +127,7 @@ func (Reader) Dependents(ctx context.Context, dir, purlType string, remaining *i
 		return ports.DependentPackages{}, err
 	}
 	defer func() { _ = root.Close() }()
-	out := &found{name: eco.name, locked: map[string]bool{}, depended: map[string]bool{}, aliases: map[string][]string{}, programs: map[string][]string{}, crates: map[string][2]string{}}
+	out := &found{name: eco.name, locked: map[string]bool{}, depended: map[string]bool{}, aliases: map[string][]string{}, programs: map[string][]string{}, known: map[[2]string]bool{}, crates: map[string][2]string{}}
 	complete := true
 	entries, files := 0, 0
 	projects := map[string]bool{}

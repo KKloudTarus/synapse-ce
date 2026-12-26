@@ -71,6 +71,10 @@ type scanAccumulator struct {
 	excluded            map[string]bool // paths of the directories that were left out as build output
 	cargoTargets        map[string]bool // paths and patterns that Cargo manifests list, from the scan root
 	cargoTargetBytes    int
+	crates              map[string]rustCrate // by the directory of the manifest
+	locks               []string             // paths of the composer.lock files
+	possiblePackages    []string
+	anyPackage          bool
 }
 
 func newScanAccumulator() *scanAccumulator {
@@ -80,6 +84,7 @@ func newScanAccumulator() *scanAccumulator {
 		reasons:             map[string]bool{},
 		excluded:            map[string]bool{},
 		cargoTargets:        map[string]bool{},
+		crates:              map[string]rustCrate{},
 	}
 }
 
@@ -144,6 +149,8 @@ func (a *scanAccumulator) graph() ports.SourceImportGraph {
 	return ports.SourceImportGraph{
 		ImportedPackages:    packages,
 		ConditionalPackages: conditionalPackages,
+		PossiblePackages:    normalizeNames(a.possiblePackages),
+		AnyPackage:          a.anyPackage,
 		Entrypoints:         entrypoints,
 		CoverageReasons:     reasons,
 		FilesScanned:        a.files,
@@ -173,6 +180,7 @@ type skipRules struct {
 	// a file that manifest accepts. Anywhere else it is read like any other directory.
 	output   map[string]bool
 	manifest func(name string) bool
+	lock     string // name of the lock files whose paths the scan needs, or ""
 	// installed reports whether the directory dir with these entries is one unpacked dependency. It is asked for the
 	// directories below a directory named installedUnder, unless a project there holds them.
 	installedUnder string
@@ -338,7 +346,11 @@ func (w *sourceWalker) walk(ctx context.Context, dir string, visit func(path str
 				}
 			}
 			out.addCargoTargets(path.Dir(p), cargoListEntries(text))
+			out.crates[path.Dir(p)] = readRustCrate(text)
 			return nil
+		}
+		if w.skip.lock != "" && d.Name() == w.skip.lock {
+			out.locks = append(out.locks, p)
 		}
 		if !d.Type().IsRegular() || !w.supported(p) {
 			return nil

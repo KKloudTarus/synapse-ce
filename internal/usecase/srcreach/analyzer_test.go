@@ -263,3 +263,28 @@ func TestUnreadableManifestRefuses(t *testing.T) {
 		t.Fatal("without a manifest, direct and transitive cannot be told apart, so the analysis must refuse")
 	}
 }
+
+func TestAPackageThatSourceCanNameAnotherWayGetsNoNegative(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		graph ports.SourceImportGraph
+		want  int
+	}{
+		{ports.SourceImportGraph{}, 3},
+		{ports.SourceImportGraph{PossiblePackages: []string{"b"}}, 2},
+		{ports.SourceImportGraph{AnyPackage: true}, 1},
+	} {
+		tc.graph.ImportedPackages, tc.graph.FilesScanned = []string{"a"}, 1
+		a, err := New(fakeScanner{lang: "cargo", graph: tc.graph}, identityCandidates, allDirect("a", "b", "c"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		analysis, err := a.Analyze(t.Context(), "/ws", []string{"a", "B", "c"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(analysis.Results) != tc.want || !analysis.Results[0].Reachable {
+			t.Errorf("%+v: results = %+v, want %d", tc.graph, analysis.Results, tc.want)
+		}
+	}
+}

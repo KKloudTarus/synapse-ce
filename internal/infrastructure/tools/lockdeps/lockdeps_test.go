@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
 func write(t *testing.T, root string, files map[string]string) {
@@ -740,7 +742,7 @@ snapshots:
 {"name": "vendor/provider", "extra": {"laravel": {"providers": ["X"]}}}, {"name": "vendor/files", "autoload": {"files": ["x.php"]}},
 {"name": "vendor/plugin", "type": "composer-plugin"},
 {"name": "vendor/plain", "version": "1.0.0", "extra": [], "autoload": {"psr-4": {"X\\": "src/"}}}], "packages-dev": []}`,
-			map[string][]string{"vendor/provider": {""}, "vendor/files": {""}, "vendor/plugin": {""}, "squizlabs/php_codesniffer": {"phpcbf", "phpcs"}}},
+			map[string][]string{"vendor/provider": {""}, "vendor/files": {""}, "vendor/plugin": {""}, "vendor/plain": {"X"}, "squizlabs/php_codesniffer": {"phpcbf", "phpcs"}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -772,5 +774,27 @@ func TestOptionalDependenciesCount(t *testing.T) {
 		if err != nil || !got.Complete || !got.Depended["child"] {
 			t.Errorf("%s: %+v, %v, want child as a dependency", tc.file, got, err)
 		}
+	}
+}
+
+func TestDependentsTakesLinearTimeForNamespaces(t *testing.T) {
+	var lock strings.Builder
+	lock.WriteString(`{"packages": [{"name": "a/b", "version": "1", "autoload": {"psr-4": {"x": ""`)
+	for i := range 100_000 {
+		fmt.Fprintf(&lock, `, "N%d\\\\": ""`, i)
+	}
+	lock.WriteString(`}}}]}`)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "composer.lock"), []byte(lock.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	remaining := int64(ports.MaxDependencyBytes)
+	start := time.Now()
+	got, err := Reader{}.Dependents(t.Context(), dir, "composer", &remaining)
+	if err != nil || len(got.Programs["a/b"]) != 100_001 {
+		t.Errorf("%d names, %v", len(got.Programs["a/b"]), err)
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Errorf("took %v", d)
 	}
 }
