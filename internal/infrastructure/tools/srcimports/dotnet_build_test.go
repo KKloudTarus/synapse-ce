@@ -216,27 +216,27 @@ func TestReadDotNetBuildVersions(t *testing.T) {
 		"replaced reference":            {`<ItemGroup><PackageReference Remove="A" /><PackageReference Include="A" Version="2.0" /></ItemGroup>`, central(`<PackageReference Include="A" Version="1.0" />`), ":a=?"},
 		"other kind of reference":       {reference(` /><LatestPackageReference Include="A" Version="1.0" />`), central(`<PackageVersion Include="A" Version="3.0" />`), ":a=?"},
 
-		"reference at times":         {reference(` Version="1.0" Condition="'$(CI)' == 'true'" />`), "", ":a=~1.0"},
+		"reference at times":         {reference(` Version="1.0" Condition="'$(CI)' == 'true'" />`), "", ":a=1.0"},
 		"also at other times":        {reference(` Version="1.0" Condition="'$(CI)' == 'true'" /><PackageReference Include="A" Version="1.0" />`), "", ":a=1.0"},
-		"function of the framework":  {two + reference(` Version="1.0" Condition="!$(TargetFramework.StartsWith('net4'))" />`), "", "net6.0:a=~1.0 net8.0:a=~1.0"},
-		"choice":                     {net8 + `<Choose><When Condition="'$(TargetFramework)' == 'net8.0'">` + reference(` Version="1.0" />`) + `</When></Choose>`, "", "net8.0:a=~1.0"},
+		"function of the framework":  {two + reference(` Version="1.0" Condition="!$(TargetFramework.StartsWith('net4'))" />`), "", "net6.0:a=1.0 net8.0:a=1.0"},
+		"choice":                     {net8 + `<Choose><When Condition="'$(TargetFramework)' == 'net8.0'">` + reference(` Version="1.0" />`) + `</When></Choose>`, "", "net8.0:a=1.0"},
 		"condition in parentheses":   {two + reference(` Version="1.0" Condition="('$(TargetFramework)' == 'net8.0' or false) and true" />`), "", "net8.0:a=1.0"},
 		"only added by a target":     {`<Target Name="x">` + reference(` Version="1.0" />`) + `</Target>`, "", ":a=?"},
 		"version of the own package": {reference(` />`) + `<Target Name="x"><PropertyGroup><PackageVersion>$(V)</PackageVersion></PropertyGroup></Target>`, central(`<PackageVersion Include="A" Version="1.0" />`), ":a=1.0"},
 
 		"framework of a property":   {`<PropertyGroup><T>net6.0;net8.0</T><TargetFrameworks>$(T);net9.0</TargetFrameworks></PropertyGroup>` + reference(` Version="1.0" />`), "", "net6.0:a=1.0 net8.0:a=1.0 net9.0:a=1.0"},
-		"framework not certain":     {`<PropertyGroup><T Condition="'$(CI)' == 'true'">net6.0</T><TargetFrameworks>$(T);net9.0</TargetFrameworks></PropertyGroup>` + reference(` Version="1.0" Condition="'$(TargetFramework)' == 'net6.0'" />`), "", ":a=~?"},
+		"framework not certain":     {`<PropertyGroup><T Condition="'$(CI)' == 'true'">net6.0</T><TargetFrameworks>$(T);net9.0</TargetFrameworks></PropertyGroup>` + reference(` Version="1.0" Condition="'$(TargetFramework)' == 'net6.0'" />`), "", ":a=?"},
 		"framework over a property": {net8 + reference(` Version="1.0" />`), `<PropertyGroup><TargetFramework>$(T)</TargetFramework></PropertyGroup>`, "net8.0:a=1.0"},
 		"framework by default":      {`<PropertyGroup><TargetFramework Condition="'$(TargetFramework)' == ''">net8.0</TargetFramework></PropertyGroup>` + reference(` Version="1.0" />`), "", "net8.0:a=1.0"},
-		"framework at times":        {`<PropertyGroup><TargetFrameworks>net8.0</TargetFrameworks><TargetFrameworks Condition="'$(OS)' == 'Windows_NT'">$(TargetFrameworks);net8.0-windows</TargetFrameworks></PropertyGroup>` + reference(` Version="1.0" />`), "", "net8.0:a=1.0 ~net8.0-windows:a=1.0"},
+		"framework at times":        {`<PropertyGroup><TargetFrameworks>net8.0</TargetFrameworks><TargetFrameworks Condition="'$(OS)' == 'Windows_NT'">$(TargetFrameworks);net8.0-windows</TargetFrameworks></PropertyGroup>` + reference(` Version="1.0" />`), "", "net8.0-windows:a=1.0 net8.0:a=1.0"},
 		"framework without an SDK":  {`<PropertyGroup><TargetFrameworkVersion>v4.7.2</TargetFrameworkVersion></PropertyGroup>` + reference(` Version="1.0" />`), "", "net472:a=1.0"},
 		"other version of the kind": {`<PropertyGroup><TargetFrameworkVersion>v8.0</TargetFrameworkVersion></PropertyGroup>` + reference(` Version="1.0" />`), "", ":a=?"},
 		"no framework anywhere":     {`<!-- TargetFramework -->` + reference(` Version="1.0" />`), "", ":a=?"},
 		"too many frameworks":       {`<PropertyGroup><TargetFrameworks>` + manyFrameworks + `</TargetFrameworks></PropertyGroup>` + reference(` Version="1.0" />`), "", ":a=?"},
 
 		"condition in a target":       {`<Target Name="x" Condition="'$(CI)' == 'true'">` + reference(` Version="1.0" />`) + `</Target>`, "", ":a=?"},
-		"condition around another":    {`<ItemGroup Condition="'$(CI)' == 'true'"><PackageReference Include="A" Version="1.0" Condition="true" /></ItemGroup>`, "", ":a=~1.0"},
-		"no framework in an old file": {`<PropertyGroup><TargetFrameworkVersion>v4.7.2</TargetFrameworkVersion></PropertyGroup>` + reference(` Version="1.0" Condition="'$(TargetFramework)' != 'net472'" />`), "", "net472:a=~1.0"},
+		"condition around another":    {`<ItemGroup Condition="'$(CI)' == 'true'"><PackageReference Include="A" Version="1.0" Condition="true" /></ItemGroup>`, "", ":a=1.0"},
+		"no framework in an old file": {`<PropertyGroup><TargetFrameworkVersion>v4.7.2</TargetFrameworkVersion></PropertyGroup>` + reference(` Version="1.0" Condition="'$(TargetFramework)' != 'net472'" />`), "", "net472:a=1.0"},
 		"long framework":              {`<PropertyGroup><TargetFramework>` + strings.Repeat("a", 5_000) + `</TargetFramework></PropertyGroup>` + reference(` Version="1.0" />`), "", ":a=?"},
 
 		"for one framework":         {net8 + reference(` Version="1.0" Condition="'$(TargetFramework)' == 'net48'" /><PackageReference Include="A" Version="2.0" Condition="'$(TargetFramework)' == 'net8.0'" />`), "", "net8.0:a=2.0"},
@@ -247,7 +247,7 @@ func TestReadDotNetBuildVersions(t *testing.T) {
 		"framework replaced":            {net8 + reference(` Version="1.0" />`), `<PropertyGroup><TargetFramework>net6.0</TargetFramework></PropertyGroup>`, "net8.0:a=1.0"},
 		"frameworks replaced":           {two + reference(` Version="1.0" />`), `<PropertyGroup><TargetFramework>net5.0</TargetFramework></PropertyGroup>`, "net6.0:a=1.0 net8.0:a=1.0"},
 		"frameworks before a framework": {net8 + reference(` Version="1.0" />`), `<PropertyGroup><TargetFrameworks>net6.0</TargetFrameworks></PropertyGroup>`, "net6.0:a=1.0 net8.0:a=1.0"},
-		"framework set at times":        {`<PropertyGroup><TargetFramework Condition="'$(CI)' == 'true'">net8.0</TargetFramework></PropertyGroup>` + reference(` Version="1.0" />`), `<PropertyGroup><TargetFramework>net6.0</TargetFramework></PropertyGroup>`, "net6.0:a=1.0 ~net8.0:a=1.0"},
+		"framework set at times":        {`<PropertyGroup><TargetFramework Condition="'$(CI)' == 'true'">net8.0</TargetFramework></PropertyGroup>` + reference(` Version="1.0" />`), `<PropertyGroup><TargetFramework>net6.0</TargetFramework></PropertyGroup>`, "net6.0:a=1.0 net8.0:a=1.0"},
 		"framework added":               {`<PropertyGroup><TargetFrameworks>$(TargetFrameworks);net8.0</TargetFrameworks></PropertyGroup>` + reference(` Version="1.0" />`), `<PropertyGroup><TargetFrameworks>net6.0</TargetFrameworks></PropertyGroup>`, "net6.0:a=1.0 net8.0:a=1.0"},
 
 		"no central versions": {`<PropertyGroup><ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally></PropertyGroup>` + reference(` /><PackageReference Include="B" Version="2.0" />`), central(`<PackageVersion Include="A" Version="1.0" /><PackageVersion Include="B" Version="1.0" />`), ":a=? :b=2.0"},
@@ -257,7 +257,7 @@ func TestReadDotNetBuildVersions(t *testing.T) {
 		"removed":                   {reference(` Version="1.0" /><PackageReference Remove="A" Condition="'$(CI)' == 'true'" />`), "", ":a=?"},
 		"changed by a target":       {reference(` Version="1.0" />`) + `<Target Name="x"><ItemGroup><PackageReference Update="A" Version="2.0" /></ItemGroup></Target>`, "", ":a=?"},
 		"only changed by a target":  {reference(` />`) + `<Target Name="x"><ItemGroup><PackageReference Update="A" Version="2.0" /></ItemGroup></Target>`, "", ":a=?"},
-		"framework of a target":     {`<Target Name="x"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Target>` + reference(` Version="1.0" />`), `<PropertyGroup><TargetFramework>net6.0</TargetFramework></PropertyGroup>`, "net6.0:a=1.0 ~net8.0:a=1.0"},
+		"framework of a target":     {`<Target Name="x"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Target>` + reference(` Version="1.0" />`), `<PropertyGroup><TargetFramework>net6.0</TargetFramework></PropertyGroup>`, "net6.0:a=1.0 net8.0:a=1.0"},
 		"only of an unknown":        {reference(` />`), central(`<PackageVersion Include="$(N)" Version="3.0" />`), ":a=?"},
 		"removed by a target":       {reference(` Version="1.0" />`) + `<Target Name="x"><ItemGroup><PackageReference Remove="A" /></ItemGroup></Target>`, "", ":a=?"},
 		"property set by a target":  {reference(` Version="$(V)" />`) + `<Target Name="x"><PropertyGroup><V>1.0</V></PropertyGroup></Target>`, "", ":a=?"},
@@ -290,10 +290,9 @@ func TestReadDotNetBuildVersions(t *testing.T) {
 		writeFile(t, filepath.Join(dir, "Directory.Packages.props"), "<Project>"+tc.shared+"</Project>")
 		build := ReadDotNetBuild(t.Context(), dir)
 		var got []string
-		mark := map[bool]string{true: "~"}
 		for framework, asked := range build.Projects[0].Asked {
 			for id, version := range asked.Packages {
-				got = append(got, mark[asked.Optional]+framework+":"+id+"="+mark[version.Optional]+cmp.Or(version.Version, "?"))
+				got = append(got, framework+":"+id+"="+cmp.Or(version.Version, "?"))
 			}
 		}
 		slices.Sort(got)
@@ -371,8 +370,8 @@ func TestReadDotNetBuildAskedOfUncertainImports(t *testing.T) {
 		packages := map[string]AskedVersion{}
 		want := map[string]AskedPackages{"net8.0": {Packages: packages}}
 		if project.Path == "app.csproj" {
-			packages["a"] = AskedVersion{Version: "1.0", Optional: true}
-			want["net5.0"], want["net6.0"] = AskedPackages{Packages: packages}, AskedPackages{Optional: true, Packages: packages}
+			packages["a"] = AskedVersion{Version: "1.0"}
+			want["net5.0"], want["net6.0"] = AskedPackages{Packages: packages}, AskedPackages{Packages: packages}
 		}
 		if !reflect.DeepEqual(project.Asked, want) {
 			t.Errorf("%s: %v, want %v", project.Path, project.Asked, want)
@@ -623,5 +622,29 @@ func TestMSBuildPropertyWorkBudget(t *testing.T) {
 	_, state := b.resolve("$(X)/test", file, project, ".")
 	if state != pathUnclear || !b.unclear {
 		t.Fatal("property definitions must consume work budget")
+	}
+}
+
+func TestMSBuildAskedStopsWhenWorkCannotContinue(t *testing.T) {
+	for name, tc := range map[string]struct {
+		work      int
+		cancelled func() bool
+	}{
+		"exhausted":                {maxMSBuildWork, func() bool { return false }},
+		"cancelled":                {0, func() bool { return true }},
+		"exhausted during version": {maxMSBuildWork - 1, func() bool { return false }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			project := &msbuildProject{
+				packages: map[string]bool{"a": true, "b": true},
+				read:     []*msbuildFile{{frameworkSets: []frameworkSet{{text: "net8.0"}}, versions: map[string][]*msbuildVersion{"a": {{includes: true}}}}},
+				asked:    map[string]AskedPackages{"previous": {}},
+			}
+			b := msbuildReader{work: tc.work, cancelled: tc.cancelled}
+			b.addAsked(project)
+			if !b.unclear || len(project.asked) != 0 {
+				t.Fatalf("stopped work should leave no partial frameworks: unclear=%v, asked=%v", b.unclear, project.asked)
+			}
+		})
 	}
 }

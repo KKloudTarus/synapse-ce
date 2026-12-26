@@ -191,7 +191,7 @@ func (assets assetsFile) restored(asked map[string]srcimports.AskedPackages) boo
 		recorded[name] = true
 	}
 	for name, framework := range asked {
-		if !recorded[name] && !framework.Optional && len(framework.Packages) > 0 {
+		if !recorded[name] && len(framework.Packages) > 0 {
 			return false
 		}
 	}
@@ -199,12 +199,7 @@ func (assets assetsFile) restored(asked map[string]srcimports.AskedPackages) boo
 }
 
 func samePackages(asked map[string]srcimports.AskedVersion, recorded map[string]askedPackage) bool {
-	missing := 0
-	for _, version := range asked {
-		if !version.Optional {
-			missing++
-		}
-	}
+	missing := len(asked)
 	for id, dependency := range recorded {
 		version, known := asked[strings.ToLower(id)]
 		if !known && dependency.AutoReferenced {
@@ -213,9 +208,7 @@ func samePackages(asked map[string]srcimports.AskedVersion, recorded map[string]
 		if want := normalRange(version.Version); want == "" || want != normalRange(cmp.Or(dependency.Override, dependency.Version)) {
 			return false
 		}
-		if !version.Optional {
-			missing--
-		}
+		missing--
 	}
 	return missing == 0
 }

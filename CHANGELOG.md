@@ -126,6 +126,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   workspace byte cap, and platform names read from a registry are sanitized and listed at most 32 at a
   time.
 
+- **Findings that an image scan stores on the server name the image (#1987).** `synapse-cli scan --image --engagement`
+  already sent the platform, the image digest and the index digest, but the server dropped them, so the same
+  finding on two platforms gave two rows that looked alike. The **Imported** tab now shows the platform and the
+  digest, and the API returns them in `image`. Findings imported earlier stay without them.
+
 - **Swift has a security rule pack in pattern SAST (#2095).** A Swift tree was admitted, reported
   complete, and produced only language-agnostic findings, because no SAST rule targeted Swift. Fourteen
   `swift-` rules now cover SQL statements and `NSPredicate` format strings built with `\( )`

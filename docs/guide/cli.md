@@ -447,7 +447,8 @@ Rules that apply to `--platform`:
   `synapse.imageIndexPlatform`, on the run and on each result. When an image index has platforms that were not
   scanned, SARIF also names them in `invocations[0].toolExecutionNotifications`. A finding stored with
   `--engagement` names the platform in its message, and its fingerprint differs per platform, unless two image
-  configurations name the same one. The stored finding does not hold the digest.
+  configurations name the same one. The server stores the four values with the finding, and the **Imported** tab
+  shows the platform and the digest.
 - `all` resolves the tag once and pins every platform's pull to that index digest, selecting each entry
   by its manifest digest. A tag pushed again during the run cannot mix two pushes into one result: the
   pulls keep reading the index the run started from, and a pull fails if the registry no longer serves

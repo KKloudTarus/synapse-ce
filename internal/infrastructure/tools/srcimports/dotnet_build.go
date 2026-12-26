@@ -49,14 +49,12 @@ type DotNetBuild struct {
 
 // AskedPackages are the packages that a project asks for when it builds for one framework.
 type AskedPackages struct {
-	Optional bool                    // the project may leave the framework out
 	Packages map[string]AskedVersion // by lowercased id
 }
 
 // AskedVersion is the version that a project asks for of a package.
 type AskedVersion struct {
-	Version  string // or a range, and "" when it is not certain
-	Optional bool   // the project may leave the package out
+	Version string // or a range, and "" when it is not certain
 }
 
 // ReadDotNetBuild reads the projects below dir, without those in directories that the import scan leaves out, and the
@@ -139,7 +137,6 @@ type msbuildProject struct {
 	noCentral   bool                    // whether the central versions can be off
 	early       *msbuildProject         // the project with all of its frameworks, when this one has a single one
 	falsehoods  map[*msbuildCondition]bool
-	readable    map[*msbuildCondition]bool // whether the conditions depend on nothing but the framework
 }
 
 // readProject adds what the project at p references to the build.
@@ -249,16 +246,19 @@ func (b *msbuildReader) readProject(result *DotNetProject) {
 	b.addAsked(&project)
 }
 
-// frameworks returns the frameworks of the project, each with whether it can be left out. It returns nil when they are
-// not certain.
-func (b *msbuildReader) frameworks(project *msbuildProject) map[string]bool {
+// frameworks returns the possible frameworks of the project, or nil when they are not certain.
+func (b *msbuildReader) frameworks(project *msbuildProject) map[string]struct{} {
 	files := project.read
 	if project.replacesFrameworks() {
 		files = files[:1]
 	}
-	frameworks := map[string]bool{}
+	frameworks := map[string]struct{}{}
+	independent := msbuildProject{unknown: true, falsehoods: map[*msbuildCondition]bool{}}
 	for _, file := range files {
 		for _, set := range file.frameworkSets {
+			if independent.never(set.condition) {
+				continue
+			}
 			for part := range strings.SplitSeq(set.text, ";") {
 				if part = strings.TrimSpace(part); part == "" || ownFrameworksRE.MatchString(part) {
 					continue
@@ -271,8 +271,8 @@ func (b *msbuildReader) frameworks(project *msbuildProject) map[string]bool {
 					if name = strings.TrimSpace(name); name == "" {
 						continue
 					}
-					optional, seen := frameworks[name]
-					if frameworks[name] = (optional || !seen) && (set.sometimes || project.unsure[file.path()]); len(frameworks) > maxConditionDepth {
+					frameworks[name] = struct{}{}
+					if len(frameworks) > maxConditionDepth {
 						return nil
 					}
 				}
@@ -287,7 +287,7 @@ func (b *msbuildReader) frameworks(project *msbuildProject) map[string]bool {
 	if version = strings.TrimSpace(version); !sure || !desktopVersionRE.MatchString(version) {
 		return nil
 	}
-	return map[string]bool{"net" + strings.ReplaceAll(version[1:], ".", ""): false}
+	return map[string]struct{}{"net" + strings.ReplaceAll(version[1:], ".", ""): {}}
 }
 
 var (
@@ -341,6 +341,14 @@ func (b *msbuildReader) sureProperty(name string, project *msbuildProject) (stri
 
 // addAsked adds what the project asks for, for each framework.
 func (b *msbuildReader) addAsked(project *msbuildProject) {
+	defer func() {
+		if b.unclear {
+			clear(project.asked)
+		}
+	}()
+	if !b.spend(0) {
+		return
+	}
 	var files []*msbuildFile
 	pins := false
 	only := func(file *msbuildFile, name, usual string) bool {
@@ -359,17 +367,33 @@ func (b *msbuildReader) addAsked(project *msbuildProject) {
 		project.noCentral = project.noCentral || !only(file, "managepackageversionscentrally", "true")
 	}
 	frameworks := b.frameworks(project)
-	if frameworks == nil {
-		frameworks = map[string]bool{"": false}
+	if b.unclear {
+		return
 	}
-	for framework, optional := range frameworks {
+	if frameworks == nil {
+		frameworks = map[string]struct{}{"": {}}
+	}
+	for framework := range frameworks {
+		if !b.spend(0) {
+			return
+		}
 		one := *project
 		one.frameworks, one.early = []string{framework}, project
-		one.falsehoods, one.readable = map[*msbuildCondition]bool{}, map[*msbuildCondition]bool{}
+		one.falsehoods = map[*msbuildCondition]bool{}
 		one.unknown = framework == "" || len(project.frameworks) == 0 && !slices.ContainsFunc(project.read, func(file *msbuildFile) bool { return len(file.frameworkSets) > 0 })
 		packages := map[string]AskedVersion{}
 		for id := range ids {
+			cost := 0
+			if len(files) == 0 {
+				cost = 1
+			}
+			if !b.spend(cost) {
+				return
+			}
 			version, asked := b.version(id, files, &one)
+			if b.unclear {
+				return
+			}
 			if pins || framework == "" {
 				version.Version = ""
 			}
@@ -377,7 +401,7 @@ func (b *msbuildReader) addAsked(project *msbuildProject) {
 				packages[id] = version
 			}
 		}
-		project.asked[framework] = AskedPackages{Optional: optional, Packages: packages}
+		project.asked[framework] = AskedPackages{Packages: packages}
 	}
 }
 
@@ -385,7 +409,6 @@ func (b *msbuildReader) addAsked(project *msbuildProject) {
 // that stands on the only reference counts. Otherwise all versions that can apply have to agree, because nothing here
 // tells which of them MSBuild evaluates last. It is "" when they do not.
 func (b *msbuildReader) version(id string, files []*msbuildFile, project *msbuildProject) (version AskedVersion, asked bool) {
-	version.Optional = true
 	var all []string
 	var reference *msbuildVersion
 	references := 0
@@ -401,9 +424,6 @@ func (b *msbuildReader) version(id string, files []*msbuildFile, project *msbuil
 				if !element.central {
 					references, reference = references+1, element
 					asked = asked || element.includes
-					if element.includes && (element.inTarget || !project.unsure[file.path()] && project.reads(element.condition)) {
-						version.Optional = false
-					}
 				}
 				for _, text := range element.texts {
 					all = append(all, b.expand(text, project))
@@ -870,33 +890,6 @@ func (p *msbuildProject) isFalse(text string, early bool) bool {
 	return true
 }
 
-// reads reports whether the condition depends on nothing but the framework of the project, which has only one.
-func (p *msbuildProject) reads(condition *msbuildCondition) bool {
-	if condition == nil {
-		return true
-	}
-	if p.unknown || condition.early || condition.depth > maxConditionDepth || len(condition.text) > maxMSBuildCondition {
-		return false
-	}
-	reads, known := p.readable[condition]
-	if !known {
-		reads = p.reads(condition.parent) && onlyFramework(condition.text)
-		p.readable[condition] = reads
-	}
-	return reads
-}
-
-func onlyFramework(text string) bool {
-	alternatives, ok := splitCondition(text)
-	return ok && !slices.ContainsFunc(slices.Concat(alternatives...), func(term string) bool {
-		if strings.HasPrefix(term, "(") && strings.HasSuffix(term, ")") {
-			return !onlyFramework(term[1 : len(term)-1])
-		}
-		literal := strings.ToLower(strings.Trim(term, "'"))
-		return literal != "true" && literal != "false" && !frameworkStartRE.MatchString(term) && !frameworkEqualsRE.MatchString(term)
-	})
-}
-
 // splitCondition returns the terms of a condition that "and" connects, for each part that "or" connects. It returns
 // false when the parentheses do not match.
 func splitCondition(text string) (alternatives [][]string, ok bool) {
@@ -975,8 +968,7 @@ func (p *msbuildProject) isFalseTerm(term string, early bool) bool {
 
 // msbuildVersion is an element that can set the version of a package.
 type msbuildVersion struct {
-	central   bool // it names no reference
-	inTarget  bool
+	central   bool     // it names no reference
 	includes  bool     // it adds the reference, and does not only change another one
 	texts     []string // each version on it
 	condition *msbuildCondition
@@ -991,7 +983,7 @@ const unclearVersion = "$()"
 // frameworkSet is a property that sets frameworks.
 type frameworkSet struct {
 	text      string
-	sometimes bool // under a condition, or in a target
+	condition *msbuildCondition
 }
 
 // msbuildFile has the references of one MSBuild file.
@@ -1143,7 +1135,7 @@ func (f *msbuildFile) path() string { return path.Join(f.dir, f.name) }
 // version adds the element for each package that it names.
 func (f *msbuildFile) version(name string, element xml.StartElement, condition *msbuildCondition, inTarget bool) *msbuildVersion {
 	include, update := attribute(element, "Include"), attribute(element, "Update")
-	version := &msbuildVersion{central: name == "packageversion", condition: condition, inTarget: inTarget}
+	version := &msbuildVersion{central: name == "packageversion", condition: condition}
 	version.includes = include != "" && (name == "packagereference" || name == "globalpackagereference")
 	version.add(attribute(element, "Version"))
 	version.add(attribute(element, "VersionOverride"))
@@ -1201,7 +1193,7 @@ func (f *msbuildFile) property(name, value string, condition *msbuildCondition, 
 			value = "$(...)" // unclear
 		}
 		if f.limit--; strings.Trim(value, "; \t\r\n") != "" {
-			f.frameworkSets = append(f.frameworkSets, frameworkSet{value, inTarget || condition != nil && condition.unset != name})
+			f.frameworkSets = append(f.frameworkSets, frameworkSet{value, condition})
 		}
 		for framework := range strings.SplitSeq(strings.ToLower(value), ";") {
 			switch framework = strings.TrimSpace(framework); {

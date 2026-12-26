@@ -79,6 +79,14 @@ func TestAPackageThatOthersUseGetsNoNegativeVerdict(t *testing.T) {
 		files map[string]string // a/a.csproj is always there
 		want  verdict
 	}{
+		"conditional transitive version changed": {map[string]string{
+			"a/obj/project.assets.json": assets("/src/a/a.csproj", "", dapper+`,"Wrapper/1.0.0":{"type":"package"}`),
+			"a/a.csproj":                with(`<PackageReference Include="Wrapper" Version="2.0.0" Condition="'$(CI)' == 'true'" />`),
+		}, unknown},
+		"inactive transitive reference": {map[string]string{
+			"a/obj/project.assets.json": assets("/src/a/a.csproj", "", dapper+`,"Wrapper/1.0.0":{"type":"package"}`),
+			"a/a.csproj":                with(`<PackageReference Include="Wrapper" Version="2.0.0" Condition="'$(TargetFramework)' == 'net7.0'" />`),
+		}, unused},
 		"nothing uses it": {map[string]string{"a/obj/project.assets.json": plain}, unused},
 		"other package in the project": {map[string]string{
 			"a/obj/project.assets.json": assets("/src/a/a.csproj", "", dapper+","+wrapper),
@@ -189,8 +197,16 @@ func TestAPackageThatOthersUseGetsNoNegativeVerdict(t *testing.T) {
 		"versions no longer pinned": {map[string]string{"a/obj/project.assets.json": strings.Replace(plain, `"restore":{`, `"restore":{"CentralPackageTransitivePinningEnabled":true,`, 1)}, unknown},
 		"framework added":           {map[string]string{"a/obj/project.assets.json": plain, "a/a.csproj": manyFrameworks("net6.0;net7.0")}, unknown},
 		"framework removed":         {map[string]string{"a/obj/project.assets.json": assets("/src/a/a.csproj", "", dapper, dapper)}, unknown},
+		"conditional framework changed after restore": {map[string]string{
+			"a/obj/project.assets.json": plain,
+			"a/a.csproj":                strings.Replace(two("3.0.0"), "<TargetFrameworks>net6.0;net7.0</TargetFrameworks>", `<TargetFramework>net6.0</TargetFramework><TargetFramework Condition="'$(CI)' == 'true'">net7.0</TargetFramework>`, 1),
+		}, unknown},
+		"inactive framework": {map[string]string{
+			"a/obj/project.assets.json": plain,
+			"a/a.csproj":                strings.Replace(two("3.0.0"), "<TargetFrameworks>net6.0;net7.0</TargetFrameworks>", `<TargetFramework>net6.0</TargetFramework><TargetFramework Condition="false">net7.0</TargetFramework>`, 1),
+		}, unused},
 		"framework that a system adds": {map[string]string{"a/obj/project.assets.json": plain,
-			"a/a.csproj": strings.Replace(project, "</PropertyGroup>", `<TargetFramework Condition="'$(OS)' == 'Windows_NT'">net6.0-windows</TargetFramework></PropertyGroup>`, 1)}, unused},
+			"a/a.csproj": strings.Replace(project, "</PropertyGroup>", `<TargetFramework Condition="'$(OS)' == 'Windows_NT'">net6.0-windows</TargetFramework></PropertyGroup>`, 1)}, unknown},
 		"framework from a property": {map[string]string{"a/obj/project.assets.json": plain, "Directory.Build.props": `<Project><PropertyGroup><Tfm>net6.0</Tfm></PropertyGroup></Project>`,
 			"a/a.csproj": strings.Replace(project, "net6.0", "$(Tfm)", 1)}, unused},
 		"changed framework in a property": {map[string]string{"a/obj/project.assets.json": plain, "Directory.Build.props": `<Project><PropertyGroup><Tfm>net8.0</Tfm></PropertyGroup></Project>`,
@@ -199,7 +215,7 @@ func TestAPackageThatOthersUseGetsNoNegativeVerdict(t *testing.T) {
 		"unknown framework, no packages": {map[string]string{"a/obj/project.assets.json": plain, "b/b.csproj": strings.Replace(none, " />", ">"+`<PropertyGroup><TargetFramework>$(Tfm)</TargetFramework></PropertyGroup></Project>`, 1),
 			"b/obj/project.assets.json": `{"targets":{"net8.0":{"NETStandard.Library/2.0.3":{"type":"package"}}},"project":{"restore":{"projectPath":"/src/b/b.csproj"},"frameworks":{"net8.0":{"dependencies":{"NETStandard.Library":{"version":"[2.0.3, )","autoReferenced":true}}}}}}`}, unused},
 		"reference for one framework": {map[string]string{"a/obj/project.assets.json": strings.Replace(assets("/src/a/a.csproj", "", dapper+`,"Other/1.0.0":{"type":"package"}`, dapper), `"dependencies":{"Dapper":{"t`, `"dependencies":{"Other":{"version":"[1.0.0, )"},"Dapper":{"t`, 1),
-			"a/a.csproj": strings.Replace(manyFrameworks("net6.0;net7.0"), "</ItemGroup>", `<PackageReference Include="Other" Version="1.0.0" Condition="$([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net8.0'))" /></ItemGroup>`, 1)}, unused},
+			"a/a.csproj": strings.Replace(manyFrameworks("net6.0;net7.0"), "</ItemGroup>", `<PackageReference Include="Other" Version="1.0.0" Condition="$([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net8.0'))" /></ItemGroup>`, 1)}, unknown},
 		"no frameworks": {map[string]string{"a/obj/project.assets.json": strings.Replace(plain, `"frameworks":`, `"other":`, 1)}, unknown},
 		"framework of the shared file": {map[string]string{"a/obj/project.assets.json": plain, "Directory.Build.props": "<Project><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>",
 			"a/a.csproj": project}, unused},
