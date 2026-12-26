@@ -89,6 +89,27 @@ func TestAShiftHidesNoImport(t *testing.T) {
 	}
 }
 
+func TestJSXTagSkipsQuotedAttributesWithoutHidingLoaders(t *testing.T) {
+	for _, tc := range []struct {
+		src     string
+		partial bool
+	}{
+		{`const x = <div title="require(x)" data-example='import("pkg")' />`, false},
+		{`const x = <div title="example" other="require(x)" />`, false},
+		{"const x = <div title=\"first\nrequire(x)\nlast\" />", false},
+		{`const x = <div title="backslash\" require('left-pad') >`, true},
+		{`const x = <div title="backslash\" />`, false},
+		{`const x = <div title="unterminated`, true},
+		{`const x = <a <b require('left-pad') > />`, true},
+		{`const x = <a title="safe" require('left-pad') >`, true},
+	} {
+		l := drain(t, tc.src, true)
+		if got := len(l.hazards) != 0; got != tc.partial {
+			t.Errorf("%q: partial=%t, hazards=%+v", tc.src, got, l.hazards)
+		}
+	}
+}
+
 // The lexer reaches the end of any text.
 func TestLexerAlwaysAdvances(t *testing.T) {
 	parts := []string{"<", ">", "/", "a", "{", "}", "(", ")", "[", "]", "<<", "=", "`", "$", "${", "\\", "'", "\"", "\n", " ", "!", "--", "<!--", "-->", "/*", "*/", "//", "</", "/>", "<a>", "</a>", "1", "=>", ",", "\u2028", "\x80", "#", "@", "import", "return "}

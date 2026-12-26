@@ -795,8 +795,29 @@ func (l *lexer) stepJSXTag() (token, bool) {
 				l.advance()
 			}
 		case b == '"' || b == '\'':
-			if _, _, outcome := l.readQuoted(b); outcome != quotedOK && !l.atEnd() {
+			quoteStart := l.pos
+			before := quoteStart - 1
+			for before >= start && (l.src[before] == ' ' || l.src[before] == '\t' || l.src[before] == '\r' || l.src[before] == '\n') {
+				before--
+			}
+			if before < start || l.src[before] != '=' {
+				l.markMalformed(l.line, "unexpected quote in jsx tag")
+				return token{}, false
+			}
+			l.advance()
+			for !l.atEnd() && l.peek() != b {
+				if l.atLineTerminator() {
+					l.advanceLineTerminator()
+				} else {
+					l.advance()
+				}
+			}
+			if l.atEnd() {
+				l.markMalformed(startLine, "unterminated jsx attribute")
+			} else {
 				l.advance()
+				l.reportSkippedLoaders(string(l.src[start:quoteStart]), startLine)
+				start, startLine = l.pos, l.line
 			}
 		case b == '{':
 			// Lex the attribute expression as code so its tokens reach the extractor.
