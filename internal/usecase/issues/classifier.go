@@ -3,6 +3,7 @@ package issues
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -10,10 +11,45 @@ import (
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/issue"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/projectanalysis"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/qualitygate"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/rule"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 )
+
+// BranchFindings recovers the publishable issues and their recorded severity from an analysis.
+func BranchFindings(analysis projectanalysis.Analysis, result []byte) ([]finding.Finding, []string, error) {
+	var scan struct {
+		Findings    []finding.Finding `json:"findings"`
+		CodeQuality *struct {
+			Findings []finding.Finding `json:"findings"`
+		} `json:"code_quality"`
+	}
+	if err := json.Unmarshal(result, &scan); err != nil {
+		return nil, nil, fmt.Errorf("decode project analysis result: %w", err)
+	}
+	detection := scan.Findings
+	if scan.CodeQuality != nil {
+		detection = append(detection, scan.CodeQuality.Findings...)
+	}
+
+	// The stored result holds what the scanners reported. The analysis holds the issues left after
+	// hotspots were split off and the quality profile of that time was applied, with their severity.
+	recorded := make(map[string]projectanalysis.Issue, len(analysis.InternalIssues))
+	keys := make([]string, 0, len(analysis.InternalIssues))
+	for _, item := range analysis.InternalIssues {
+		recorded[item.Key] = item
+		keys = append(keys, item.Key)
+	}
+	kept := make([]finding.Finding, 0, len(recorded))
+	for _, item := range finding.Publishable(detection) {
+		if stored, ok := recorded[finding.Identity(item)]; ok {
+			item.Severity = stored.Severity
+			kept = append(kept, item)
+		}
+	}
+	return kept, keys, nil
+}
 
 // Project turns the publishable, non-hotspot findings of one analysis into stable,
 // deduplicated issue candidates. The catalog rule (when present) is the authority for
@@ -53,21 +89,12 @@ func projectOne(ctx context.Context, item finding.Finding, catalog RuleCatalog) 
 	if key == "" {
 		return issue.Candidate{}, false, nil
 	}
-	issueType := deriveType(item.Kind)
-	language := ""
-	if rk := strings.TrimSpace(item.RuleKey); rk != "" && catalog != nil {
-		r, err := catalog.Get(ctx, rule.Key(rk))
-		switch {
-		case errors.Is(err, shared.ErrNotFound):
-			// keep the Kind-derived defaults
-		case err != nil:
-			return issue.Candidate{}, false, fmt.Errorf("resolve issue rule %q: %w", rk, err)
-		default:
-			if r.Type.Valid() && r.Type != rule.TypeSecurityHotspot {
-				issueType = r.Type
-			}
-			language = strings.TrimSpace(r.Language)
-		}
+	issueType, language, err := RuleMetadata(ctx, catalog, strings.TrimSpace(item.RuleKey))
+	if err != nil {
+		return issue.Candidate{}, false, err
+	}
+	if issueType == "" {
+		issueType = deriveType(item.Kind)
 	}
 	file, location := "", ""
 	sourceLocation := item.SourceLocation
@@ -94,6 +121,24 @@ func projectOne(ctx context.Context, item finding.Finding, catalog RuleCatalog) 
 		Location:        location,
 		SourceLocation:  sourceLocation,
 	}, true, nil
+}
+
+// RuleMetadata returns the current catalog overrides, leaving an unknown type to the finding kind.
+func RuleMetadata(ctx context.Context, catalog RuleCatalog, rk string) (rule.Type, string, error) {
+	if rk == "" || catalog == nil {
+		return "", "", nil
+	}
+	r, err := catalog.Get(ctx, rule.Key(rk))
+	if errors.Is(err, shared.ErrNotFound) {
+		return "", "", nil
+	}
+	if err != nil {
+		return "", "", fmt.Errorf("resolve issue rule %q: %w", rk, err)
+	}
+	if !r.Type.Valid() || r.Type == rule.TypeSecurityHotspot {
+		r.Type = ""
+	}
+	return r.Type, strings.TrimSpace(r.Language), nil
 }
 
 // deriveType maps a finding Kind to an issue Type when no catalog rule is available.

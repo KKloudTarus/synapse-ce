@@ -334,6 +334,19 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   braces, inline `/* */` comments, `dynamic` ingress/egress blocks, one-line `security_rule` blocks, and
   multi-instance `for_each` rules stay isolated and preserve every open instance's service attribution.
 
+- **Project and branch issue lists stay fast with many issues (#2554).** The project list reads a compact
+  analysis summary and maintained issue-type totals instead of every issue row, and a branch issue page
+  filters, counts and pages in PostgreSQL from an indexed per-analysis projection instead of loading the whole
+  analysis into memory. The first read of an older branch analysis builds its index. Stores without
+  these indexes keep the previous read path.
+- **Kubernetes scanning evaluates ephemeral containers on pod-bearing manifests (#2005).**
+  Ephemeral containers keep their class, name and field line on Pods,
+  workload controllers, CronJobs, core `v1` `PodTemplate`s and legacy `EphemeralContainers` objects,
+  while app, init and Job findings keep their identity. Legacy `EphemeralContainers` updates with
+  `runAsNonRoot: false` and no `runAsUser` are reported as unevaluated instead of root, Kustomize JSON
+  6902 `remove` patches name the patch that removed a hardening field. Existing finding keys are
+  preserved. Findings sharing a rule and source line can still share a stored row when no rendered
+  or list-item identity is available.
 - **When two advisory records claim the same alias for different CVEs, the catalog keeps a stable winner (#2358).**
   The record that sorts first by source id and then record id stays current, whatever order the records are
   imported in, and the other record is withheld and disclosed on scans of the packages it names. Re-importing
