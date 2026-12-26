@@ -429,6 +429,8 @@ func (s *DotNetScanner) observeProjectImports(ctx context.Context, dir string, o
 			return fs.SkipAll
 		}
 		if walkErr != nil {
+			// obj/ is exempt from the source walk because it is read here, so a gap in it is reported here.
+			out.addReason("a directory could not be read before project imports were fully observed")
 			if d != nil && d.IsDir() {
 				return fs.SkipDir
 			}

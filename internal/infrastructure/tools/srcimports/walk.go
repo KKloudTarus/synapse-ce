@@ -226,7 +226,7 @@ func (w *sourceWalker) walk(ctx context.Context, dir string, visit func(path str
 				// dependency and VCS directories are exempt; anything else that actually holds source
 				// degrades coverage so its references are never read as absent.
 				if !exemptFromCoverage[name] && !w.exemptDir[name] && w.directoryHasSource(rootDir, p) {
-					out.addReason("an excluded directory contains unscanned source (" + p + ")")
+					out.addReason("an excluded directory contains unscanned source or could not be read (" + p + ")")
 				}
 				return fs.SkipDir
 			}
@@ -359,14 +359,16 @@ var exemptFromCoverage = map[string]bool{
 }
 
 // directoryHasSource reports whether an excluded directory holds at least one supported file. The probe
-// is bounded, and exhausting the budget assumes source is present rather than claiming none.
+// is bounded. Exhausting the budget, or a directory that cannot be read, assumes source is present rather than
+// claiming none.
 func (w *sourceWalker) directoryHasSource(rootDir *os.Root, dir string) bool {
 	const probeBudget = 512
 	seen := 0
 	found := false
 	_ = fs.WalkDir(rootDir.FS(), dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return fs.SkipDir
+			found = true
+			return fs.SkipAll
 		}
 		seen++
 		if seen > probeBudget {

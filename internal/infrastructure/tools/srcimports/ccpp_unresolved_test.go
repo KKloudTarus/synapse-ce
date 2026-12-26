@@ -3,6 +3,7 @@ package srcimports
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -394,5 +395,19 @@ func TestCppScanSaysWhetherItReadEveryFile(t *testing.T) {
 				t.Fatalf("complete = %v, want %v (%d unresolved, err %v)", complete, tc.complete, len(unresolved), err)
 			}
 		})
+	}
+}
+
+// The walk stops at the nesting bound. A call after it stays visible as unresolved.
+func TestCppCallsAfterTheNestingBoundStayUnresolved(t *testing.T) {
+	deep := strings.Repeat("{", cppMaxNesting) + strings.Repeat("}", cppMaxNesting)
+	misses := map[string]string{}
+	const calls = " int r = deflateEnd(0); z.close(); return crc32(0); }\nint inflateEnd(z_stream *s);\nstatic int adler32(int s) { return s; }\n"
+	complete := cppFileRefs("void f() { "+deep+calls, func(string, int) {}, func(member, reason string, _ []string, _ int) {
+		misses[member] = reason
+	})
+	want := map[string]string{"deflateEnd": symreach.UnresolvedUnqualifiedCall, "crc32": symreach.UnresolvedUnqualifiedCall, "close": symreach.UnresolvedUnknownReceiver}
+	if complete || !maps.Equal(misses, want) {
+		t.Fatalf("complete=%t misses=%v, want a partial scan with %v", complete, misses, want)
 	}
 }

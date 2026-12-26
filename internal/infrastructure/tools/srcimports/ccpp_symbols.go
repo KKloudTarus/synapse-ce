@@ -1070,10 +1070,17 @@ func cppScopeRefs(body string, names cppNames, bare [][]int, add func(string, in
 			}
 		}
 		if len(frames) > cppMaxNesting || len(parens) > cppMaxNesting {
-			// Past the bound no scope is trusted: the remaining member calls are unresolved.
+			// Past the bound no scope is trusted: member calls and calls to an unknown name are unresolved.
 			for ; k < len(events); k++ {
-				if ev := events[k]; ev.kind == cppIndex || ev.kind == cppCall && ev.name != "this" {
+				switch ev := events[k]; {
+				case ev.kind == cppIndex || ev.kind == cppCall && ev.name != "this":
 					miss(ev.method, symreach.UnresolvedUnknownReceiver, nil, ev.pos)
+				case ev.kind == cppFree:
+					operand := !cppDeclaresName(body, ev.pos)
+					if !operand {
+						operand, _ = cppOperandCall(body, ev.pos)
+					}
+					free[ev.index] = operand // not a prototype or a definition
 				}
 			}
 			return free, defined, false
