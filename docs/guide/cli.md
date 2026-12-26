@@ -504,8 +504,10 @@ and the structural and bug checks. These differences remain:
   If the helper is missing, was built without its parser, or fails, the analysis is recorded as
   incomplete: a gate condition that reads a grade, a count of new or critical issues, new vulnerabilities or
   reviewed security hotspots cannot pass, and the CLI prints `INCOMPLETE` with the checks that are missing.
-- **Static analysis must stay on.** With `SYNAPSE_SAST_ENABLED=false` on the runner, a pushed analysis is
-  incomplete as well. A server that has it switched off keeps its gate, because there the operator chose it.
+- **Security scanners must stay on.** With `SYNAPSE_SAST_ENABLED=false` on the runner, a pushed analysis is
+  incomplete. With `SYNAPSE_SECRET_SCAN_ENABLED=false` or `SYNAPSE_MISCONFIG_ENABLED=false`, it is incomplete
+  when a gate condition reads results of that scanner, and the result names `secret_scan` or `misconfig_scan`.
+  A server that has a scanner switched off keeps its gate, because there the operator chose it.
 - **The helper parses the source without a sandbox**, as it does for complexity. A server runs these two checks
   only in its sandbox.
 - **An older CLI does not run these two checks.** The server records them as missing, so its gate reads
