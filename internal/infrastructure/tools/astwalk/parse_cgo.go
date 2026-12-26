@@ -528,6 +528,17 @@ func complexity(fn *sitter.Node, sp spec, src []byte) (cyc, cog int) {
 			push(c, f.depth)
 			continue
 		}
+		// Ruby parses return(foo rescue 1) as a call to foo whose argument is a bare call named
+		// `rescue`; score that keyword call like a rescue modifier, whose handler nests. A receiver
+		// puts the method after the call's start (obj.rescue is a real method).
+		if sp.cogIncrement["rescue_modifier"] {
+			if method := c.ChildByFieldName("method"); method != nil && method.StartByte() == c.StartByte() && method.Content(src) == "rescue" {
+				cyc++
+				cog += 1 + f.depth
+				push(c, f.depth+1)
+				continue
+			}
+		}
 		if sp.cycDecision[ct] {
 			cyc++
 		}

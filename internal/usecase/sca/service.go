@@ -5130,8 +5130,8 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 				if report.Unreadable.Total > 0 {
 					result.noteUnreadable("sast", report.Unreadable)
 				}
-				if report.SkippedFiles > 0 {
-					result.SourceWarnings = append(result.SourceWarnings, fmt.Sprintf("static analysis skipped %d vendored, minified or generated file(s)", report.SkippedFiles))
+				if w := report.SkippedWarning(); w != "" {
+					result.SourceWarnings = append(result.SourceWarnings, w)
 				}
 				// A file the walk reached but could not hold is a different thing from one it deliberately
 				// skipped, and it is the one that makes a clean-looking report wrong: every rule reports nothing
