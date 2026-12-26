@@ -332,6 +332,31 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   module now applies its replacements to the modules it uses, also for the version that the build selects. A
   `go.work` that does not parse leaves the checksum of each module it names unknown. `go.work` is part of the
   cache identity, and the producer version is now `ownsbom/0.41.0`, so cached SBOMs are built again.
+- **A Kubernetes object that gives its `kind` or `apiVersion` twice is reported as unassessed (#2550).** When a
+  manifest repeated one of those keys, the object was judged by its first value and a Pod hidden behind a
+  ConfigMap was skipped without a word. Any repeated value that names a built-in kind the rules cover, on an
+  object or an item of a `List`, now counts as an unassessed input and makes IaC coverage partial. A manifest
+  without a repeated identity key is unchanged.
+
+- **A pushed scan with secret or configuration scanning off reports an incomplete gate when a condition reads that scanner (#2553).**
+  A runner with `SYNAPSE_SECRET_SCAN_ENABLED=false` or `SYNAPSE_MISCONFIG_ENABLED=false` used to push an
+  analysis that passed managed gate conditions counting secret or misconfiguration findings. The analysis now
+  names `secret_scan` or `misconfig_scan` as unavailable, keeps those conditions incomplete, names the scanner
+  in the CLI output, and leaves conditions that do not read that scanner
+  settled. A server scan with a scanner switched off is unchanged.
+
+- **Ruby `return(foo rescue 1)` now counts the rescue modifier (#2449).** The tree-sitter Ruby grammar
+  reads this form as a call to `foo` with a bare `rescue` argument, so the cognitive and cyclomatic scores
+  missed the handler and disagreed with the block form and other languages. The metrics walk now recognizes
+  that parse shape, including nesting inside its fallback, while a real `foo.rescue` method call and every
+  other language stays unchanged. The code quality guide also records that `return(foo() rescue 1)` still
+  fails to parse cleanly and leaves its method unmeasured.
+
+- **`gate` and `rating` report the files static analysis skipped (#2560).** A vendored, minified or generated
+  file is left out by pattern SAST, and `scan` already warned how many were skipped. `gate` and `rating` now
+  print the same warning on stderr, including for an oversized generated file or a file under `deps`. The exit
+  code does not change, stdout stays untouched, and a tree without such files prints nothing new.
+
 - **Container images that carry `synapse-ast` now ship `LICENSE` and `NOTICE` (#2555).** The `full` and
   `production` targets of `deploy/Dockerfile` copied `synapse-ast` and the Liberation Sans font license but
   left out `LICENSE` and `NOTICE`, and `Dockerfile.cli` copied `NOTICE` without `LICENSE`. Both `deploy/Dockerfile`
