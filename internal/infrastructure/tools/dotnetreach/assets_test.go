@@ -205,8 +205,8 @@ func TestProjectViewsAreBounded(t *testing.T) {
 			for j := range packages {
 				ranges = append(ranges, fmt.Sprintf(`"p%d":{"version":"%d"}`, j, i))
 			}
-			asked = append(asked, fmt.Sprintf(`"net%d.0":{"dependencies":{%s}}`, i, strings.Join(ranges, ",")))
-			targets = append(targets, fmt.Sprintf(`"net%d.0":{"core/1.0.0":{"type":"project","dependencies":{%s}}}`, i, strings.ReplaceAll(strings.ReplaceAll(strings.Join(ranges, ","), `{"version":`, ""), "}", "")))
+			asked = append(asked, fmt.Sprintf(`"net8.0-windows10.0.%d":{"dependencies":{%s}}`, i, strings.Join(ranges, ",")))
+			targets = append(targets, fmt.Sprintf(`"net8.0-windows10.0.%d":{"core/1.0.0":{"type":"project","dependencies":{%s}}}`, i, strings.ReplaceAll(strings.ReplaceAll(strings.Join(ranges, ","), `{"version":`, ""), "}", "")))
 		}
 		assets, err := parseAssets([]byte(`{"targets":{` + strings.Join(targets, ",") + `},"libraries":{"core/1.0.0":{"type":"project","path":"../core/core.csproj"}},"project":{"frameworks":{` + strings.Join(asked, ",") + `}}}`))
 		if err != nil {
@@ -229,15 +229,25 @@ func TestProjectViewsAreBounded(t *testing.T) {
 	if kept := len(views.exports[1]); kept > 21 {
 		t.Errorf("%d frameworks kept", kept)
 	}
-	// Each view is compared with each framework.
-	views = newProjectViews([]srcimports.DotNetProject{{Path: core}})
-	views.add(graph(90, 0), core, nil)
-	if views.kept < 24*90 { // for the frameworks, and for what the graph shows of the project
-		t.Errorf("%d kept for 90 frameworks", views.kept)
-	}
-	before := views.work
-	if !views.agree() || views.work < before+90*90 {
-		t.Errorf("%d steps for 90 views of 90 frameworks", views.work-before)
+	// The number of views and exports grows together. Keep ordinary restores,
+	// but stop comparing when their product exceeds the linear work budget.
+	for _, n := range []int{20, 40, 80, 90, 200, 400, 800} {
+		views = newProjectViews([]srcimports.DotNetProject{{Path: core}})
+		views.add(graph(n, 0), core, nil)
+		if views.kept < 24*n {
+			t.Errorf("%d kept for %d exports and views", views.kept, n)
+		}
+		before := views.work
+		current := views.agree()
+		if n <= 90 && !current {
+			t.Errorf("rejected a current restore with %d frameworks", n)
+		}
+		if n >= 200 && current {
+			t.Errorf("accepted %d frameworks beyond the comparison budget", n)
+		}
+		if work := views.work - before; work > 128*n {
+			t.Errorf("%d steps for %d frameworks exceeds the linear budget", work, n)
+		}
 	}
 	views = newProjectViews([]srcimports.DotNetProject{{Path: core}})
 	views.work = maxViewWork - 100

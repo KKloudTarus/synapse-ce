@@ -170,7 +170,10 @@ func (v *projectViews) add(assets assetsFile, project string, references map[str
 		return
 	}
 	number := v.paths[project]
-	var pruned []uint64
+	// A package pruned in one target may still be required in another. NuGet
+	// uses both long and short names for the same framework across graph sections.
+	pruned := make(map[targetFramework]uint32)
+	empty := v.set(nil)
 	for name, framework := range assets.Project.Frameworks {
 		if !v.spend(1, 12+len(framework.Dependencies)+len(framework.PackagesToPrune)) {
 			return
@@ -194,11 +197,16 @@ func (v *projectViews) add(assets assetsFile, project string, references map[str
 		}
 		slices.Sort(own.uses)
 		slices.Sort(own.pruned)
-		pruned = append(pruned, own.pruned...)
+		if own.framework.family != unknownFamily {
+			set := v.set(own.pruned)
+			if previous, ok := pruned[own.framework]; ok && previous != set {
+				v.stale = true
+				return
+			}
+			pruned[own.framework] = set
+		}
 		v.exports[number] = append(v.exports[number], own)
 	}
-	slices.Sort(pruned)
-	set := v.set(slices.Compact(pruned))
 
 	numbers := map[string]uint32{} // of the projects, by library key
 	names := map[uint32]uint32{}   // the same by the text of the lowercased name
@@ -212,6 +220,10 @@ func (v *projectViews) add(assets assetsFile, project string, references map[str
 	var uses []uint64
 	for target, entries := range assets.Targets {
 		consumer := v.target(target)
+		set, ok := pruned[consumer]
+		if !ok {
+			set = empty
+		}
 		for key, entry := range entries {
 			if numbers[key] == 0 {
 				continue
@@ -298,8 +310,24 @@ func (v *projectViews) agree() bool {
 		if len(exports) == 0 {
 			exports = []export{{}} // it references nothing, or the scan notices elsewhere that it is not restored
 		}
+		// Bound the cross-product of consumer views and exported frameworks
+		// by the graph entries for this project. Include dependency comparisons
+		// in the same budget, independently of the scan-wide hard limit.
+		size := len(views) + len(exports)
+		for _, own := range exports {
+			size += len(own.uses)
+		}
 		for _, seen := range views {
-			if !v.spend(1+len(exports), 0) || !v.current(seen, exports) {
+			size += len(seen.uses)
+		}
+		const stepsPerEntry = 64
+		budget := stepsPerEntry * size
+		if len(views) > budget/(1+len(exports)) {
+			return false
+		}
+		start := v.work
+		for _, seen := range views {
+			if !v.spend(1+len(exports), 0) || !v.current(seen, exports) || v.work-start > budget {
 				return false
 			}
 		}
@@ -318,6 +346,11 @@ func (v *projectViews) current(seen view, exports []export) bool {
 		}
 	}
 	return chosen == nearest && slices.ContainsFunc(exports, func(own export) bool {
+		// Two zero scores do not establish compatibility. Keep the fallback for
+		// unknown frameworks, including a project with no restore information.
+		if chosen == (nearness{}) && seen.consumer.family != unknownFamily && own.framework.family != unknownFamily {
+			return false
+		}
 		// The graph leaves the platform of the chosen framework out.
 		return own.framework.is(seen.framework) && own.framework.nearness(seen.consumer) == chosen && v.same(seen, own)
 	})
