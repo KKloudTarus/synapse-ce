@@ -38,6 +38,10 @@ func eachK8sObject(steps *nodeSteps, node *yaml.Node, use func(k8sObject)) (comp
 		object := k8sObject{node: n.node}
 		steps.start(n.node, n.repeated)
 		if err := decodeK8sDoc(steps, n.node, &object.doc); err != nil || object.doc.Kind == "" {
+			if repeated, covered := repeatedIdentityCovered(steps, n.node); repeated {
+				complete = complete && !isList && !covered
+				continue
+			}
 			// The kind is set although another field did not decode, but not when a key occurs twice.
 			if object.doc.Kind == "" {
 				object.doc.Kind, object.doc.APIVersion = scalarValue(steps, n.node, "kind"), scalarValue(steps, n.node, "apiVersion")
@@ -85,6 +89,10 @@ type k8sListWalk struct {
 
 // add collects the items of one list. repeated says that an alias led to it.
 func (w *k8sListWalk) add(list *yaml.Node, depth int, repeated bool) {
+	if _, covered := repeatedIdentityCovered(w.steps, list); covered {
+		// The List wrapper itself never reaches eachK8sObject as an object, so report its repeated identity here.
+		w.complete = false
+	}
 	items := mappingValue(w.steps, list, "items")
 	if isNullNode(items) {
 		return // an empty List
@@ -154,12 +162,79 @@ func (w *k8sListWalk) kind(node *yaml.Node) string { return scalarValue(w.steps,
 
 // scalarValue is the scalar that key has in a mapping or in the document that holds it, or "".
 func scalarValue(steps *nodeSteps, node *yaml.Node, key string) string {
-	if node.Kind == yaml.DocumentNode && len(node.Content) == 1 {
-		node = node.Content[0]
-	}
-	value := resolveAlias(mappingValue(steps, node, key))
+	value := resolveAlias(mappingValue(steps, docRoot(node), key))
 	if value == nil || value.Kind != yaml.ScalarNode || isNullNode(value) {
 		return ""
 	}
 	return value.Value
+}
+
+func docRoot(node *yaml.Node) *yaml.Node {
+	if node != nil && node.Kind == yaml.DocumentNode && len(node.Content) == 1 {
+		return node.Content[0]
+	}
+	return node
+}
+
+// scalarValues returns the distinct non-null scalar values of key in node, and whether key appears more
+// than once in the mapping that defines it.
+func scalarValues(steps *nodeSteps, node *yaml.Node, key string) (values []string, repeated bool) {
+	nodes := mappingValues(steps, docRoot(node), key)
+	repeated = len(nodes) > 1
+	seen := make(map[string]struct{}, len(nodes))
+	for _, raw := range nodes {
+		value := resolveAlias(raw)
+		if value == nil || value.Kind != yaml.ScalarNode || isNullNode(value) {
+			continue
+		}
+		if _, ok := seen[value.Value]; !ok {
+			seen[value.Value] = struct{}{}
+			values = append(values, value.Value)
+		}
+	}
+	return values, repeated
+}
+
+// repeatedIdentityCovered reports whether node repeats its top-level kind or apiVersion key and whether any
+// (apiVersion, kind) pair among those values is a built-in Kubernetes kind the rules cover.
+func repeatedIdentityCovered(steps *nodeSteps, node *yaml.Node) (repeated, covered bool) {
+	root := docRoot(node)
+	kinds, repeatedKind := scalarValues(steps, root, "kind")
+	apiVersions, repeatedAPI := scalarValues(steps, root, "apiVersion")
+	if !repeatedKind && !repeatedAPI {
+		return false, false
+	}
+	if len(apiVersions) == 0 {
+		apiVersions = []string{""}
+	}
+	// Filter to distinct known API groups so many repeated unknown keys cannot cause quadratic work.
+	groups := make([]string, 0, len(apiVersions))
+	seenGroup := make(map[string]struct{}, 9)
+	for _, v := range apiVersions {
+		group, _, named := strings.Cut(v, "/")
+		if named && group == "" {
+			continue // a group without a name matches no built-in API
+		}
+		if !named {
+			group = ""
+		}
+		switch group {
+		case "", "apps", "batch", "rbac.authorization.k8s.io", "networking.k8s.io", "extensions", "autoscaling", "policy", "discovery.k8s.io":
+		default:
+			continue
+		}
+		if _, ok := seenGroup[group]; !ok {
+			seenGroup[group] = struct{}{}
+			groups = append(groups, v)
+		}
+	}
+	hasItems := mappingValue(steps, root, "items") != nil
+	for _, k := range kinds {
+		for _, v := range groups {
+			if (k8sDoc{APIVersion: v, Kind: k}).isBuiltinRuleKind() || (hasItems && isBuiltinListKind(v, k)) {
+				return true, true
+			}
+		}
+	}
+	return true, false
 }

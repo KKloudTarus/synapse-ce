@@ -14,6 +14,25 @@ function fmtTime(iso: string): string {
   return t.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 }
 
+const shortDigest = (digest: string) => digest.replace(/^(sha256:.{12}).+$/, '$1…')
+
+// The digest of the index names all platforms, so it carries a label when the image has none of its own.
+function imageSummary({ platform, digest, indexDigest, indexPlatform }: NonNullable<ImportedFinding['image']>): string {
+  return [platform || indexPlatform, digest ? shortDigest(digest) : indexDigest && `index ${shortDigest(indexDigest)}`].filter(Boolean).join(' · ')
+}
+
+function imageTitle(image: NonNullable<ImportedFinding['image']>): string {
+  return [
+    ['Platform', image.platform],
+    ['Image digest', image.digest],
+    ['Index digest', image.indexDigest],
+    ['Platform in the index', image.indexPlatform],
+  ]
+    .filter(([, value]) => value)
+    .map(([label, value]) => `${label}: ${value}`)
+    .join('\n')
+}
+
 function columns(onDecide: (finding: ImportedFinding) => void): Column<ImportedFinding>[] {
   return [
   {
@@ -49,16 +68,24 @@ function columns(onDecide: (finding: ImportedFinding) => void): Column<ImportedF
   {
     header: 'Location',
     className: 'w-72 min-w-0',
-    cell: (f) =>
-      f.path ? (
-        <span className="inline-flex min-w-0 items-center gap-1 font-mono text-[12px] text-secondary" title={f.path}>
-          <FileCode02 className="size-3.5 shrink-0 text-fg-tertiary" aria-hidden="true" />
-          <span className="truncate">{f.path}</span>
-          {f.startLine > 0 && <span className="shrink-0 text-tertiary">:{f.startLine}</span>}
-        </span>
-      ) : (
-        <span className="text-quaternary">{f.logicalName || '—'}</span>
-      ),
+    cell: (f) => (
+      <div className="min-w-0">
+        {f.path ? (
+          <span className="flex min-w-0 items-center gap-1 font-mono text-[12px] text-secondary" title={f.path}>
+            <FileCode02 className="size-3.5 shrink-0 text-fg-tertiary" aria-hidden="true" />
+            <span className="truncate">{f.path}</span>
+            {f.startLine > 0 && <span className="shrink-0 text-tertiary">:{f.startLine}</span>}
+          </span>
+        ) : (
+          (f.logicalName || !f.image) && <div className="truncate text-quaternary">{f.logicalName || '—'}</div>
+        )}
+        {f.image && (
+          <div className="truncate font-mono text-[11px] text-tertiary" title={imageTitle(f.image)}>
+            {imageSummary(f.image)}
+          </div>
+        )}
+      </div>
+    ),
   },
   {
     header: 'Tool',

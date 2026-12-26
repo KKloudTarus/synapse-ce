@@ -1588,3 +1588,45 @@ func TestPromotionTraversalCancellationPropagates(t *testing.T) {
 		t.Fatalf("Evaluate error = %v, want context.Canceled", err)
 	}
 }
+
+// A proof that a scan withdrew and a later scan gave again is a new judgment. It lowers the priority once, with and
+// without an older escalation.
+func TestEvaluatorLowersAPriorityOnceForAProofThatReturns(t *testing.T) {
+	fid := testFindingID()
+	event := func(id shared.ID, rule string, effect judgment.PromotionChange, before, after int, input shared.ID) promotion.PromotionEvent {
+		return promotion.PromotionEvent{ID: id, FindingID: fid, Rule: rule, Effect: effect, BeforePriority: before, AfterPriority: after,
+			Inputs: []judgment.PromotionInput{{Kind: judgment.PromotionInputReachability, ID: input}}}
+	}
+	lowered := event("lowered", judgment.RuleDeterministicUnreachable, judgment.PromotionDeescalate, 2, 3, "first")
+	raised := event("raised", judgment.RuleTaintExploitPath, judgment.PromotionEscalate, 3, 2, "taint")
+	for name, tc := range map[string]struct {
+		events []promotion.PromotionEvent
+		want   int
+	}{
+		"never lowered":        {nil, 1},
+		"lowered":              {[]promotion.PromotionEvent{lowered}, 0},
+		"raised, then lowered": {[]promotion.PromotionEvent{raised, lowered}, 0},
+		"lowered, then raised": {[]promotion.PromotionEvent{lowered, raised}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := baseFinding()
+			f.Priority = 3
+			ev := &Evaluator{
+				proposer: &fakeProposer{}, findings: &fakeFindingRepo{findings: []finding.Finding{f}},
+				judgments: &fakeJudgmentStore{judgments: []judgment.Judgment{{
+					ID: "second", EngagementID: testEngagementID(), Capability: judgment.CapReachability, SubjectKind: judgment.SubjectFinding, SubjectID: fid,
+					Claim: judgment.ReachabilityClaim{Reachable: judgment.NotReachable, Tier: judgment.Tier1},
+					State: judgment.StateConfirmed, EvidenceScore: 90, ProposedBy: judgment.ProofActorPyImportScan, VerifiedBy: judgment.ProofActorPyImportEngine, VerdictRationale: "confirmed",
+				}}},
+				bindings: &fakeAttackPathStore{}, assets: &fakeAssetRepo{}, detections: &fakeDetectionStore{},
+				engagement: &fakeEngagementOwnershipReader{eng: baseEngagement()},
+				promotions: &fakePromotionStore{events: map[shared.ID][]promotion.PromotionEvent{fid: tc.events}},
+				clock:      &fakeClock{t: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)}, audit: &fakeAudit{},
+			}
+			n, err := ev.Evaluate(shared.WithTenant(context.Background(), testTenantID()), testEngagementID())
+			if err != nil || n != tc.want {
+				t.Fatalf("proposals = %d, %v, want %d", n, err, tc.want)
+			}
+		})
+	}
+}

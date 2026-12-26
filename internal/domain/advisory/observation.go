@@ -238,6 +238,9 @@ type MaterializationResult struct {
 	// Superseded lists the retirement revisions written in the same transaction for canonicals whose
 	// identity this canonical absorbed. Consumers reconcile them so findings move off the retired id.
 	Superseded []MaterializationResult `json:",omitempty"`
+	// Displaced names a previously current record this write withheld because a stable winner replaced
+	// it, so importers can report the same disposition whichever record arrived last.
+	Displaced *DisplacedObservation `json:",omitempty"`
 }
 
 // ChangedField names one independently explainable canonical change.

@@ -48,6 +48,15 @@ func (r SASTSourceReport) OversizedWarning() string {
 		"No setting raises this limit. Split the file, or, if a tool generates it, let the first lines say \"Code generated ... DO NOT EDIT\"", r.OversizedFiles.Total, names)
 }
 
+// SkippedWarning reports how many vendored, minified or generated files static analysis skipped,
+// or "" when none were skipped.
+func (r SASTSourceReport) SkippedWarning() string {
+	if r.SkippedFiles <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("static analysis skipped %d vendored, minified or generated file(s)", r.SkippedFiles)
+}
+
 // DisplayPath makes a path from the scanned tree safe to print in a report, a warning or a log line. A name
 // holding a control character, a format character such as a bidi override, or invalid UTF-8 is quoted with
 // Go escapes, so a directory name cannot forge a line or reorder the text around it. A name holding a comma

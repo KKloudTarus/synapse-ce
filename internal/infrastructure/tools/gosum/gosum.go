@@ -7,9 +7,11 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/base64"
+	"path/filepath"
 	"strconv"
 	"strings"
 
+	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/module"
 )
 
@@ -69,7 +71,6 @@ type Replacement struct {
 type Replacements map[string]map[string]Replacement
 
 // ParseReplacements reads the replace directives of a go.mod, in both the single-line and block forms.
-// Only the main module's go.mod replaces anything in a build, so callers pass the root manifest.
 func ParseReplacements(gomod []byte) Replacements {
 	out := make(Replacements)
 	inBlock := false
@@ -121,6 +122,10 @@ func (r Replacements) add(directive string) {
 	if ok && len(right) == 2 && right[0] != "" && strings.HasPrefix(right[1], "v") && !localReplacementPath(right[0]) {
 		replacement = Replacement{Path: right[0], Version: right[1], Versioned: true}
 	}
+	r.record(path, version, replacement)
+}
+
+func (r Replacements) record(path, version string, replacement Replacement) {
 	if r[path] == nil {
 		r[path] = make(map[string]Replacement)
 	}
@@ -178,14 +183,55 @@ func localReplacementPath(path string) bool {
 	return false
 }
 
-// Effective returns the "<path>@<version>" that supplies path at version once the directives apply, or "" for
-// a local or unresolved replacement. An exact-version directive wins over a wildcard one and never falls
-// through to it.
-func (r Replacements) Effective(path, version string) string {
+// ParseWorkspace indexes one go.work's replacements by member directory relative
+// to the workspace. No path from the file is opened.
+func ParseWorkspace(data []byte, dir string) (map[string]Replacements, bool, error) {
+	work, err := modfile.ParseWork("go.work", data, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	r := make(Replacements)
+	for _, rep := range work.Replace {
+		r.record(rep.Old.Path, rep.Old.Version, Replacement{
+			Path: rep.New.Path, Version: rep.New.Version, Versioned: rep.New.Version != "",
+		})
+	}
+	members := make(map[string]Replacements, len(work.Use))
+	if len(work.Use) == 0 {
+		members["."] = r
+	}
+	absolute := false
+	for _, use := range work.Use {
+		member := filepath.Clean(use.Path)
+		if filepath.IsAbs(member) {
+			absolute = true
+			base, err := filepath.Abs(dir)
+			if err != nil {
+				return nil, true, err
+			}
+			member, err = filepath.Rel(base, member)
+			if err != nil {
+				return nil, true, err
+			}
+		}
+		members[member] = r
+	}
+	return members, absolute, nil
+}
+
+// Match returns the exact replacement if present, then the wildcard.
+func (r Replacements) Match(path, version string) (Replacement, bool) {
 	replacement, ok := r[path][version]
 	if !ok {
 		replacement, ok = r[path][""]
 	}
+	return replacement, ok
+}
+
+// Effective returns the "<path>@<version>" that supplies path at version once the directives apply, or "" for
+// a local or unresolved replacement.
+func (r Replacements) Effective(path, version string) string {
+	replacement, ok := r.Match(path, version)
 	switch {
 	case !ok:
 		return path + "@" + version

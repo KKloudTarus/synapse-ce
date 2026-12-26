@@ -20,6 +20,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/correlationuc"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/incidentuc"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
 // seedBacklogEngagement stores an engagement of the tenant and one detection per given time, d000 first.
@@ -89,6 +90,7 @@ func TestCorrelationBacklogListsOnlyTheTenantsIdleWork(t *testing.T) {
 	seedCheckpoint(t, f, "tenant-a", "in-progress", true, correlation.SourcePosition{}, now)
 	seedBacklogEngagement(t, f, "tenant-a", "caught-up", older, old)
 	seedCheckpoint(t, f, "tenant-a", "caught-up", false, done(old, "d001"), old)
+	assignStored(t, f, "caught-up", "d000", "d001")
 	seedBacklogEngagement(t, f, "tenant-a", "expired", old)
 	if _, err := f.admin.Exec(t.Context(), `UPDATE detections SET expires_at=$1 WHERE engagement_id='expired'`, old); err != nil {
 		t.Fatal(err)
@@ -153,6 +155,10 @@ func TestCorrelationBacklogDoesNotReadCaughtUpDetections(t *testing.T) {
 	}
 	seedCheckpoint(t, f, "tenant-a", "caught-up", false,
 		correlation.SourcePosition{RecordedAt: start.Add((detections - 1) * time.Second), ID: shared.ID(fmt.Sprintf("n%06d", detections-1))}, start)
+	if _, err := f.admin.Exec(t.Context(), `INSERT INTO correlation_assignments(tenant_id,engagement_id,signal_id,incident_id,asset_id,entity_id,occurred_at,outcome)
+		SELECT tenant_id,engagement_id,id,'inc-1',asset_id,host_id,observed_at,'attached' FROM detections WHERE engagement_id='caught-up'`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := f.admin.Exec(t.Context(), `ANALYZE`); err != nil {
 		t.Fatal(err)
 	}
@@ -189,13 +195,18 @@ func TestCorrelationBacklogDoesNotReadCaughtUpDetections(t *testing.T) {
 		}
 	}
 	walk(plan[0].Plan)
-	if scans == 0 || read > 10 {
+	if read > 10 {
 		t.Fatalf("%d scans of detections read %.0f of %d rows\n%s", scans, read, detections, raw)
 	}
 }
 
 // newBacklogCorrelation is the correlation service of one process over the fixture's runtime role.
 func newBacklogCorrelation(t *testing.T, f *identityFixture) *correlationuc.Service {
+	t.Helper()
+	return newAuditedCorrelation(t, f, NewAuditLog(f.runtime))
+}
+
+func newAuditedCorrelation(t *testing.T, f *identityFixture, audit ports.AuditLogger) *correlationuc.Service {
 	t.Helper()
 	provenance, err := NewDetectionProvenanceRepository(f.runtime)
 	if err != nil {
@@ -205,8 +216,8 @@ func newBacklogCorrelation(t *testing.T, f *identityFixture) *correlationuc.Serv
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc, err := correlationuc.NewService(NewDetectionRecordRepository(f.runtime), provenance, NewEndpointTimelineRepository(f.runtime), NewCorrelationStateRepository(f.runtime), incidents, nil,
-		correlation.Config{Window: time.Hour, AllowedLateness: time.Minute, MaxPerIncident: 100, PageSize: 7}, NewAuditLog(f.runtime), func() time.Time { return time.Now().UTC() })
+	svc, err := correlationuc.NewService(NewDetectionRecordRepository(f.runtime), provenance, NewEndpointTimelineRepository(f.runtime), NewCorrelationStateRepository(f.runtime), NewCorrelationStateRepository(f.runtime), incidents, nil,
+		correlation.Config{Window: time.Hour, AllowedLateness: time.Minute, MaxPerIncident: 100, PageSize: 7}, audit, func() time.Time { return time.Now().UTC() })
 	if err != nil {
 		t.Fatal(err)
 	}

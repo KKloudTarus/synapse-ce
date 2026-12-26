@@ -22,6 +22,74 @@ var (
 	cvePattern        = regexp.MustCompile(`^CVE-[0-9]{4}-[0-9]{4,}$`)
 )
 
+// DisplacedObservation is a current record withheld because a stable winner in a two-record
+// shared-alias conflict took its place. CanonicalID is the canonical the loser alone would form.
+type DisplacedObservation struct {
+	SourceID    string
+	RecordID    string
+	CanonicalID string
+	Advisory    Advisory
+	Identities  []string
+}
+
+// MergeImport merges a batch against the connected current observations. A two-record conflict where
+// each record names one CVE and they share an alias is ordered by source id then record id: if the
+// incoming record is the winner, the existing loser is returned as displaced; if it is the loser, the
+// conflict stays unresolved for the caller to withhold the incoming record. Snapshots, multi-record
+// batches, ambiguous inputs and conflicts between more than two observations keep the unresolved error.
+func MergeImport(current []Observation, records []ObservationRecord, snapshot bool) (Canonical, *DisplacedObservation, error) {
+	canonical, err := Merge(current)
+	if err == nil {
+		return canonical, nil, nil
+	}
+	if ConflictReasonOf(err) != ConflictMultipleCVEs || snapshot || len(records) != 1 || len(current) != 2 {
+		return Canonical{}, nil, err
+	}
+	if observationOrder(current[0], current[1]) == 0 {
+		return Canonical{}, nil, err
+	}
+	incoming := records[0].Observation
+	winner, loser := 0, 1
+	if observationOrder(current[1], current[0]) < 0 {
+		winner, loser = 1, 0
+	}
+	if current[winner].SourceID != incoming.SourceID || current[winner].RecordID != incoming.RecordID {
+		return Canonical{}, nil, err
+	}
+	merged, mergeErr := Merge([]Observation{current[winner]})
+	if mergeErr != nil {
+		return Canonical{}, nil, err
+	}
+	loserCanonical, loserErr := Merge([]Observation{current[loser]})
+	if loserErr != nil {
+		return Canonical{}, nil, err
+	}
+	return merged, &DisplacedObservation{
+		SourceID:    current[loser].SourceID,
+		RecordID:    current[loser].RecordID,
+		CanonicalID: loserCanonical.Advisory.ID,
+		Advisory:    current[loser].Advisory,
+		Identities:  ConflictIdentities(err),
+	}, nil
+}
+
+// observationOrder orders records by source id then record id; zero means their keys are equal.
+func observationOrder(left, right Observation) int {
+	if left.SourceID != right.SourceID {
+		if left.SourceID < right.SourceID {
+			return -1
+		}
+		return 1
+	}
+	if left.RecordID != right.RecordID {
+		if left.RecordID < right.RecordID {
+			return -1
+		}
+		return 1
+	}
+	return 0
+}
+
 // Merge materializes one canonical advisory. Input order is irrelevant. All
 // observations must describe one connected identity and at most one CVE.
 func Merge(observations []Observation) (Canonical, error) {

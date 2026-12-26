@@ -91,10 +91,11 @@ instance: the block is lowered with `each.key` and `each.value` bound to that in
 attribute such as `cidr_ipv4 = try(each.value.cidr_ipv4, null)` reads the entry's value with
 the resource's own type and direction, and an entry the resource never reads produces
 nothing. `each` is bound only there; anywhere else it stays unknown, including inside `try`.
-An instance finding names its key. At most 256 instances are read for one block and 4096
-instance evaluations run across the workspace, every pass counted; a block past either bound
-keeps its merged reading and is reported as a coverage gap. A `module` block's own `for_each`
-is not evaluated per instance.
+The report marks findings from instance evaluation without printing the instance key.
+Instances that share the same rule and source line can share a finding. The evaluator reads
+up to 256 instances per block and runs up to 4096 instance evaluations across all workspace
+passes. A block past either limit keeps its merged reading and produces a coverage gap.
+A `module` block's own `for_each` is not evaluated per instance.
 
 `aws_ebs_encryption_by_default` is recorded per configuration, a root module together with
 the local modules it instantiates. A directory's `terraform-ebs-unencrypted` and

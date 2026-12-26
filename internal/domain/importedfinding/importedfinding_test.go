@@ -205,6 +205,8 @@ func TestFindingValidation(t *testing.T) {
 		{"no engagement", func(f *ImportedFinding) { f.EngagementID = "" }, false},
 		{"no tenant", func(f *ImportedFinding) { f.TenantID = "" }, false},
 		{"invented severity", func(f *ImportedFinding) { f.Severity = "spicy" }, false},
+		{"image", func(f *ImportedFinding) { f.Image.Platform = "linux/arm64" }, true},
+		{"invalid image digest", func(f *ImportedFinding) { f.Image.Digest = "sha256:1" }, false},
 		{"incomplete provenance", func(f *ImportedFinding) { f.Provenance.ToolVersion = "" }, false},
 	}
 

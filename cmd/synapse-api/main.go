@@ -38,6 +38,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/adapter/observability"
 	"github.com/KKloudTarus/synapse-ce/internal/composition/detectioncompose"
 	"github.com/KKloudTarus/synapse-ce/internal/composition/identitycompose"
+	"github.com/KKloudTarus/synapse-ce/internal/composition/packagenames"
 	"github.com/KKloudTarus/synapse-ce/internal/composition/projectcompose"
 	"github.com/KKloudTarus/synapse-ce/internal/composition/promotioncompose"
 	"github.com/KKloudTarus/synapse-ce/internal/composition/responsecompose"
@@ -115,7 +116,9 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/jsresolve"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/license"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/licensemeta"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/lockdeps"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/ownsbom"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/pkgmentions"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/pyimports"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/risk"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/srcimports"
@@ -599,6 +602,7 @@ func main() {
 	var vulnerabilityActions ports.VulnerabilityActionStore
 	var vulnerabilityReconcileRuns ports.VulnerabilityReconcileRunStore
 	var vulnerabilityTransactions ports.TenantTransactionRunner
+	var correlationTransactions ports.TenantTransactionRunner
 	var integrationStore ports.IntegrationStore
 	var integrationMatcher ports.IntegrationAnalysisMatcher
 	var assessmentCycleStore interface {
@@ -847,6 +851,7 @@ func main() {
 		vulnerabilityActions = postgres.NewVulnerabilityActionStore(pool)
 		vulnerabilityReconcileRuns = postgres.NewVulnerabilityReconcileRunStore(pool, ids)
 		vulnerabilityTransactions = postgres.NewTenantTransactionRunner(pool)
+		correlationTransactions = vulnerabilityTransactions
 		scanRunTransactions = vulnerabilityTransactions
 		slaStore = postgres.NewSLAStore(pool)
 		// Shared by recon AND the in-process SCA worker, so the base lease TTL must cover the
@@ -923,6 +928,7 @@ func main() {
 		memoryCorrelation := memory.NewCorrelationStateStore()
 		incidentEventStore = memoryIncidents
 		correlationStateStore = memoryCorrelation
+		correlationTransactions = memory.NewCorrelationTransactionRunner(memoryCorrelation, memoryIncidents)
 
 		memoryFindings, ok := findingRepo.(*memory.FindingRepository)
 		if !ok {
@@ -3174,7 +3180,7 @@ func main() {
 			corr, cerr := detectioncompose.NewCorrelator(cfg, detectioncompose.CorrelatorDeps{
 				Detections: detectionRecordStore, Provenance: detectionProvenanceStore, Timeline: endpointTimelineStore,
 				State: correlationStateStore, Incidents: incidentSvc, Reassessor: triScore,
-				Transactions: vulnerabilityTransactions, Audit: auditLog, Clock: clock, Log: log,
+				Transactions: correlationTransactions, Audit: auditLog, Clock: clock, Log: log,
 			})
 			if cerr != nil {
 				log.Error("correlation service init failed", "err", cerr)
@@ -3477,6 +3483,10 @@ func main() {
 			}
 		}
 	}
+	reachabilityLock := reconRunLock
+	if reachabilityLock == nil {
+		reachabilityLock = memory.NewRunLock()
+	}
 	// deterministic Tier-2 reachability proof in the scan pipeline (opt-in). It mints reachability
 	// judgments, so it requires the judgment lifecycle. The govulncheck builder shares the SCA sandbox when
 	// enabled (so it never runs unsandboxed in production); a no-coverage/un-buildable target is best-effort
@@ -3528,7 +3538,12 @@ func main() {
 		// per-subject verdicts from the cached graph), so it is always safe to enable.
 		coord = coord.WithCache(reachproof.NewInMemoryCache(), reachcache.NewTreeFingerprinter(),
 			"callgraph/"+cfg.ReachabilityBuilder+"/v1", "reach-coverage/v1")
-		scaService.SetReachability(coord)
+		goRecorder, gerr := reachproof.NewGoRecorder(coord.WithObservationLock(reachabilityLock))
+		if gerr != nil {
+			log.Error("go reachability recorder init failed", "err", gerr)
+			os.Exit(1)
+		}
+		scaService.SetReachability(goRecorder)
 		log.Info("Tier-2 reachability proof ENABLED (deterministic overrides LLM Tier-1.5)", "builder", cfg.ReachabilityBuilder)
 	}
 
@@ -3545,6 +3560,12 @@ func main() {
 		scaService.SetJVMReachabilityRecorder(jvmCoord)
 		log.Info("JVM class-reachability judgments ENABLED (Tier-1.5, deprioritize-only)")
 	}
+
+	// The import provers below see only first-party source. A package that another package depends on can run without
+	// an import there, so they give no not-reachable verdict for it.
+	scaService.SetPackageDependents(lockdeps.Reader{})
+	// Nor does a package that a container command, a script or a setting names.
+	scaService.SetPackageMentions(pkgmentions.New(), packagenames.Other)
 
 	// Deterministic Tier-1 Python import-reachability, opt-in. A SOURCE-ONLY scanner (no compile/execute, so
 	// in-process like the lockfile parsers) determines which declared PyPI packages first-party code imports;
@@ -3563,7 +3584,7 @@ func main() {
 			log.Error("python reachability coordinator init failed", "err", cerr)
 			os.Exit(1)
 		}
-		scaService.SetPyReachability(pyCoord)
+		scaService.SetPyReachability(pyCoord.WithObservationLock(reachabilityLock))
 		log.Info("Tier-1 Python import-reachability ENABLED (source-only dead-dependency detection → OpenVEX not_affected; best-effort)")
 
 		// Tier-2 rides on Tier-1: incomplete parsing/resolution mints nothing and leaves the package-level
@@ -3581,7 +3602,7 @@ func main() {
 				log.Error("python tier-2 reachability init failed", "err", terr)
 				os.Exit(1)
 			}
-			scaService.SetPySymbolReachability(pyTier2)
+			scaService.SetPySymbolReachability(pyTier2.WithObservationLock(reachabilityLock))
 			log.Info("Python TIER-2 semantic reachability ENABLED (affected-symbol call paths; incomplete negatives leave Tier-1 standing)")
 		}
 	} else if cfg.PySemanticReachabilityEnabled {
@@ -3600,13 +3621,13 @@ func main() {
 	if cfg.JSReachabilityEnabled && requireJudgmentsOrSkip(log, judgmentSvc != nil, "SYNAPSE_JSREACH_ENABLED", "javascript reachability") {
 		// One scanner and one resolver serve both tiers: they are stateless, and a second pair would
 		// mean a second full lex of the source tree per scan.
-		jsScanner, jsResolver := jsimports.New(), jsresolve.NewResolver()
+		jsScanner, jsResolver := jsimports.NewWithPackageMentions(), jsresolve.NewResolver()
 		jsRecorder, jerr := jsreach.NewRecorder(jsScanner, jsResolver, judgmentSvc, auditLog, clock)
 		if jerr != nil {
 			log.Error("javascript reachability recorder init failed", "err", jerr)
 			os.Exit(1)
 		}
-		scaService.SetJSReachability(jsRecorder)
+		scaService.SetJSReachability(jsRecorder.WithObservationLock(reachabilityLock))
 		log.Info("Tier-1 JavaScript import-reachability ENABLED (source-only, direct dependencies only → OpenVEX not_affected; best-effort)")
 
 		// Tier-2 rides on Tier-1. It runs by default in RAISE-ONLY mode: it mints only reachable
@@ -3620,6 +3641,7 @@ func main() {
 			log.Error("javascript tier-2 reachability init failed", "err", serr)
 			os.Exit(1)
 		}
+		jsSymbolRecorder.WithObservationLock(reachabilityLock)
 		if cfg.JSSymbolReachabilityEnabled {
 			scaService.SetJSSymbolReachability(jsSymbolRecorder)
 			log.Info("javascript TIER-2 affected-export reachability ENABLED (suppressing: a binding that escapes observation yields no conclusion, never not-reachable)")
@@ -3634,7 +3656,7 @@ func main() {
 		// (JS default per #1058): it only ADDS a reached-export judgment and never a not-reachable one, so a
 		// proven call path is sound without the resolver's Complete flag, and it can never suppress a finding.
 		// It reads the same synapse-ast facts the JS taint engine uses (sandboxed when configured) and
-		// composes alongside the lexical recorders through the multi-recorder pass.
+		// runs alongside the lexical recorders in the scan pipeline.
 		jsFactsProvider := asttool.New(cfg.ASTBin)
 		if scaSandbox != nil {
 			jsFactsProvider = jsFactsProvider.WithRunner(scaSandbox)
@@ -3646,8 +3668,9 @@ func main() {
 			log.Error("javascript interprocedural reachability init failed", "err", ierr)
 			os.Exit(1)
 		}
+		jsInterproc.WithObservationLock(reachabilityLock)
 		jsInterproc.WithSuppression(cfg.JSInterprocSuppressionEnabled)
-		scaService.AddReachabilityRecorder(jsInterproc)
+		scaService.SetJSCallgraphReachability(jsInterproc)
 		if cfg.JSInterprocSuppressionEnabled {
 			log.Info("javascript INTERPROCEDURAL tier-2 reachability ENABLED with SUPPRESSION (a proven-unreached affected export on a COMPLETE call graph becomes not_affected; positives still raise-only-safe)")
 		} else {
@@ -3692,7 +3715,7 @@ func main() {
 			log.Error(lang.label+" coordinator init failed", "err", cerr)
 			os.Exit(1)
 		}
-		scaService.SetSourceReachability(lang.purlType, coord)
+		scaService.SetSourceReachability(lang.purlType, coord.WithObservationLock(reachabilityLock))
 		log.Info("Tier-1 " + lang.label + " ENABLED (source-only dead-dependency detection → OpenVEX not_affected; best-effort)")
 	}
 
@@ -3748,6 +3771,7 @@ func main() {
 			log.Error("symbol reachability coordinator init failed", "purl", lang.purlType, "err", cerr)
 			os.Exit(1)
 		}
+		coord.WithObservationLock(reachabilityLock)
 		scaService.SetSourceSymbolReachability(lang.purlType, coord.WithRaiseOnly())
 		log.Info("Tier-2 affected-symbol reachability ENABLED (raise-only)", "ecosystem", lang.purlType)
 	}
@@ -3783,7 +3807,7 @@ func main() {
 			log.Error("dotnet reachability coordinator init failed", "err", cerr)
 			os.Exit(1)
 		}
-		scaService.SetSourceReachability("nuget", coord.WithSkipUnresolvedSubjects())
+		scaService.SetSourceReachability("nuget", coord.WithObservationLock(reachabilityLock))
 		log.Info("Tier-1 build-aware dotnet reachability ENABLED (assembly-metadata dead-dependency detection → OpenVEX not_affected; fails closed to unknown)")
 	}
 

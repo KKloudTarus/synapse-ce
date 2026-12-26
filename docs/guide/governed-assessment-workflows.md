@@ -89,6 +89,13 @@ would accept or refuse and persists nothing. Each import is recorded under a dur
 response carries its id in the `X-Synapse-Import-Run-Id` header; a re-post of the same document resolves
 to the same run.
 
+When a result names a container image, as `synapse-cli scan --image` reports do, its row in
+`GET /api/v1/engagements/{id}/imported-findings` has an `image` object with `platform`, `digest`, `index_digest` and
+`index_platform`, each only when the report states it. The server does not verify these values. It leaves out one that
+is not a SHA-256 digest or a platform name, and says so in the `coverage` list of the import response. Findings that an
+API from before migration 0300 stored have no `image`, also when the report named one, and importing the same report
+again does not add it. During an upgrade, start such scans after the old API processes have stopped.
+
 ### A match is not a decision
 
 The deduplicator links an imported result to a first-party finding when the two land on the same file and

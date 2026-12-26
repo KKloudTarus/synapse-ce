@@ -162,3 +162,30 @@ func TestScannerWithoutUnresolvedSlotIsUnchanged(t *testing.T) {
 		t.Fatal("an unreferenced subject got a result without any unresolved reference")
 	}
 }
+
+type fakeCoverageScanner struct {
+	fakeUnresolvedScanner
+	complete bool
+}
+
+func (f fakeCoverageScanner) ScanSymbolRefsWithCoverage(ctx context.Context, dir string) ([]SymbolReference, []UnresolvedReference, bool, error) {
+	refs, unresolved, err := f.ScanUnresolvedSymbolRefs(ctx, dir)
+	return refs, unresolved, f.complete, err
+}
+
+// Only a scanner that says so has read every file.
+func TestAnalysisSaysWhetherTheSourceWasComplete(t *testing.T) {
+	for _, tc := range []struct {
+		scanner SymbolReferenceScanner
+		want    bool
+	}{{fakeCoverageScanner{complete: true}, true}, {fakeCoverageScanner{}, false}, {fakeUnresolvedScanner{}, false}} {
+		a, err := New("conan", symbolcanon.Cpp, tc.scanner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := a.Analyze(context.Background(), "/src", []string{"a::b"})
+		if err != nil || got.SourceComplete != tc.want {
+			t.Fatalf("%+v: complete = %+v, want %v (err %v)", tc.scanner, got, tc.want, err)
+		}
+	}
+}

@@ -86,6 +86,9 @@ type Analysis struct {
 	BlindConstructs []string
 	ExecutableView  callgraph.ExecutableView
 	RootKinds       map[string]callgraph.RootKind
+	// SourceComplete is set by a source scanner that read every file. A call that a partial scan did not see may
+	// still be there.
+	SourceComplete bool
 }
 
 // Service answers reachability queries for a target by building its call graph once and querying it.

@@ -7,18 +7,26 @@
 package dotnetreach
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/srcimports"
 )
 
 // maxAssetsBytes bounds the project.assets.json we will parse (a hostile or generated file can be enormous).
 const maxAssetsBytes = 64 << 20
+
+const (
+	maxPath       = 4096 // length of a path in project.assets.json
+	maxCacheRoots = 16   // package folders to search. NuGet writes one, and the fallback folders.
+)
 
 // PackageAssemblies is a resolved NuGet package and the on-disk assemblies it ships across every target
 // framework in the restore graph. Complete is false when any of its compile/runtime assemblies could not be
@@ -39,10 +47,22 @@ type assetsFile struct {
 	Targets        map[string]map[string]assetsTarget `json:"targets"`
 	Libraries      map[string]assetsLibrary           `json:"libraries"`
 	PackageFolders map[string]json.RawMessage         `json:"packageFolders"`
+	Project        struct {
+		Restore struct {
+			ProjectPath string `json:"projectPath"` // absolute, on the machine that ran the restore
+			Pins        bool   `json:"CentralPackageTransitivePinningEnabled"`
+		} `json:"restore"`
+		Frameworks map[string]struct {
+			TargetAlias     string                     `json:"targetAlias"` // as the project names the framework
+			PackagesToPrune map[string]json.RawMessage `json:"packagesToPrune"`
+			Dependencies    map[string]askedPackage    `json:"dependencies"` // what the project asked for
+		} `json:"frameworks"`
+	} `json:"project"`
 }
 
 type assetsTarget struct {
 	Type           string                     `json:"type"` // package | project | ...
+	Dependencies   json.RawMessage            `json:"dependencies"`
 	Compile        map[string]json.RawMessage `json:"compile"`
 	Runtime        map[string]json.RawMessage `json:"runtime"`
 	RuntimeTargets map[string]json.RawMessage `json:"runtimeTargets"` // RID-specific managed assemblies
@@ -61,21 +81,220 @@ type assetsLibrary struct {
 // returns the packages keyed by lowercased id, the coverage reasons that degrade the observation, and an
 // error only when the input itself is unusable.
 func ResolveAssembliesFromAssets(content []byte, cacheFallbacks ...string) (map[string]PackageAssemblies, []string, error) {
+	assets, err := parseAssets(content)
+	if err != nil {
+		return nil, nil, err
+	}
+	resolved, reasons := assets.resolveAssemblies(cacheFallbacks)
+	return resolved, reasons, nil
+}
+
+func parseAssets(content []byte) (assetsFile, error) {
+	var assets assetsFile
 	if len(content) == 0 {
-		return nil, nil, fmt.Errorf("%w: empty project.assets.json", shared.ErrValidation)
+		return assets, fmt.Errorf("%w: empty project.assets.json", shared.ErrValidation)
 	}
 	if len(content) > maxAssetsBytes {
-		return nil, nil, fmt.Errorf("%w: project.assets.json exceeds %d bytes", shared.ErrValidation, maxAssetsBytes)
+		return assets, fmt.Errorf("%w: project.assets.json exceeds %d bytes", shared.ErrValidation, maxAssetsBytes)
 	}
-	var assets assetsFile
 	if err := json.Unmarshal(content, &assets); err != nil {
-		return nil, nil, fmt.Errorf("parse project.assets.json: %w", err)
+		return assets, fmt.Errorf("parse project.assets.json: %w", err)
 	}
+	for key, library := range assets.Libraries {
+		if len(library.Path) > maxPath {
+			library.Path = "" // unknown. Each target can name the library again, so a long path would cost much more than its size.
+			assets.Libraries[key] = library
+		}
+	}
+	return assets, nil
+}
 
+// addDependents records in ids the lowercased id of every package that something other than a scanned project depends
+// on, in any target framework. The import scan reads the source of a scanned project, so its use is no secret.
+// dir is the directory of the project that was restored, and scanned holds lowercased paths of project files. unscanned
+// is true when a project outside of scanned is referenced: NuGet does not list all of its packages here.
+func (assets assetsFile) addDependents(ids map[string]bool, dir string, scanned map[string]bool) (unscanned bool) {
+	if len(assets.Targets) == 0 {
+		unscanned = true
+	}
+	for _, entries := range assets.Targets {
+		if len(entries) == 0 {
+			unscanned = true
+		}
+		for key, entry := range entries {
+			if !strings.EqualFold(entry.Type, "package") && !strings.EqualFold(entry.Type, "project") {
+				unscanned = true
+			}
+			if strings.EqualFold(entry.Type, "project") {
+				project := strings.ReplaceAll(assets.Libraries[key].Path, `\`, "/")
+				if project != "" && scanned[strings.ToLower(path.Join(dir, project))] {
+					continue
+				}
+				unscanned = true
+			}
+			if len(entry.Dependencies) > 0 {
+				var dependencies map[string]json.RawMessage
+				if json.Unmarshal(entry.Dependencies, &dependencies) != nil || dependencies == nil {
+					unscanned = true
+				}
+				for id := range dependencies {
+					ids[strings.ToLower(id)] = true
+				}
+			}
+		}
+	}
+	for _, framework := range assets.Project.Frameworks {
+		// NuGet leaves these out of the dependencies above, because the framework has them as well.
+		for id := range framework.PackagesToPrune {
+			ids[strings.ToLower(id)] = true
+		}
+	}
+	return unscanned
+}
+
+// askedPackage is a package that the project asked for when it was restored.
+type askedPackage struct {
+	Version        string `json:"version"`         // or a range, such as [1.0.0, )
+	Override       string `json:"versionOverride"` // goes before Version
+	AutoReferenced bool   `json:"autoReferenced"`  // by the SDK
+}
+
+// UnmarshalJSON also reads a version alone. An unusual value matches no version.
+func (a *askedPackage) UnmarshalJSON(data []byte) error {
+	type plain askedPackage
+	if json.Unmarshal(data, (*plain)(a)) != nil {
+		*a = askedPackage{}
+		_ = json.Unmarshal(data, &a.Version)
+	}
+	return nil
+}
+
+// restored reports whether the project was restored with exactly what it asks for, by framework.
+func (assets assetsFile) restored(asked map[string]srcimports.AskedPackages) bool {
+	if len(asked) == 0 {
+		return true // no project has this graph
+	}
+	if assets.Project.Restore.Pins {
+		return false // a central version that nothing here compares can have changed
+	}
+	recorded := make(map[string]bool, len(assets.Project.Frameworks))
+	unknown, unclear := asked[""]
+	for name, framework := range assets.Project.Frameworks {
+		name = strings.ToLower(cmp.Or(framework.TargetAlias, name))
+		now, known := asked[name]
+		if unclear {
+			now, known = unknown, true
+		}
+		if recorded[name] || !known || !samePackages(now.Packages, framework.Dependencies) {
+			return false
+		}
+		recorded[name] = true
+	}
+	for name, framework := range asked {
+		if !recorded[name] && len(framework.Packages) > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func samePackages(asked map[string]srcimports.AskedVersion, recorded map[string]askedPackage) bool {
+	missing := len(asked)
+	for id, dependency := range recorded {
+		version, known := asked[strings.ToLower(id)]
+		if !known && dependency.AutoReferenced {
+			continue
+		}
+		if want := normalRange(version.Version); want == "" || want != normalRange(cmp.Or(dependency.Override, dependency.Version)) {
+			return false
+		}
+		missing--
+	}
+	return missing == 0
+}
+
+const maxVersionLength = 256
+
+// normalRange returns the range in one form, or "" when it is none. A version alone is the lowest one of an open range.
+func normalRange(text string) string {
+	if len(text) > maxVersionLength {
+		return ""
+	}
+	text = strings.TrimSpace(text)
+	inner := strings.Trim(text, "[]() ")
+	lowest, highest, isRange := strings.Cut(inner, ",")
+	switch {
+	case inner == "" || strings.Contains(highest, ","):
+		return ""
+	case inner == text && !isRange:
+		return "[" + normalVersion(lowest) + ","
+	case !isRange:
+		highest = lowest
+	}
+	from, to := text[:1], text[len(text)-1:]
+	if lowest = strings.TrimSpace(lowest); lowest == "" {
+		from = ""
+	} else {
+		lowest = normalVersion(lowest)
+	}
+	if highest = strings.TrimSpace(highest); highest == "" {
+		to = ""
+	} else {
+		highest = normalVersion(highest)
+	}
+	return from + lowest + "," + highest + to
+}
+
+// normalVersion returns version as NuGet compares it: 1.0 is 1.0.0, and what follows a plus sign does not count.
+func normalVersion(version string) string {
+	version, _, _ = strings.Cut(strings.ToLower(strings.TrimSpace(version)), "+")
+	numbers, label, labelled := strings.Cut(version, "-")
+	parts := strings.Split(numbers, ".")
+	for i, part := range parts {
+		if strings.Trim(part, "0123456789") == "" {
+			parts[i] = cmp.Or(strings.TrimLeft(part, "0"), "0")
+		}
+	}
+	for len(parts) < 3 {
+		parts = append(parts, "0")
+	}
+	if len(parts) == 4 && parts[3] == "0" {
+		parts = parts[:3]
+	}
+	if version = strings.Join(parts, "."); labelled {
+		version += "-" + label
+	}
+	return version
+}
+
+// projectIn returns the lowercased path in projects of the project that was restored, or "" when it is not there. file
+// is the path of the assets file, which lies in obj/ beside the project unless the build puts it elsewhere.
+func (assets assetsFile) projectIn(projects map[string]bool, file string) string {
+	restored := strings.ToLower(strings.ReplaceAll(assets.Project.Restore.ProjectPath, `\`, "/"))
+	if len(restored) > maxPath {
+		return ""
+	}
+	beside := strings.ToLower(path.Join(path.Dir(path.Dir(file)), path.Base(restored)))
+	// The path is absolute on the machine that ran the restore, and that can have the scan root in another place.
+	for rest, ok := restored, true; ok; _, rest, ok = strings.Cut(rest, "/") {
+		if projects[rest] {
+			if projects[beside] && beside != rest {
+				return "" // The graph location and restore metadata identify different projects.
+			}
+			return rest
+		}
+	}
+	if projects[beside] {
+		return beside
+	}
+	return ""
+}
+
+func (assets assetsFile) resolveAssemblies(cacheFallbacks []string) (map[string]PackageAssemblies, []string) {
 	roots := cacheRoots(assets.PackageFolders, cacheFallbacks)
 	if len(roots) == 0 {
 		// With no cache root, no assembly can be resolved, so nothing can be concluded unreachable.
-		return map[string]PackageAssemblies{}, []string{"no NuGet package-folder cache root is known, so package assemblies cannot be located"}, nil
+		return map[string]PackageAssemblies{}, []string{"no NuGet package-folder cache root is known, so package assemblies cannot be located"}
 	}
 
 	// Collect, per package key "Name/Version", the union of compile+runtime relative assembly paths across
@@ -133,7 +352,7 @@ func ResolveAssembliesFromAssets(content []byte, cacheFallbacks ...string) (map[
 		pa.Paths = sortedKeys(paths)
 		mergePackage(out, name, pa)
 	}
-	return out, reasons, nil
+	return out, reasons
 }
 
 // mergePackage records pa under its lowercased id, unioning assemblies when the same id resolved at more
@@ -178,6 +397,7 @@ func cacheRoots(folders map[string]json.RawMessage, fallbacks []string) []string
 		add(folder)
 	}
 	sort.Strings(roots) // deterministic order among packageFolders (usually one)
+	roots = roots[:min(len(roots), maxCacheRoots)]
 	for _, f := range fallbacks {
 		add(f)
 	}

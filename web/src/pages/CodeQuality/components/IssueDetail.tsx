@@ -1,13 +1,13 @@
-import { ArrowRight, Check, ChevronDown, ChevronUp, Copy01, File02, XClose } from '@untitledui/icons'
+import { ArrowRight, Check, ChevronDown, ChevronUp, Copy01, XClose } from '@untitledui/icons'
 import { copyText } from '../../../lib/clipboard'
 import { useEffect, useRef, useState } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { useSearchParams } from 'react-router-dom'
 import { Button, ErrorState, Spinner, cn } from '../../../components/ui'
 import { useFetch } from '../../../hooks'
 import { api, ApiError } from '../../../lib/api'
 import { canTransitionIssue, ISSUE_STATUSES, issueStatusLabel, type IssueReviewEvent, type IssueStatus, type ProjectIssue } from '../../../lib/types'
 import { cleanIssueTitle, severityBadge, typeMeta } from './projectIssueHelpers'
-import { projectCodePath, projectCodeRoot } from '../../../lib/projectCodeNavigation'
+import { FindingLocation } from '../../../components/codequality/FindingLocation'
 
 /**
  * `issueStatusLabel` is an exhaustive switch with no default, so a status outside the known set
@@ -70,13 +70,11 @@ function ReviewHistory({ projectKey, issueId, revision }: { projectKey: string; 
 
 export function IssueDetail({
   projectKey,
-  branch,
   issue,
   onClose,
   onTransitioned,
 }: {
   projectKey: string
-  branch?: string
   issue: ProjectIssue
   onClose: () => void
   onTransitioned: () => void
@@ -183,8 +181,7 @@ export function IssueDetail({
         </div>
         <div className="flex items-center justify-between gap-2 rounded-lg border border-secondary bg-secondary/30 p-2.5 shadow-2xs text-xs">
           <div className="flex items-center gap-1.5 min-w-0 font-mono text-primary truncate">
-            <File02 className="size-3.5 text-tertiary shrink-0" aria-hidden="true" />
-            <span className="truncate">{issue.location}</span>
+            <FindingLocation projectKey={projectKey} finding={issue} branch={params.get('branch')} />
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <button
@@ -196,13 +193,6 @@ export function IssueDetail({
               {copied ? <Check className="size-3 text-success-primary" /> : <Copy01 className="size-3" />}
               <span>{copied ? 'Copied' : 'Copy'}</span>
             </button>
-            <Link
-              to={import.meta.env.VITE_PLAYGROUND === '1' ? projectCodePath(projectKey, { analysisId: issue.lastSeenAnalysisId, path: issue.file, view: 'source', line: Number(issue.location.match(/:(\d+)$/)?.[1]) || null, findingId: issue.id }, branch) : projectCodeRoot(projectKey, params.get('branch'))}
-              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-semibold text-brand-secondary hover:underline"
-            >
-              <span>View Code</span>
-              <ArrowRight className="size-3" aria-hidden="true" />
-            </Link>
           </div>
         </div>
       </div>

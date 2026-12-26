@@ -26,6 +26,7 @@ type projectHotspotResponse struct {
 	FindingKind         string                  `json:"finding_kind"`
 	CWE                 string                  `json:"cwe"`
 	Location            string                  `json:"location"`
+	FindingIdentity     string                  `json:"finding_identity,omitempty"`
 	SourceLocation      *finding.SourceLocation `json:"source_location,omitempty"`
 	Status              string                  `json:"status"`
 	Version             int                     `json:"version"`
@@ -131,9 +132,13 @@ func (rt *Router) getProjectHotspot(w http.ResponseWriter, r *http.Request) {
 }
 
 func (rt *Router) projectHotspotDTO(item hotspot.Hotspot, ruleName string) projectHotspotResponse {
+	var identity string
+	if item.SourceLocation != nil {
+		identity = item.FindingIdentity
+	}
 	return projectHotspotResponse{
 		ID: item.ID.String(), RuleKey: item.RuleKey, RuleName: ruleName, Title: item.Title, Description: item.Description,
-		Severity: string(item.Severity), FindingKind: string(item.Kind), CWE: item.CWE, Location: item.Location, SourceLocation: item.SourceLocation,
+		Severity: string(item.Severity), FindingKind: string(item.Kind), CWE: item.CWE, Location: item.Location, SourceLocation: item.SourceLocation, FindingIdentity: identity,
 		Status: string(item.Status), Version: item.Version, FirstSeenAnalysisID: item.FirstSeenAnalysisID,
 		LastSeenAnalysisID: item.LastSeenAnalysisID, FirstSeenAt: item.FirstSeenAt, LastSeenAt: item.LastSeenAt,
 	}

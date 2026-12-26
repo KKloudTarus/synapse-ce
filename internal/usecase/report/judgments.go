@@ -23,11 +23,12 @@ func (s *Service) SetJudgments(r judgmentReader) { s.judgments = r }
 
 // projectAcceptedJudgments reads the engagement's judgments and fills insight.RiskRationales /
 // CorrelationNotes from the PUBLISHABLE (human-accepted) risk-narrative + correlation ones, as closed
-// tokens. Deterministic order (byte-reproducible report). Best-effort: a read error leaves them empty.
-func projectAcceptedJudgments(ctx context.Context, r judgmentReader, engagementID shared.ID, insight *ports.ReportInsight) {
+// tokens. Deterministic order (byte-reproducible report). Best-effort: a read error leaves them empty. It returns the
+// reason codes of the findings whose reachability is undecided.
+func projectAcceptedJudgments(ctx context.Context, r judgmentReader, engagementID shared.ID, insight *ports.ReportInsight) (unresolved map[string][]string) {
 	js, err := r.ListByEngagement(ctx, engagementID)
 	if err != nil {
-		return
+		return nil
 	}
 	for _, j := range js {
 		if !j.Publishable() { // ungated ⇒ publishable == human-accepted (confirmed)
@@ -72,4 +73,5 @@ func projectAcceptedJudgments(ctx context.Context, r judgmentReader, engagementI
 		}
 		return false
 	})
+	return judgment.UnresolvedReachability(js)
 }

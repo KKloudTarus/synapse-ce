@@ -34,7 +34,6 @@ type tfInstance struct {
 	block      *hclsyntax.Block
 	ctx        *hcl.EvalContext
 	start, end int // the block's line span
-	key        string
 }
 
 // tfForEachInstances lists the instances of every top-level resource or data block in src whose for_each
@@ -89,7 +88,6 @@ func tfForEachInstances(src *tfSource, ctx *hcl.EvalContext) (out []tfInstance, 
 			vars["each"] = cty.ObjectVal(map[string]cty.Value{"key": key, "value": ev})
 			out = append(out, tfInstance{
 				block: blk,
-				key:   key.AsString(),
 				ctx:   &hcl.EvalContext{Variables: vars, Functions: ctx.Functions},
 				start: r.Start.Line,
 				end:   r.End.Line,
@@ -137,7 +135,7 @@ func scanTFInstance(src *tfSource, inst tfInstance, spans tfPolicySpans) []ports
 	out := found[:0]
 	for _, f := range found {
 		if f.RuleID != "terraform-s3-no-versioning" {
-			f.Description += fmt.Sprintf(" (for_each instance %q)", inst.key)
+			f.Description += " (evaluated for_each instance)"
 			out = append(out, f)
 		}
 	}

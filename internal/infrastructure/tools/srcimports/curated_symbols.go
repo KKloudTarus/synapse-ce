@@ -59,7 +59,7 @@ func (s *PHPSymbolScanner) ScanSymbolRefs(ctx context.Context, dir string) ([]st
 // ScanSymbolRefsWithProvenance preserves qualified references and returns only local bare calls that resolve
 // to one unambiguous declaration in the scanned root. Its record location is the declaration, never the call.
 func (s *PHPSymbolScanner) ScanSymbolRefsWithProvenance(ctx context.Context, dir string) ([]string, []symreach.SymbolReference, error) {
-	return scanLocalSymbolRefs(ctx, dir, s.limits, []string{".php", ".phtml", ".inc", ".module", ".install"}, phpSkipDir, maskPHPSource, collectPHPQualifiedRefs, phpFunctionRE, phpBareCallRE)
+	return scanLocalSymbolRefs(ctx, dir, s.limits, []string{".php", ".phtml", ".inc", ".module", ".install"}, phpSkip, maskPHPSource, collectPHPQualifiedRefs, phpFunctionRE, phpBareCallRE)
 }
 
 // RubySymbolScanner observes qualified Ruby references and provable local method calls for raise-only
@@ -95,7 +95,7 @@ func NewDotNetSymbolScanner() *DotNetSymbolScanner {
 
 // ScanSymbolRefs walks dir and returns the dotted qualified .NET symbol references it observed.
 func (s *DotNetSymbolScanner) ScanSymbolRefs(ctx context.Context, dir string) ([]string, error) {
-	return scanQualifiedRefs(ctx, dir, s.limits, []string{".cs", ".vb", ".cshtml", ".razor"}, dotnetSkipDir, stripDotNetComments, func(body string, add func(string)) {
+	return scanQualifiedRefs(ctx, dir, s.limits, []string{".cs", ".vb", ".cshtml", ".razor"}, dotnetSkip, stripDotNetSourceComments, func(body string, add func(string)) {
 		for _, m := range dotnetQualifiedRE.FindAllStringSubmatch(body, -1) {
 			add(m[1])
 		}
@@ -159,7 +159,7 @@ func scanLocalSymbolRefs(
 	dir string,
 	limits scanLimits,
 	exts []string,
-	skip map[string]bool,
+	skip skipRules,
 	mask func(string) string,
 	collectQualified func(string, func(string)),
 	declarationRE, callRE *regexp.Regexp,
@@ -213,7 +213,7 @@ func scanRubyLocalSymbolRefs(ctx context.Context, dir string, limits scanLimits)
 	refs := map[string]bool{}
 	metadata := newLocalSymbolMetadata()
 	assigned := map[string]bool{}
-	walker := newSourceWalker(limits, []string{".rb", ".rake", ".gemspec", ".ru"}, rubySkipDir)
+	walker := newSourceWalker(limits, []string{".rb", ".rake", ".gemspec", ".ru"}, rubySkip)
 	_, err := walker.walk(ctx, dir, func(filePath string, content []byte, _ *scanAccumulator) {
 		body := maskRubySource(string(content))
 		// Every qualified Ruby reference needs "::", "." and a "(" only when the call is parenthesised; the
@@ -626,11 +626,11 @@ func rubyBlockMarker(body []byte, index int, marker string) bool {
 
 // scanQualifiedRefs walks source, strips comments with the supplied language stripper, and collects each
 // match the emit callback adds, de-duplicated and sorted for deterministic output.
-func scanQualifiedRefs(ctx context.Context, dir string, limits scanLimits, exts []string, skip map[string]bool, strip func(string) string, emit func(body string, add func(string))) ([]string, error) {
+func scanQualifiedRefs(ctx context.Context, dir string, limits scanLimits, exts []string, skip skipRules, strip func(string, string) string, emit func(body string, add func(string))) ([]string, error) {
 	seen := map[string]bool{}
 	walker := newSourceWalker(limits, exts, skip)
-	_, err := walker.walk(ctx, dir, func(_ string, content []byte, _ *scanAccumulator) {
-		emit(strip(string(content)), func(ref string) {
+	_, err := walker.walk(ctx, dir, func(p string, content []byte, _ *scanAccumulator) {
+		emit(strip(p, string(content)), func(ref string) {
 			if ref = strings.TrimSpace(ref); ref != "" {
 				seen[ref] = true
 			}
@@ -642,9 +642,40 @@ func scanQualifiedRefs(ctx context.Context, dir string, limits scanLimits, exts 
 	return sortedKeys(seen), nil
 }
 
-// stripDotNetComments removes C-style // line and /* */ block comments.
+// stripDotNetSourceComments uses the source file extension to select the comment syntax.
+func stripDotNetSourceComments(name, body string) string {
+	if !strings.HasSuffix(strings.ToLower(name), ".vb") {
+		return stripDotNetComments(body)
+	}
+	b := []byte(body)
+	for i := 0; i < len(b); {
+		switch b[i] {
+		case '"':
+			i++
+			for i < len(b) && b[i] != '\n' {
+				if b[i] == '"' {
+					i++
+					if i >= len(b) || b[i] != '"' {
+						break
+					}
+				}
+				i++
+			}
+		case '\'':
+			for i < len(b) && b[i] != '\n' && b[i] != '\r' {
+				b[i] = ' '
+				i++
+			}
+		default:
+			i++
+		}
+	}
+	return string(b)
+}
+
+// stripDotNetComments preserves C# literals while blanking comments and keeping newlines.
 func stripDotNetComments(body string) string {
-	return stripRustBlockComments(stripLineComments(body, "//"))
+	return stripComments(body, dotNetCommentDialect)
 }
 
 func sortedKeys(m map[string]bool) []string {

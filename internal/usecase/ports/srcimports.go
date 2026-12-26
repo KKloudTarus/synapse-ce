@@ -14,6 +14,13 @@ type SourceImportGraph struct {
 	// It is affirmative evidence, but consumers must keep its result partial rather than treating the
 	// observation as an unconditional proof path.
 	ConditionalPackages []string
+	// PossiblePackages are packages, lowercased, that source can use under a name that this scan cannot tie to them.
+	// They get no negative conclusion, and neither does any package when AnyPackage is set.
+	PossiblePackages []string
+	AnyPackage       bool
+	// Assemblies and XMLNamespaces are what .NET markup names instead of a CLR namespace. The assemblies are lowercased.
+	Assemblies    []string
+	XMLNamespaces []string
 	// Entrypoints are the discovered entrypoints, kept as provenance for the sealed proof. They are
 	// discovered structurally, not verified to execute.
 	Entrypoints []string
@@ -64,9 +71,17 @@ type RustSymbolScanner interface {
 // that set is fully known. Complete is false when any of the package's assemblies could not be located or
 // fully read; a package with an incompletely known namespace set, or an empty one, must never be concluded
 // unreachable (build-aware reachability fails closed).
+//
+// HasDependents is true when something that first-party source does not show can use the package: another restored
+// package, or a project that the scan cannot follow. Without a reference in source the package must then not be concluded
+// unreachable. A reference that is there still counts.
 type NuGetPackageNamespaces struct {
-	Namespaces []string
-	Complete   bool
+	Namespaces    []string
+	Complete      bool
+	HasDependents bool
+	// Assemblies has the lowercased names of the assemblies, and XMLNamespaces the URLs that they define for XAML.
+	Assemblies    []string
+	XMLNamespaces []string
 }
 
 // NuGetReachabilityData maps requested NuGet packages to the REAL namespaces their restored assemblies

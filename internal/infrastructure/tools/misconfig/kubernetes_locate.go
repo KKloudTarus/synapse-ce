@@ -48,11 +48,23 @@ func pairContainerLocs(steps *nodeSteps, seq *yaml.Node, n int, docLine int) []k
 	return locs
 }
 
-// podSpecNode returns the mapping node of the pod spec, following the same path k8sSpec.podSpec decodes:
-// spec.jobTemplate.spec.template.spec (CronJob), spec.template.spec (workload controllers), or spec (Pod).
+// podSpecNode returns the mapping node of the pod spec, following the same path k8sDoc.podSpec decodes:
+// template.spec (PodTemplate), spec.jobTemplate.spec.template.spec (CronJob), spec.template.spec (workload
+// controllers), or spec (Pod).
 func podSpecNode(steps *nodeSteps, node *yaml.Node) *yaml.Node {
-	if node != nil && node.Kind == yaml.DocumentNode && len(node.Content) == 1 {
+	if node == nil {
+		return nil
+	}
+	if node.Kind == yaml.DocumentNode && len(node.Content) == 1 {
 		node = node.Content[0]
+	}
+	if scalarValue(steps, node, "kind") == "PodTemplate" {
+		if apiVersion := scalarValue(steps, node, "apiVersion"); apiVersion == "" || apiVersion == "v1" {
+			if tpl := mappingValue(steps, node, "template"); !isNullNode(tpl) {
+				return mappingValue(steps, tpl, "spec")
+			}
+			return nil
+		}
 	}
 	spec := mappingValue(steps, node, "spec")
 	for depth := 0; spec != nil && depth < 4; depth++ {
@@ -116,6 +128,64 @@ func mappingValueDepth(steps *nodeSteps, node *yaml.Node, key string, depth int)
 		}
 	}
 	return nil
+}
+
+// mappingValues returns every value node key has in node: all literal entries of key in node when node
+// defines key directly, otherwise the values from the first merged mapping in each << merge key that defines
+// key. When neither key nor << is repeated, this returns at most the same single node as mappingValue.
+func mappingValues(steps *nodeSteps, node *yaml.Node, key string) []*yaml.Node {
+	return mappingValuesDepth(steps, node, key, 0)
+}
+
+func mappingValuesDepth(steps *nodeSteps, node *yaml.Node, key string, depth int) []*yaml.Node {
+	if depth > maxAliasHops {
+		return nil
+	}
+	node = resolveAlias(node)
+	if node == nil || node.Kind != yaml.MappingNode {
+		return nil
+	}
+	var out []*yaml.Node
+	var merges []*yaml.Node
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		if !steps.take(1) {
+			return nil
+		}
+		k := resolveAlias(node.Content[i])
+		if k == nil {
+			continue
+		}
+		if isMergeKey(k) {
+			merges = append(merges, node.Content[i+1])
+			continue
+		}
+		if k.Kind == yaml.ScalarNode && k.Value == key {
+			out = append(out, node.Content[i+1])
+		}
+	}
+	if len(out) > 0 {
+		return out
+	}
+	for _, m := range merges {
+		merge := resolveAlias(m)
+		if merge == nil {
+			continue
+		}
+		sources := []*yaml.Node{merge}
+		if merge.Kind == yaml.SequenceNode {
+			sources = merge.Content
+		}
+		for _, source := range sources {
+			if !steps.take(1) {
+				return nil
+			}
+			if v := mappingValuesDepth(steps, source, key, depth+1); len(v) > 0 {
+				out = append(out, v...)
+				break
+			}
+		}
+	}
+	return out
 }
 
 // isMergeKey reports whether k is a YAML merge key: a plain << that resolves to the !!merge tag. A quoted

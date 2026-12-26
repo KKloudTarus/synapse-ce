@@ -150,11 +150,12 @@ func TestProjectAnalysisJobHidesInternalEngagement(t *testing.T) {
 	}
 }
 
-func TestLatestProjectAnalysisHidesInternalEngagement(t *testing.T) {
+func TestLatestProjectAnalysisHidesInternalEngagementAndDiffText(t *testing.T) {
 	const topLevelID = "hidden-top-level-engagement"
 	const codeQualityID = "hidden-code-quality-engagement"
 	data := []byte(`{
 		"future_root":"keep-root",
+		"file_changes":[{"status":"modified","old_path":".env","new_path":".env","hunks":[{"rows":[{"kind":"removed","old_line":1,"text":"PASSWORD=hidden-diff-text"}]}]}],
 		"findings":[{"Title":"top-level finding","EngagementID":"hidden-top-level-engagement","future_finding":"keep-top"}],
 		"code_quality":{"future_report":"keep-report","findings":[{"Title":"quality finding","engagement_id":"hidden-code-quality-engagement","future_finding":"keep-quality"}]}
 	}`)
@@ -170,7 +171,7 @@ func TestLatestProjectAnalysisHidesInternalEngagement(t *testing.T) {
 		t.Fatalf("code=%d body=%s", rec.Code, rec.Body.String())
 	}
 	body := rec.Body.String()
-	for _, secret := range []string{topLevelID, codeQualityID, "EngagementID", "engagement_id", "engagementId"} {
+	for _, secret := range []string{topLevelID, codeQualityID, "hidden-diff-text", "file_changes", "EngagementID", "engagement_id", "engagementId"} {
 		if strings.Contains(body, secret) {
 			t.Fatalf("project analysis leaked %q: %s", secret, body)
 		}

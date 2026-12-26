@@ -123,7 +123,7 @@ func (e *fanoutEngagement) service(t *testing.T, cfg correlation.Config) *Servic
 
 func (e *fanoutEngagement) build(t *testing.T, cfg correlation.Config, source ports.CorrelationDetectionSource, provenance ports.CorrelationProvenanceSource) *Service {
 	t.Helper()
-	svc, err := NewService(source, provenance, e.timeline, e.state, e.incidents, nil, cfg, e.audit, func() time.Time { return fanoutBase.Add(time.Hour) })
+	svc, err := newTestService(source, provenance, e.timeline, e.state, e.incidents, nil, cfg, e.audit, func() time.Time { return fanoutBase.Add(time.Hour) })
 	if err != nil {
 		t.Fatal(err)
 	}

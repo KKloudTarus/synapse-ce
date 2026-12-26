@@ -1307,7 +1307,7 @@ Dynamic testing. A verifier probe or an active scan is proposed, and someone oth
 Runtime detections correlated to this engagement.
 
 1. Detections shipped by the fleet agents for this engagement, sealed once into the evidence chain.
-2. Press correlate to fold the newest detections into incidents.
+2. When incident correlation is enabled, it runs automatically once a batch completes at least one detection. Pending detections can trigger a later run when missing telemetry arrives. Operators can select **Correlate** to run one step immediately. A backlog can take several steps.
 3. A truncated evidence window says so rather than silently showing part of the picture.
 4. Follow a detection to its provenance to see the chain behind it.
 
@@ -1626,7 +1626,7 @@ Every issue with its rule, severity and status. The inspector shows the review h
 1. Filter by kind, severity, status, rule and path; the search box matches title, rule and path together.
 2. Open an issue to read it against its source, with the rule's explanation beside it.
 3. Change its status and record the rationale; the history is kept and shown in the inspector above the form.
-4. The code lens shows the issue in place rather than as a line number you have to go and find.
+4. Select the location in the inspector to open the file at that line, in the analysis that last saw the issue. The location is plain text when the source of that analysis cannot be opened, for example after its [retention period](configuration.md). A security hotspot works the same way.
 
 === "Desktop"
 

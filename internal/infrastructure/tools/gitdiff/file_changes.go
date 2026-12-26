@@ -11,6 +11,7 @@ import (
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/measure"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/projectanalysis"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/codeinventory"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/gitrepo"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
@@ -19,6 +20,10 @@ import (
 type ComparisonSource struct{}
 
 var _ ports.ProjectComparisonSource = (*ComparisonSource)(nil)
+
+func (*ComparisonSource) IsCodeFile(path string, data []byte) bool {
+	return codeinventory.IsCodeFile(path, data)
+}
 
 func (*ComparisonSource) FileChanges(ctx context.Context, dir, base, head string) ([]projectanalysis.FileChange, error) {
 	return FileChanges(ctx, dir, base, head)
@@ -61,34 +66,43 @@ func FileChanges(ctx context.Context, dir, base, head string) ([]projectanalysis
 		return nil, fmt.Errorf("gitdiff: %w", err)
 	}
 	defer func() { _ = repo.Close() }()
-	raw, err := gitOutput(ctx, repo, "diff", "--raw", "-z", "--find-renames", "--find-copies", "--no-ext-diff", "--no-color", "--end-of-options", base, head, "--", ".")
+	raw, err := gitOutput(ctx, repo, "diff", "--raw", "-z", "--no-abbrev", "--find-renames", "--find-copies", "--no-ext-diff", "--no-color", "--end-of-options", base, head, "--", ".")
 	if err != nil {
 		return nil, err
 	}
-	changes, err := parseRawChanges(raw)
+	changes, blobs, err := parseRawChanges(raw)
 	if err != nil {
 		return nil, err
 	}
 	for i := range changes {
-		paths := make([]string, 0, 2)
-		for _, path := range []string{changes[i].OldPath, changes[i].NewPath} {
-			if path != "" && (len(paths) == 0 || paths[0] != path) {
-				paths = append(paths, path)
+		// The repository chooses its file names, so the text of one file must not be read under the name of another.
+		// A name is not a pattern, and a renamed file is compared by content: its two names can also be folders.
+		patchArgs := []string{"--literal-pathspecs", "diff", "--no-ext-diff", "--no-color", "--unified=100", "--no-renames"}
+		name := changes[i].NewPath
+		switch changes[i].Status {
+		case projectanalysis.FileStatusRenamed, projectanalysis.FileStatusCopied:
+			if blobs[i].old == blobs[i].new {
+				continue
 			}
+			patchArgs = append(patchArgs, "--end-of-options", blobs[i].old, blobs[i].new, "--")
+		case projectanalysis.FileStatusDeleted:
+			name = changes[i].OldPath
+			fallthrough
+		default:
+			patchArgs = append(patchArgs, "--diff-filter="+diffFilter(changes[i].Status), "--end-of-options", base, head, "--", name)
 		}
-		patchArgs := []string{"diff", "--no-ext-diff", "--no-color", "--unified=100", "--find-renames", "--find-copies", "--diff-filter=" + diffFilter(changes[i].Status), "--end-of-options", base, head, "--"}
-		patchArgs = append(patchArgs, paths...)
 		patch, err := gitOutput(ctx, repo, patchArgs...)
 		if err != nil {
 			return nil, err
 		}
-		if bytes.Contains(patch, []byte("GIT binary patch")) || bytes.Contains(patch, []byte("Binary files ")) {
+		// A line of a file starts with a space, "+" or "-" here.
+		if bytes.Contains(patch, []byte("\nGIT binary patch")) || bytes.Contains(patch, []byte("\nBinary files ")) {
 			changes[i].Binary = true
 			continue
 		}
 		changes[i].Hunks, err = parseHunks(patch)
 		if err != nil {
-			return nil, fmt.Errorf("parse diff for %q: %w", strings.Join(paths, ", "), err)
+			return nil, fmt.Errorf("parse diff for %q: %w", name, err)
 		}
 		changes[i].Added, changes[i].Removed, changes[i].Modified = changedRanges(changes[i].Hunks)
 		if changes[i].Status == projectanalysis.FileStatusModified && len(changes[i].Hunks) == 0 && changes[i].ModeOld != changes[i].ModeNew {
@@ -117,10 +131,6 @@ func diffFilter(status projectanalysis.FileStatus) string {
 		return "A"
 	case projectanalysis.FileStatusDeleted:
 		return "D"
-	case projectanalysis.FileStatusRenamed:
-		return "R"
-	case projectanalysis.FileStatusCopied:
-		return "C"
 	default:
 		return "M"
 	}
@@ -144,9 +154,13 @@ func gitOutput(ctx context.Context, repo *gitrepo.Repository, args ...string) ([
 	return stdout.Bytes(), nil
 }
 
-func parseRawChanges(out []byte) ([]projectanalysis.FileChange, error) {
+// blobPair holds the object names of the two versions of a changed file.
+type blobPair struct{ old, new string }
+
+func parseRawChanges(out []byte) ([]projectanalysis.FileChange, []blobPair, error) {
 	parts := bytes.Split(out, []byte{0})
 	changes := make([]projectanalysis.FileChange, 0)
+	var blobs []blobPair
 	for i := 0; i < len(parts); {
 		if len(parts[i]) == 0 {
 			i++
@@ -156,11 +170,11 @@ func parseRawChanges(out []byte) ([]projectanalysis.FileChange, error) {
 		i++
 		fields := strings.Fields(header)
 		if len(fields) != 5 || !strings.HasPrefix(fields[0], ":") {
-			return nil, fmt.Errorf("invalid raw diff record")
+			return nil, nil, fmt.Errorf("invalid raw diff record")
 		}
 		status := fields[4]
 		if len(status) == 0 {
-			return nil, fmt.Errorf("missing raw diff status")
+			return nil, nil, fmt.Errorf("missing raw diff status")
 		}
 		modeOld, modeNew := strings.TrimPrefix(fields[0], ":"), fields[1]
 		change := projectanalysis.FileChange{ModeOld: modeOld, ModeNew: modeNew}
@@ -182,14 +196,14 @@ func parseRawChanges(out []byte) ([]projectanalysis.FileChange, error) {
 			var err error
 			change.NewPath, err = path()
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		case 'D':
 			change.Status = projectanalysis.FileStatusDeleted
 			var err error
 			change.OldPath, err = path()
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		case 'R', 'C':
 			if status[0] == 'R' {
@@ -200,24 +214,25 @@ func parseRawChanges(out []byte) ([]projectanalysis.FileChange, error) {
 			var err error
 			change.OldPath, err = path()
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			change.NewPath, err = path()
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		default:
 			change.Status = projectanalysis.FileStatusModified
 			var err error
 			change.NewPath, err = path()
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			change.OldPath = change.NewPath
 		}
 		changes = append(changes, change)
+		blobs = append(blobs, blobPair{old: fields[2], new: fields[3]})
 	}
-	return changes, nil
+	return changes, blobs, nil
 }
 
 func parseHunks(out []byte) ([]projectanalysis.DiffHunk, error) {

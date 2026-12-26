@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -149,6 +150,9 @@ func TestNewCodeSASTChangedFileNotAnalyzed(t *testing.T) {
 		}
 	})
 	t.Run("unreadable file", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("mode 000 does not block reads on Windows")
+		}
 		if os.Geteuid() == 0 {
 			t.Skip("root reads every file")
 		}

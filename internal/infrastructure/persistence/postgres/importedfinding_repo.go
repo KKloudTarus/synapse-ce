@@ -15,7 +15,8 @@ import (
 // importedFindingCols is the column list shared by the insert and the read projection.
 const importedFindingCols = `id, tenant_id, engagement_id, finding_id, severity, title, message, path, ` +
 	`start_line, start_column, logical_name, suppressed, fingerprint, tool_name, tool_version, rule_id, ` +
-	`source_digest, ingested_by, ingested_at, created_at, updated_at`
+	`source_digest, ingested_by, ingested_at, created_at, updated_at, ` +
+	`image_platform, image_digest, image_index_digest, image_index_platform`
 
 // ImportedFindingRepository persists third-party findings (migration 0064) to PostgreSQL.
 //
@@ -57,7 +58,7 @@ func (r *ImportedFindingRepository) Save(ctx context.Context, tenantID shared.ID
 			}
 			tag, err := tx.Exec(ctx, `
 				INSERT INTO imported_findings (`+importedFindingCols+`)
-				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
+				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)
 				ON CONFLICT (tenant_id, engagement_id, source_digest, rule_id, path, logical_name, start_line)
 				DO NOTHING`,
 				f.ID.String(), tenantID.String(), f.EngagementID.String(), f.FindingID.String(),
@@ -65,7 +66,8 @@ func (r *ImportedFindingRepository) Save(ctx context.Context, tenantID shared.ID
 				f.Location.StartLine, f.Location.StartColumn, f.Location.LogicalName,
 				f.Suppressed, f.Fingerprint, f.Provenance.ToolName, f.Provenance.ToolVersion,
 				f.Provenance.RuleID, f.Provenance.SourceDigest, f.Provenance.IngestedBy.String(),
-				f.Provenance.IngestedAt.UTC(), f.Audit.CreatedAt, f.Audit.UpdatedAt)
+				f.Provenance.IngestedAt.UTC(), f.Audit.CreatedAt, f.Audit.UpdatedAt,
+				f.Image.Platform, f.Image.Digest, f.Image.IndexDigest, f.Image.IndexPlatform)
 			if err != nil {
 				return fmt.Errorf("insert imported finding: %w", err)
 			}
@@ -136,7 +138,8 @@ func scanImportedFinding(row rowScanner) (importedfinding.ImportedFinding, error
 		&f.Location.Path, &f.Location.StartLine, &f.Location.StartColumn, &f.Location.LogicalName,
 		&f.Suppressed, &f.Fingerprint, &f.Provenance.ToolName, &f.Provenance.ToolVersion,
 		&f.Provenance.RuleID, &f.Provenance.SourceDigest, &ingestedBy, &f.Provenance.IngestedAt,
-		&f.Audit.CreatedAt, &f.Audit.UpdatedAt); err != nil {
+		&f.Audit.CreatedAt, &f.Audit.UpdatedAt,
+		&f.Image.Platform, &f.Image.Digest, &f.Image.IndexDigest, &f.Image.IndexPlatform); err != nil {
 		return importedfinding.ImportedFinding{}, err
 	}
 	f.ID = shared.ID(id)

@@ -40,6 +40,23 @@ GET  /api/v1/projects/{key}/analyses/{id}/code/diff       new-code diff
 POST /api/v1/projects/{key}/analyses/{id}/source          publish source
 ```
 
+Upgrade all API replicas before deploying the web client. The Code page requires support for
+`include_withheld`. An older API rejects the request and the page stays closed because that API can return
+restricted diff text. If you need to roll back the API, restrict access to project source and analysis routes
+until the fixed API is available again.
+
+Both versions of a file must qualify for the diff. The server checks the old contents at the base revision
+independently of the current inventory, including for moves and deletions. A Terraform file recognized as
+code in the base revision keeps its diff after deletion. Without base inventory evidence, only recognized
+source code extensions qualify for the old side. Both paths must also pass the retention policy.
+
+The Code page lists withheld files as changed and explains why the content is hidden. The `code/files`
+endpoint includes them with `include_withheld=true`. The analysis preserves line numbers for new-code measures.
+
+For older analyses and pipeline imports, the server checks diff lines against the retained versions of the
+file. The diff stays hidden if those versions are missing or the lines do not match. This check does not erase
+data stored by older releases.
+
 Only files the analysis listed as retainable are accepted. `synapse-cli publish-source` uploads the
 source files an existing analysis listed, so the console can annotate code; it does not upload
 findings. To record a pipeline's scan result as an analysis, use
@@ -230,7 +247,7 @@ Some constructs exist in only some languages, so equal intent can still score di
 | Swift | Conditions separated by a comma (`if a, b`) add nothing, although `if a && b` adds 1. |
 | Rust | An `&&` that joins a `let` to the rest of a condition (`if let Some(x) = o && a`) adds nothing. |
 | Swift, Rust | Swift `guard ... else` adds 1 plus nesting; Rust `let ... else` adds nothing. |
-| Ruby | Statement modifiers (`work if ready`, `retry while busy`, `work rescue fallback`) count like the block form. |
+| Ruby | Statement modifiers (`work if ready`, `retry while busy`, `work rescue fallback`, `return(foo rescue 1)`) count like the block form. The parser rejects some forms such as `return(foo() rescue 1)`; the file is reported as not parsed cleanly and the enclosing method has no complexity metric. |
 
 Cyclomatic complexity is not equalized in the same way. The default branch of a `switch` or `match`
 adds 1 in Python (`case _`), Java, C, C++, C#, Rust, Scala, Swift, and Kotlin, and adds nothing in
@@ -249,6 +266,9 @@ also changes cyclomatic scores in these:
 | PHP | Higher for `and` / `or` and `match` arms |
 | C++ | Higher for `and` / `or` |
 | Python | Higher for `except*` |
+
+Ruby `return(foo rescue 1)` and similar forms were not counted before; they now add 1 to both scores,
+like the block form.
 
 Cyclomatic complexity feeds the behavioral hotspot score, the high-complexity findings, and
 `synapse-cli metrics --fail-on-complexity`. For these languages the hotspot order can change, and a

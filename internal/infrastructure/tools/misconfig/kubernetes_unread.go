@@ -47,7 +47,7 @@ func decodeK8sDoc(steps *nodeSteps, node *yaml.Node, doc *k8sDoc) error {
 	if err := steps.decode(node, doc); err != nil {
 		return err
 	}
-	spec := doc.Spec.podSpec()
+	spec := doc.podSpec()
 	for i, containers := range [][]k8sContainer{spec.Containers, spec.InitContainers} {
 		if len(containers) != len(unread[i]) {
 			continue
@@ -147,7 +147,7 @@ func (c k8sContainer) cannotRead(fields ...string) bool {
 // and the container, as the resource of a finding does. A container without a name is given by its position. A
 // custom resource may use the name ephemeralContainers for something else, so that list gives no note there.
 func unreadContainerFields(doc k8sDoc) []k8sUnreadField {
-	spec := doc.Spec.podSpec()
+	spec := doc.podSpec()
 	ephemeral := spec.EphemeralContainers
 	if doc.Kind == "EphemeralContainers" {
 		ephemeral = doc.EphemeralContainers
@@ -161,7 +161,7 @@ func unreadContainerFields(doc k8sDoc) []k8sUnreadField {
 			for _, u := range c.unread {
 				path := resourceName(doc) + " " + list.class + "=" + cmp.Or(clip(c.Name), fmt.Sprintf("#%d", i+1))
 				if u.list {
-					if !doc.isBuiltinWorkload() && doc.Kind != "EphemeralContainers" {
+					if !doc.isBuiltinWorkload() && doc.Kind != "EphemeralContainers" && !doc.isCorePodTemplate() {
 						continue
 					}
 					path = resourceName(doc) + " ephemeralContainers"
@@ -182,6 +182,40 @@ func (d k8sDoc) isBuiltinWorkload() bool {
 // isBuiltinRBAC is isBuiltinWorkload for roles and bindings.
 func (d k8sDoc) isBuiltinRBAC() bool {
 	return (isRBACRoleKind(d.Kind) || isRBACBindingKind(d.Kind)) && strings.HasPrefix(d.APIVersion, "rbac.authorization.k8s.io/")
+}
+
+// isBuiltinRuleKind reports whether doc has a built-in Kubernetes kind and API group that the rules cover.
+func (d k8sDoc) isBuiltinRuleKind() bool {
+	if d.isBuiltinWorkload() || d.isBuiltinRBAC() {
+		return true
+	}
+	group, _, named := strings.Cut(d.APIVersion, "/")
+	switch d.Kind {
+	case "Service", "Secret", "ConfigMap", "ServiceAccount", "EphemeralContainers",
+		"PersistentVolumeClaim", "ResourceQuota", "LimitRange", "Endpoints", "PodTemplate":
+		return !named
+	case "Ingress", "NetworkPolicy":
+		return group == "networking.k8s.io" || group == "extensions"
+	case "HorizontalPodAutoscaler":
+		return group == "autoscaling"
+	case "PodDisruptionBudget":
+		return group == "policy"
+	case "EndpointSlice":
+		return group == "discovery.k8s.io"
+	}
+	return false
+}
+
+// isBuiltinListKind reports whether kind is a built-in Kubernetes List or a typed list of a rule-covered kind.
+func isBuiltinListKind(apiVersion, kind string) bool {
+	if kind == "List" {
+		_, _, named := strings.Cut(apiVersion, "/")
+		return !named
+	}
+	if elem, ok := strings.CutSuffix(kind, "List"); ok && elem != "" {
+		return k8sDoc{APIVersion: apiVersion, Kind: elem}.isBuiltinRuleKind()
+	}
+	return false
 }
 
 // k8sRootFields are the container fields that decide whether it runs as root.

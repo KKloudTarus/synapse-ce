@@ -379,6 +379,8 @@ func (rt *Router) sanitizeProjectAnalysisResult(ctx context.Context, data []byte
 	if result == nil {
 		return nil, fmt.Errorf("analysis result must be an object")
 	}
+	// The diff route decides which text of a change a viewer may read.
+	delete(result, "file_changes")
 	if err := rt.filterFindings(ctx, result, "findings"); err != nil {
 		return nil, err
 	}

@@ -773,7 +773,7 @@ export interface AssetCoverage { rows:AssetCoverageRow[]; counts:Partial<Record<
 export interface AssetPosture { rating:string; explanation:string; findingCounts:Record<string,number>; coverageCounts:Partial<Record<AssetCoverageVerdict,number>> }
 export interface AssetFindingProvenance { toolName:string; toolVersion:string; ruleId:string; sourceDigest:string; ingestedBy:string; ingestedAt:string|null }
 export interface AssetReachabilityEvidence { judgmentId:string; state:ReachabilityState; tier:ReachabilityTier; confidence:number; path:string[]; status:string; observedAt:string|null }
-export interface AssetReachability { state:ReachabilityState; tier:ReachabilityTier; confidence:number; path:string[]; status:string; source:string; history:AssetReachabilityEvidence[] }
+export interface AssetReachability { state:ReachabilityState; tier:ReachabilityTier; confidence:number; path:string[]; status:string; source:string; reasons?:string[]; history:AssetReachabilityEvidence[] }
 export interface AssetFinding { finding:Finding; external:boolean; canSelfPromote?:boolean; suppressedByTool:boolean; provenance?:AssetFindingProvenance; reachability:AssetReachability; engagementId:string; engagementName:string }
 export interface AssetHistoryItem { engagementId:string; name:string; status:string; authorizedFrom:string|null; authorizedTo:string|null; scopeCount:number; findingCount:number; retestCount:number; updatedAt:string }
 
@@ -965,8 +965,8 @@ export interface CritiqueClaim {
   confidence: number // 0..100
 }
 
-export type ReachabilityState = 'reachable' | 'not_reachable' | 'unknown'
-export type ReachabilityTier = 'tier-0' | 'tier-1' | 'tier-1.5' | 'tier-2'
+export type ReachabilityState = 'reachable' | 'conditionally_reachable' | 'not_reachable' | 'unknown'
+export type ReachabilityTier = 'tier-0' | 'tier-1' | 'tier-1.5' | 'tier-2' | 'tier-runtime'
 
 // ReachabilityClaim (gated): whether the vulnerable symbol is reachable, at what tier (a
 // deterministic Tier-2 call-graph proof supersedes an LLM Tier-1.5), and the call-path proof chain.
@@ -975,6 +975,10 @@ export interface ReachabilityClaim {
   tier: ReachabilityTier
   path: string[] // "importPath.Symbol" chain – the call path from an entrypoint to the vulnerable symbol
   confidence: number // 0..100
+  entrypoints_present?: boolean
+  withdrawn_ids?: string[]
+  unknown_symbols?: string[]
+  blind_constructs?: string[] // "<language>:unresolved_reference:<reason>" says why the verdict is unknown
 }
 
 // Judgment is one AI-proposed, human-ratified analysis over a subject (a finding, a data flow…).
@@ -2077,8 +2081,15 @@ export interface RuleFacets {
 
 export type HotspotStatus = 'to_review' | 'acknowledged' | 'fixed' | 'safe'
 
+/** The file and first line a scan recorded for a finding. */
+export interface FindingPosition {
+  file: string
+  startLine: number
+}
+
 export interface Hotspot {
   id: string
+  findingIdentity?: string
   ruleKey: string
   ruleName: string
   title: string
@@ -2087,6 +2098,7 @@ export interface Hotspot {
   kind: string
   cwe: string
   location: string
+  sourceLocation?: FindingPosition
   status: HotspotStatus
   version: number
   firstSeenAnalysisId: string
@@ -2154,6 +2166,7 @@ export type IssueStatus = 'open' | 'accepted' | 'false_positive' | 'wont_fix'
 
 export interface ProjectIssue {
   id: string
+  findingIdentity?: string
   ruleKey: string
   ruleName: string
   type: RuleType
@@ -2165,6 +2178,7 @@ export interface ProjectIssue {
   language: string
   file: string
   location: string
+  sourceLocation?: FindingPosition
   status: IssueStatus
   version: number
   isNew: boolean
@@ -2643,6 +2657,8 @@ export interface ImportedFinding {
   sourceDigest: string
   ingestedBy: string
   ingestedAt: string
+  /** The scanned image as the uploaded document states it. Null for any other target. */
+  image: { platform: string; digest: string; indexDigest: string; indexPlatform: string } | null
 }
 
 /** One version of an approved observation-to-finding binding (#1184). */

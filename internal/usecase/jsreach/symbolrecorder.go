@@ -20,12 +20,13 @@ import (
 // rule. It is NOT inflated further: this is a binding-and-property-read proof over a first-party module
 // graph, not an interprocedural call graph, and the sealed rationale says so.
 type SymbolRecorder struct {
-	scanner   importScanner
-	resolver  importResolver
-	judgments recorderPort
-	audit     ports.AuditLogger
-	clock     ports.Clock
-	raiseOnly bool
+	scanner         importScanner
+	resolver        importResolver
+	judgments       recorderPort
+	audit           ports.AuditLogger
+	clock           ports.Clock
+	raiseOnly       bool
+	observationLock ports.RunLocker
 }
 
 // NewSymbolRecorder validates and returns the Tier-2 recorder.
@@ -46,6 +47,12 @@ func (r *SymbolRecorder) WithRaiseOnly() *SymbolRecorder {
 	return r
 }
 
+// WithObservationLock serializes observations for one prover and engagement.
+func (r *SymbolRecorder) WithObservationLock(lock ports.RunLocker) *SymbolRecorder {
+	r.observationLock = lock
+	return r
+}
+
 // RecordWithSBOM analyses the target against doc and mints Tier-2 JavaScript reachability judgments.
 //
 // The SBOM is handed over rather than re-derived, for the same reason as Tier-1: a component PURL is
@@ -54,32 +61,27 @@ func (r *SymbolRecorder) WithRaiseOnly() *SymbolRecorder {
 //
 // Subjects the analyzer cannot answer — a transitive package, one absent from this document, or an
 // export whose reachability is UNKNOWN because something escaped observation — are DROPPED before
-// minting. The coordinator mints a claim for every subject it is given and reads "no result" as
-// not-reachable, so an unanswerable subject must never reach it: dropping leaves the Tier-1 judgment
-// standing, while passing it through would seal a false negative at full confidence.
+// minting. Dropping leaves the Tier-1 judgment standing, and takes back a not-reachable that an earlier scan
+// recorded here.
+
 func (r *SymbolRecorder) RecordWithSBOM(ctx context.Context, engagementID shared.ID, targetRef string, doc *sbom.SBOM, subjects []ports.ReachabilitySubject) (int, error) {
-	if doc == nil {
-		return 0, fmt.Errorf("%w: jsreach symbol recorder needs the sbom the subjects were minted from", shared.ErrValidation)
-	}
 	analyzer, err := NewSymbolAnalyzer(r.scanner, r.resolver, staticSBOM{doc: doc})
 	if err != nil {
 		return 0, err
-	}
-
-	answerable, err := analyzer.answerableSymbolSubjects(ctx, targetRef, subjects)
-	if err != nil {
-		return 0, err
-	}
-	if len(answerable) == 0 {
-		return 0, nil
 	}
 
 	coordinator, err := reachproof.NewCoordinatorForLanguage(analyzer, r.judgments, r.audit, r.clock, judgment.Tier2, reachproof.LanguageJavaScript)
 	if err != nil {
 		return 0, err
 	}
+	coordinator.WithObservationLock(r.observationLock)
 	if r.raiseOnly {
 		coordinator = coordinator.WithRaiseOnly()
 	}
-	return coordinator.Record(ctx, engagementID, targetRef, answerable)
+	if doc == nil {
+		err := fmt.Errorf("%w: jsreach symbol recorder needs the sbom the subjects were minted from", shared.ErrValidation)
+		return coordinator.RecordAnswerable(ctx, engagementID, targetRef, subjects, nil, err)
+	}
+	answerable, err := analyzer.answerableSymbolSubjects(ctx, targetRef, subjects)
+	return coordinator.RecordAnswerable(ctx, engagementID, targetRef, subjects, answerable, err)
 }

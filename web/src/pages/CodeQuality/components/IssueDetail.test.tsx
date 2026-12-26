@@ -9,7 +9,7 @@ vi.mock('../../../lib/api', async () => {
   const actual = await vi.importActual<typeof import('../../../lib/api')>('../../../lib/api')
   return {
     ...actual,
-    api: { transitionProjectIssue: vi.fn(), getProjectIssueHistory: vi.fn() },
+    api: { transitionProjectIssue: vi.fn(), getProjectIssueHistory: vi.fn(), projectCodeFile: vi.fn() },
   }
 })
 
@@ -48,7 +48,10 @@ function renderDetail() {
 }
 
 describe('IssueDetail review history', () => {
-  beforeEach(() => vi.resetAllMocks())
+  beforeEach(() => {
+    vi.resetAllMocks()
+    vi.mocked(api.projectCodeFile).mockRejectedValue(new Error('source not retained'))
+  })
 
   it('shows who changed the status and the rationale they recorded', async () => {
     vi.mocked(api.getProjectIssueHistory).mockResolvedValue(events)
@@ -56,6 +59,15 @@ describe('IssueDetail review history', () => {
 
     expect(await screen.findByText('Mitigated by the gateway allowlist.')).toBeInTheDocument()
     expect(screen.getByText('by reviewer@example.test')).toBeInTheDocument()
+  })
+
+  it('offers no way to the source when it cannot be opened', async () => {
+    vi.mocked(api.getProjectIssueHistory).mockResolvedValue([])
+    renderDetail()
+    await screen.findByText('No review decisions recorded yet.')
+    expect(api.projectCodeFile).toHaveBeenCalledWith('payments', 'analysis-4', 'internal/run.go', 42, expect.any(AbortSignal), 42)
+    expect(screen.getByText('internal/run.go:42')).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /run\.go|View Code/ })).not.toBeInTheDocument()
   })
 
   it('says no decision was recorded rather than leaving the section blank', async () => {

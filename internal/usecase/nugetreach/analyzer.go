@@ -11,6 +11,7 @@ package nugetreach
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
@@ -43,7 +44,7 @@ func New(scanner ports.SourceImportScanner, data ports.NuGetReachabilityData, di
 // reachability Result. It returns an error (no coverage: the prior tier stands) whenever a GLOBAL gap makes
 // any negative conclusion unsafe: the source observation failed or is incomplete (a reflection/dynamic
 // construct), no NuGet manifest is present, or no restore graph (project.assets.json) exists. A subject it
-// cannot decide (transitive, or with an incomplete/empty known namespace set) is OMITTED, so the coordinator
+// cannot decide (transitive, unreferenced but used by another package, or with an incomplete/empty known namespace set) is OMITTED, so the coordinator
 // leaves the prior tier standing rather than mint a false not_affected.
 func (a *Analyzer) Analyze(ctx context.Context, dir string, symbols []string) (*reachability.Analysis, error) {
 	graph, err := a.scanner.ScanImports(ctx, dir)
@@ -94,7 +95,11 @@ func (a *Analyzer) Analyze(ctx context.Context, dir string, symbols []string) (*
 		if !known || !pn.Complete || len(pn.Namespaces) == 0 {
 			continue // incomplete or empty namespace set: unknown, omit (fail closed)
 		}
-		reachable := anyNamespaceObserved(pn.Namespaces, observed)
+		reachable := anyNamespaceObserved(pn.Namespaces, observed) || anyIn(pn.Assemblies, graph.Assemblies)
+		// Several libraries can add to one XML namespace, so its use proves nothing for a single package.
+		if !reachable && (pn.HasDependents || graph.AnyPackage || anyIn(pn.XMLNamespaces, graph.XMLNamespaces)) {
+			continue // its code can run through a package that depends on it, or source can name it another way: unknown, omit
+		}
 		result := reachability.Result{Symbol: sym, Reachable: reachable}
 		if reachable && anyNamespaceObserved(pn.Namespaces, conditional) {
 			result.BlindConstructs = []string{"dotnet:conditional_reflection"}
@@ -102,6 +107,14 @@ func (a *Analyzer) Analyze(ctx context.Context, dir string, symbols []string) (*
 		results = append(results, result)
 	}
 	return &reachability.Analysis{Results: results, Entrypoints: graph.Entrypoints}, nil
+}
+
+// anyIn reports whether the sorted list has one of the names.
+func anyIn(names, sorted []string) bool {
+	return slices.ContainsFunc(names, func(name string) bool {
+		_, found := slices.BinarySearch(sorted, name)
+		return found
+	})
 }
 
 // anyNamespaceObserved reports whether first-party source references any of a package's real namespaces. It

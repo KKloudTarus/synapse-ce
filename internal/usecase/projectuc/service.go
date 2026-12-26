@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -32,6 +33,7 @@ import (
 	hotspotsuc "github.com/KKloudTarus/synapse-ce/internal/usecase/hotspots"
 	issuesuc "github.com/KKloudTarus/synapse-ce/internal/usecase/issues"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports/projectlist"
 	qualitygatesuc "github.com/KKloudTarus/synapse-ce/internal/usecase/qualitygates"
 	qualityprofilesuc "github.com/KKloudTarus/synapse-ce/internal/usecase/qualityprofiles"
 	scauc "github.com/KKloudTarus/synapse-ce/internal/usecase/sca"
@@ -319,7 +321,11 @@ func (s *Service) ListSummaries(ctx context.Context, tenantID shared.ID) ([]Proj
 	}
 	latest := map[shared.ID]projectanalysis.Analysis{}
 	if s.analyses != nil {
-		latest, err = s.analyses.LatestForProjects(ctx, tenantID, projectIDs)
+		read := s.analyses.LatestForProjects
+		if summaries, ok := s.analyses.(projectlist.Summaries); ok {
+			read = summaries.LatestProjectSummaries
+		}
+		latest, err = read(ctx, tenantID, projectIDs)
 		if err != nil {
 			return nil, fmt.Errorf("list latest project analyses: %w", err)
 		}
@@ -823,6 +829,10 @@ func (s *Service) ImportAnalysis(ctx context.Context, tenantID shared.ID, key st
 	if s.analyses == nil {
 		return projectanalysis.Analysis{}, fmt.Errorf("%w: project analysis is not configured", shared.ErrValidation)
 	}
+	// Match the engine-outcome limit enforced when scan results are sealed.
+	if len(in.Result.EngineOutcomes) > 64 {
+		return projectanalysis.Analysis{}, fmt.Errorf("%w: too many engine outcomes", shared.ErrValidation)
+	}
 	ci, err := in.CI.Normalize()
 	if err != nil {
 		return projectanalysis.Analysis{}, fmt.Errorf("%w: %v", shared.ErrValidation, err)
@@ -1228,6 +1238,18 @@ func (s *Service) recordProjectAnalysis(ctx context.Context, engagementID shared
 		analysisCoverage.NormalizeLines(allowed)
 	}
 
+	// The result of a pipeline did not pass through the comparison of this server.
+	measured := measuredFiles(snapshot)
+	result.FileChanges = slices.Clone(result.FileChanges)
+	for i, change := range result.FileChanges {
+		if origin != projectanalysis.OriginServer || !result.LiteralDiffPaths {
+			change.BaseMeasured = false
+			result.FileChanges[i].BaseMeasured = false
+		}
+		if !projectanalysis.ChangeShown(change, measured) {
+			result.FileChanges[i] = change.WithoutText()
+		}
+	}
 	capabilities := projectanalysis.SourceCapabilities{
 		Source: projectanalysis.Capability{Reason: projectanalysis.UnavailableNotRetained}, Comparison: projectanalysis.Capability{Reason: projectanalysis.UnavailableNotRetained},
 		UnifiedDiff: projectanalysis.Capability{Reason: projectanalysis.UnavailableNotRetained}, SplitDiff: projectanalysis.Capability{Reason: projectanalysis.UnavailableNotRetained}, Highlighting: projectanalysis.Capability{Reason: projectanalysis.UnavailableNotRetained},
@@ -1273,6 +1295,7 @@ func (s *Service) recordProjectAnalysis(ctx context.Context, engagementID shared
 	if err != nil {
 		return fmt.Errorf("build project analysis: %w", err)
 	}
+	analysis.LiteralDiffPaths = origin == projectanalysis.OriginServer && result.LiteralDiffPaths
 	data, err := json.Marshal(result)
 	if err != nil {
 		return fmt.Errorf("marshal project analysis result: %w", err)

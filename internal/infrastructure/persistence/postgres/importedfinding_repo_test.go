@@ -48,6 +48,7 @@ func TestScanImportedFindingMatchesTheProjection(t *testing.T) {
 		"if-1", "t1", "eng-1", "f-9", "high", "Injection", "message body",
 		"src/app.go", 42, 7, "Pkg.Method", true, "fp-1", "semgrep", "1.2.3", "rule.a",
 		"digest-a", "human:alice", ingestedAt, createdAt, createdAt,
+		"linux/arm64", "sha256:" + strings.Repeat("a", 64), "sha256:" + strings.Repeat("b", 64), "linux/amd64",
 	}
 	if len(values) != len(columns) {
 		t.Fatalf("the fixture has %d values for %d projected columns (%v)", len(values), len(columns), columns)
@@ -85,6 +86,10 @@ func TestScanImportedFindingMatchesTheProjection(t *testing.T) {
 		{"ingested_at", got.Provenance.IngestedAt, ingestedAt},
 		{"created_at", got.Audit.CreatedAt, createdAt},
 		{"updated_at", got.Audit.UpdatedAt, createdAt},
+		{"image_platform", got.Image.Platform, "linux/arm64"},
+		{"image_digest", got.Image.Digest, "sha256:" + strings.Repeat("a", 64)},
+		{"image_index_digest", got.Image.IndexDigest, "sha256:" + strings.Repeat("b", 64)},
+		{"image_index_platform", got.Image.IndexPlatform, "linux/amd64"},
 	}
 	if len(checks) != len(columns) {
 		t.Fatalf("%d columns are projected but only %d are asserted", len(columns), len(checks))

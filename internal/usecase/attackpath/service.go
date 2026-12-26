@@ -99,6 +99,7 @@ func (s *Service) Query(ctx context.Context, tenantID shared.ID, query ap.Query)
 			if err != nil {
 				return ap.Result{}, fmt.Errorf("list attack path judgments: %w", err)
 			}
+			judgments = judgment.WithoutWithdrawn(judgments)
 		}
 		for _, b := range byEngagement[engagementID] {
 			if b.TargetKind == "" {
@@ -189,7 +190,7 @@ func reachabilityInput(f finding.Finding, judgments []judgment.Judgment) ap.Find
 			continue
 		}
 		claim, ok := j.Claim.(judgment.ReachabilityClaim)
-		if !ok {
+		if !ok || claim.Reachable == judgment.ReachUnknown { // it decides nothing, so it must not move a path
 			continue
 		}
 		publishable := j.Publishable()

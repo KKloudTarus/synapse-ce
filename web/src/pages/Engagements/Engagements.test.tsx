@@ -1,9 +1,10 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Sidebar } from '../../components/layout/Sidebar'
 import { api } from '../../lib/api'
 import { Engagements, NewEngagement } from '.'
+import type { Engagement } from '../../lib/types'
 
 vi.mock('../../lib/api', () => ({
   api: {
@@ -144,6 +145,51 @@ describe('Engagements', () => {
         <Engagements />
       </MemoryRouter>,
     )
+
+  it.each(['queued', 'retry'] as const)('polls a %s scan through claim and completion, retaining waiting state on read failure', async (queueState) => {
+    const waiting: Engagement = {
+      ...engagementRow('eng-1', 'Payment Gateway Audit', 'Active'),
+      lastScanDate: '2026-12-25T10:00:00Z', lastScanStatus: 'running',
+      lastScanStage: queueState === 'retry' ? 'deriving findings' : 'queued',
+      lastScanQueueState: queueState,
+    }
+    let resolveClaim!: (value: Engagement[]) => void
+    const claim = new Promise<Engagement[]>((resolve) => { resolveClaim = resolve })
+    vi.mocked(api.listEngagements)
+      .mockResolvedValueOnce([waiting])
+      .mockRejectedValueOnce(new Error('Read unavailable'))
+      .mockReturnValueOnce(claim)
+      .mockResolvedValueOnce([{ ...waiting, lastScanQueueState: undefined, lastScanStatus: 'succeeded' }])
+    vi.useFakeTimers()
+    try {
+      let view: ReturnType<typeof renderList>
+      await act(async () => { view = renderList() })
+      const label = queueState === 'retry' ? 'Retry queued' : 'Waiting for worker'
+      expect(screen.getByText(label)).toBeInTheDocument()
+      await act(() => vi.advanceTimersByTimeAsync(3000))
+      expect(api.listEngagements).toHaveBeenCalledTimes(2)
+      expect(screen.getByText(label)).toBeInTheDocument()
+      expect(screen.getByText(/Could not refresh engagements: Read unavailable/)).toHaveTextContent('may be out of date')
+      expect(screen.queryByText('Scanning')).not.toBeInTheDocument()
+      await act(() => vi.advanceTimersByTimeAsync(3000))
+      expect(screen.getByText(/Could not refresh engagements: Read unavailable/)).toBeInTheDocument()
+      await act(() => vi.advanceTimersByTimeAsync(6000))
+      expect(api.listEngagements).toHaveBeenCalledTimes(3)
+      await act(async () => { resolveClaim([{ ...waiting, lastScanQueueState: 'claimed', lastScanStage: 'generating SBOM' }]) })
+      expect(screen.queryByText(/Could not refresh engagements/)).not.toBeInTheDocument()
+      expect(screen.getByText('Scanning')).toBeInTheDocument()
+      expect(screen.queryByText(label)).not.toBeInTheDocument()
+      await act(() => vi.advanceTimersByTimeAsync(3000))
+      expect(screen.getByText('Scanned')).toBeInTheDocument()
+      expect(api.listEngagements).toHaveBeenCalledTimes(4)
+      await act(() => vi.advanceTimersByTimeAsync(9000))
+      expect(api.listEngagements).toHaveBeenCalledTimes(4)
+      expect(api.listBusinessAssets).toHaveBeenCalledTimes(1)
+      view!.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 
   it('shows the error and a retry after a failed first load, without totals or the empty state', async () => {
     vi.mocked(api.listEngagements)

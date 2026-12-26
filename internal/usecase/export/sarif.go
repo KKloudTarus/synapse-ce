@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"regexp"
 	"strconv"
 	"strings"
 	"unicode/utf16"
@@ -181,6 +180,8 @@ type SARIFOptions struct {
 	Manifest func(finding.Finding) string
 	// Fix returns the version that remediates a dependency finding. "" when there is no fix or it is unknown.
 	Fix func(finding.Finding) string
+	// Undecided returns the reason codes of a finding whose reachability could not be decided, or none.
+	Undecided func(finding.Finding) []string
 	// AIGateExemption returns policy metadata only when the finding's exemption has already passed the
 	// server-owned authorization re-check. SARIF renders it as an external accepted suppression while
 	// retaining the result. Advisory or review-required opinions must return false.
@@ -387,17 +388,11 @@ func findingFingerprints(findings []finding.Finding, imagePlatform string) map[s
 	return out
 }
 
-// imagePlatformRE is the shape of a platform name: os/arch or os/arch/variant.
-var imagePlatformRE = regexp.MustCompile(`^[A-Za-z0-9._+-]{1,64}(/[A-Za-z0-9._+-]{1,64}){1,2}$`)
-
 // sarifImagePlatform returns the platform of the scanned image, or "" when it is unknown. The image's own
 // config supplies the text and it is copied into every result, so anything that is not a platform name,
 // such as a very long value or one with control characters, counts as unknown.
 func sarifImagePlatform(img *sbom.ImageInfo) string {
-	if platform := img.PlatformString(); imagePlatformRE.MatchString(platform) {
-		return platform
-	}
-	return ""
+	return sbom.DeclaredImage{Platform: img.PlatformString()}.Valid().Platform
 }
 
 // fingerprintPreimage returns the bytes a fingerprint hashes. Only a non-empty platform adds the
@@ -563,6 +558,12 @@ func buildSARIF(findings []finding.Finding, version string, opts SARIFOptions) *
 			// Coarse JVM class-reachability: "reachable" | "unreferenced". Advisory – lets a
 			// consumer separate/deprioritize deps the app never references (priority already reflects it).
 			res.Properties["componentReachability"] = f.ClassReachability
+		}
+		if opts.Undecided != nil {
+			if reasons := opts.Undecided(f); len(reasons) > 0 {
+				res.Properties["reachability"] = string(LabelUndecided)
+				res.Properties["reachabilityReasons"] = reasons
+			}
 		}
 		if !structuredRule && p.component != "" && opts.Fix != nil {
 			// Only dependency (SCA) findings have a fix version; the p.component gate makes that structural

@@ -424,7 +424,7 @@ func (a *Analyzer) answerableSubjects(ctx context.Context, dir string, subjects 
 			}
 		}
 		if len(symbols) > 0 {
-			out = append(out, ports.ReachabilitySubject{FindingID: subject.FindingID, Symbols: symbols})
+			out = append(out, ports.ReachabilitySubject{FindingID: subject.FindingID, Symbols: symbols, UsedByPackages: subject.UsedByPackages})
 		}
 	}
 	return out, nil

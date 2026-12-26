@@ -30,11 +30,19 @@ type ProjectAnalysisStore struct{ pool *pgxpool.Pool }
 // wholeProject excludes the analyses Analysis.ChangedLinesOnly reports.
 // It reads the payload, which can be hundreds of kilobytes, so a query that uses it walks an index from the
 // newest analysis and stops at the first match.
-const wholeProject = ` AND NOT payload @> '{"rating":{"gaps":[{"missing":[{"check":"static_analysis","reason":"changed_lines"}]}]}}'`
+const wholeProject = ` AND NOT payload` + wholePredicate
+const wholeSummary = ` AND NOT list_summary` + wholePredicate
+const wholePredicate = ` @> '{"rating":{"gaps":[{"missing":[{"check":"static_analysis","reason":"changed_lines"}]}]}}'`
 
 const latestForProjectsSQL = `SELECT p.project_id, latest.payload FROM unnest($2::text[]) AS p(project_id)
 	CROSS JOIN LATERAL (
 		SELECT payload FROM project_analyses WHERE tenant_id=$1 AND project_id=p.project_id` + wholeProject + `
+		ORDER BY created_at DESC, id COLLATE "C" DESC LIMIT 1
+	) AS latest`
+
+const latestSummariesSQL = `SELECT p.project_id, latest.list_summary FROM unnest($2::text[]) AS p(project_id)
+	CROSS JOIN LATERAL (
+		SELECT list_summary FROM project_analyses WHERE tenant_id=$1 AND project_id=p.project_id` + wholeSummary + `
 		ORDER BY created_at DESC, id COLLATE "C" DESC LIMIT 1
 	) AS latest`
 
@@ -43,6 +51,7 @@ func NewProjectAnalysisStore(pool *pgxpool.Pool) *ProjectAnalysisStore {
 }
 
 var _ ports.ProjectAnalysisStore = (*ProjectAnalysisStore)(nil)
+var _ ports.ProjectAnalysisFileStore = (*ProjectAnalysisStore)(nil)
 var _ ports.IntegrationAnalysisMatcher = (*ProjectAnalysisStore)(nil)
 
 func (r *ProjectAnalysisStore) MatchIntegrationAnalysis(ctx context.Context, projectID shared.ID, revision string) (analysisID shared.ID, state integration.CorrelationState, err error) {
@@ -92,16 +101,34 @@ func (r *ProjectAnalysisStore) SaveWithResult(ctx context.Context, analysis proj
 		return fmt.Errorf("marshal project analysis: %w", err)
 	}
 	return requireTenant(ctx, r.pool, shared.ID(analysis.TenantID), func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `INSERT INTO project_analyses (id, tenant_id, project_id, branch, created_at, payload, result)
-			VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (id) DO NOTHING`,
-			analysis.ID, analysis.TenantID, analysis.ProjectID, analysis.Branch(), analysis.CreatedAt, payload, result); err != nil {
-			return fmt.Errorf("insert project analysis: %w", err)
+		inserted, err := insertProjectAnalysis(ctx, tx, analysis, payload, result)
+		if err != nil || !inserted {
+			return err
 		}
-		return nil
+		_, err = indexBranchIssues(ctx, tx, analysis, result, nil)
+		return err
 	})
 }
 
+func insertProjectAnalysis(ctx context.Context, tx pgx.Tx, analysis projectanalysis.Analysis, payload, result []byte) (bool, error) {
+	tag, err := tx.Exec(ctx, `INSERT INTO project_analyses (id, tenant_id, project_id, branch, created_at, payload, result, branch_indexed)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,true) ON CONFLICT (id) DO NOTHING`,
+		analysis.ID, analysis.TenantID, analysis.ProjectID, analysis.Branch(), analysis.CreatedAt, payload, result)
+	if err != nil {
+		return false, fmt.Errorf("insert project analysis: %w", err)
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
 func (r *ProjectAnalysisStore) LatestForProjects(ctx context.Context, tenantID shared.ID, projectIDs []shared.ID) (map[shared.ID]projectanalysis.Analysis, error) {
+	return r.latestForProjects(ctx, tenantID, projectIDs, latestForProjectsSQL)
+}
+
+func (r *ProjectAnalysisStore) LatestProjectSummaries(ctx context.Context, tenantID shared.ID, projectIDs []shared.ID) (map[shared.ID]projectanalysis.Analysis, error) {
+	return r.latestForProjects(ctx, tenantID, projectIDs, latestSummariesSQL)
+}
+
+func (r *ProjectAnalysisStore) latestForProjects(ctx context.Context, tenantID shared.ID, projectIDs []shared.ID, query string) (map[shared.ID]projectanalysis.Analysis, error) {
 	ids := make([]string, len(projectIDs))
 	for i, id := range projectIDs {
 		ids[i] = id.String()
@@ -111,7 +138,7 @@ func (r *ProjectAnalysisStore) LatestForProjects(ctx context.Context, tenantID s
 	}
 	out := map[shared.ID]projectanalysis.Analysis{}
 	if err := requireTenant(ctx, r.pool, tenantID, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, latestForProjectsSQL, tenantID.String(), ids)
+		rows, err := tx.Query(ctx, query, tenantID.String(), ids)
 		if err != nil {
 			return fmt.Errorf("list latest project analyses: %w", err)
 		}
@@ -307,11 +334,46 @@ func (r *ProjectAnalysisStore) Get(ctx context.Context, tenantID, projectID, ana
 	return analysis, nil
 }
 
+// analysisForFileSQL selects in the database, because decoding the whole payload grows with the project.
+const analysisForFileSQL = `
+SELECT (payload - ARRAY['snapshot','annotations','file_changes','coverage','duplication','internal_issues','coupling','behavioral_hotspots'])
+  || jsonb_build_object(
+    'snapshot', jsonb_build_object('nodes', jsonb_path_query_array(payload, '$.snapshot.nodes[*] ? (@.path == $path)', vars)),
+    'annotations', jsonb_path_query_array(payload, '$.annotations[*] ? (@.location.file == $path)', vars),
+    'file_changes', jsonb_path_query_array(payload, '$.file_changes[*] ? (@.new_path == $path || @.old_path == $path)', vars),
+    'coverage', CASE WHEN payload #> ARRAY['coverage','lines',$4::text] IS NOT NULL
+      THEN jsonb_build_object('lines', jsonb_build_object($4::text, payload #> ARRAY['coverage','lines',$4::text])) END,
+    'duplication', jsonb_build_object('blocks', jsonb_path_query_array(payload, '$.duplication.blocks[*] ? (exists (@.occurrences[*] ? (@.file == $path)))', vars)))
+FROM project_analyses, LATERAL (SELECT jsonb_build_object('path', $4::text) AS vars) v
+WHERE tenant_id=$1 AND project_id=$2 AND id=$3`
+
+// GetForFile satisfies ports.ProjectAnalysisFileStore.
+func (r *ProjectAnalysisStore) GetForFile(ctx context.Context, tenantID, projectID, analysisID shared.ID, path string) (projectanalysis.Analysis, error) {
+	var payload []byte
+	if err := requireTenant(ctx, r.pool, tenantID, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, analysisForFileSQL, tenantID.String(), projectID.String(), analysisID.String(), path).Scan(&payload)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return shared.ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("get project analysis for a file: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return projectanalysis.Analysis{}, err
+	}
+	return decodeProjectAnalysis(payload)
+}
+
 func scanProjectAnalysis(row rowScanner) (projectanalysis.Analysis, error) {
 	var payload []byte
 	if err := row.Scan(&payload); err != nil {
 		return projectanalysis.Analysis{}, err
 	}
+	return decodeProjectAnalysis(payload)
+}
+
+func decodeProjectAnalysis(payload []byte) (projectanalysis.Analysis, error) {
 	var analysis projectanalysis.Analysis
 	if err := json.Unmarshal(payload, &analysis); err != nil {
 		return projectanalysis.Analysis{}, fmt.Errorf("decode project analysis: %w", err)

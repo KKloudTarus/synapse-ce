@@ -30,9 +30,9 @@ func (f *fleetRouter) requireFleetCertificate(next http.HandlerFunc) http.Handle
 			writeJSON(w, http.StatusUnauthorized, errorBody{Error: "unauthenticated"})
 			return
 		}
-		if !f.agentLim.allow(cert.Subject.CommonName) {
-			w.Header().Set("Retry-After", "1")
-			writeJSON(w, http.StatusTooManyRequests, errorBody{Error: "rate_limited"})
+		// The certificate is not checked yet, so it counts apart from the requests of the agent that it names.
+		if !f.agentLim.allow("certificate:" + cert.Subject.CommonName) {
+			writeRateLimited(w)
 			return
 		}
 		ctx := context.WithValue(r.Context(), fleetCertificateKey{}, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}))
@@ -59,6 +59,7 @@ func (f *fleetRouter) prepareCertificate(w http.ResponseWriter, r *http.Request)
 		writeCertificateError(w, err)
 		return
 	}
+	f.refundAddress(r)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]string{"certificate_pem": string(candidate)})
 }
@@ -82,6 +83,7 @@ func (f *fleetRouter) activateCertificate(w http.ResponseWriter, r *http.Request
 		writeCertificateError(w, err)
 		return
 	}
+	f.refundAddress(r)
 	writeJSON(w, http.StatusOK, map[string]string{"fingerprint": fingerprint})
 }
 

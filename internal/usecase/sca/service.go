@@ -36,6 +36,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sla"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sourcepackage"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/sourcepolicy"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/vulnerability"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/codequality"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/dastworkflow"
@@ -93,30 +94,34 @@ type Service struct {
 	secretVerifier                   ports.SecretVerifier   // optional opt-in active secret verification (D6.3); nil = off
 	misconfig                        ports.MisconfigScanner // optional deterministic IaC/config misconfig scan over the live workspace
 	misconfigSelected                bool
-	imageConfig                      ports.ImageConfigChecker              // optional owned image config + build-history hardening checks (D7.10)
-	fpTriager                        ports.FPTriager                       // optional LLM false-positive critique of production-scope source findings
-	fpTriageMaxFindings              int                                   // hard per-scan candidate cap; untriaged findings remain gating
-	fpTriageMode                     aiTriageMode                          // shadow by default; enforce must be selected explicitly
-	aiReviews                        ports.AITriageReviewRecorder          // optional durable human-review queue sink
-	fpTriageIndependence             ports.AIIndependencePolicy            // deterministic verifier separation-of-duties requirement
-	fpTriageAlerts                   aiTriageAlertPolicy                   // scan-local safety metric baselines
-	osPkgCataloger                   ports.OSPackageCataloger              // optional owned OS-package cataloging from an image rootfs
-	instCataloger                    ports.InstalledPackageCataloger       // optional owned installed-package cataloging (Go binaries, Python dist-info, Java jars, Node.js, Ruby gems) from an image rootfs
-	artifactCataloger                ports.ArtifactCataloger               // optional owned standalone-artifact cataloging (.msi product identity) from the workspace dir
-	suppression                      ports.SuppressionLoader               // optional repo-committed .synapseignore accepted-risk policy
-	vexLoader                        ports.VEXLoader                       // optional in-repo OpenVEX (.synapse.vex.json) accepted-risk assertions
-	vexReapplier                     ports.VEXReapplier                    // optional re-apply of persisted imported VEX statements after a rescan (#1064)
-	complianceOn                     bool                                  // when set, attach the AppSec-baseline compliance report to a scan
-	dbMaxAgeDays                     int                                   // when > 0, warn if a reference DB (KEV/EPSS/vuln-DB) is older than this
-	strictSources                    bool                                  // when true, any detection-source error aborts the scan; default degrades (skip + warn)
-	detectionPriority                string                                // server default detection priority (comprehensive|precise); empty = comprehensive
-	reachability                     ports.ReachabilityRecorder            // optional deterministic Tier-2 reachability proof (Go call-graph)
-	goBinaryReachability             ports.ReachabilityRecorder            // optional raise-only Go binary reachability
-	pyReachability                   ports.ReachabilityRecorder            // optional deterministic Tier-1 Python import-reachability proof
-	pySymbolReachability             ports.ReachabilityRecorder            // optional deterministic Tier-2 Python semantic call-graph proof
-	rustSymbolReachability           ports.ReachabilityRecorder            // optional deterministic Tier-2 Rust affected-symbol reachability (raise-only)
-	jsReachability                   jsSBOMReachabilityRecorder            // optional deterministic Tier-1 JavaScript import-reachability proof
-	jsSymbolReachability             jsSBOMReachabilityRecorder            // optional deterministic Tier-2 JavaScript affected-export proof
+	imageConfig                      ports.ImageConfigChecker        // optional owned image config + build-history hardening checks (D7.10)
+	fpTriager                        ports.FPTriager                 // optional LLM false-positive critique of production-scope source findings
+	fpTriageMaxFindings              int                             // hard per-scan candidate cap; untriaged findings remain gating
+	fpTriageMode                     aiTriageMode                    // shadow by default; enforce must be selected explicitly
+	aiReviews                        ports.AITriageReviewRecorder    // optional durable human-review queue sink
+	fpTriageIndependence             ports.AIIndependencePolicy      // deterministic verifier separation-of-duties requirement
+	fpTriageAlerts                   aiTriageAlertPolicy             // scan-local safety metric baselines
+	osPkgCataloger                   ports.OSPackageCataloger        // optional owned OS-package cataloging from an image rootfs
+	instCataloger                    ports.InstalledPackageCataloger // optional owned installed-package cataloging (Go binaries, Python dist-info, Java jars, Node.js, Ruby gems) from an image rootfs
+	artifactCataloger                ports.ArtifactCataloger         // optional owned standalone-artifact cataloging (.msi product identity) from the workspace dir
+	suppression                      ports.SuppressionLoader         // optional repo-committed .synapseignore accepted-risk policy
+	vexLoader                        ports.VEXLoader                 // optional in-repo OpenVEX (.synapse.vex.json) accepted-risk assertions
+	vexReapplier                     ports.VEXReapplier              // optional re-apply of persisted imported VEX statements after a rescan (#1064)
+	complianceOn                     bool                            // when set, attach the AppSec-baseline compliance report to a scan
+	dbMaxAgeDays                     int                             // when > 0, warn if a reference DB (KEV/EPSS/vuln-DB) is older than this
+	strictSources                    bool                            // when true, any detection-source error aborts the scan; default degrades (skip + warn)
+	detectionPriority                string                          // server default detection priority (comprehensive|precise); empty = comprehensive
+	reachability                     ports.ReachabilityRecorder      // optional deterministic Tier-2 reachability proof (Go call-graph)
+	jsCallgraphReachability          ports.ReachabilityRecorder
+	goBinaryReachability             ports.ReachabilityRecorder // optional raise-only Go binary reachability
+	pyReachability                   ports.ReachabilityRecorder // optional deterministic Tier-1 Python import-reachability proof
+	pySymbolReachability             ports.ReachabilityRecorder // optional deterministic Tier-2 Python semantic call-graph proof
+	rustSymbolReachability           ports.ReachabilityRecorder // optional deterministic Tier-2 Rust affected-symbol reachability (raise-only)
+	jsReachability                   jsSBOMReachabilityRecorder // optional deterministic Tier-1 JavaScript import-reachability proof
+	jsSymbolReachability             jsSBOMReachabilityRecorder // optional deterministic Tier-2 JavaScript affected-export proof
+	packageDependents                ports.PackageDependents    // reads which packages other packages use; nil allows no import-based negative
+	packageMentions                  ports.PackageMentions
+	packageNames                     func(purlType, pkg string) []string
 	srcReachability                  map[string]ports.ReachabilityRecorder // optional Tier-1 provers keyed by package-URL type
 	srcSymbolReachability            map[string]ports.ReachabilityRecorder // optional Tier-2 raise-only symbol provers keyed by package-URL type (php/ruby/dotnet)
 	correlation                      ports.CorrelationRecorder             // optional cross-check disagreement → judgment minter
@@ -882,6 +887,11 @@ func (s *Service) attachCompliance(result *ScanResult) {
 // reachability tier standing (never a false "not reachable"). A setter keeps NewService call sites unchanged.
 func (s *Service) SetReachability(r ports.ReachabilityRecorder) { s.reachability = r }
 
+// SetJSCallgraphReachability configures JavaScript call graph proofs.
+func (s *Service) SetJSCallgraphReachability(r ports.ReachabilityRecorder) {
+	s.jsCallgraphReachability = r
+}
+
 // SetGoBinaryReachability wires the raise-only Go binary reachability recorder.
 func (s *Service) SetGoBinaryReachability(r ports.ReachabilityRecorder) { s.goBinaryReachability = r }
 
@@ -1392,8 +1402,9 @@ type ScanResult struct {
 	SourceCapture *projectanalysis.SourceCapture `json:"source_capture,omitempty"`
 	// Comparison is persisted scan-time Git metadata and base artifact inventory.
 	// It is empty or unavailable for non-Git/first analyses.
-	Comparison  projectanalysis.Comparison   `json:"comparison,omitempty"`
-	FileChanges []projectanalysis.FileChange `json:"file_changes,omitempty"`
+	Comparison       projectanalysis.Comparison   `json:"comparison,omitempty"`
+	LiteralDiffPaths bool                         `json:"-"`
+	FileChanges      []projectanalysis.FileChange `json:"file_changes,omitempty"`
 }
 
 // SuspectedFPKeys returns advisory model opinions. Consumers MUST NOT use this set to authorize a gate
@@ -5128,8 +5139,8 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 				if report.Unreadable.Total > 0 {
 					result.noteUnreadable("sast", report.Unreadable)
 				}
-				if report.SkippedFiles > 0 {
-					result.SourceWarnings = append(result.SourceWarnings, fmt.Sprintf("static analysis skipped %d vendored, minified or generated file(s)", report.SkippedFiles))
+				if w := report.SkippedWarning(); w != "" {
+					result.SourceWarnings = append(result.SourceWarnings, w)
 				}
 				// A file the walk reached but could not hold is a different thing from one it deliberately
 				// skipped, and it is the one that makes a clean-looking report wrong: every rule reports nothing
@@ -5517,9 +5528,19 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	// (LLM Tier-1.5) reachability claims. A no-coverage/un-buildable target (e.g. non-Go, or no module
 	// cache) returns an error here – IGNORED: reachability is an enhancement, so the prior tier stands and
 	// the scan is never failed (mirrors the best-effort sbom/risk enrichers). Runs while ws.Dir still exists.
+	var use packageUse
+	if opts.scansVulnerabilities() && s.recordsImportReachability() {
+		use = s.packageUseIn(ctx, ws.Dir, result.Findings, result.Vulnerabilities, result.SBOM)
+	}
 	if opts.scansVulnerabilities() && s.reachability != nil {
-		if subs := reachabilitySubjects(result.Findings, result.Vulnerabilities); len(subs) > 0 {
-			_, _ = s.reachability.Record(ctx, engagementID, ws.Dir, subs)
+		if subs := goReachabilitySubjects(result.Findings, result.Vulnerabilities); len(subs) > 0 {
+			_, _ = s.reachability.Record(ctx, engagementID, ws.Dir, use.mark(subs))
+		}
+	}
+
+	if opts.scansVulnerabilities() && s.jsCallgraphReachability != nil {
+		if subs := jsCallgraphSubjects(result.Findings, result.Vulnerabilities); len(subs) > 0 {
+			_, _ = s.jsCallgraphReachability.Record(ctx, engagementID, ws.Dir, use.mark(subs))
 		}
 	}
 
@@ -5547,7 +5568,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	// IGNORED (the prior tier stands; never a false "not reachable"). Runs while ws.Dir still exists.
 	if opts.scansVulnerabilities() && s.pyReachability != nil {
 		if subs := pyReachabilitySubjects(result.Findings, result.Vulnerabilities, result.SBOM); len(subs) > 0 {
-			_, _ = s.pyReachability.Record(ctx, engagementID, ws.Dir, subs)
+			_, _ = s.pyReachability.Record(ctx, engagementID, ws.Dir, use.mark(subs))
 		}
 	}
 
@@ -5555,7 +5576,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	// incomplete negative is filtered by the recorder and therefore leaves the Tier-1 judgment standing.
 	if opts.scansVulnerabilities() && s.pySymbolReachability != nil {
 		if subs := pySymbolReachabilitySubjects(result.Findings, result.Vulnerabilities, result.SBOM); len(subs) > 0 {
-			_, _ = s.pySymbolReachability.Record(ctx, engagementID, ws.Dir, subs)
+			_, _ = s.pySymbolReachability.Record(ctx, engagementID, ws.Dir, use.mark(subs))
 		}
 	}
 	// Tier-2 Rust affected-symbol reachability (raise-only): raise a finding whose vulnerable crate function
@@ -5575,7 +5596,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 				continue
 			}
 			if subs := ecosystemReachabilitySubjects(result.Findings, result.Vulnerabilities, result.SBOM, eco.prefix); len(subs) > 0 {
-				_, _ = recorder.Record(ctx, engagementID, ws.Dir, subs)
+				_, _ = recorder.Record(ctx, engagementID, ws.Dir, use.mark(subs))
 			}
 		}
 	}
@@ -5601,7 +5622,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	// is IGNORED here: reachability is an enhancement, so the prior tier stands and the scan never fails.
 	if opts.scansVulnerabilities() && s.jsReachability != nil {
 		if subs := jsReachabilitySubjects(result.Findings, result.Vulnerabilities, result.SBOM); len(subs) > 0 {
-			_, _ = s.jsReachability.RecordWithSBOM(ctx, engagementID, ws.Dir, result.SBOM, subs)
+			_, _ = s.jsReachability.RecordWithSBOM(ctx, engagementID, ws.Dir, result.SBOM, use.mark(subs))
 		}
 	}
 
@@ -5611,7 +5632,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	// leaves both records, with the stronger one superseding.
 	if opts.scansVulnerabilities() && s.jsSymbolReachability != nil {
 		if subs := jsSymbolReachabilitySubjects(result.Findings, result.Vulnerabilities, result.SBOM); len(subs) > 0 {
-			_, _ = s.jsSymbolReachability.RecordWithSBOM(ctx, engagementID, ws.Dir, result.SBOM, subs)
+			_, _ = s.jsSymbolReachability.RecordWithSBOM(ctx, engagementID, ws.Dir, result.SBOM, use.mark(subs))
 		}
 	}
 
@@ -5942,17 +5963,33 @@ func (s *Service) captureProjectComparison(ctx context.Context, engagementID sha
 		result.Comparison = projectanalysis.Comparison{Reason: projectanalysis.UnavailableNoComparableBase}
 		return
 	}
+	inventory := map[string]struct{}{}
+	if result.CodeQuality != nil {
+		for _, file := range result.CodeQuality.Inventory.Files {
+			inventory[file.Path] = struct{}{}
+		}
+	}
+	measured := func(path string) bool { _, found := inventory[path]; return found }
 	baseFiles := make(map[string][]byte)
-	for _, change := range changes {
-		if change.OldPath == "" || change.Binary || change.Status == projectanalysis.FileStatusAdded {
+	for i, change := range changes {
+		const submodule = "160000"
+		var data []byte
+		if change.OldPath != "" && sourcepolicy.RetainPath(change.OldPath) && !change.Binary && change.ModeOld != submodule {
+			data, err = s.comparisonSource.FileAtRevision(ctx, sourceDir, result.Comparison.MergeBase, change.OldPath)
+			if err != nil {
+				result.Comparison = projectanalysis.Comparison{Reason: projectanalysis.UnavailableCaptureFailed}
+				return
+			}
+			change.BaseMeasured = s.comparisonSource.IsCodeFile(change.OldPath, data)
+		}
+		if !projectanalysis.ChangeShown(change, measured) {
+			changes[i] = change.WithoutText()
 			continue
 		}
-		data, err := s.comparisonSource.FileAtRevision(ctx, sourceDir, result.Comparison.MergeBase, change.OldPath)
-		if err != nil {
-			result.Comparison = projectanalysis.Comparison{Reason: projectanalysis.UnavailableCaptureFailed}
-			return
+		changes[i] = change
+		if data != nil {
+			baseFiles[change.OldPath] = data
 		}
-		baseFiles[change.OldPath] = data
 	}
 	engagement, err := s.engagements.GetByID(ctx, engagementID)
 	if err != nil || engagement.ProjectID.IsZero() || strings.TrimSpace(analysisID) == "" {
@@ -5966,6 +6003,7 @@ func (s *Service) captureProjectComparison(ctx context.Context, engagementID sha
 		return
 	}
 	result.FileChanges, result.Comparison.BaseManifest = changes, manifest
+	result.LiteralDiffPaths = true
 }
 
 func comparisonFromWorkspace(req ports.AcquireRequest, ws *ports.Workspace) projectanalysis.Comparison {

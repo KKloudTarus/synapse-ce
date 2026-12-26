@@ -37,7 +37,6 @@ GET /api/v1/engagements/{p}/evidence/{p}
 GET /api/v1/engagements/{p}/export/cyclonedx
 GET /api/v1/engagements/{p}/export/spdx
 GET /api/v1/engagements/{p}/findings/{p}/retests
-GET /api/v1/engagements/{p}/imported-findings
 GET /api/v1/engagements/{p}/judgments
 GET /api/v1/engagements/{p}/purple-coverage
 GET /api/v1/engagements/{p}/recon/runs

@@ -3,10 +3,12 @@ package postgres
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/importedfinding"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 )
 
@@ -62,6 +64,10 @@ func TestImportedFindingsDurabilityAndIsolation(t *testing.T) {
 				ToolName: "semgrep", ToolVersion: "1.2.3", RuleID: rule, SourceDigest: "digest-a",
 				IngestedBy: "human:alice", IngestedAt: now,
 			},
+			Image: sbom.DeclaredImage{
+				Platform: "linux/arm64", IndexPlatform: "linux/amd64",
+				Digest: "sha256:" + strings.Repeat("a", 64), IndexDigest: "sha256:" + strings.Repeat("b", 64),
+			},
 			Audit: shared.Audit{CreatedAt: now, UpdatedAt: now},
 		}
 	}
@@ -97,6 +103,9 @@ func TestImportedFindingsDurabilityAndIsolation(t *testing.T) {
 	}
 	if len(list) != 1 {
 		t.Fatalf("a failed batch must persist nothing: expected 1 finding, got %d", len(list))
+	}
+	if want := build("if-1", "t-imp-a", "rule.a").Image; list[0].Image != want {
+		t.Fatalf("stored image = %+v, want %+v", list[0].Image, want)
 	}
 
 	// Provenance is immutable at the database level, not merely avoided by the store.

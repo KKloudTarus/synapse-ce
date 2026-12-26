@@ -176,7 +176,11 @@ func newCodeRepo(t *testing.T, base, change map[string]string) string {
 	commit := func(msg string, files map[string]string) {
 		t.Helper()
 		for name, content := range files {
-			if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o600); err != nil {
+			full := filepath.Join(root, filepath.FromSlash(name))
+			if err := os.MkdirAll(filepath.Dir(full), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}

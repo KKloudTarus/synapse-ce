@@ -25,7 +25,7 @@ func New(t testing.TB, initArgs ...string) Repo {
 	}
 	// The configuration of this machine must not decide the result.
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

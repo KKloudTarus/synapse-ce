@@ -1,6 +1,9 @@
 package sbom
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestMarkBaseLayers(t *testing.T) {
 	// A 5-layer image: layers 0-2 are OS/distro (base), 3-4 introduce app packages.
@@ -71,5 +74,18 @@ func TestLayerIndexByDiffID(t *testing.T) {
 	var nilImg *ImageInfo
 	if got := nilImg.LayerIndexByDiffID("sha256:a"); got != -1 {
 		t.Errorf("nil image = %d, want -1", got)
+	}
+}
+
+func TestDeclaredImageKeepsOnlyDigestsAndPlatforms(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("a", 64)
+	valid := DeclaredImage{Platform: "linux/riscv64+v/v8", Digest: digest, IndexDigest: digest, IndexPlatform: "linux/amd64"}
+	if got := valid.Valid(); got != valid {
+		t.Fatalf("Valid = %+v, want %+v", got, valid)
+	}
+	for _, value := range []string{"linux", "linux/arm64/v8/x", "linux/<b>", "linux/arm64\n", "linux/arm64:v8", "linux/arm64@v8", "linux/arm 64", "linux/" + strings.Repeat("a", 65), strings.Repeat("a", 65) + "/b", digest[:70], digest + "0", strings.ToUpper(digest), "sha512:" + digest[7:], digest + "\n"} {
+		if got := (DeclaredImage{Platform: value, Digest: value, IndexDigest: value, IndexPlatform: value}).Valid(); got != (DeclaredImage{}) {
+			t.Errorf("%q was kept: %+v", value, got)
+		}
 	}
 }

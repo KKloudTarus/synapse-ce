@@ -13,12 +13,12 @@ import (
 )
 
 // companionInput reports whether name is a file a parser reads beside a manifest without the file being a
-// manifest itself: go.sum beside go.mod, package.json beside a JavaScript lockfile or in a workspace member,
+// manifest itself: go.sum and go.work for go.mod, package.json beside a JavaScript lockfile or in a workspace member,
 // Cargo.toml beside Cargo.lock, Gemfile beside Gemfile.lock and pubspec.yaml beside pubspec.lock. Its content
 // changes the inventory, so it belongs in the cache identity like a manifest does.
 func companionInput(name string) bool {
 	switch strings.ToLower(name) {
-	case "go.sum", "package.json", "cargo.toml", "gemfile", "pubspec.yaml":
+	case "go.sum", "go.work", "package.json", "cargo.toml", "gemfile", "pubspec.yaml":
 		return true
 	}
 	return false

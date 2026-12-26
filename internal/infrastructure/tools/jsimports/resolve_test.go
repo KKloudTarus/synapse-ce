@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -293,5 +294,41 @@ func TestScanRejectsNonRegularRootEntries(t *testing.T) {
 		if m.Path == "weird.ts" {
 			t.Fatal("a directory must not be scanned as a source module")
 		}
+	}
+}
+
+// Nobody can say what a directory holds that could not be read, so leaving it out is a coverage limitation.
+func TestScanUnreadableSkippedDirectoryDegradesCoverage(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("the directory stays readable")
+	}
+	for _, tc := range []struct{ closed, reported string }{
+		{"dist", "dist"}, {"dist/private", "dist"}, {".tools/private", ".tools"}, {"node_modules/dep", ""}, {".git/objects", ""},
+	} {
+		t.Run(tc.closed, func(t *testing.T) {
+			root := t.TempDir()
+			writeFile(t, filepath.Join(root, "src", "app.ts"), `import x from "pkg";`)
+			closed := filepath.Join(root, filepath.FromSlash(tc.closed))
+			if err := os.MkdirAll(closed, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if graph := scan(t, root); len(graph.Coverage) != 0 {
+				t.Fatalf("an empty readable directory degrades coverage: %+v", graph.Coverage)
+			}
+			if err := os.Chmod(closed, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(closed, 0o700) }) // #nosec G302 -- lets the test remove its own directory
+			reported := ""
+			for _, issue := range scan(t, root).Coverage {
+				if issue.Kind != modulegraph.CoverageSkippedDirectory {
+					t.Fatalf("unexpected coverage issue %+v", issue)
+				}
+				reported += issue.Path
+			}
+			if reported != tc.reported {
+				t.Fatalf("reported %q, want %q", reported, tc.reported)
+			}
+		})
 	}
 }

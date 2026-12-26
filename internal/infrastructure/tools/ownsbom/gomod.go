@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -84,6 +85,55 @@ func appendModule(modules []sbom.Component, line, location, scope string) []sbom
 	})
 }
 
+// Cache each go.work once per walk, even when many modules share it.
+type goWorkspaces map[string]goWorkspace
+
+type goWorkspace struct {
+	members  map[string]gosum.Replacements
+	unknown  bool
+	absolute bool
+}
+
+func (in ParseInput) workspaceReplacements() (gosum.Replacements, bool) {
+	dir, root := filepath.Clean(in.Dir), filepath.Clean(in.Root)
+	for {
+		work, seen := in.goWork[dir]
+		if !seen {
+			path := filepath.Join(dir, "go.work")
+			if _, err := os.Lstat(path); err == nil {
+				if data, ok := readManifestFile(path); ok {
+					work.members, work.absolute, err = gosum.ParseWorkspace(data, dir)
+					work.unknown = err != nil
+				} else {
+					work.unknown = true
+				}
+			} else if !os.IsNotExist(err) {
+				work.unknown = true
+			}
+			if in.goWork != nil {
+				in.goWork[dir] = work
+			}
+		}
+		if work.absolute && in.inputs != nil {
+			in.inputs.unkeyed = true
+		}
+		if work.unknown {
+			if in.inputs != nil {
+				in.inputs.unkeyed = true
+			}
+			return nil, true
+		}
+		if work.members != nil {
+			rel, _ := filepath.Rel(dir, in.Dir)
+			return work.members[rel], false
+		}
+		if in.Root == "" || dir == root || !withinDir(root, dir) {
+			return nil, false
+		}
+		dir = filepath.Dir(dir)
+	}
+}
+
 // assignContentSums copies the module content checksum the companion go.sum records for each requirement's
 // exact path and version, plus the effective module coordinate when a versioned replace directive supplied
 // a different path or version. The match is exact on purpose: the go.mod minimum is what this manifest
@@ -99,12 +149,20 @@ func assignContentSums(modules []sbom.Component, in ParseInput) {
 	if data, ok := readManifestFile(filepath.Join(in.Dir, "go.sum")); ok {
 		sums = gosum.ContentSums(data)
 	}
-	replaced := gosum.ParseReplacements(in.Content)
+	module := gosum.ParseReplacements(in.Content)
+	work, unknown := in.workspaceReplacements()
 	root := in.Path == filepath.Join(in.Root, "go.mod")
 	for i := range modules {
 		m := &modules[i]
-		m.GoModule.ContentH1, m.GoModule.ContentModule = gosum.Lookup(sums, replaced, m.Name, m.Version)
-		source := replaced.Effective(m.Name, m.Version)
+		replaced := module
+		if _, ok := work.Match(m.Name, m.Version); ok {
+			replaced = work
+		}
+		var source string
+		if !unknown {
+			m.GoModule.ContentH1, m.GoModule.ContentModule = gosum.Lookup(sums, replaced, m.Name, m.Version)
+			source = replaced.Effective(m.Name, m.Version)
+		}
 		if sum, listed := sums[source]; listed && sum == "" {
 			source = "" // go.sum contradicts itself
 		}

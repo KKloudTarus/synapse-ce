@@ -89,6 +89,10 @@ type k8sDoc struct {
 	StringData                   map[string]string `yaml:"stringData"`
 	// EphemeralContainers is read only from a legacy EphemeralContainers update object.
 	EphemeralContainers ephemeralList `yaml:"ephemeralContainers"`
+	// Template carries the pod spec on a core v1 PodTemplate (top-level template.spec).
+	Template *struct {
+		Spec k8sSpec `yaml:"spec"`
+	} `yaml:"template"`
 }
 
 type k8sSpec struct {
@@ -220,6 +224,24 @@ type ctnSecCtx struct {
 		Type string `yaml:"type"`
 	} `yaml:"seccompProfile"`
 	WindowsOptions *k8sWindowsOptions `yaml:"windowsOptions"`
+}
+
+// isCorePodTemplate reports whether doc is a core v1 PodTemplate, whose pod spec sits at the top-level
+// template.spec rather than spec.template.spec. A custom resource sharing the kind keeps the old path.
+func (d k8sDoc) isCorePodTemplate() bool {
+	return d.Kind == "PodTemplate" && (d.APIVersion == "" || d.APIVersion == "v1")
+}
+
+// podSpec resolves the document's effective pod spec: core v1 PodTemplate carries it at top-level
+// template.spec, while bare Pods and workload controllers carry it under spec.
+func (d k8sDoc) podSpec() k8sSpec {
+	if d.isCorePodTemplate() {
+		if d.Template != nil {
+			return d.Template.Spec
+		}
+		return k8sSpec{}
+	}
+	return d.Spec.podSpec()
 }
 
 // podSpec resolves the effective pod spec: CronJobs nest it under jobTemplate.spec.template.spec,
@@ -391,7 +413,7 @@ func (out *k8sScanResult) addObject(steps *nodeSteps, rel string, object k8sObje
 		file, line := docRel, u.line
 		switch {
 		case fields != nil:
-			file, line, _ = fields(doc, node, firstKeyLine(steps, node, "kind"), "", "")
+			file, line, _ = fields(doc, node, cmp.Or(u.line, firstKeyLine(steps, node, "kind")), "", "")
 		case docLine > 0:
 			line = docLine
 		}
@@ -556,7 +578,7 @@ func networkPolicyFindings(result k8sScanResult) []ports.MisconfigRawFinding {
 }
 
 func checkK8sDoc(steps *nodeSteps, rel string, doc k8sDoc, node *yaml.Node) []ports.MisconfigRawFinding {
-	spec := doc.Spec.podSpec()
+	spec := doc.podSpec()
 	res := clip(doc.Kind)
 	if doc.Metadata.Name != "" {
 		res += "/" + clip(doc.Metadata.Name)
@@ -704,8 +726,8 @@ func checkK8sDoc(steps *nodeSteps, rel string, doc k8sDoc, node *yaml.Node) []po
 				"securityContext.allowPrivilegeEscalation: true lets a process gain more privileges than its parent (e.g. via setuid). Set it to false.", cline))
 		}
 		root, inherited := rootUser(sc, ref.pod)
-		if root && !(sc.RunAsUser != nil && *sc.RunAsUser == 0) && c.cannotRead(k8sRootFields...) {
-			root = false // the field that was not read can overrule the others
+		if root && !(sc.RunAsUser != nil && *sc.RunAsUser == 0) && (c.cannotRead(k8sRootFields...) || !ref.scope.podKnown()) {
+			root = false // the pod or field that was not read can overrule the others
 		}
 		if root && inherited {
 			out = append(out, inheritedRootFinding(rel, cres, cline))

@@ -30,20 +30,28 @@ func analysisRatingGaps(result *scauc.ScanResult, origin projectanalysis.Origin)
 		}
 	}
 	for _, o := range result.EngineOutcomes {
-		if o.Engine != "sast" {
+		check, ok := securityEngineChecks[o.Engine]
+		if !ok {
 			continue
 		}
-		stopped := rating.CheckOutcome{Check: rating.CheckStaticAnalysis, Status: rating.CheckFailed, Reason: stableReason(string(o.Reason))}
+		stopped := rating.CheckOutcome{Check: check, Status: rating.CheckFailed, Reason: stableReason(string(o.Reason))}
 		switch {
-		case engineStoppedEarly(o):
-			return rating.AddGap(gaps, rating.Security, stopped)
+		case o.Engine == "sast" && engineStoppedEarly(o):
+			gaps = rating.AddGap(gaps, rating.Security, stopped)
 		case origin == projectanalysis.OriginCI && o.Execution == scanrun.EngineNotRun && o.Reason != scanrun.ReasonNotApplicable:
 			// Switched off on the runner. As in pushedCheckOutcome, that is not the Project's choice.
 			stopped.Status = rating.CheckUnavailable
-			return rating.AddGap(gaps, rating.Security, stopped)
+			gaps = rating.AddGap(gaps, rating.Security, stopped)
 		}
 	}
 	return gaps
+}
+
+// securityEngineChecks names the check of each scan engine whose findings feed the security grade.
+var securityEngineChecks = map[string]string{
+	"sast":    rating.CheckStaticAnalysis,
+	"secrets": rating.CheckSecretScan,
+	"iac":     rating.CheckMisconfigScan,
 }
 
 // engineStoppedEarly reports whether an engine that was asked to run did not cover its input: a file, byte

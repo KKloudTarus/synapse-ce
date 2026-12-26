@@ -2,7 +2,9 @@ package detectledger
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -10,6 +12,7 @@ import (
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
 // Reruns read the newest request's context and actor. Under -race this fails while the run goroutine
@@ -239,5 +242,115 @@ func TestQueuedResumeGivesWayOnceToTwoBatches(t *testing.T) {
 	h.runs.wait()
 	if got := startedRun(t, h.started); got != "eng-1 agent-2" || len(h.started) != 0 {
 		t.Fatalf("rerun = %q with %d more, want one rerun for agent-2", got, len(h.started))
+	}
+}
+
+func awaitRunSignal(t *testing.T, signal <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-signal:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for correlation run")
+	}
+}
+
+func waitForRunCount(t *testing.T, wait func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		wait()
+		close(done)
+	}()
+	awaitRunSignal(t, done)
+}
+
+// A run that stands for several batches reports the detections of all of them, each batch in one run.
+func TestCorrelationRunCountsTheDetectionsOfEveryBatchItJoins(t *testing.T) {
+	cases := []struct {
+		name   string
+		first  int
+		during []int
+		want   []string // audited sealed count per run
+	}{
+		{name: "one batch", first: 3, want: []string{"3"}},
+		{name: "one batch during the run", first: 3, during: []int{5}, want: []string{"3", "5"}},
+		{name: "three batches during the run", first: 3, during: []int{5, 1, 7}, want: []string{"3", "13"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			runs := newCorrelationRuns()
+			entered, release := make(chan struct{}), make(chan struct{})
+			var got []string
+			run := func(_ context.Context, _ string, sealed int) {
+				got = append(got, fmt.Sprint(sealed))
+				if len(got) == 1 {
+					close(entered)
+					select {
+					case <-release:
+					case <-t.Context().Done():
+					}
+				}
+			}
+			runs.schedule(t.Context(), "agent-1", tc.first, "t1", "eng-1", run)
+			awaitRunSignal(t, entered)
+			for _, sealed := range tc.during {
+				runs.schedule(t.Context(), "agent-1", sealed, "t1", "eng-1", run)
+			}
+			close(release)
+			waitForRunCount(t, runs.wait)
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("runs counted %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// Batches that join a rerun after an earlier rerun started count for the next one only.
+func TestCorrelationRunDoesNotCarryTheCountOfAFinishedRun(t *testing.T) {
+	runs := newCorrelationRuns()
+	entered, release := make(chan struct{}), make(chan struct{}, 3)
+	var got []int
+	run := func(_ context.Context, _ string, sealed int) {
+		got = append(got, sealed)
+		select {
+		case entered <- struct{}{}:
+		case <-t.Context().Done():
+			return
+		}
+		select {
+		case <-release:
+		case <-t.Context().Done():
+		}
+	}
+	runs.schedule(t.Context(), "agent-1", 1, "t1", "eng-1", run)
+	awaitRunSignal(t, entered)
+	runs.schedule(t.Context(), "agent-1", 2, "t1", "eng-1", run)
+	runs.schedule(t.Context(), "agent-1", 4, "t1", "eng-1", run)
+	release <- struct{}{}
+	awaitRunSignal(t, entered)
+	runs.schedule(t.Context(), "agent-1", 8, "t1", "eng-1", run)
+	release <- struct{}{}
+	awaitRunSignal(t, entered)
+	release <- struct{}{}
+	waitForRunCount(t, runs.wait)
+	if want := []int{1, 6, 8}; !slices.Equal(got, want) {
+		t.Fatalf("runs counted %v, want %v", got, want)
+	}
+}
+
+// The repair pass counts every detection it completed for an engagement.
+func TestReconcilePendingDetectionsCountsWhatItCompletedPerEngagement(t *testing.T) {
+	f := newPendingFixture(t, map[shared.ID][]shared.ID{"eng-1": {"a", "b", "c"}})
+	f.svc.pendingPage = 2 // the engagement spans two pages of one pass
+	f.svc.SetCorrelator(func(context.Context, string, shared.ID) (CorrelationProgress, error) {
+		return CorrelationProgress{}, errors.New("incident store down") // the audit entry carries the count
+	})
+	f.telemetry.set(ports.TelemetryReferencesDurable, nil)
+	if _, err := f.svc.ReconcilePendingDetections(tctx()); err != nil {
+		t.Fatal(err)
+	}
+	waitForRunCount(t, f.svc.WaitCorrelation)
+	if got := f.audit.last["detection.correlate_on_ingest_failed"].Metadata["sealed"]; got != "3" {
+		t.Fatalf("audited sealed = %q, want 3", got)
 	}
 }

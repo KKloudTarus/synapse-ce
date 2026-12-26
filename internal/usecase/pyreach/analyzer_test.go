@@ -110,17 +110,23 @@ func TestAnalyzeCoverageDegradedIsNoCoverage(t *testing.T) {
 	}
 }
 
-// A subject that is NOT a declared direct dependency must yield a no-coverage error, never a false
-// not_reachable — a transitive package is loaded by its parent, so a first-party import scan cannot prove it
-// unused. This is the review-verified gap that made defaulting Python Tier-1 ON unsafe before this guard.
-func TestAnalyzeTransitiveSubjectIsNoCoverage(t *testing.T) {
-	a, _ := New(fakeScanner{g: ports.PyImportGraph{ImportedModules: []string{"requests"}, FirstPartyModules: []string{"app"}}}, directReader("requests"))
-	if _, err := a.Analyze(context.Background(), "/x", []string{"jinja2"}); err == nil {
-		t.Fatal("a transitive (non-direct) subject must be no-coverage, not a false not_reachable")
+// A subject that is NOT a declared direct dependency gets no result, never a false not_reachable: a transitive
+// package is loaded by its parent, so a first-party import scan cannot prove it unused. The other subjects keep
+// their results.
+func TestAnalyzeTransitiveSubjectHasNoResult(t *testing.T) {
+	a, _ := New(fakeScanner{g: ports.PyImportGraph{ImportedModules: []string{"requests", "urllib3"}, FirstPartyModules: []string{"app"}}}, directReader("requests", "flask"))
+	got, err := a.Analyze(context.Background(), "/x", []string{"jinja2", "requests", "flask", "urllib3"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	// The direct subject alone still resolves.
-	if got := resultFor(a, []string{"requests"}); !got["requests"] {
-		t.Error("a declared direct + imported package is still reachable")
+	want := map[string]bool{"requests": true, "flask": false, "urllib3": true} // urllib3 is imported without a declaration
+	if len(got.Results) != len(want) {
+		t.Fatalf("results = %+v, want %v", got.Results, want)
+	}
+	for _, r := range got.Results {
+		if reachable, ok := want[r.Symbol]; !ok || reachable != r.Reachable {
+			t.Errorf("result %+v, want %v", r, want)
+		}
 	}
 }
 

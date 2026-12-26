@@ -24,7 +24,7 @@ func TestCompletedSnapshotReportsDetectionsThatStillWait(t *testing.T) {
 	first.RecordedAt, second.RecordedAt = base, base.Add(time.Second)
 	source := &mutableDetections{recs: []detection.Record{first}}
 	recorder := &fakeIncidents{}
-	svc, err := NewService(source, memory.NewDetectionProvenanceStore(), memory.NewEndpointTimelineStore(), memory.NewCorrelationStateStore(), recorder, nil,
+	svc, err := newTestService(source, memory.NewDetectionProvenanceStore(), memory.NewEndpointTimelineStore(), memory.NewCorrelationStateStore(), recorder, nil,
 		correlation.Config{Window: time.Hour, MaxPerIncident: 10}, &fakeAudit{}, func() time.Time { return base.Add(time.Hour) })
 	if err != nil {
 		t.Fatal(err)
@@ -79,7 +79,7 @@ func TestMissingTimelineEventBoundsTheDetectionID(t *testing.T) {
 	if err := provenance.AdmitPending(ctx, detectionprovenance.Current{TenantID: "tenant-1", EngagementID: "eng-1", DetectionID: record.ID, Status: detectionprovenance.StatusPending, PendingInput: []byte("x"), UpdatedAt: fanoutBase}, transition); err != nil {
 		t.Fatal(err)
 	}
-	svc, err := NewService(fakeDetections{recs: []detection.Record{record}}, provenance, memory.NewEndpointTimelineStore(), memory.NewCorrelationStateStore(), &fakeIncidents{}, nil,
+	svc, err := newTestService(fakeDetections{recs: []detection.Record{record}}, provenance, memory.NewEndpointTimelineStore(), memory.NewCorrelationStateStore(), &fakeIncidents{}, nil,
 		stockCorrelation(), &fakeAudit{}, func() time.Time { return fanoutBase })
 	if err != nil {
 		t.Fatal(err)
@@ -102,7 +102,7 @@ func (snapshotRace) BeginCorrelationSnapshot(context.Context, shared.ID, uint64,
 
 // A snapshot that loses its begin on every attempt keeps the cause.
 func TestLostSnapshotBeginIsNamedAfterTheRetries(t *testing.T) {
-	svc, err := NewService(fakeDetections{recs: []detection.Record{rec("d1", "host-1", fanoutBase)}}, memory.NewDetectionProvenanceStore(), memory.NewEndpointTimelineStore(),
+	svc, err := newTestService(fakeDetections{recs: []detection.Record{rec("d1", "host-1", fanoutBase)}}, memory.NewDetectionProvenanceStore(), memory.NewEndpointTimelineStore(),
 		snapshotRace{memory.NewCorrelationStateStore()}, &fakeIncidents{}, nil, stockCorrelation(), &fakeAudit{}, func() time.Time { return fanoutBase.Add(time.Hour) })
 	if err != nil {
 		t.Fatal(err)
