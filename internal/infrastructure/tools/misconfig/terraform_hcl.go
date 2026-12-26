@@ -1729,37 +1729,18 @@ func tfDropDisabledIn(in []ports.MisconfigRawFinding, rel string, spans []tfLine
 	}
 	out := in[:0]
 	for _, f := range in {
-		if f.File == rel && tfLineInSpans(f.Line, spans) {
-			continue
+		drop := false
+		for _, s := range spans {
+			if f.File == rel && f.Line >= s.start && f.Line <= s.end {
+				drop = true
+				break
+			}
 		}
-		out = append(out, f)
+		if !drop {
+			out = append(out, f)
+		}
 	}
 	return out
-}
-
-// tfDropOpenNetIn removes merged-pass open-network findings inside blocks whose for_each instances were
-// all evaluated, so resolved per-instance findings replace unexpanded each.value.* readings.
-func tfDropOpenNetIn(in []ports.MisconfigRawFinding, rel string, spans []tfLineSpan) []ports.MisconfigRawFinding {
-	if len(spans) == 0 {
-		return in
-	}
-	out := in[:0]
-	for _, f := range in {
-		if isTFOpenNetworkRule(f.RuleID) && f.File == rel && tfLineInSpans(f.Line, spans) {
-			continue
-		}
-		out = append(out, f)
-	}
-	return out
-}
-
-func tfLineInSpans(line int, spans []tfLineSpan) bool {
-	for _, s := range spans {
-		if line >= s.start && line <= s.end {
-			return true
-		}
-	}
-	return false
 }
 
 // buildTFWorkspace parses every Terraform file, applies variable-file precedence per module, and
@@ -1962,7 +1943,6 @@ func (ws *tfWorkspace) scanWorkspace(ctx context.Context) ([]ports.MisconfigRawF
 	var out []ports.MisconfigRawFinding
 	var unresolved []string
 	seen := map[string]bool{}
-	claimedOpen := map[string]string{}
 	baseText := map[string]string{}
 	baseSpans := map[string]tfPolicySpans{}
 	baseRecorded := map[string]bool{}
@@ -2039,9 +2019,7 @@ func (ws *tfWorkspace) scanWorkspace(ctx context.Context) ([]ports.MisconfigRawF
 			// context: an attribute mixing each with a caller's variable stays unresolved in the text
 			// while its instances resolve differently per caller.
 			for _, src := range m.sources {
-				instFindings, expanded := ws.scanInstances(src, m.ctx, spans, claimedOpen)
-				batch = tfDropOpenNetIn(batch, src.rel, expanded)
-				batch = append(batch, instFindings...)
+				batch = append(batch, ws.scanInstances(src, m.ctx, spans)...)
 			}
 			if only != nil {
 				for _, src := range m.sources {

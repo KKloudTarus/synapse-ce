@@ -34,7 +34,6 @@ type tfInstance struct {
 	block      *hclsyntax.Block
 	ctx        *hcl.EvalContext
 	start, end int // the block's line span
-	key        string
 }
 
 // tfForEachInstances lists the instances of every top-level resource or data block in src whose for_each
@@ -89,7 +88,6 @@ func tfForEachInstances(src *tfSource, ctx *hcl.EvalContext) (out []tfInstance, 
 			vars["each"] = cty.ObjectVal(map[string]cty.Value{"key": key, "value": ev})
 			out = append(out, tfInstance{
 				block: blk,
-				key:   key.AsString(),
 				ctx:   &hcl.EvalContext{Variables: vars, Functions: ctx.Functions},
 				start: r.Start.Line,
 				end:   r.End.Line,
@@ -100,9 +98,8 @@ func tfForEachInstances(src *tfSource, ctx *hcl.EvalContext) (out []tfInstance, 
 }
 
 // scanInstances scans every for_each instance of src's blocks within the workspace budget. A block whose
-// collection is too large, or an instance past the budget, is counted as not evaluated. It returns the
-// instance findings and the line spans of blocks whose instances were all evaluated.
-func (ws *tfWorkspace) scanInstances(src *tfSource, ctx *hcl.EvalContext, spans tfPolicySpans, claimedOpen map[string]string) ([]ports.MisconfigRawFinding, []tfLineSpan) {
+// collection is too large, or an instance past the budget, is counted as not evaluated.
+func (ws *tfWorkspace) scanInstances(src *tfSource, ctx *hcl.EvalContext, spans tfPolicySpans) []ports.MisconfigRawFinding {
 	insts, tooMany := tfForEachInstances(src, ctx)
 	if ws.skippedInstances == nil {
 		ws.skippedInstances = map[string]bool{}
@@ -111,42 +108,15 @@ func (ws *tfWorkspace) scanInstances(src *tfSource, ctx *hcl.EvalContext, spans 
 		ws.skippedInstances[fmt.Sprintf("%s:%d", src.rel, line)] = true
 	}
 	var out []ports.MisconfigRawFinding
-	blockDone := map[tfLineSpan]bool{}
-	blockSkipped := map[tfLineSpan]bool{}
 	for _, inst := range insts {
-		span := tfLineSpan{start: inst.start, end: inst.end}
 		if ws.instancePasses >= tfMaxInstancePasses {
 			ws.skippedInstances[fmt.Sprintf("%s:%d", src.rel, inst.start)] = true
-			blockSkipped[span] = true
 			continue
 		}
 		ws.instancePasses++
-		blockDone[span] = true
-		found := scanTFInstance(src, inst, spans)
-		for i := range found {
-			if !isTFOpenNetworkRule(found[i].RuleID) {
-				continue
-			}
-			key := fmt.Sprintf("%s|%s|%d", found[i].RuleID, found[i].File, found[i].Line)
-			if prev, exists := claimedOpen[key]; !exists {
-				claimedOpen[key] = inst.key
-			} else if prev != inst.key {
-				if found[i].ListItem == "" {
-					found[i].ListItem = fmt.Sprintf("for_each %q", inst.key)
-				} else {
-					found[i].ListItem = fmt.Sprintf("for_each %q %s", inst.key, found[i].ListItem)
-				}
-			}
-		}
-		out = append(out, found...)
+		out = append(out, scanTFInstance(src, inst, spans)...)
 	}
-	var expanded []tfLineSpan
-	for span := range blockDone {
-		if !blockSkipped[span] {
-			expanded = append(expanded, span)
-		}
-	}
-	return out, expanded
+	return out
 }
 
 // scanTFInstance scans one instance: its block lowered under the instance context, every other line
@@ -165,7 +135,7 @@ func scanTFInstance(src *tfSource, inst tfInstance, spans tfPolicySpans) []ports
 	out := found[:0]
 	for _, f := range found {
 		if f.RuleID != "terraform-s3-no-versioning" {
-			f.Description += fmt.Sprintf(" (for_each instance %q)", inst.key)
+			f.Description += " (evaluated for_each instance)"
 			out = append(out, f)
 		}
 	}

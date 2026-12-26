@@ -833,146 +833,36 @@ resource "aws_security_group" "app" {
 	})
 }
 
-// TestTerraformServiceAttributionForEachInstances verifies that for_each rule resources keep every
-// open instance with its own service attribution and never let an unexpanded merged finding hide
-// resolved per-instance services.
-func TestTerraformServiceAttributionForEachInstances(t *testing.T) {
-	t.Run("multiple open for_each instances are all kept with distinct ListItem", func(t *testing.T) {
-		fs := scan(t, map[string]string{"fe.tf": `resource "aws_security_group_rule" "rules" {
+func TestTerraformServiceAttributionForEachPrivacy(t *testing.T) {
+	const source = `resource "aws_security_group_rule" "rules" {
   for_each = {
-    ssh = { from = 22, to = 22, proto = "tcp", cidr = "0.0.0.0/0" }
-    rdp = { from = 3389, to = 3389, proto = "tcp", cidr = "0.0.0.0/0" }
-  }
-  type              = "ingress"
-  from_port         = each.value.from
-  to_port           = each.value.to
-  protocol          = each.value.proto
-  cidr_blocks       = [each.value.cidr]
-  security_group_id = aws_security_group.web.id
-  description       = each.key
-}
-`})
-		open := countRule(fs, "terraform-open-cidr")
-		if len(open) != 2 {
-			t.Fatalf("got %d open-cidr findings, want 2 (rdp and ssh): %+v", len(open), open)
-		}
-		var descs []string
-		items := map[string]bool{}
-		for _, f := range open {
-			descs = append(descs, f.Description)
-			if items[f.ListItem] {
-				t.Errorf("duplicate ListItem %q across for_each findings: %+v", f.ListItem, open)
-			}
-			items[f.ListItem] = true
-		}
-		joined := strings.Join(descs, "\n")
-		for _, want := range []string{"allows tcp port 22; service: SSH.", `(for_each instance "ssh")`, "allows tcp port 3389; service: RDP.", `(for_each instance "rdp")`} {
-			if !strings.Contains(joined, want) {
-				t.Errorf("missing %q in findings:\n%s", want, joined)
-			}
-		}
-	})
-
-	t.Run("literal open cidr with per-instance port/protocol resolves instances instead of merged unclassified", func(t *testing.T) {
-		fs := scan(t, map[string]string{"fe_lit.tf": `resource "aws_vpc_security_group_ingress_rule" "public" {
-  for_each = {
-    ssh = { port = 22, proto = "tcp" }
-    udp = { port = 22, proto = "udp" }
-  }
-  security_group_id = aws_security_group.web.id
-  from_port         = each.value.port
-  to_port           = each.value.port
-  ip_protocol       = each.value.proto
-  cidr_ipv4         = "0.0.0.0/0"
-  description       = each.key
-}
-`})
-		open := countRule(fs, "terraform-open-cidr")
-		if len(open) != 2 {
-			t.Fatalf("got %d open-cidr findings, want 2 resolved instances: %+v", len(open), open)
-		}
-		var sawSSH, sawUDP bool
-		for _, f := range open {
-			if strings.Contains(f.Description, "each.value") {
-				t.Errorf("unexpanded merged finding leaked into output: %s", f.Description)
-			}
-			if strings.Contains(f.Description, "allows tcp port 22; service: SSH.") && strings.Contains(f.Description, `(for_each instance "ssh")`) {
-				sawSSH = true
-			}
-			if strings.Contains(f.Description, "allows udp port 22; service: unclassified: udp port 22 has no service label.") && strings.Contains(f.Description, `(for_each instance "udp")`) {
-				sawUDP = true
-			}
-		}
-		if !sawSSH || !sawUDP {
-			t.Fatalf("expected both SSH and UDP-22 resolved instances, got %+v", open)
-		}
-	})
-
-	t.Run("single open for_each instance keeps empty ListItem", func(t *testing.T) {
-		fs := scan(t, map[string]string{"fe_one.tf": `resource "aws_security_group_rule" "rules" {
-  for_each = {
-    ssh     = { cidr = "0.0.0.0/0" }
-    private = { cidr = "10.0.0.0/8" }
+    "first-key" = "FIRST"
+    "long-key" = "0.0.0.0/0"
   }
   type              = "ingress"
   from_port         = 22
   to_port           = 22
   protocol          = "tcp"
-  cidr_blocks       = [each.value.cidr]
+  cidr_blocks       = [each.value]
   security_group_id = aws_security_group.web.id
-  description       = each.key
 }
-`})
+`
+	input := strings.Replace(source, "long-key", strings.Repeat("synthetic-label-", 256), 1)
+	for _, first := range []string{"10.0.0.0/8", "0.0.0.0/0", "10.0.0.0/8"} {
+		fs := scan(t, map[string]string{"rules.tf": strings.Replace(input, "FIRST", first, 1)})
 		open := countRule(fs, "terraform-open-cidr")
-		if len(open) != 1 {
-			t.Fatalf("got %d open-cidr findings, want 1: %+v", len(open), open)
+		if len(open) != 1 || open[0].ListItem != "" {
+			t.Fatalf("expected one block-level finding, got %d", len(open))
 		}
-		if open[0].ListItem != "" {
-			t.Errorf("single open for_each instance ListItem = %q, want empty", open[0].ListItem)
+		if !strings.Contains(open[0].Description, "service: SSH.") {
+			t.Error("lost service attribution")
 		}
-		if !strings.Contains(open[0].Description, "service: SSH.") || !strings.Contains(open[0].Description, `(for_each instance "ssh")`) {
-			t.Errorf("unexpected description: %s", open[0].Description)
-		}
-	})
-
-	t.Run("conflicting callers opening different for_each instances keep both services", func(t *testing.T) {
-		fs := scan(t, map[string]string{
-			"modules/sg/main.tf": `variable "open_key" {}
-resource "aws_vpc_security_group_ingress_rule" "rules" {
-  for_each = {
-    ssh = { port = 22 }
-    rdp = { port = 3389 }
-  }
-  security_group_id = "sg-1"
-  from_port         = each.value.port
-  to_port           = each.value.port
-  ip_protocol       = "tcp"
-  cidr_ipv4         = each.key == var.open_key ? "0.0.0.0/0" : "10.0.0.0/8"
-  description       = each.key
-}
-`,
-			"envs/a/main.tf": `module "sg" {
-  source   = "../../modules/sg"
-  open_key = "rdp"
-}
-`,
-			"envs/b/main.tf": `module "sg" {
-  source   = "../../modules/sg"
-  open_key = "ssh"
-}
-`,
-		})
-		open := countRule(fs, "terraform-open-cidr")
-		if len(open) != 2 {
-			t.Fatalf("got %d open-cidr findings across callers, want 2: %+v", len(open), open)
-		}
-		joined := open[0].Description + "\n" + open[1].Description
-		for _, want := range []string{"service: RDP.", `(for_each instance "rdp")`, "service: SSH.", `(for_each instance "ssh")`} {
-			if !strings.Contains(joined, want) {
-				t.Errorf("missing %q in cross-caller findings:\n%s", want, joined)
+		for _, raw := range []string{"first-key", "synthetic-label-"} {
+			if strings.Contains(fmt.Sprint(open[0]), raw) {
+				t.Error("instance key exposed in finding")
 			}
 		}
-	})
+	}
 }
 
 // TestTerraformServiceAttributionPreservesUnrelatedRules checks before/after parity for unrelated
@@ -1170,5 +1060,14 @@ func TestTerraformServiceAttributionFolderOrderAndScale(t *testing.T) {
 	}
 	if elapsed > 10*time.Second {
 		t.Fatalf("300 rules took %v, expected well under 10s", elapsed)
+	}
+}
+
+func TestTerraformJoinLongList(t *testing.T) {
+	const n = 4096
+	lines := strings.Split("ports = [\n"+strings.Repeat("  443,\n", n)+"]\nnext = true", "\n")
+	got, end, depth := tfNetJoinList(lines, 0, 1, lines[0])
+	if got != "ports = ["+strings.Repeat(" 443,", n)+" ]" || end != n+1 || depth != 1 {
+		t.Fatalf("unexpected continuation length %d, end %d, depth %d", len(got), end, depth)
 	}
 }

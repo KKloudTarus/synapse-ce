@@ -49,14 +49,6 @@ var (
 	tfNetListItem    = regexp.MustCompile(`"([^"]*)"|([0-9]+)`)
 )
 
-func isTFOpenNetworkRule(ruleID string) bool {
-	switch ruleID {
-	case "terraform-open-cidr", "terraform-open-egress", "terraform-azure-nsg-open":
-		return true
-	}
-	return false
-}
-
 // tfStripLineComments removes inline /* ... */ block comments and trailing # / // comments from one line.
 func tfStripLineComments(raw string) string {
 	return stripHCLComment(stripHCLBlockComments(raw))
@@ -154,6 +146,11 @@ func tfNetworkAttribution(lines []string, start, openLine int, cidrLine, resType
 // staying strictly inside the current brace depth so a sibling block can never be read.
 func tfNetJoinList(lines []string, i, depth int, trimmed string) (string, int, int) {
 	open := tfOpenSquareBrackets(trimmed)
+	if open <= 0 {
+		return trimmed, i, depth
+	}
+	var joined strings.Builder
+	joined.WriteString(trimmed)
 	minDepth := depth
 	for open > 0 && depth >= minDepth && i+1 < len(lines) {
 		i++
@@ -161,11 +158,12 @@ func tfNetJoinList(lines []string, i, depth int, trimmed string) (string, int, i
 		nextLine, depth = tfBlockStep(tfStripLineComments(lines[i]), depth)
 		part := strings.TrimSpace(nextLine)
 		if part != "" {
-			trimmed += " " + part
+			joined.WriteByte(' ')
+			joined.WriteString(part)
 			open += tfOpenSquareBrackets(part)
 		}
 	}
-	return trimmed, i, depth
+	return joined.String(), i, depth
 }
 
 func tfOpenSquareBrackets(s string) int {
