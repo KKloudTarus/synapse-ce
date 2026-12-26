@@ -1154,7 +1154,7 @@ func pyReachabilitySubjects(findings []finding.Finding, vulns []vulnerability.Vu
 	var subs []ports.ReachabilitySubject
 	for _, f := range findings {
 		v, ok := byDedup[f.DedupKey]
-		if !ok || !pypi[strings.ToLower(v.Component)] {
+		if !ok || !matchesReachabilityEcosystem(v.PackagePURL, "pypi") || !pypi[strings.ToLower(v.Component)] {
 			continue
 		}
 		subs = append(subs, ports.ReachabilitySubject{FindingID: f.ID, Symbols: []string{v.Component}})
@@ -1182,7 +1182,7 @@ func pySymbolReachabilitySubjects(findings []finding.Finding, vulns []vulnerabil
 	var subjects []ports.ReachabilitySubject
 	for _, item := range findings {
 		vulnerability, ok := byDedup[item.DedupKey]
-		if !ok || len(vulnerability.AffectedSymbols) == 0 {
+		if !ok || !matchesReachabilityEcosystem(vulnerability.PackagePURL, "pypi") || len(vulnerability.AffectedSymbols) == 0 {
 			continue
 		}
 		purl := purlByComponent[strings.ToLower(vulnerability.Component)+"\x00"+vulnerability.Version]
@@ -1245,7 +1245,7 @@ func jsReachabilitySubjects(findings []finding.Finding, vulns []vulnerability.Vu
 	var subs []ports.ReachabilitySubject
 	for _, f := range findings {
 		v, ok := byDedup[f.DedupKey]
-		if !ok {
+		if !ok || !matchesReachabilityEcosystem(v.PackagePURL, "npm") {
 			continue
 		}
 		purl, ok := purlByComponent[strings.ToLower(v.Component)+"\x00"+v.Version]
@@ -1290,7 +1290,7 @@ func jsSymbolReachabilitySubjects(findings []finding.Finding, vulns []vulnerabil
 	var subs []ports.ReachabilitySubject
 	for _, f := range findings {
 		v, ok := byDedup[f.DedupKey]
-		if !ok || len(v.AffectedSymbols) == 0 {
+		if !ok || !matchesReachabilityEcosystem(v.PackagePURL, "npm") || len(v.AffectedSymbols) == 0 {
 			continue
 		}
 		purl, ok := purlByComponent[strings.ToLower(v.Component)+"\x00"+v.Version]
@@ -1354,7 +1354,7 @@ func ecosystemReachabilitySubjects(findings []finding.Finding, vulns []vulnerabi
 	var subs []ports.ReachabilitySubject
 	for _, f := range findings {
 		v, ok := byDedup[f.DedupKey]
-		if !ok || !names[strings.ToLower(v.Component)] {
+		if !ok || !matchesReachabilityEcosystem(v.PackagePURL, purlType(purlPrefix)) || !names[strings.ToLower(v.Component)] {
 			continue
 		}
 		subs = append(subs, ports.ReachabilitySubject{FindingID: f.ID, Symbols: []string{v.Component}})
@@ -1527,7 +1527,7 @@ func rustSymbolReachabilitySubjects(findings []finding.Finding, vulns []vulnerab
 	var subs []ports.ReachabilitySubject
 	for _, f := range findings {
 		v, ok := byDedup[f.DedupKey]
-		if !ok || len(v.AffectedSymbols) == 0 {
+		if !ok || !matchesReachabilityEcosystem(v.PackagePURL, "cargo") || len(v.AffectedSymbols) == 0 {
 			continue
 		}
 		if !cargo[strings.ToLower(v.Component)+"\x00"+v.Version] {
@@ -1563,7 +1563,7 @@ func sourceSymbolReachabilitySubjects(findings []finding.Finding, vulns []vulner
 	var subs []ports.ReachabilitySubject
 	for _, f := range findings {
 		v, ok := byDedup[f.DedupKey]
-		if !ok || len(v.AffectedSymbols) == 0 {
+		if !ok || !matchesReachabilityEcosystem(v.PackagePURL, purlType(purlPrefix)) || len(v.AffectedSymbols) == 0 {
 			continue
 		}
 		if !match[strings.ToLower(v.Component)+"\x00"+v.Version] {
@@ -1572,4 +1572,8 @@ func sourceSymbolReachabilitySubjects(findings []finding.Finding, vulns []vulner
 		subs = append(subs, ports.ReachabilitySubject{FindingID: f.ID, Symbols: v.AffectedSymbols})
 	}
 	return subs
+}
+
+func matchesReachabilityEcosystem(purl, ecosystem string) bool {
+	return purl == "" || importEcosystem(purl) == ecosystem
 }

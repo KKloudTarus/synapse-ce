@@ -17,7 +17,7 @@ func TestANamedPipeIsNoLockFile(t *testing.T) {
 	}
 	done := make(chan bool, 1)
 	go func() {
-		got, err := Reader{}.Dependents(t.Context(), root, "cargo")
+		got, err := Reader{}.Dependents(t.Context(), root, "cargo", newDependencyBudget())
 		done <- err == nil && !got.Complete
 	}()
 	select {

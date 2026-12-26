@@ -8,10 +8,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/evidence"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/judgment"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
@@ -76,7 +78,7 @@ func (g *dependentsIDs) NewID() shared.ID {
 
 type failingDependents struct{}
 
-func (failingDependents) Dependents(context.Context, string, string) (ports.DependentPackages, error) {
+func (failingDependents) Dependents(context.Context, string, string, *int64) (ports.DependentPackages, error) {
 	return ports.DependentPackages{}, errors.New("unreadable")
 }
 
@@ -188,8 +190,8 @@ func TestADeclaredPackageThatAnotherPackageUses(t *testing.T) {
 		"poetry": {map[string]string{
 			"pyproject.toml": "[project]\nname = \"app\"\nversion = \"1\"\ndependencies = [\"parent\", \"child\", \"unused\"]\n",
 			"app.py":         "import parent\n",
-			"poetry.lock": "[[package]]\nname = \"parent\"\nversion = \"1.0\"\n\n[package.dependencies]\nchild = \"*\"\n\n" +
-				"[[package]]\nname = \"child\"\nversion = \"1.0\"\n\n[[package]]\nname = \"unused\"\nversion = \"1.0\"\n",
+			"poetry.lock": "[[package]]\nname = \"parent\"\nversion = \"1.0\"\n\n[package.dependencies] # dependencies\n'child' = \"*\"\n\n" +
+				"[[package]]\nname = \"child\"\nversion = \"1.0\"\n\n[[package]]\nname = \"unused\"\nversion = \"1.0\"\n\n[package.dependencies]\nparent = \"*\"\n",
 		}, "app.py", "import parent\nimport child\n", [3]string{"parent", "child", "unused"},
 			map[string]string{"poetry.lock": "", "requirements.txt": "parent==1.0\nchild==1.0\nunused==1.0\n"}},
 		"npm": {map[string]string{
@@ -237,8 +239,8 @@ func TestADeclaredPackageThatAnotherPackageUses(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			unused := judgment.NotReachable
-			if name == "yarn classic" {
-				unused = "" // the file does not say which peers a package has
+			if name == "yarn classic" || name == "yarn berry" || name == "gem" {
+				unused = "" // the generated SBOM has no dependency graph
 			}
 			check := func(step string, dependents ports.PackageDependents, want ...judgment.ReachabilityState) {
 				t.Helper()
@@ -303,7 +305,7 @@ func TestRecordersKnowWhichPackagesOthersUse(t *testing.T) {
 		"version that is not locked": {map[string]string{"pyproject.toml": "[project]\nname = \"app\"\n", "uv.lock": python, "deploy/requirements.txt": "parent==2.0\n"},
 			everyComponent{}, func(s *Service, r *subjectRecorder) { s.SetPyReachability(r) }, []string{"child", "parent", "unused"}},
 		"locked version in another file": {map[string]string{"pyproject.toml": "[project]\nname = \"app\"\n", "uv.lock": python, "deploy/requirements.txt": "parent==1.0\n"},
-			everyComponent{}, func(s *Service, r *subjectRecorder) { s.SetPyReachability(r) }, []string{"child"}},
+			everyComponent{}, func(s *Service, r *subjectRecorder) { s.SetPyReachability(r) }, []string{"child", "parent", "unused"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			recorder := &subjectRecorder{}
@@ -333,6 +335,178 @@ func TestRecordersKnowWhichPackagesOthersUse(t *testing.T) {
 			}
 			if got := slices.Sorted(maps.Keys(used)); !slices.Equal(got, tc.used) {
 				t.Fatalf("used = %q, want %q", got, tc.used)
+			}
+		})
+	}
+}
+
+type completeDependents struct{}
+
+func (completeDependents) Dependents(context.Context, string, string, *int64) (ports.DependentPackages, error) {
+	return ports.DependentPackages{Normalize: func(s string) string { return s }, Complete: true,
+		Locked: map[string]bool{"parent@1": true, "child@1": true, "unused@1": true}}, nil
+}
+
+func TestPackageUseRequiresGraphAndHonorsSBOMEdges(t *testing.T) {
+	components := []sbom.Component{
+		{Name: "parent", Version: "1", PURL: "pkg:pypi/parent@1", DependencyRef: "parent-ref"},
+		{Name: "child", Version: "1", PURL: "pkg:pypi/child@1", DependencyRef: "child-ref"},
+		{Name: "unused", Version: "1", PURL: "pkg:pypi/unused@1", DependencyRef: "unused-ref"},
+	}
+	vulns := []vulnerability.Vulnerability{}
+	findings := []finding.Finding{}
+	for _, c := range components {
+		v := vulnerability.Vulnerability{ID: c.Name, Source: "test", Component: c.Name, Version: c.Version, PackagePURL: c.PURL}
+		vulns = append(vulns, v)
+		findings = append(findings, finding.Finding{ID: shared.ID(c.Name), DedupKey: vulnDedupKey(v)})
+	}
+	for name, tc := range map[string]struct {
+		edges         []sbom.Dependency
+		child, unused bool
+	}{
+		"no graph":            {nil, true, true},
+		"unrelated ecosystem": {[]sbom.Dependency{{Ref: "pkg:npm/a@1", DependsOn: []string{"pkg:npm/b@1"}}}, true, true},
+		"external parent":     {[]sbom.Dependency{{Ref: "parent-ref", DependsOn: []string{"child-ref"}}}, true, false},
+		"unknown parent":      {[]sbom.Dependency{{Ref: "missing-ref", DependsOn: []string{"child-ref"}}}, true, false},
+		"project parent":      {[]sbom.Dependency{{Ref: "app", ProjectRoot: true, DependsOn: []string{"child-ref"}}}, false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := &Service{packageDependents: completeDependents{}}
+			use := s.packageUseIn(t.Context(), "", findings, vulns, &sbom.SBOM{Components: components, Dependencies: tc.edges})
+			subjects := use.mark([]ports.ReachabilitySubject{{FindingID: "child"}, {FindingID: "unused"}})
+			if subjects[0].UsedByPackages != tc.child || subjects[1].UsedByPackages != tc.unused {
+				t.Fatalf("child, unused = %v, %v; want %v, %v", subjects[0].UsedByPackages, subjects[1].UsedByPackages, tc.child, tc.unused)
+			}
+		})
+	}
+}
+
+func TestReachabilitySubjectsHonorKnownEcosystem(t *testing.T) {
+	doc := &sbom.SBOM{}
+	for _, eco := range []string{"pypi", "npm", "cargo", "composer", "gem"} {
+		doc.Components = append(doc.Components, sbom.Component{Name: "shared", Version: "1", PURL: "pkg:" + eco + "/shared@1"})
+	}
+	builders := map[string]func([]finding.Finding, []vulnerability.Vulnerability, *sbom.SBOM) []ports.ReachabilitySubject{
+		"pypi": pyReachabilitySubjects,
+		"npm":  jsReachabilitySubjects,
+		"cargo": func(f []finding.Finding, v []vulnerability.Vulnerability, d *sbom.SBOM) []ports.ReachabilitySubject {
+			return ecosystemReachabilitySubjects(f, v, d, "pkg:cargo/")
+		},
+		"composer": func(f []finding.Finding, v []vulnerability.Vulnerability, d *sbom.SBOM) []ports.ReachabilitySubject {
+			return ecosystemReachabilitySubjects(f, v, d, "pkg:composer/")
+		},
+		"gem": func(f []finding.Finding, v []vulnerability.Vulnerability, d *sbom.SBOM) []ports.ReachabilitySubject {
+			return ecosystemReachabilitySubjects(f, v, d, "pkg:gem/")
+		},
+	}
+	for eco, builder := range builders {
+		for _, actual := range []string{"pypi", "npm", "cargo", "composer", "gem", ""} {
+			v := vulnerability.Vulnerability{ID: "test", Component: "shared", Version: "1"}
+			if actual != "" {
+				v.PackagePURL = "pkg:" + actual + "/shared@1"
+			}
+			f := finding.Finding{ID: "finding", DedupKey: vulnDedupKey(v)}
+			got := builder([]finding.Finding{f}, []vulnerability.Vulnerability{v}, doc)
+			if (len(got) > 0) != (actual == "" || actual == eco) {
+				t.Errorf("%s builder, %s vulnerability: %v", eco, actual, got)
+			}
+		}
+	}
+}
+
+func TestPackageUseKeepsEcosystemsSeparate(t *testing.T) {
+	v := vulnerability.Vulnerability{ID: "test", Component: "unused", Version: "1", PackagePURL: "pkg:pypi/unused@1"}
+	f := finding.Finding{ID: "finding", DedupKey: vulnDedupKey(v)}
+	doc := &sbom.SBOM{Components: []sbom.Component{
+		{Name: "unused", Version: "1", PURL: v.PackagePURL},
+		{Name: "unused", Version: "1", PURL: "pkg:npm/unused@1"},
+	}, Dependencies: []sbom.Dependency{{Ref: "root", ProjectRoot: true, DependsOn: []string{v.PackagePURL}}}}
+	use := (&Service{packageDependents: completeDependents{}}).packageUseIn(t.Context(), "", []finding.Finding{f}, []vulnerability.Vulnerability{v}, doc)
+	if use.mark([]ports.ReachabilitySubject{{FindingID: f.ID}})[0].UsedByPackages {
+		t.Fatal("unrelated npm component hid PyPI verdict")
+	}
+}
+
+func TestGraphWithKnownUnusedPackageAcrossEcosystems(t *testing.T) {
+	for _, eco := range []string{"pypi", "npm", "cargo", "composer", "gem"} {
+		t.Run(eco, func(t *testing.T) {
+			v := vulnerability.Vulnerability{ID: "test", Component: "unused", Version: "1", PackagePURL: "pkg:" + eco + "/unused@1"}
+			f := finding.Finding{ID: "finding", DedupKey: vulnDedupKey(v)}
+			doc := &sbom.SBOM{Components: []sbom.Component{{Name: "unused", Version: "1", PURL: v.PackagePURL}}, Dependencies: []sbom.Dependency{{Ref: "root", ProjectRoot: true, DependsOn: []string{v.PackagePURL}}}}
+			use := (&Service{packageDependents: completeDependents{}}).packageUseIn(t.Context(), "", []finding.Finding{f}, []vulnerability.Vulnerability{v}, doc)
+			if use.mark([]ports.ReachabilitySubject{{FindingID: f.ID}})[0].UsedByPackages {
+				t.Fatal("unused " + strings.ToUpper(eco) + " package marked used")
+			}
+		})
+	}
+}
+
+func TestSymbolSubjectsRejectDifferentKnownEcosystem(t *testing.T) {
+	doc := &sbom.SBOM{}
+	for _, eco := range []string{"pypi", "npm", "cargo", "composer", "gem"} {
+		doc.Components = append(doc.Components, sbom.Component{Name: "shared", Version: "1", PURL: "pkg:" + eco + "/shared@1"})
+	}
+	builders := map[string]func([]finding.Finding, []vulnerability.Vulnerability, *sbom.SBOM) []ports.ReachabilitySubject{
+		"pypi":  pySymbolReachabilitySubjects,
+		"npm":   jsSymbolReachabilitySubjects,
+		"cargo": rustSymbolReachabilitySubjects,
+		"composer": func(f []finding.Finding, v []vulnerability.Vulnerability, d *sbom.SBOM) []ports.ReachabilitySubject {
+			return sourceSymbolReachabilitySubjects(f, v, d, "pkg:composer/")
+		},
+		"gem": func(f []finding.Finding, v []vulnerability.Vulnerability, d *sbom.SBOM) []ports.ReachabilitySubject {
+			return sourceSymbolReachabilitySubjects(f, v, d, "pkg:gem/")
+		},
+	}
+	for eco, builder := range builders {
+		for _, actual := range []string{"pypi", "npm", "cargo", "composer", "gem"} {
+			if actual == eco {
+				continue
+			}
+			v := vulnerability.Vulnerability{ID: "test", Component: "shared", Version: "1", PackagePURL: "pkg:" + actual + "/shared@1", AffectedSymbols: []string{"shared.run"}}
+			f := finding.Finding{ID: "finding", DedupKey: vulnDedupKey(v)}
+			if got := builder([]finding.Finding{f}, []vulnerability.Vulnerability{v}, doc); len(got) != 0 {
+				t.Errorf("%s symbol builder accepted %s vulnerability: %v", eco, actual, got)
+			}
+		}
+	}
+}
+
+func TestMissingExactComponentCannotGiveNegative(t *testing.T) {
+	v := vulnerability.Vulnerability{ID: "test", Component: "unused", Version: "1", PackagePURL: "pkg:pypi/unused@1?source=other"}
+	f := finding.Finding{ID: "finding", DedupKey: vulnDedupKey(v)}
+	purl := "pkg:pypi/unused@1"
+	doc := &sbom.SBOM{Components: []sbom.Component{{Name: "unused", Version: "1", PURL: purl}}, Dependencies: []sbom.Dependency{{Ref: "root", ProjectRoot: true, DependsOn: []string{purl}}}}
+	use := (&Service{packageDependents: completeDependents{}}).packageUseIn(t.Context(), "", []finding.Finding{f}, []vulnerability.Vulnerability{v}, doc)
+	if !use.mark([]ports.ReachabilitySubject{{FindingID: f.ID}})[0].UsedByPackages {
+		t.Fatal("missing exact component allowed a negative verdict")
+	}
+}
+
+type cargoProjectDependents struct{ local map[[2]string]bool }
+
+func (r cargoProjectDependents) Dependents(context.Context, string, string, *int64) (ports.DependentPackages, error) {
+	return ports.DependentPackages{Normalize: func(s string) string { return s }, Complete: true, LocalCrates: r.local,
+		Locked: map[string]bool{"app@1": true, "app@2": true, "unused@1": true}}, nil
+}
+
+func TestOnlyProvenCargoProjectEdgesAreIgnored(t *testing.T) {
+	v := vulnerability.Vulnerability{ID: "test", Component: "unused", Version: "1", PackagePURL: "pkg:cargo/unused@1"}
+	f := finding.Finding{ID: "finding", DedupKey: vulnDedupKey(v)}
+	for _, tc := range []struct {
+		name, version string
+		local         map[[2]string]bool
+		used          bool
+	}{
+		{"local package", "1", map[[2]string]bool{{"app", "1"}: true}, false},
+		{"other version", "2", map[[2]string]bool{{"app", "1"}: true}, true},
+		{"ambiguous identity", "1", nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent := "pkg:cargo/app@" + tc.version
+			doc := &sbom.SBOM{Components: []sbom.Component{{Name: "app", Version: tc.version, PURL: parent}, {Name: "unused", Version: "1", PURL: v.PackagePURL}}, Dependencies: []sbom.Dependency{{Ref: parent, DependsOn: []string{v.PackagePURL}}}}
+			use := (&Service{packageDependents: cargoProjectDependents{tc.local}}).packageUseIn(t.Context(), "", []finding.Finding{f}, []vulnerability.Vulnerability{v}, doc)
+			if got := use.mark([]ports.ReachabilitySubject{{FindingID: f.ID}})[0].UsedByPackages; got != tc.used {
+				t.Fatalf("used = %v, want %v", got, tc.used)
 			}
 		})
 	}

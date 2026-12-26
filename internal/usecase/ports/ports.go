@@ -1953,17 +1953,21 @@ type ReachabilitySubject struct {
 	UsedByPackages bool
 }
 
+// MaxDependencyBytes limits lock-file reads across all ecosystems in a scan.
+const MaxDependencyBytes = 128 << 20
+
 // PackageDependents reads which packages of an ecosystem, a package-URL type, other packages depend on.
 type PackageDependents interface {
-	Dependents(ctx context.Context, dir, purlType string) (DependentPackages, error)
+	Dependents(ctx context.Context, dir, purlType string, remaining *int64) (DependentPackages, error)
 }
 
 // DependentPackages is what the lock files of a project say about one ecosystem.
 type DependentPackages struct {
-	Normalize func(name string) string // gives the form of a name that the sets use
-	Locked    map[string]bool          // every package of a lock file, by LockedPackage
-	Depended  map[string]bool          // the packages that another package depends on
-	Complete  bool                     // false when a lock file could not be read
+	LocalCrates map[[2]string]bool       // exact Cargo name and version with a local manifest and unique source-less lock entry
+	Normalize   func(name string) string // gives the form of a name that the sets use
+	Locked      map[string]bool          // every package of a lock file, by LockedPackage
+	Depended    map[string]bool          // the packages that another package depends on
+	Complete    bool                     // false when a lock file could not be read
 }
 
 // LockedPackage is the key of DependentPackages.Locked for a normalized name. A leading v is no part of the version.

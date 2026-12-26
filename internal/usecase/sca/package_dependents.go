@@ -26,32 +26,80 @@ func (s *Service) recordsImportReachability() bool {
 }
 
 // packageUse answers for one scan whether another package can use the package of a finding.
-type packageUse struct {
-	purls   map[shared.ID]string // by finding
-	used    map[string]bool      // by package URL
-	unknown map[shared.ID]bool   // the findings whose package is not known exactly
-}
+type packageUse map[shared.ID]bool
 
 func (s *Service) packageUseIn(ctx context.Context, dir string, findings []finding.Finding, vulns []vulnerability.Vulnerability, doc *sbom.SBOM) packageUse {
-	use := packageUse{purls: map[shared.ID]string{}, used: map[string]bool{}, unknown: map[shared.ID]bool{}}
+	use := packageUse{}
 	if doc == nil {
 		return use
 	}
 	type identity struct{ name, version string }
 	purls := map[identity][]string{}
 	names := map[string]bool{}
-	for _, c := range doc.Components {
-		if importReachabilityEcosystems[importEcosystem(c.PURL)] {
-			key := identity{strings.ToLower(c.Name), c.Version}
-			purls[key] = append(purls[key], c.PURL)
-			names[key.name] = true
+	inGraph := map[string]bool{}
+	for _, edge := range doc.Dependencies {
+		if len(edge.DependsOn) > 0 {
+			inGraph[edge.Ref] = true
 		}
+		for _, child := range edge.DependsOn {
+			inGraph[child] = true
+		}
+	}
+	graph := map[string]bool{}
+	for _, c := range doc.Components {
+		eco := importEcosystem(c.PURL)
+		if !importReachabilityEcosystems[eco] {
+			continue
+		}
+		if inGraph[c.DependencyID()] {
+			graph[eco] = true
+		}
+		key := identity{strings.ToLower(c.Name), c.Version}
+		purls[key] = append(purls[key], c.PURL)
+		names[key.name] = true
 	}
 	byDedup := make(map[string]vulnerability.Vulnerability, len(vulns))
 	for _, v := range vulns {
 		byDedup[vulnDedupKey(v)] = v
 	}
+	needed := map[string]bool{}
+	for _, v := range vulns {
+		if v.PackagePURL != "" {
+			needed[importEcosystem(v.PackagePURL)] = true
+		} else {
+			for _, purl := range purls[identity{strings.ToLower(v.Component), v.Version}] {
+				needed[importEcosystem(purl)] = true
+			}
+		}
+	}
 	read := map[string]ports.DependentPackages{}
+	remaining := int64(ports.MaxDependencyBytes)
+	for _, ecosystem := range []string{"pypi", "npm", "cargo", "composer", "gem"} {
+		if needed[ecosystem] && graph[ecosystem] {
+			read[ecosystem] = s.readDependents(ctx, dir, ecosystem, doc, &remaining)
+		}
+	}
+	firstParty := map[string]bool{}
+	for _, c := range doc.Components {
+		id := c.DependencyID()
+		local, seen := firstParty[id]
+		localCrate := importEcosystem(c.PURL) == "cargo" && read["cargo"].LocalCrates[[2]string{c.Name, c.Version}]
+		firstParty[id] = (!seen || local) && (c.FirstParty || localCrate)
+	}
+	usedRefs := map[string]bool{}
+	for _, edge := range doc.Dependencies {
+		if !edge.ProjectRoot && !firstParty[edge.Ref] {
+			for _, child := range edge.DependsOn {
+				usedRefs[child] = true
+			}
+		}
+	}
+	sbomUsed := map[string]bool{}
+	for _, c := range doc.Components {
+		if usedRefs[c.DependencyID()] {
+			sbomUsed[c.PURL] = true
+		}
+	}
 	for _, f := range findings {
 		v, ok := byDedup[f.DedupKey]
 		if !ok {
@@ -59,23 +107,32 @@ func (s *Service) packageUseIn(ctx context.Context, dir string, findings []findi
 		}
 		candidates := purls[identity{strings.ToLower(v.Component), v.Version}]
 		if v.PackagePURL != "" {
-			candidates = append([]string{v.PackagePURL}, candidates...)
+			matching := []string{v.PackagePURL}
+			exact := false
+			for _, candidate := range candidates {
+				if candidate == v.PackagePURL {
+					exact = true
+				}
+				if importEcosystem(candidate) == importEcosystem(v.PackagePURL) {
+					matching = append(matching, candidate)
+				}
+			}
+			if !exact && names[strings.ToLower(v.Component)] {
+				use[f.ID] = true
+			}
+			candidates = matching
 		}
 		if len(candidates) == 0 && names[strings.ToLower(v.Component)] {
-			use.unknown[f.ID] = true // the recorders match a component by its name alone
+			use[f.ID] = true // the recorders match a component by its name alone
 		}
 		for _, purl := range candidates {
 			ecosystem := importEcosystem(purl)
 			if !importReachabilityEcosystems[ecosystem] {
 				continue
 			}
-			if _, done := read[ecosystem]; !done {
-				read[ecosystem] = s.readDependents(ctx, dir, ecosystem, doc)
-			}
-			use.purls[f.ID] = purl
 			packages := read[ecosystem]
-			if !packages.Complete || packages.Depended[packages.Normalize(v.Component)] {
-				use.used[purl] = true
+			if !graph[ecosystem] || sbomUsed[purl] || !packages.Complete || packages.Depended[packages.Normalize(v.Component)] {
+				use[f.ID] = true
 				break
 			}
 		}
@@ -85,11 +142,11 @@ func (s *Service) packageUseIn(ctx context.Context, dir string, findings []findi
 
 // readDependents returns an incomplete answer when a component of the document is in no lock file, because its
 // dependencies are not known then.
-func (s *Service) readDependents(ctx context.Context, dir, ecosystem string, doc *sbom.SBOM) ports.DependentPackages {
+func (s *Service) readDependents(ctx context.Context, dir, ecosystem string, doc *sbom.SBOM, remaining *int64) ports.DependentPackages {
 	if s.packageDependents == nil {
 		return ports.DependentPackages{}
 	}
-	packages, err := s.packageDependents.Dependents(ctx, dir, ecosystem)
+	packages, err := s.packageDependents.Dependents(ctx, dir, ecosystem, remaining)
 	if err != nil || packages.Normalize == nil {
 		return ports.DependentPackages{}
 	}
@@ -106,7 +163,7 @@ func (s *Service) readDependents(ctx context.Context, dir, ecosystem string, doc
 func (u packageUse) mark(subjects []ports.ReachabilitySubject) []ports.ReachabilitySubject {
 	for i := range subjects {
 		id := subjects[i].FindingID
-		subjects[i].UsedByPackages = u.unknown[id] || u.used[u.purls[id]]
+		subjects[i].UsedByPackages = u[id]
 	}
 	return subjects
 }

@@ -32,7 +32,7 @@ func TestDependents(t *testing.T) {
 		depended  []string // all of them
 		locked    []string // some of them
 	}{
-		"cargo": {"cargo", map[string]string{"Cargo.toml": "[package] # x\nname = \"app\"\n", "Cargo.lock": `version = 4
+		"cargo": {"cargo", map[string]string{"Cargo.toml": "[package] # x\nname = \"app\"\nversion = \"0.1.0\"\n", "Cargo.lock": `version = 4
 
 [[package]]
 name = "app"
@@ -103,7 +103,7 @@ files = [
     {file = "flask.whl", hash = "sha256:00"},
 ]
 
-[package.dependencies]
+[package.dependencies] # dependencies
 Werkzeug = ">=3"
 importlib_metadata = {version = ">=3.6", markers = "python_version < \"3.10\""}
 colorama = [
@@ -145,7 +145,7 @@ name = "requests"
 version = "2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "urllib3", marker = "a" },
+    { marker = "a", name = "urllib3" },
     { name = "certifi" },
 ]
 
@@ -185,7 +185,7 @@ summary = "a [b]"
 "node_modules/parent": {"dependencies": {"child": "1", "renamed": "npm:@scope/target@^2"}, "optionalDependencies": {"opt": "1"}, "peerDependencies": {"peer": "1"}, "devDependencies": {"dev": "1"}},
 "node_modules/parent/node_modules/@scope/target": {"version": "2"}}}`},
 			[]string{"@scope/target", "child", "from-elsewhere", "opt", "peer", "renamed"}, []string{"alias@1", "@scope/target@2", "own@", "parent@", "real@1", "unused@1"}},
-		"yarn berry": {"npm", map[string]string{"yarn.lock": `__metadata:
+		"yarn berry": {"npm", map[string]string{"package.json": "", "yarn.lock": `__metadata:
   version: 8
 
 "app@workspace:.":
@@ -248,12 +248,16 @@ version = "*"
 [package.extras]
 x = ["y"]
 `}, []string{"child", "plain", "ruamel-yaml", "several"}, []string{"parent@1.0"}},
+		"cargo same name other version": {"cargo", map[string]string{
+			"Cargo.toml": "[package]\nname = \"parent\"\nversion = \"1.0.0\"\n",
+			"Cargo.lock": "[[package]]\nname = \"parent\"\nversion = \"2.0.0\"\ndependencies = [\"child\"]\n",
+		}, []string{"child"}, []string{"parent@2.0.0"}},
 		"cargo outside the tree": {"cargo", map[string]string{
-			"Cargo.toml": "[package]\nname = \"app\"\n[dependencies]\nname = \"parent\"\n",
-			"Cargo.lock": "[[package]]\nname = \"app\"\ndependencies = [\"parent\"]\n\n[[package]]\nname = \"parent\"\nversion = \"1.0.0\"\ndependencies = [\"child\"]\n",
+			"Cargo.toml": "[package]\nname = \"app\"\nversion = \"1.0.0\"\n[dependencies]\nname = \"parent\"\n",
+			"Cargo.lock": "[[package]]\nname = \"app\"\nversion = \"1.0.0\"\ndependencies = [\"parent\"]\n\n[[package]]\nname = \"parent\"\nversion = \"1.0.0\"\ndependencies = [\"child\"]\n",
 		}, []string{"child"}, []string{"parent@1.0.0"}},
 		"empty submodules": {"pypi", map[string]string{
-			"libs/a/.keep": "", "vendor/b/setup.py": "", "libs/c/setup.py": "",
+			"libs/a/not-setup.py": "", "vendor/b/setup.py": "", "libs/c/setup.py": "",
 			"uv.lock": "[[package]]\nname = \"a\"\nsource = { editable = \"libs/a\" }\ndependencies = [{ name = \"from-a\" }]\n" +
 				"[[package]]\nname = \"b\"\nsource = { editable = \"vendor/b\" }\ndependencies = [{ name = \"from-b\" }]\n" +
 				"[[package]]\nname = \"c\"\nsource = { editable = \"libs/c\" }\ndependencies = [{ name = \"from-c\" }]\n" +
@@ -300,7 +304,7 @@ packages:
   /unused/1.0.0:
     resolution: {integrity: x}
 `}, []string{"child"}, []string{"@scope/parent@1.0.0", "unused@1.0.0"}},
-		"bun": {"npm", map[string]string{"bun.lock": `{
+		"bun": {"npm", map[string]string{"package.json": "", "packages/own/package.json": "", "bun.lock": `{
   "lockfileVersion": 1,
   "workspaces": { "": { "dependencies": { "unused": "1", }, }, },
   "packages": {
@@ -324,7 +328,7 @@ packages:
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
 			write(t, root, tc.files)
-			got, err := Reader{}.Dependents(t.Context(), root, tc.ecosystem)
+			got, err := Reader{}.Dependents(t.Context(), root, tc.ecosystem, newDependencyBudget())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -372,7 +376,7 @@ alias@npm:real@1:
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
 			write(t, root, tc.files)
-			got, err := Reader{}.Dependents(t.Context(), root, tc.ecosystem)
+			got, err := Reader{}.Dependents(t.Context(), root, tc.ecosystem, newDependencyBudget())
 			if err != nil || got.Complete {
 				t.Fatalf("complete = %t, %v", got.Complete, err)
 			}
@@ -390,24 +394,30 @@ alias@npm:real@1:
 
 func TestUnreadableLockFilesAreIncomplete(t *testing.T) {
 	for name, tc := range map[string]struct{ ecosystem, file, body string }{
-		"json":                 {"npm", "package-lock.json", `{"packages": {`},
-		"composer":             {"composer", "composer.lock", `[]`},
-		"yaml":                 {"npm", "pnpm-lock.yaml", "a: [\n"},
-		"yaml alias":           {"npm", "pnpm-lock.yaml", "packages:\n  a@1: &x {dependencies: {b: 1}}\n  c@1: *x\n"},
-		"yaml documents":       {"npm", "pnpm-lock.yaml", "a: 1\n---\na: 1\n---\na: 1\n"},
-		"empty yaml":           {"npm", "pnpm-lock.yaml", ""},
-		"binary bun lock":      {"npm", "bun.lockb", "#!/usr/bin/env bun\n"},
-		"npm without packages": {"npm", "package-lock.json", `{}`},
-		"yarn without header":  {"npm", "yarn.lock", ""},
-		"bun lock":             {"npm", "bun.lock", `{"packages": {"a": []}}`},
-		"merge conflict":       {"gem", "Gemfile.lock", "GEM\n  specs:\n<<<<<<< HEAD\n    a (1)\n"},
-		"toml conflict":        {"cargo", "Cargo.lock", "<<<<<<< HEAD\n[[package]]\nname = \"a\"\n"},
-		"yarn conflict":        {"npm", "yarn.lock", "<<<<<<< HEAD\na@1:\n  version \"1\"\n"},
+		"composer null":          {"composer", "composer.lock", `{"packages":[{"name":"a/a","require":null}]}`},
+		"composer nonempty list": {"composer", "composer.lock", `{"packages":[{"name":"a/a","require":["b/b"]}]}`},
+		"npm list":               {"npm", "package-lock.json", `{"packages":{"node_modules/a":{"dependencies":[]}}}`},
+		"npm null":               {"npm", "package-lock.json", `{"packages":{"node_modules/a":{"dependencies":null}}}`},
+		"npm boolean":            {"npm", "package-lock.json", `{"packages":{"node_modules/a":{"peerDependencies":true}}}`},
+		"bun null":               {"npm", "bun.lock", `{"packages":{"a":["a@1",{"dependencies":null}]}}`},
+		"json":                   {"npm", "package-lock.json", `{"packages": {`},
+		"composer":               {"composer", "composer.lock", `[]`},
+		"yaml":                   {"npm", "pnpm-lock.yaml", "a: [\n"},
+		"yaml alias":             {"npm", "pnpm-lock.yaml", "packages:\n  a@1: &x {dependencies: {b: 1}}\n  c@1: *x\n"},
+		"yaml documents":         {"npm", "pnpm-lock.yaml", "a: 1\n---\na: 1\n---\na: 1\n"},
+		"empty yaml":             {"npm", "pnpm-lock.yaml", ""},
+		"binary bun lock":        {"npm", "bun.lockb", "#!/usr/bin/env bun\n"},
+		"npm without packages":   {"npm", "package-lock.json", `{}`},
+		"yarn without header":    {"npm", "yarn.lock", ""},
+		"bun lock":               {"npm", "bun.lock", `{"packages": {"a": []}}`},
+		"merge conflict":         {"gem", "Gemfile.lock", "GEM\n  specs:\n<<<<<<< HEAD\n    a (1)\n"},
+		"toml conflict":          {"cargo", "Cargo.lock", "<<<<<<< HEAD\n[[package]]\nname = \"a\"\n"},
+		"yarn conflict":          {"npm", "yarn.lock", "<<<<<<< HEAD\na@1:\n  version \"1\"\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
 			write(t, root, map[string]string{tc.file: tc.body})
-			got, err := Reader{}.Dependents(t.Context(), root, tc.ecosystem)
+			got, err := Reader{}.Dependents(t.Context(), root, tc.ecosystem, newDependencyBudget())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -420,11 +430,11 @@ func TestUnreadableLockFilesAreIncomplete(t *testing.T) {
 	if err := os.Symlink("elsewhere", filepath.Join(root, "Cargo.lock")); err != nil {
 		t.Skip(err)
 	}
-	if got, err := (Reader{}).Dependents(t.Context(), root, "cargo"); err != nil || got.Complete {
+	if got, err := (Reader{}).Dependents(t.Context(), root, "cargo", newDependencyBudget()); err != nil || got.Complete {
 		t.Fatalf("a dangling link counts as read: %v, %v", got, err)
 	}
 	write(t, root, map[string]string{"elsewhere": ""})
-	if got, err := (Reader{}).Dependents(t.Context(), root, "cargo"); err != nil || got.Complete {
+	if got, err := (Reader{}).Dependents(t.Context(), root, "cargo", newDependencyBudget()); err != nil || got.Complete {
 		t.Fatalf("a link counts as read: %v, %v", got, err)
 	}
 }
@@ -432,13 +442,13 @@ func TestUnreadableLockFilesAreIncomplete(t *testing.T) {
 func TestDependentsStops(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := (Reader{}).Dependents(ctx, t.TempDir(), "npm"); err == nil {
+	if _, err := (Reader{}).Dependents(ctx, t.TempDir(), "npm", newDependencyBudget()); err == nil {
 		t.Error("a cancelled read succeeded")
 	}
-	if _, err := (Reader{}).Dependents(t.Context(), filepath.Join(t.TempDir(), "none"), "npm"); err == nil {
+	if _, err := (Reader{}).Dependents(t.Context(), filepath.Join(t.TempDir(), "none"), "npm", newDependencyBudget()); err == nil {
 		t.Error("a missing directory was read")
 	}
-	if got, err := (Reader{}).Dependents(t.Context(), t.TempDir(), "maven"); err != nil || got.Complete {
+	if got, err := (Reader{}).Dependents(t.Context(), t.TempDir(), "maven", newDependencyBudget()); err != nil || got.Complete {
 		t.Errorf("an ecosystem without a reader is complete: %v, %v", got, err)
 	}
 }
@@ -458,7 +468,7 @@ func TestDependentsReadsALimitedNumberOfBytes(t *testing.T) {
 	root := t.TempDir()
 	files := map[string]string{"big/Cargo.lock": strings.Repeat(" ", maxLockBytes+1)}
 	write(t, root, files)
-	if got, err := (Reader{}).Dependents(t.Context(), root, "cargo"); err != nil || got.Complete {
+	if got, err := (Reader{}).Dependents(t.Context(), root, "cargo", newDependencyBudget()); err != nil || got.Complete {
 		t.Fatalf("a file above the limit counts as read: %v", err)
 	}
 	write(t, root, map[string]string{"big/Cargo.lock": ""})
@@ -466,11 +476,11 @@ func TestDependentsReadsALimitedNumberOfBytes(t *testing.T) {
 	for i := range maxTotalBytes / maxLockBytes {
 		write(t, root, map[string]string{fmt.Sprintf("a%d/Cargo.lock", i): line})
 	}
-	if got, err := (Reader{}).Dependents(t.Context(), root, "cargo"); err != nil || !got.Complete {
+	if got, err := (Reader{}).Dependents(t.Context(), root, "cargo", newDependencyBudget()); err != nil || !got.Complete {
 		t.Fatalf("files within the limit count as unread: %v", err)
 	}
 	write(t, root, map[string]string{"z/Cargo.lock": " "})
-	if got, err := (Reader{}).Dependents(t.Context(), root, "cargo"); err != nil || got.Complete {
+	if got, err := (Reader{}).Dependents(t.Context(), root, "cargo", newDependencyBudget()); err != nil || got.Complete {
 		t.Fatalf("files above the limit count as read: %v", err)
 	}
 }
@@ -497,7 +507,7 @@ func TestDependentsTakesLinearTime(t *testing.T) {
 			root := t.TempDir()
 			write(t, root, map[string]string{tc.file: tc.body})
 			start := time.Now()
-			if _, err := (Reader{}).Dependents(t.Context(), root, tc.ecosystem); err != nil {
+			if _, err := (Reader{}).Dependents(t.Context(), root, tc.ecosystem, newDependencyBudget()); err != nil {
 				t.Fatal(err)
 			}
 			if took := time.Since(start); took > 10*time.Second {
@@ -507,7 +517,86 @@ func TestDependentsTakesLinearTime(t *testing.T) {
 	}
 }
 
-// The import scans do not read a workspace that is not checked out.
+func newDependencyBudget() *int64 { return new(int64(maxTotalBytes)) }
+
+func TestScanBudgetAcrossEcosystems(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{"Cargo.lock": " ", "composer.lock": "{}"})
+	remaining := int64(2)
+	reader := Reader{}
+	first, err := reader.Dependents(t.Context(), root, "cargo", &remaining)
+	if err != nil || !first.Complete || remaining != 1 {
+		t.Fatalf("cargo remaining=%d complete=%t err=%v", remaining, first.Complete, err)
+	}
+	second, err := reader.Dependents(t.Context(), root, "composer", &remaining)
+	if err != nil || second.Complete {
+		t.Fatalf("over budget complete=%t err=%v", second.Complete, err)
+	}
+}
+
+func TestUncoveredProjectAndSkippedPythonSource(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{
+		"locked/uv.lock":                       "[[package]]\nname = 'parent'\nsource = { editable = 'site-packages/parent' }\ndependencies = [{ name = 'child' }]\n",
+		"locked/site-packages/parent/setup.py": "",
+		"sibling/pyproject.toml":               "",
+	})
+	got, err := (Reader{}).Dependents(t.Context(), root, "pypi", newDependencyBudget())
+	if err != nil || got.Complete || !got.Depended["child"] {
+		t.Fatalf("uncovered project or skipped source counted as scanned: %+v %v", got, err)
+	}
+}
+
+func TestSiblingManifestCannotBorrowLockCoverage(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{
+		"app/package.json":          `{"dependencies":{"shared":"1"}}`,
+		"sibling/package-lock.json": `{"lockfileVersion":3,"packages":{"node_modules/shared":{"version":"1"}}}`,
+	})
+	got, err := (Reader{}).Dependents(t.Context(), root, "npm", newDependencyBudget())
+	if err != nil || got.Complete || !got.Locked["shared@1"] {
+		t.Fatalf("sibling lock coverage: %+v %v", got, err)
+	}
+}
+
+func TestCargoAmbiguousLocalCrate(t *testing.T) {
+	root := t.TempDir()
+	const identity = `name = "app"
+version = "1"
+`
+	write(t, root, map[string]string{
+		"Cargo.toml": "[package]\n" + identity,
+		"Cargo.lock": "[[package]]\n" + identity + "dependencies = [\"child\"]\n[[package]]\n" + identity + "source = \"registry+x\"\n",
+	})
+	got, err := (Reader{}).Dependents(t.Context(), root, "cargo", newDependencyBudget())
+	if err != nil || got.LocalCrates[[2]string{"app", "1"}] || !got.Depended["child"] {
+		t.Fatalf("ambiguous crate treated as first-party: %+v %v", got, err)
+	}
+}
+
+func TestCargoSiblingManifestDoesNotIdentifyPathDependency(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{
+		"app/Cargo.toml": `[package]
+name = "app"
+version = "1"
+[dependencies]
+parent = { path = "../../external/parent" }`,
+		"app/Cargo.lock": `[[package]]
+name = "parent"
+version = "1"
+dependencies = ["child"]`,
+		"sibling/Cargo.toml": `[package]
+name = "parent"
+version = "1"`,
+		"sibling/Cargo.lock": "",
+	})
+	got, err := (Reader{}).Dependents(t.Context(), root, "cargo", newDependencyBudget())
+	if err != nil || got.LocalCrates[[2]string{"parent", "1"}] || !got.Depended["child"] {
+		t.Fatalf("borrowed sibling identity: %+v %v", got, err)
+	}
+}
+
 func TestAWorkspaceWithoutSourceCounts(t *testing.T) {
 	for name, tc := range map[string]struct{ file, content string }{
 		"yarn": {"yarn.lock", `__metadata:
@@ -545,7 +634,7 @@ importers:
 				if checkedOut {
 					write(t, dir, map[string]string{"packages/own/package.json": "{}"})
 				}
-				got, err := Reader{}.Dependents(context.Background(), dir, "npm")
+				got, err := Reader{}.Dependents(t.Context(), dir, "npm", newDependencyBudget())
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -563,7 +652,7 @@ func TestAPythonPackageWhereNoScanLooksCounts(t *testing.T) {
 		"lib/site-packages/parent/pyproject.toml": "",
 		"uv.lock": "[[package]]\nname = \"parent\"\nversion = \"1\"\nsource = { editable = \"lib/site-packages/parent\" }\ndependencies = [\n    { name = \"child\" },\n]\n",
 	})
-	got, err := Reader{}.Dependents(context.Background(), dir, "pypi")
+	got, err := Reader{}.Dependents(t.Context(), dir, "pypi", newDependencyBudget())
 	if err != nil || !got.Depended["child"] {
 		t.Errorf("depended = %v, err = %v, want child", got.Depended, err)
 	}
@@ -582,9 +671,23 @@ func TestACutOffLockFileIsIncomplete(t *testing.T) {
 	} {
 		dir := t.TempDir()
 		write(t, dir, map[string]string{"Cargo.lock": content})
-		got, err := Reader{}.Dependents(context.Background(), dir, "cargo")
+		got, err := Reader{}.Dependents(t.Context(), dir, "cargo", newDependencyBudget())
 		if err != nil || got.Complete != want {
 			t.Errorf("complete = %v, err = %v, want %v for %q", got.Complete, err, want, content)
+		}
+	}
+}
+
+func TestWorkspaceInExcludedJavaScriptDirectory(t *testing.T) {
+	for _, dir := range []string{"bower_components", "jspm_packages"} {
+		root := t.TempDir()
+		write(t, root, map[string]string{
+			dir + "/own/package.json": "{}",
+			"bun.lock":                fmt.Sprintf(`{"workspaces":{"%s/own":{"dependencies":{"child":"1"}}},"packages":{}}`, dir),
+		})
+		got, err := (Reader{}).Dependents(t.Context(), root, "npm", newDependencyBudget())
+		if err != nil || !got.Depended["child"] {
+			t.Errorf("%s: skipped workspace dependencies = %v, err = %v", dir, got.Depended, err)
 		}
 	}
 }

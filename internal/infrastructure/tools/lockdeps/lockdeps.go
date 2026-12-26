@@ -19,8 +19,8 @@ import (
 )
 
 const (
-	maxLockBytes  = 32 << 20  // for one file
-	maxTotalBytes = 128 << 20 // for all of them
+	maxLockBytes  = 32 << 20 // for one file
+	maxTotalBytes = ports.MaxDependencyBytes
 	maxLockFiles  = 10_000
 	maxEntries    = 500_000 // directory entries the walk visits
 	maxLocalPaths = 10_000  // paths that are looked up in the tree
@@ -33,12 +33,14 @@ var _ ports.PackageDependents = Reader{}
 
 // found collects what the lock files of one ecosystem say.
 type found struct {
-	name     func(string) string // normalizes a package name
-	locked   map[string]bool     // by name and version
-	depended map[string]bool
-	aliases  map[string][]string // the packages that are installed under another name
-	crates   map[string]bool     // the names in the Cargo manifests of the tree
-	unplaced []tomlPackage       // the packages that Cargo.lock gives no source for
+	name            func(string) string // normalizes a package name
+	locked          map[string]bool     // by name and version
+	depended        map[string]bool
+	aliases         map[string][]string  // the packages that are installed under another name
+	dir             string               // directory of the current lock or manifest
+	crates          map[string][2]string // crate identity by manifest directory
+	duplicateCrates map[[2]string]bool
+	unplaced        []tomlPackage // the packages that Cargo.lock gives no source for
 }
 
 func (f *found) lock(name, version string) {
@@ -55,9 +57,16 @@ func (f *found) alias(name, target string) {
 }
 
 // finish adds what is known only after the last file.
-func (f *found) finish() {
+func (f *found) finish() map[[2]string]bool {
+	var local map[[2]string]bool
 	for _, p := range f.unplaced {
-		if !f.crates[f.name(p.name)] {
+		key := [2]string{p.name, p.version}
+		if f.crates[p.dir] == key && p.version != "" && !f.duplicateCrates[key] {
+			if local == nil {
+				local = map[[2]string]bool{}
+			}
+			local[key] = true
+		} else {
 			p.listedRequirements(f.depend) // a path outside the tree, or a submodule that is not checked out
 		}
 	}
@@ -68,6 +77,7 @@ func (f *found) finish() {
 			}
 		}
 	}
+	return local
 }
 
 // lockFormat reads one lock file. local reports whether a path, relative to the directory of the lock file, leads to a
@@ -81,8 +91,8 @@ type ecosystem struct {
 }
 
 var ecosystems = map[string]ecosystem{
-	"cargo":    {dashed, map[string]lockFormat{"Cargo.lock": readCargo, "Cargo.toml": readCrate}, nil},
-	"composer": {strings.ToLower, map[string]lockFormat{"composer.lock": readComposer}, nil},
+	"cargo":    {dashed, map[string]lockFormat{"Cargo.lock": readCargo, "Cargo.toml": readCrate}, []string{"Cargo.toml"}},
+	"composer": {strings.ToLower, map[string]lockFormat{"composer.lock": readComposer}, []string{"composer.json"}},
 	"gem":      {strings.ToLower, map[string]lockFormat{"Gemfile.lock": readGemfile, "gems.locked": readGemfile}, []string{".gemspec"}},
 	"pypi":     {pythonName, map[string]lockFormat{"poetry.lock": readPoetry, "uv.lock": readUV, "pdm.lock": readPDM}, []string{"pyproject.toml", "setup.py", "setup.cfg"}},
 	"npm": {strings.ToLower, map[string]lockFormat{
@@ -95,9 +105,9 @@ func unreadable([]byte, func(string) bool, *found) bool { return false }
 
 // Dependents reads the lock files of the ecosystem purlType below dir. Dependencies of the project's own packages do not
 // count, because their source is scanned.
-func (Reader) Dependents(ctx context.Context, dir, purlType string) (ports.DependentPackages, error) {
+func (Reader) Dependents(ctx context.Context, dir, purlType string, remaining *int64) (ports.DependentPackages, error) {
 	eco, ok := ecosystems[purlType]
-	if !ok {
+	if !ok || remaining == nil || *remaining < 0 {
 		return ports.DependentPackages{}, nil
 	}
 	root, err := os.OpenRoot(dir)
@@ -105,10 +115,10 @@ func (Reader) Dependents(ctx context.Context, dir, purlType string) (ports.Depen
 		return ports.DependentPackages{}, err
 	}
 	defer func() { _ = root.Close() }()
-	out := &found{name: eco.name, locked: map[string]bool{}, depended: map[string]bool{}, aliases: map[string][]string{}, crates: map[string]bool{}}
+	out := &found{name: eco.name, locked: map[string]bool{}, depended: map[string]bool{}, aliases: map[string][]string{}, crates: map[string][2]string{}}
 	complete := true
 	entries, files := 0, 0
-	remaining := int64(maxTotalBytes)
+	projects := map[string]bool{}
 	places := localPaths{root: root, manifests: eco.manifests, known: map[string]bool{}}
 	err = fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, walkErr error) error {
 		if err := ctx.Err(); err != nil {
@@ -128,6 +138,14 @@ func (Reader) Dependents(ctx context.Context, dir, purlType string) (ports.Depen
 			}
 			return nil
 		}
+		dir := path.Dir(p)
+		name := d.Name()
+		if places.isManifest(name) || purlType == "gem" && (name == "Gemfile" || name == "gems.rb") ||
+			purlType == "pypi" && name == "requirements.txt" {
+			if _, seen := projects[dir]; !seen {
+				projects[dir] = false
+			}
+		}
 		read, ok := eco.locks[d.Name()]
 		if !ok {
 			return nil
@@ -136,12 +154,16 @@ func (Reader) Dependents(ctx context.Context, dir, purlType string) (ports.Depen
 			complete = false
 			return nil
 		}
-		content, ok := readFile(root, p, min(maxLockBytes, remaining))
-		if remaining -= int64(len(content)); !ok {
+		if d.Name() != "Cargo.toml" {
+			projects[dir] = true
+		}
+		content, ok := readFile(root, p, min(maxLockBytes, *remaining))
+		if *remaining -= int64(len(content)); !ok {
 			complete = false
 			return nil
 		}
-		local := func(rel string) bool { return places.has(path.Dir(p), rel) }
+		out.dir = dir
+		local := func(rel string) bool { return places.has(dir, rel) }
 		if bytes.Contains(content, []byte("<<<<<<< ")) || !read(content, local, out) { // a merge conflict
 			complete = false
 		}
@@ -150,8 +172,15 @@ func (Reader) Dependents(ctx context.Context, dir, purlType string) (ports.Depen
 	if err != nil {
 		return ports.DependentPackages{}, err
 	}
-	out.finish()
-	return ports.DependentPackages{Normalize: eco.name, Locked: out.locked, Depended: out.depended, Complete: complete}, nil
+	// An independent project cannot borrow coverage from a sibling with the same versions.
+	for dir, locked := range projects {
+		if !locked && !places.known[dir] {
+			complete = false
+			break
+		}
+	}
+	local := out.finish()
+	return ports.DependentPackages{LocalCrates: local, Normalize: eco.name, Locked: out.locked, Depended: out.depended, Complete: complete}, nil
 }
 
 // localPaths answers whether a path leads to a package whose source the import scans read.
@@ -168,7 +197,9 @@ func (l localPaths) has(dir, rel string) bool {
 	}
 	p := path.Join(dir, rel)
 	for element := range strings.SplitSeq(p, "/") {
-		if element == "node_modules" || element == "vendor" || element == "target" || element == "site-packages" || element == "eggs" || p != "." && strings.HasPrefix(element, ".") {
+		if ownsbom.SkipDir(element) || element == "bower_components" || element == "jspm_packages" ||
+			element == "eggs" || element == "site-packages" || element == "__pycache__" ||
+			element == "target" || p != "." && strings.HasPrefix(element, ".") {
 			return false
 		}
 	}
@@ -180,6 +211,12 @@ func (l localPaths) has(dir, rel string) bool {
 	return found
 }
 
+func (l localPaths) isManifest(name string) bool {
+	return slices.ContainsFunc(l.manifests, func(manifest string) bool {
+		return name == manifest || strings.HasPrefix(manifest, ".") && strings.HasSuffix(name, manifest)
+	})
+}
+
 // hasManifest reports whether a package lies in dir. The directory of a submodule that is not checked out is empty.
 func (l localPaths) hasManifest(dir string) bool {
 	f, err := l.root.OpenFile(dir, os.O_RDONLY|syscall.O_NONBLOCK, 0)
@@ -189,7 +226,11 @@ func (l localPaths) hasManifest(dir string) bool {
 	defer func() { _ = f.Close() }()
 	names, _ := f.Readdirnames(maxManifestEntries)
 	return slices.ContainsFunc(names, func(name string) bool {
-		return slices.ContainsFunc(l.manifests, func(manifest string) bool { return strings.HasSuffix(name, manifest) })
+		if !l.isManifest(name) {
+			return false
+		}
+		info, err := l.root.Lstat(path.Join(dir, name))
+		return err == nil && info.Mode().IsRegular()
 	})
 }
 
@@ -202,7 +243,7 @@ func readFile(root *os.Root, p string, limit int64) ([]byte, bool) {
 		return nil, false
 	}
 	defer func() { _ = f.Close() }()
-	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() || info.Size() > limit {
 		return nil, false
 	}
 	content, err := io.ReadAll(io.LimitReader(f, limit+1))

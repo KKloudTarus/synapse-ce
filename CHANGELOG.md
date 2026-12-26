@@ -516,6 +516,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   another branch was scanned later. Security Hotspots, Dependencies and Source findings cannot be
   limited to a branch and now say what they show. (#2476)
 
+- **A Rust module in a file that is not scanned no longer hides the use of a crate.** The import scan reads only
+  `.rs` files below the scanned directory. With `#[path = "tls.rs.in"] mod tls;`, or a path that leads out of the
+  directory, a crate that only this file uses could become `not_reachable`. Such a module now makes the scan partial,
+  and the scan gives no negative verdict.
+
 - **A Python command call is reported when its arguments start on the next line (#2482).**
   `generic-command-injection-sink` read only the line of the call, so `subprocess.run(` with every argument
   on the lines below, the way Black writes a long call, was not reported. A Python command call is now read
@@ -581,9 +586,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 - **A declared package that another package uses is no longer reported as not reachable.** The import analysis for
   PyPI, npm, Cargo, Composer and RubyGems looked only at first-party source. A pinned `urllib3` beside `requests` could
-  become `not_reachable`, and OpenVEX `not_affected`. The lock files now decide: a package that another one depends on
-  gets no such verdict. Neither does any package of an ecosystem when a lock file is missing, cannot be read or does
-  not name every package that the scan found. Projects with only a `requirements.txt` lose their negative verdicts,
+  become `not_reachable`, and OpenVEX `not_affected`. A negative verdict now requires SBOM dependency edges for the
+  ecosystem and lock files covering all installed packages. A dependent in either source prevents a negative
+  verdict. This also means Ruby projects with only the built-in Gemfile.lock inventory lose negative verdicts.
+  Projects with only a `requirements.txt` lose their negative verdicts,
   and so do those with a lock file of Yarn 1 or npm 6, which leaves out peer dependencies. A `not_reachable` verdict
   from an earlier scan stays in its engagement.
 

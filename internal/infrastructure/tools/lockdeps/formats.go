@@ -11,10 +11,13 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
 // tomlPackage is one [[package]] table of a lock file.
 type tomlPackage struct {
+	dir     string
 	name    string
 	version string
 	source  []string // the line that sets the source, or the lines of its table
@@ -50,6 +53,10 @@ func tomlPackages(content []byte) []tomlPackage {
 	section := ""
 	for line := range strings.Lines(string(content)) {
 		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "[") {
+			header, _, _ := strings.Cut(line, "#")
+			line = strings.TrimSpace(header)
+		}
 		if strings.HasPrefix(line, "[package.") || strings.HasPrefix(line, "[[package.") ||
 			strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") && !strings.ContainsAny(line, `"'{,`) {
 			section = strings.Trim(line, "[] ")
@@ -78,17 +85,48 @@ func tomlPackages(content []byte) []tomlPackage {
 	return packages
 }
 
-// cutOff reports whether a generated lock file ends inside a list, so that it misses dependencies of its last package.
+// cutOff rejects unfinished strings, lists and inline tables even before trailing comments.
 func cutOff(content []byte) bool {
-	text := strings.TrimRight(string(content[max(0, len(content)-maxLastLine):]), " \t\r\n,")
-	line := strings.TrimSpace(text[strings.LastIndexByte(text, '\n')+1:])
-	_, value, _ := strings.Cut(line, "=")
-	return strings.HasPrefix(line, `"`) || strings.HasPrefix(line, "{") ||
-		strings.HasPrefix(strings.TrimSpace(value), "[") && !strings.HasSuffix(line, "]")
+	var quote byte
+	closing := make([]byte, 0, 64)
+	for i := 0; i < len(content); i++ {
+		c := content[i]
+		if quote != 0 {
+			switch {
+			case c == quote:
+				quote = 0
+			case c == '\n':
+				return true
+			case c == '\\' && quote == '"':
+				i++
+			}
+			continue
+		}
+		switch c {
+		case '"', '\'':
+			quote = c
+		case '#':
+			for i < len(content) && content[i] != '\n' {
+				i++
+			}
+		case '[', '{':
+			if len(closing) == cap(closing) {
+				return true
+			}
+			if c == '{' {
+				closing = append(closing, '}')
+			} else {
+				closing = append(closing, ']')
+			}
+		case ']', '}':
+			if len(closing) == 0 || closing[len(closing)-1] != c {
+				return true
+			}
+			closing = closing[:len(closing)-1]
+		}
+	}
+	return len(closing) != 0 || quote != 0
 }
-
-// maxLastLine bounds the end of a file that cutOff reads.
-const maxLastLine = 64 << 10
 
 func firstString(text string) string {
 	for first := range tomlStrings(text) {
@@ -101,12 +139,17 @@ func firstString(text string) string {
 var requirementRE = regexp.MustCompile(`^\s*([A-Za-z0-9][A-Za-z0-9._-]*)`)
 
 // listedRequirements passes on the names in the list `dependencies = [...]` of a package.
-func (p tomlPackage) listedRequirements(depend func(string)) {
+func (p tomlPackage) listedRequirements(depend func(string)) bool {
 	open := false
 	for _, line := range p.lines {
 		if key, _, found := strings.Cut(line, "="); found && !open && strings.TrimSpace(key) == "dependencies" {
 			open = true
-			_, line, _ = strings.Cut(line, "[")
+			_, value, _ := strings.Cut(line, "=")
+			value = strings.TrimSpace(value)
+			if !strings.HasPrefix(value, "[") {
+				return false
+			}
+			line = value[1:]
 		}
 		if !open {
 			continue
@@ -116,35 +159,80 @@ func (p tomlPackage) listedRequirements(depend func(string)) {
 				depend(name[1])
 			}
 		}
-		open = !strings.HasSuffix(strings.TrimSuffix(line, ","), "]")
+		quote := byte(0)
+		for i := 0; i < len(line); i++ {
+			c := line[i]
+			if quote != 0 {
+				if c == '\\' && quote == '"' {
+					i++
+				} else if c == quote {
+					quote = 0
+				}
+			} else if c == '"' || c == '\'' {
+				quote = c
+			} else if c == '#' {
+				break
+			} else if c == ']' {
+				rest := strings.TrimSpace(line[i+1:])
+				if rest != "" && rest[0] != '#' {
+					return false
+				}
+				open = false
+				break
+			} else if c != ' ' && c != '\t' && c != '\r' && c != '\n' && c != ',' {
+				return false
+			}
+		}
+		if quote != 0 {
+			return false
+		}
 	}
+	return !open
 }
 
 // readCargo leaves the packages without a source to finish. Cargo.lock does not say where they lie.
 func readCargo(content []byte, _ func(string) bool, out *found) bool {
 	for _, p := range tomlPackages(content) {
+		if out.locked[ports.LockedPackage(out.name(p.name), p.version)] {
+			if out.duplicateCrates == nil {
+				out.duplicateCrates = map[[2]string]bool{}
+			}
+			out.duplicateCrates[[2]string{p.name, p.version}] = true
+		}
 		out.lock(p.name, p.version)
-		if len(p.source) > 0 {
-			p.listedRequirements(out.depend)
-		} else {
+		depend := out.depend
+		if len(p.source) == 0 {
+			depend = func(string) {}
+			p.dir = out.dir
 			out.unplaced = append(out.unplaced, p)
+		}
+		if !p.listedRequirements(depend) {
+			return false
 		}
 	}
 	return !cutOff(content)
 }
 
-// readCrate records the name of a crate whose source is in the tree. A name in another form is not found, and then the
-// dependencies of the crate count.
+// Only a matching local crate can account for a source-less lock entry.
 func readCrate(content []byte, _ func(string) bool, out *found) bool {
 	inside := false
+	var name, version string
 	for line := range strings.Lines(string(content)) {
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "[") {
 			section, _, _ := strings.Cut(line, "#")
 			inside = strings.TrimSpace(section) == "[package]"
-		} else if key, value, _ := strings.Cut(line, "="); inside && strings.TrimSpace(key) == "name" {
-			out.crates[out.name(firstString(value))] = true
+		} else if key, value, _ := strings.Cut(line, "="); inside {
+			switch strings.TrimSpace(key) {
+			case "name":
+				name = firstString(value)
+			case "version":
+				version = firstString(value)
+			}
 		}
+	}
+	if name != "" {
+		out.crates[out.dir] = [2]string{name, version}
 	}
 	return true
 }
@@ -153,7 +241,9 @@ func readPDM(content []byte, local func(string) bool, out *found) bool {
 	for _, p := range tomlPackages(content) {
 		out.lock(p.name, p.version)
 		if !localPath(p.lines, local, pathKeyRE) {
-			p.listedRequirements(out.depend)
+			if !p.listedRequirements(out.depend) {
+				return false
+			}
 		}
 	}
 	return !cutOff(content)
@@ -176,7 +266,7 @@ func localPath(lines []string, local func(string) bool, key *regexp.Regexp) bool
 }
 
 // uvNameRE matches the name in an entry such as { name = "requests", specifier = ">=2" }.
-var uvNameRE = regexp.MustCompile(`\{\s*name\s*=\s*"([^"]*)"`)
+var uvNameRE = regexp.MustCompile(`(?:^|[,{])\s*["']?name["']?\s*=\s*["']([^"']+)["']`)
 
 func readUV(content []byte, local func(string) bool, out *found) bool {
 	for _, p := range tomlPackages(content) {
@@ -194,7 +284,7 @@ func readUV(content []byte, local func(string) bool, out *found) bool {
 }
 
 // tomlKeyRE matches a key at the start of a line.
-var tomlKeyRE = regexp.MustCompile(`^"?([A-Za-z0-9][A-Za-z0-9._-]*)"?\s*=`)
+var tomlKeyRE = regexp.MustCompile(`^["']?([A-Za-z0-9][A-Za-z0-9._-]*)["']?\s*=`)
 
 func readPoetry(content []byte, local func(string) bool, out *found) bool {
 	for _, p := range tomlPackages(content) {
@@ -244,13 +334,14 @@ func readGemfile(content []byte, local func(string) bool, out *found) bool {
 }
 
 // readComposer counts a package also when another one requires a name that it provides or replaces.
-func readComposer(content []byte, _ func(string) bool, out *found) bool {
+func readComposer(content []byte, local func(string) bool, out *found) bool {
 	type pkg struct {
 		Name    string
 		Version string
-		Require looseMap
-		Provide looseMap
-		Replace looseMap
+		Require composerMap
+		Provide composerMap
+		Replace composerMap
+		Dist    struct{ Type, URL string }
 	}
 	var lock struct {
 		Packages    []pkg `json:"packages"`
@@ -263,13 +354,16 @@ func readComposer(content []byte, _ func(string) bool, out *found) bool {
 	required := map[string]bool{}
 	for _, p := range packages {
 		out.lock(p.Name, p.Version)
+		if p.Dist.Type == "path" && local(p.Dist.URL) {
+			continue
+		}
 		for name := range p.Require {
 			required[strings.ToLower(name)] = true
 			out.depend(name)
 		}
 	}
 	for _, p := range packages {
-		for _, names := range []looseMap{p.Provide, p.Replace} {
+		for _, names := range []composerMap{p.Provide, p.Replace} {
 			for name := range names {
 				if required[strings.ToLower(name)] {
 					out.depend(p.Name)
@@ -280,12 +374,21 @@ func readComposer(content []byte, _ func(string) bool, out *found) bool {
 	return true
 }
 
-// looseMap is an object of names. PHP writes an empty one as a list, and old npm locks write true.
-type looseMap map[string]any
+// PHP can encode an empty dependency map as an empty list.
+type composerMap dependencyMap
 
-func (m *looseMap) UnmarshalJSON(data []byte) error {
-	if data[0] != '{' {
+func (m *composerMap) UnmarshalJSON(data []byte) error {
+	if data[0] == '[' && len(bytes.TrimSpace(data[1:len(data)-1])) == 0 {
 		return nil
+	}
+	return (*dependencyMap)(m).UnmarshalJSON(data)
+}
+
+type dependencyMap map[string]any
+
+func (m *dependencyMap) UnmarshalJSON(data []byte) error {
+	if data[0] != '{' {
+		return errors.New("invalid dependency map")
 	}
 	return json.Unmarshal(data, (*map[string]any)(m))
 }
@@ -298,7 +401,7 @@ func (f *found) dependNPM(name, value string) {
 	}
 }
 
-func (f *found) dependNPMSets(sets ...looseMap) {
+func (f *found) dependNPMSets(sets ...dependencyMap) {
 	for _, set := range sets {
 		for name, value := range set {
 			text, _ := value.(string)
@@ -320,12 +423,13 @@ func npmTarget(value string) string {
 
 type npmV1 struct {
 	Version      string
-	Requires     looseMap
+	Requires     any // legacy locks can also write true
 	Dependencies map[string]npmV1
 }
 
 func (d npmV1) read(out *found) {
-	out.dependNPMSets(d.Requires)
+	requires, _ := d.Requires.(map[string]any)
+	out.dependNPMSets(requires)
 	for name, child := range d.Dependencies {
 		out.lock(name, child.Version)
 		child.read(out)
@@ -338,10 +442,10 @@ func readNPM(content []byte, local func(string) bool, out *found) bool {
 			Name                 string
 			Version              string
 			Link                 bool
-			Dependencies         looseMap
-			OptionalDependencies looseMap
-			PeerDependencies     looseMap
-			DevDependencies      looseMap // only of a workspace
+			DevDependencies      dependencyMap
+			Dependencies         dependencyMap
+			OptionalDependencies dependencyMap
+			PeerDependencies     dependencyMap
 		}
 		Dependencies map[string]npmV1
 	}
@@ -389,7 +493,7 @@ func readYarn(content []byte, local func(string) bool, out *found) bool {
 			peers = peers || text == "__metadata:"
 			for descriptor := range strings.SplitSeq(strings.Trim(text, `":`), ",") {
 				descriptor = strings.Trim(descriptor, `" `)
-				if _, dir, ok := strings.Cut(descriptor, "@workspace:"); ok && (dir == "." || local(dir)) {
+				if _, dir, ok := strings.Cut(descriptor, "@workspace:"); ok && local(dir) {
 					own = true
 				}
 				if i := strings.Index(descriptor[min(1, len(descriptor)):], "@"); i >= 0 {
@@ -411,6 +515,9 @@ func readYarn(content []byte, local func(string) bool, out *found) bool {
 					out.lock(name, m[2])
 				}
 			case "resolution": // it differs from the names when the project overrides the package
+				if _, workspace, ok := strings.Cut(m[2], "@workspace:"); ok {
+					own = local(workspace)
+				}
 				if target := npmTarget(m[2]); target != "" {
 					for _, name := range names {
 						out.alias(name, target)
@@ -566,25 +673,29 @@ func bunName(slot string) string {
 
 func readBun(content []byte, local func(string) bool, out *found) bool {
 	content = withoutTrailingCommas(content)
-	type dependencies struct {
-		Dependencies         looseMap `json:"dependencies"`
-		OptionalDependencies looseMap `json:"optionalDependencies"`
-		PeerDependencies     looseMap `json:"peerDependencies"`
-		DevDependencies      looseMap `json:"devDependencies"` // only of a workspace
+	type deps struct {
+		Dependencies         dependencyMap `json:"dependencies"`
+		DevDependencies      dependencyMap `json:"devDependencies"`
+		OptionalDependencies dependencyMap `json:"optionalDependencies"`
+		PeerDependencies     dependencyMap `json:"peerDependencies"`
 	}
 	var lock struct {
-		Workspaces map[string]dependencies      `json:"workspaces"`
 		Packages   map[string][]json.RawMessage `json:"packages"`
+		Workspaces map[string]json.RawMessage   `json:"workspaces"`
 	}
 	if json.Unmarshal(content, &lock) != nil {
 		return false
 	}
-	depend := func(d dependencies) {
-		out.dependNPMSets(d.Dependencies, d.OptionalDependencies, d.PeerDependencies, d.DevDependencies)
-	}
-	for dir, d := range lock.Workspaces {
-		if dir != "" && !local(dir) {
-			depend(d)
+	for dir, raw := range lock.Workspaces {
+		var workspace deps
+		if len(raw) == 0 || raw[0] != '{' || json.Unmarshal(raw, &workspace) != nil {
+			return false
+		}
+		if dir == "" {
+			dir = "."
+		}
+		if !local(dir) {
+			out.dependNPMSets(workspace.Dependencies, workspace.DevDependencies, workspace.OptionalDependencies, workspace.PeerDependencies)
 		}
 	}
 	for slot, p := range lock.Packages {
@@ -596,13 +707,16 @@ func readBun(content []byte, local func(string) bool, out *found) bool {
 			out.lock(id[:i+1], id[i+2:])
 			out.alias(bunName(slot), id[:i+1])
 		}
-		if strings.Contains(id, "@workspace:") {
+		if _, workspace, ok := strings.Cut(id, "@workspace:"); ok && local(workspace) {
 			continue
 		}
 		for _, field := range p[1:] {
-			var deps dependencies
-			if field[0] == '{' && json.Unmarshal(field, &deps) == nil {
-				depend(deps)
+			var dependencies deps
+			if field[0] == '{' {
+				if json.Unmarshal(field, &dependencies) != nil {
+					return false
+				}
+				out.dependNPMSets(dependencies.Dependencies, dependencies.DevDependencies, dependencies.OptionalDependencies, dependencies.PeerDependencies)
 			}
 		}
 	}
