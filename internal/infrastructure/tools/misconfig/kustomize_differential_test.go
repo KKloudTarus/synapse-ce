@@ -519,13 +519,13 @@ func buildBaseResourceYAML(rng *rand.Rand, r genResource) string {
 	case r.isWorkload:
 		var ps strings.Builder
 		if rng.Intn(3) == 0 {
-			ps.WriteString(fmt.Sprintf("hostNetwork: %v\n", rng.Intn(4) == 0))
+			fmt.Fprintf(&ps, "hostNetwork: %v\n", rng.Intn(4) == 0)
 		}
 		if rng.Intn(3) == 0 {
-			ps.WriteString(fmt.Sprintf("hostPID: %v\n", rng.Intn(4) == 0))
+			fmt.Fprintf(&ps, "hostPID: %v\n", rng.Intn(4) == 0)
 		}
 		if rng.Intn(4) == 0 {
-			ps.WriteString(fmt.Sprintf("hostIPC: %v\n", rng.Intn(4) == 0))
+			fmt.Fprintf(&ps, "hostIPC: %v\n", rng.Intn(4) == 0)
 		}
 		if r.kind == "Job" || r.kind == "CronJob" {
 			ps.WriteString("restartPolicy: Never\n")
@@ -543,14 +543,14 @@ func buildBaseResourceYAML(rng *rand.Rand, r genResource) string {
 			ps.WriteString("    image: " + img + "\n")
 			if rng.Intn(2) == 0 {
 				ps.WriteString("    securityContext:\n")
-				ps.WriteString(fmt.Sprintf("      privileged: %v\n", rng.Intn(5) == 0))
-				ps.WriteString(fmt.Sprintf("      allowPrivilegeEscalation: %v\n", rng.Intn(5) == 0))
+				fmt.Fprintf(&ps, "      privileged: %v\n", rng.Intn(5) == 0)
+				fmt.Fprintf(&ps, "      allowPrivilegeEscalation: %v\n", rng.Intn(5) == 0)
 				if rng.Intn(2) == 0 {
 					uid := 1000
 					if rng.Intn(5) == 0 {
 						uid = 0
 					}
-					ps.WriteString(fmt.Sprintf("      runAsUser: %d\n", uid))
+					fmt.Fprintf(&ps, "      runAsUser: %d\n", uid)
 				}
 				if rng.Intn(3) == 0 {
 					ps.WriteString("      capabilities:\n        drop:\n          - ALL\n")
@@ -808,6 +808,9 @@ func TestKustomizeDifferential(t *testing.T) {
 		if err != nil {
 			t.Fatalf("invalid SYNAPSE_KUSTOMIZE_DIFF_SEEDS: %v", err)
 		}
+		if v <= 0 {
+			t.Fatal("SYNAPSE_KUSTOMIZE_DIFF_SEEDS must be positive")
+		}
 		numSeeds = v
 	}
 
@@ -875,7 +878,6 @@ func TestKustomizeDifferential(t *testing.T) {
 		defer f.Close()
 		outFile = f
 		outWriter = bufio.NewWriter(outFile)
-		defer outWriter.Flush()
 		outEnc = json.NewEncoder(outWriter)
 	}
 
@@ -967,6 +969,14 @@ func TestKustomizeDifferential(t *testing.T) {
 			if err := outEnc.Encode(diffResultRecord{Seed: seed, Findings: recs}); err != nil {
 				t.Fatal(err)
 			}
+		}
+	}
+	if renderedOK == 0 {
+		t.Fatal("no valid overlays were processed")
+	}
+	if outWriter != nil {
+		if err := outWriter.Flush(); err != nil {
+			t.Fatalf("flush differential results: %v", err)
 		}
 	}
 	t.Logf("processed %d/%d valid overlays (%d findings, %d suspicious lines)", renderedOK, numSeeds, totalFindings, wrongLines)

@@ -6,10 +6,12 @@ import (
 	"maps"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // TestKustomizeAttributionRegressions covers minimal overlays isolated from differential testing against
-// pre-#2489 attribution: prefix strategic-merge patches around JSON 6902 container edits, JSON 6902
+// earlier attribution: prefix strategic-merge patches around JSON 6902 container edits, JSON 6902
 // list-item tracking across subsequent reorders, JSON 6902 ancestor writes omitting a reported child,
 // JSON 6902 metadata.namespace removals/replacements, and unpinned merge patches into container resources.
 func TestKustomizeAttributionRegressions(t *testing.T) {
@@ -446,6 +448,58 @@ func TestKustomizeAttributionRegressions(t *testing.T) {
 				if !maps.Equal(where, chk.want) {
 					t.Errorf("rule %s: got %v, want %v", chk.rule, where, chk.want)
 				}
+			}
+		})
+	}
+}
+
+func TestListHistoryChargesResolvedMappingsAndShifts(t *testing.T) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte("items: [{name: app}]"), &doc); err != nil {
+		t.Fatal(err)
+	}
+	root := doc.Content[0]
+	list := []pathSeg{{key: "items"}}
+	var mapping yaml.Node
+	var fields strings.Builder
+	for i := range 128 {
+		fmt.Fprintf(&fields, "field%d: value\n", i)
+	}
+	if err := yaml.Unmarshal([]byte(fields.String()+"name: app"), &mapping); err != nil {
+		t.Fatal(err)
+	}
+	alias := &yaml.Node{Kind: yaml.AliasNode, Alias: mapping.Content[0]}
+	budget := func() *nodeSteps { return &nodeSteps{ctx: t.Context(), left: 220, share: 220} }
+	steps := budget()
+	if _, _, ok := uniqueItemNames(steps, &yaml.Node{Kind: yaml.SequenceNode, Content: []*yaml.Node{alias}}); ok || !steps.spent() {
+		t.Error("alias bypassed the sequence walk budget")
+	}
+	v := k8sListItems{steps: budget()}
+	op := k8sJSONOp{verb: "replace", path: []string{"items", "0"}, value: alias}
+	if v.pointsAt(op, 0, 0, 1, []pathSeg{{key: "items"}, {item: true, name: "other"}}) || !v.steps.spent() {
+		t.Error("item lookup bypassed the alias budget")
+	}
+	var inserts, deletes []k8sJSONOp
+	for i := range 32 {
+		value := &yaml.Node{Kind: yaml.MappingNode, Content: []*yaml.Node{
+			{Kind: yaml.ScalarNode, Value: "name"}, {Kind: yaml.ScalarNode, Value: fmt.Sprintf("app%d", i)},
+		}}
+		deletes = append(deletes, k8sJSONOp{verb: "add", path: []string{"items", "-"}, value: value})
+		inserts = append(inserts, k8sJSONOp{verb: "add", path: []string{"items", "0"}, value: value})
+	}
+	for range 32 {
+		deletes = append(deletes, k8sJSONOp{verb: "remove", path: []string{"items", "0"}})
+	}
+	for name, ops := range map[string][]k8sJSONOp{
+		"front deletes": deletes,
+		"replace alias": {{verb: "replace", path: []string{"items", "0"}, value: alias}},
+		"front inserts": inserts,
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := k8sListItems{steps: budget(), r: &k8sAttrResource{decl: k8sDecl{node: root}, patches: &k8sPatchList{k8sPatchLayer: &k8sPatchLayer{ops: ops}}}}
+			v.history(list)
+			if !v.steps.spent() {
+				t.Error("list replay bypassed work budget")
 			}
 		})
 	}

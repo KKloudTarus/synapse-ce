@@ -49,6 +49,8 @@ type k8sListHistory struct {
 	changes        []k8sListChange
 	lowFrom, lowTo []int             // the lowest index changes[i:] and changes[:i+1] change
 	itemNames      map[[2]int]string // [order, op] -> exact item name for an op indexing into list
+	namesUncertain bool
+	invalidNames   map[string]bool
 }
 
 // changedAfter reports whether a change after the step at order and op may have moved or replaced the item at index n.
@@ -106,6 +108,16 @@ func (v *k8sListItems) history(list []pathSeg) k8sListHistory {
 	slices.SortFunc(all, func(a, b orderedPatch) int { return a.p.order - b.p.order })
 
 	var h k8sListHistory
+	invalidateNames := func() {
+		h.itemNames = nil
+		h.namesUncertain = true
+	}
+	invalidateName := func(name string) {
+		if h.invalidNames == nil {
+			h.invalidNames = map[string]bool{}
+		}
+		h.invalidNames[name] = true
+	}
 	var cur []string
 	var seen map[string]bool
 	tracking := !slices.ContainsFunc(list, func(s pathSeg) bool { return s.item })
@@ -131,6 +143,30 @@ scan:
 				continue
 			}
 			h.changes = append(h.changes, k8sListChange{p.order, 0, 0})
+			// A built-in strategic merge keeps existing item names even when it reorders them.
+			seq, present, clean := walkNamedSeq(v.steps, p.smp, list, true)
+			if namedList && present && clean {
+				for _, item := range seq.Content {
+					item = resolveAlias(item)
+					if item == nil || item.Kind != yaml.MappingNode || !v.steps.take(1+len(item.Content)) {
+						clean = false
+						break
+					}
+					name := scalarChild(item, "name")
+					if name == "" {
+						clean = false
+						break
+					}
+					if hasSpecialKey(item, true) {
+						invalidateName(name)
+					}
+				}
+			} else {
+				clean = false
+			}
+			if !clean {
+				invalidateNames()
+			}
 			tracking = false
 			continue
 		}
@@ -141,6 +177,24 @@ scan:
 			low, changed := op.changes(list)
 			if changed {
 				h.changes = append(h.changes, k8sListChange{p.order, i, low})
+				if !entry.pinned {
+					invalidateNames()
+				} else if op.verb != "add" || len(op.path) != len(list)+1 {
+					switch {
+					case op.verb == "move" && len(op.path) == len(list)+1 && len(op.from) == 1 &&
+						along(op.from[0], list) && len(op.from[0]) == len(list)+1:
+						// Moving an item preserves its name.
+					case tracking && len(op.path) >= len(list)+1 && along(op.path, list):
+						n, err := strconv.Atoi(op.path[len(list)])
+						if err != nil || n < 0 || n >= len(cur) {
+							invalidateNames()
+						} else {
+							invalidateName(cur[n])
+						}
+					default:
+						invalidateNames()
+					}
+				}
 			}
 			if !tracking {
 				continue
@@ -184,29 +238,25 @@ scan:
 			case len(op.path) == len(list)+1:
 				seg := op.path[len(list)]
 				n, err := strconv.Atoi(seg)
-				val := resolveAlias(op.value)
-				itemName := func() string {
-					if val == nil || val.Kind != yaml.MappingNode || hasSpecialKey(val, false) {
-						return ""
-					}
-					return scalarChild(val, "name")
-				}
 				switch op.verb {
 				case "add":
-					name := itemName()
+					name := listItemName(v.steps, op.value, false)
 					if name == "" || seen[name] {
 						tracking = false
 					} else if seg == "-" {
 						cur = append(cur, name)
 						seen[name] = true
 					} else if err == nil && n >= 0 && n <= len(cur) {
+						if !v.steps.take(len(cur) - n) {
+							break scan
+						}
 						cur = slices.Insert(cur, n, name)
 						seen[name] = true
 					} else {
 						tracking = false
 					}
 				case "replace":
-					name := itemName()
+					name := listItemName(v.steps, op.value, false)
 					if err != nil || n < 0 || n >= len(cur) || name == "" || (name != cur[n] && seen[name]) {
 						tracking = false
 					} else {
@@ -219,6 +269,9 @@ scan:
 						tracking = false
 					} else {
 						delete(seen, cur[n])
+						if !v.steps.take(len(cur) - n - 1) {
+							break scan
+						}
 						cur = slices.Delete(cur, n, n+1)
 					}
 				default:
@@ -293,7 +346,7 @@ func hasSpecialKey(n *yaml.Node, directives bool) bool {
 func walkNamedSeq(steps *nodeSteps, root *yaml.Node, list []pathSeg, directives bool) (seq *yaml.Node, present, clean bool) {
 	n := resolveAlias(root)
 	for _, seg := range list {
-		if n == nil || n.Kind != yaml.MappingNode || hasSpecialKey(n, directives) || !steps.take(1) {
+		if n == nil || n.Kind != yaml.MappingNode || !steps.take(1+len(n.Content)/2) || hasSpecialKey(n, directives) {
 			return nil, true, false
 		}
 		var next *yaml.Node
@@ -311,25 +364,31 @@ func walkNamedSeq(steps *nodeSteps, root *yaml.Node, list []pathSeg, directives 
 		}
 		n = next
 	}
-	if n.Kind != yaml.SequenceNode {
+	if n == nil || n.Kind != yaml.SequenceNode {
 		return nil, true, false
 	}
 	return n, true, true
 }
 
+// Each mapping pair can be visited by both hasSpecialKey and scalarChild.
+// Charge the target, since many operations may refer to it through aliases.
+func listItemName(steps *nodeSteps, item *yaml.Node, directives bool) string {
+	m := resolveAlias(item)
+	if m == nil || m.Kind != yaml.MappingNode || !steps.take(1+len(m.Content)) || hasSpecialKey(m, directives) {
+		return ""
+	}
+	return scalarChild(m, "name")
+}
+
 // uniqueItemNames extracts the unique non-empty names of a sequence of plain mappings.
 func uniqueItemNames(steps *nodeSteps, seq *yaml.Node) ([]string, map[string]bool, bool) {
+	if !steps.take(len(seq.Content)) {
+		return nil, nil, false
+	}
 	names := make([]string, 0, len(seq.Content))
 	seen := make(map[string]bool, len(seq.Content))
 	for _, c := range seq.Content {
-		if !steps.take(1 + len(c.Content)) {
-			return nil, nil, false
-		}
-		c = resolveAlias(c)
-		if c == nil || c.Kind != yaml.MappingNode || hasSpecialKey(c, false) {
-			return nil, nil, false
-		}
-		name := scalarChild(c, "name")
+		name := listItemName(steps, c, false)
 		if name == "" || seen[name] {
 			return nil, nil, false
 		}
@@ -347,11 +406,7 @@ func smpPrefixNoop(steps *nodeSteps, smp *yaml.Node, list []pathSeg, cur []strin
 		return false
 	}
 	for k, c := range seq.Content {
-		if !steps.take(1 + len(c.Content)) {
-			return false
-		}
-		c = resolveAlias(c)
-		if c == nil || c.Kind != yaml.MappingNode || hasSpecialKey(c, true) || scalarChild(c, "name") != cur[k] {
+		if listItemName(steps, c, true) != cur[k] {
 			return false
 		}
 	}
@@ -460,14 +515,17 @@ func (v *k8sListItems) pointsAt(o k8sJSONOp, order, op, j int, path []pathSeg) b
 	}
 	if j == len(o.path)-1 {
 		// The item it writes, by the name it gives it, when no other rendered item has that name.
-		if val := resolveAlias(o.value); val != nil && val.Kind == yaml.MappingNode {
-			if name := scalarChild(val, "name"); name != "" {
-				if ps.name != name {
-					return false
-				}
-				if v.unique(list, name) {
-					return true
-				}
+		name := listItemName(v.steps, o.value, false)
+		if v.steps.spent() {
+			return false
+		}
+		if name != "" {
+			if ps.name != name {
+				return false
+			}
+			history := v.of(list)
+			if !history.namesUncertain && !history.invalidNames[name] && v.unique(list, name) {
+				return true
 			}
 		}
 	}
@@ -480,10 +538,10 @@ func (v *k8sListItems) pointsAt(o k8sJSONOp, order, op, j int, path []pathSeg) b
 		return n == ps.index
 	}
 	if j < len(o.path)-1 {
-		if name, ok := history.itemNames[[2]int{order, op}]; ok {
+		if name, ok := history.itemNames[[2]int{order, op}]; ok && !history.invalidNames[name] {
 			return ps.name == name && v.unique(list, name)
 		}
-		if !history.changedBefore(order, op, n) {
+		if !history.namesUncertain && !history.invalidNames[ps.name] && !history.changedBefore(order, op, n) {
 			// The operation found the item the declaration has at that index, and went into it.
 			if name := v.baseName(list, n); name != "" {
 				return ps.name == name && v.unique(list, name)
@@ -499,7 +557,7 @@ func (v *k8sListItems) baseName(list []pathSeg, n int) string {
 	if !ok || seq.Kind != yaml.SequenceNode || n >= len(seq.Content) {
 		return ""
 	}
-	return scalarChild(seq.Content[n], "name")
+	return listItemName(v.steps, seq.Content[n], false)
 }
 
 // unique reports whether exactly one item of the rendered list has the name, so the name tells which one it is.
@@ -519,10 +577,11 @@ func (v *k8sListItems) unique(list []pathSeg, name string) bool {
 	}
 	count := 0
 	for _, c := range seq.Content {
-		if !v.steps.take(1 + len(c.Content)) {
+		item := listItemName(v.steps, c, false)
+		if v.steps.spent() {
 			return false
 		}
-		if scalarChild(c, "name") == name {
+		if item == name {
 			count++
 		}
 	}

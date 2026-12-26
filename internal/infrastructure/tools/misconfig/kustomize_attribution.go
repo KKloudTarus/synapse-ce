@@ -1217,7 +1217,11 @@ func (r *k8sAttrResource) mayReset(items *k8sListItems, path []pathSeg) bool {
 		same := 0
 		if _, list, _ := locatePath(steps, r.decl.node, c[:last], 0); resolveAlias(list) != nil {
 			for _, item := range resolveAlias(list).Content {
-				if steps.take(1+len(item.Content)) && scalarChild(item, "name") == c[last].name {
+				name := listItemName(steps, item, false)
+				if steps.spent() {
+					return true
+				}
+				if name != "" && name == c[last].name {
 					same++
 				}
 			}
@@ -1394,6 +1398,13 @@ func (p *k8sPatchLayer) namespaceEffect(steps *nodeSteps, anyMeta bool) (int, bo
 		if !steps.take(1) {
 			return 0, true
 		}
+		if op.verb == "move" {
+			for _, from := range op.from {
+				if len(from) == 0 || len(from) == 1 && from[0] == "metadata" || len(from) == 2 && from[0] == "metadata" && from[1] == "namespace" {
+					return op.line, true
+				}
+			}
+		}
 		if len(op.path) > 2 || len(op.path) >= 1 && op.path[0] != "metadata" || len(op.path) == 2 && op.path[1] != "namespace" {
 			continue
 		}
@@ -1443,10 +1454,11 @@ func scalarChild(m *yaml.Node, key string) string {
 
 // locatePath walks a mapping along path and returns the line of the final key (or item) and its value.
 func locatePath(steps *nodeSteps, n *yaml.Node, path []pathSeg, depth int) (int, *yaml.Node, bool) {
+	n = resolveAlias(n)
 	if n == nil || depth > maxLocatorDepth || !steps.take(1) {
 		return 0, nil, false
 	}
-	if len(path) == 0 {
+	if len(path) < 1 {
 		return n.Line, n, true
 	}
 	seg := path[0]
@@ -1457,6 +1469,10 @@ func locatePath(steps *nodeSteps, n *yaml.Node, path []pathSeg, depth int) (int,
 		var item *yaml.Node
 		if seg.name != "" {
 			for _, c := range n.Content {
+				c = resolveAlias(c)
+				if c == nil {
+					return 0, nil, false
+				}
 				if !steps.take(1 + len(c.Content)) {
 					return 0, nil, false
 				}
