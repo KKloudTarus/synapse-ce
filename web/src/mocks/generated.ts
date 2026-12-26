@@ -5867,7 +5867,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         "digest": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
         "policy": {
           "dispositions": {
-            "demo": "allow"
+            "process.env": "drop"
           },
           "hash_salt": "demo",
           "max_arg_count": 3,
@@ -5884,7 +5884,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         "digest": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
         "policy": {
           "dispositions": {
-            "demo": "allow"
+            "process.env": "drop"
           },
           "hash_salt": "demo",
           "max_arg_count": 3,
@@ -5901,7 +5901,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         "digest": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
         "policy": {
           "dispositions": {
-            "demo": "allow"
+            "process.env": "drop"
           },
           "hash_salt": "demo",
           "max_arg_count": 3,
@@ -5921,7 +5921,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       "digest": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
       "policy": {
         "dispositions": {
-          "demo": "allow"
+          "process.env": "drop"
         },
         "hash_salt": "demo",
         "max_arg_count": 3,
@@ -5940,7 +5940,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       "digest": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
       "policy": {
         "dispositions": {
-          "demo": "allow"
+          "process.env": "drop"
         },
         "hash_salt": "demo",
         "max_arg_count": 3,
@@ -13994,7 +13994,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       "digest": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
       "policy": {
         "dispositions": {
-          "demo": "allow"
+          "process.env": "drop"
         },
         "hash_salt": "demo",
         "max_arg_count": 3,
@@ -14014,7 +14014,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       "digest": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
       "policy": {
         "dispositions": {
-          "demo": "allow"
+          "process.env": "drop"
         },
         "hash_salt": "demo",
         "max_arg_count": 3,
