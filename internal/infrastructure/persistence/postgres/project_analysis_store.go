@@ -30,11 +30,19 @@ type ProjectAnalysisStore struct{ pool *pgxpool.Pool }
 // wholeProject excludes the analyses Analysis.ChangedLinesOnly reports.
 // It reads the payload, which can be hundreds of kilobytes, so a query that uses it walks an index from the
 // newest analysis and stops at the first match.
-const wholeProject = ` AND NOT payload @> '{"rating":{"gaps":[{"missing":[{"check":"static_analysis","reason":"changed_lines"}]}]}}'`
+const wholeProject = ` AND NOT payload` + wholePredicate
+const wholeSummary = ` AND NOT list_summary` + wholePredicate
+const wholePredicate = ` @> '{"rating":{"gaps":[{"missing":[{"check":"static_analysis","reason":"changed_lines"}]}]}}'`
 
 const latestForProjectsSQL = `SELECT p.project_id, latest.payload FROM unnest($2::text[]) AS p(project_id)
 	CROSS JOIN LATERAL (
 		SELECT payload FROM project_analyses WHERE tenant_id=$1 AND project_id=p.project_id` + wholeProject + `
+		ORDER BY created_at DESC, id COLLATE "C" DESC LIMIT 1
+	) AS latest`
+
+const latestSummariesSQL = `SELECT p.project_id, latest.list_summary FROM unnest($2::text[]) AS p(project_id)
+	CROSS JOIN LATERAL (
+		SELECT list_summary FROM project_analyses WHERE tenant_id=$1 AND project_id=p.project_id` + wholeSummary + `
 		ORDER BY created_at DESC, id COLLATE "C" DESC LIMIT 1
 	) AS latest`
 
@@ -92,16 +100,34 @@ func (r *ProjectAnalysisStore) SaveWithResult(ctx context.Context, analysis proj
 		return fmt.Errorf("marshal project analysis: %w", err)
 	}
 	return requireTenant(ctx, r.pool, shared.ID(analysis.TenantID), func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `INSERT INTO project_analyses (id, tenant_id, project_id, branch, created_at, payload, result)
-			VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (id) DO NOTHING`,
-			analysis.ID, analysis.TenantID, analysis.ProjectID, analysis.Branch(), analysis.CreatedAt, payload, result); err != nil {
-			return fmt.Errorf("insert project analysis: %w", err)
+		inserted, err := insertProjectAnalysis(ctx, tx, analysis, payload, result)
+		if err != nil || !inserted {
+			return err
 		}
-		return nil
+		_, err = indexBranchIssues(ctx, tx, analysis, result, nil)
+		return err
 	})
 }
 
+func insertProjectAnalysis(ctx context.Context, tx pgx.Tx, analysis projectanalysis.Analysis, payload, result []byte) (bool, error) {
+	tag, err := tx.Exec(ctx, `INSERT INTO project_analyses (id, tenant_id, project_id, branch, created_at, payload, result, branch_indexed)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,true) ON CONFLICT (id) DO NOTHING`,
+		analysis.ID, analysis.TenantID, analysis.ProjectID, analysis.Branch(), analysis.CreatedAt, payload, result)
+	if err != nil {
+		return false, fmt.Errorf("insert project analysis: %w", err)
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
 func (r *ProjectAnalysisStore) LatestForProjects(ctx context.Context, tenantID shared.ID, projectIDs []shared.ID) (map[shared.ID]projectanalysis.Analysis, error) {
+	return r.latestForProjects(ctx, tenantID, projectIDs, latestForProjectsSQL)
+}
+
+func (r *ProjectAnalysisStore) LatestProjectSummaries(ctx context.Context, tenantID shared.ID, projectIDs []shared.ID) (map[shared.ID]projectanalysis.Analysis, error) {
+	return r.latestForProjects(ctx, tenantID, projectIDs, latestSummariesSQL)
+}
+
+func (r *ProjectAnalysisStore) latestForProjects(ctx context.Context, tenantID shared.ID, projectIDs []shared.ID, query string) (map[shared.ID]projectanalysis.Analysis, error) {
 	ids := make([]string, len(projectIDs))
 	for i, id := range projectIDs {
 		ids[i] = id.String()
@@ -111,7 +137,7 @@ func (r *ProjectAnalysisStore) LatestForProjects(ctx context.Context, tenantID s
 	}
 	out := map[shared.ID]projectanalysis.Analysis{}
 	if err := requireTenant(ctx, r.pool, tenantID, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, latestForProjectsSQL, tenantID.String(), ids)
+		rows, err := tx.Query(ctx, query, tenantID.String(), ids)
 		if err != nil {
 			return fmt.Errorf("list latest project analyses: %w", err)
 		}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -52,15 +53,19 @@ func (r *ProjectAnalysisStore) SaveWithResultAndProjections(ctx context.Context,
 	// One tenant-bound transaction for the analysis and both projections: a projection failure
 	// still rolls the analysis back, and every table it writes is RLS-protected.
 	return requireTenant(ctx, r.pool, shared.ID(analysis.TenantID), func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `INSERT INTO project_analyses (id, tenant_id, project_id, branch, created_at, payload, result)
-			VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (id) DO NOTHING`,
-			analysis.ID, analysis.TenantID, analysis.ProjectID, analysis.Branch(), analysis.CreatedAt, payload, result); err != nil {
-			return fmt.Errorf("insert project analysis: %w", err)
+		inserted, err := insertProjectAnalysis(ctx, tx, analysis, payload, result)
+		if err != nil {
+			return err
 		}
 		if err := upsertHotspotsTx(ctx, tx, analysis, hotspotItems); err != nil {
 			return err
 		}
-		return upsertIssuesTx(ctx, tx, issueItems)
+		ids, err := upsertIssuesTx(ctx, tx, issueItems)
+		if err != nil || !inserted {
+			return err
+		}
+		_, err = indexBranchIssues(ctx, tx, analysis, result, ids)
+		return err
 	})
 }
 
@@ -68,13 +73,23 @@ func (r *ProjectAnalysisStore) SaveWithResultAndProjections(ctx context.Context,
 // (status/version/review metadata) across rescans; only the descriptive fields and
 // seen metadata move forward, and IsNew is recomputed from the merged seen analyses.
 // It mirrors the memory store's upsertIssueLocked exactly.
-func upsertIssuesTx(ctx context.Context, tx pgx.Tx, items []issue.Issue) error {
-	for _, item := range items {
-		sourceFile, startLine, endLine, startColumn, endColumn := sourceLocationFields(item.SourceLocation)
-		if _, err := tx.Exec(ctx, `INSERT INTO project_issues
+func upsertIssuesTx(ctx context.Context, tx pgx.Tx, items []issue.Issue) (map[string]string, error) {
+	ids := make(map[string]string, len(items))
+	// A statement-level trigger updates the type totals once per batch. All
+	// candidates in this call belong to the same analysis and timestamp.
+	for batch := range slices.Chunk(items, 1000) {
+		rows, err := tx.Query(ctx, `INSERT INTO project_issues
 			(id, tenant_id, project_id, issue_key, finding_identity, rule_key, issue_type, title, description, severity, finding_kind, cwe, language, file, location, source_file, start_line, end_line, start_column, end_column,
 			 status, version, is_new, first_seen_analysis_id, last_seen_analysis_id, first_seen_at, last_seen_at, created_at, updated_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$26,$27)
+			SELECT DISTINCT ON (v->>'Key') v->>'ID', v->>'TenantID', v->>'ProjectID', v->>'Key', v->>'FindingIdentity',
+				v->>'RuleKey', v->>'Type', v->>'Title', v->>'Description', v->>'Severity', v->>'Kind', v->>'CWE',
+				v->>'Language', v->>'File', v->>'Location', v#>>'{SourceLocation,file}',
+				(v#>>'{SourceLocation,start_line}')::int, (v#>>'{SourceLocation,end_line}')::int,
+				(v#>>'{SourceLocation,start_column}')::int, (v#>>'{SourceLocation,end_column}')::int,
+				v->>'Status', (v->>'Version')::int, (v->>'IsNew')::boolean,
+				v->>'FirstSeenAnalysisID', v->>'LastSeenAnalysisID', $2, $2, $2, $2
+			FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS items(v, n)
+			ORDER BY v->>'Key', n
 			ON CONFLICT (tenant_id, project_id, issue_key) DO UPDATE SET
 				first_seen_analysis_id = CASE WHEN (EXCLUDED.first_seen_at, EXCLUDED.first_seen_analysis_id) < (project_issues.first_seen_at, project_issues.first_seen_analysis_id) THEN EXCLUDED.first_seen_analysis_id ELSE project_issues.first_seen_analysis_id END,
 				first_seen_at = CASE WHEN (EXCLUDED.first_seen_at, EXCLUDED.first_seen_analysis_id) < (project_issues.first_seen_at, project_issues.first_seen_analysis_id) THEN EXCLUDED.first_seen_at ELSE project_issues.first_seen_at END,
@@ -104,15 +119,28 @@ func upsertIssuesTx(ctx context.Context, tx pgx.Tx, items []issue.Issue) error {
 					CASE WHEN (EXCLUDED.first_seen_at, EXCLUDED.first_seen_analysis_id) < (project_issues.first_seen_at, project_issues.first_seen_analysis_id) THEN EXCLUDED.first_seen_analysis_id ELSE project_issues.first_seen_analysis_id END
 				) = (
 					CASE WHEN (EXCLUDED.last_seen_at, EXCLUDED.last_seen_analysis_id) > (project_issues.last_seen_at, project_issues.last_seen_analysis_id) THEN EXCLUDED.last_seen_analysis_id ELSE project_issues.last_seen_analysis_id END
-				)`,
-			item.ID, item.TenantID, item.ProjectID, item.Key, item.FindingIdentity, item.RuleKey, string(item.Type), item.Title, item.Description,
-			string(item.Severity), string(item.Kind), item.CWE, item.Language, item.File, item.Location,
-			sourceFile, startLine, endLine, startColumn, endColumn,
-			string(item.Status), item.Version, item.IsNew, item.FirstSeenAnalysisID, item.LastSeenAnalysisID, item.FirstSeenAt, item.LastSeenAt); err != nil {
-			return fmt.Errorf("upsert project issue: %w", err)
+				)
+			RETURNING issue_key, id`,
+			batch, batch[0].LastSeenAt)
+		if err != nil {
+			return nil, fmt.Errorf("upsert project issue: %w", err)
 		}
+		for rows.Next() {
+			var key string
+			var id shared.ID
+			if err := rows.Scan(&key, &id); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("scan project issue id: %w", err)
+			}
+			ids[key] = id.String()
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("upsert project issue: %w", err)
+		}
+		rows.Close()
 	}
-	return nil
+	return ids, nil
 }
 
 func (r *ProjectAnalysisStore) ListIssues(ctx context.Context, tenantID, projectID shared.ID, filter issue.ListFilter) (issue.Page, error) {
@@ -205,8 +233,8 @@ func issueLikeEscape(value string) string {
 	return value
 }
 
-func issueWhere(tenantID, projectID shared.ID, filter issue.ListFilter, cursor bool) (string, []any) {
-	args := []any{tenantID.String(), projectID.String()}
+func issueWhere(tenantID, projectID shared.ID, filter issue.ListFilter, cursor bool, extra ...any) (string, []any) {
+	args := append([]any{tenantID.String(), projectID.String()}, extra...)
 	parts := []string{"tenant_id = $1", "project_id = $2"}
 	add := func(part string, value any) {
 		args = append(args, value)
@@ -480,11 +508,11 @@ func (r *ProjectAnalysisStore) CountIssuesByType(ctx context.Context, tenantID s
 		createdAt = append(createdAt, analysis.CreatedAt)
 	}
 	if err := requireTenant(ctx, r.pool, tenantID, func(tx pgx.Tx) error {
-		// last_seen_at is the analysis time, and is what the (tenant, project, last_seen_at) index covers.
-		rows, err := tx.Query(ctx, `SELECT i.project_id, i.issue_type, count(*)
+		rows, err := tx.Query(ctx, `SELECT i.project_id, i.issue_type, i.total
 			FROM unnest($2::text[], $3::text[], $4::timestamptz[]) AS a(project_id, analysis_id, created_at)
-			JOIN project_issues i ON i.tenant_id=$1 AND i.project_id=a.project_id AND i.last_seen_at=a.created_at AND i.last_seen_analysis_id=a.analysis_id
-			GROUP BY i.project_id, i.issue_type`, tenantID.String(), projectIDs, analysisIDs, createdAt)
+			JOIN project_issue_counts i ON i.tenant_id=$1 AND i.project_id=a.project_id
+				AND i.last_seen_at=a.created_at AND i.last_seen_analysis_id=a.analysis_id
+				AND i.total>0`, tenantID.String(), projectIDs, analysisIDs, createdAt)
 		if err != nil {
 			return fmt.Errorf("count project issues by type: %w", err)
 		}

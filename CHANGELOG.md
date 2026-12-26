@@ -310,6 +310,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Project and branch issue lists stay fast with many issues (#2554).** The project list reads a compact
+  analysis summary and maintained issue-type totals instead of every issue row, and a branch issue page
+  filters, counts and pages in PostgreSQL from an indexed per-analysis projection instead of loading the whole
+  analysis into memory. Results, filters, cursors, triage state and retention behave as before; existing
+  analyses and stores without the index keep the previous reads.
 - **A source file that is too large for static analysis no longer passes as analyzed.** Static analysis does not
   read a source file over 1 MiB or a notebook over 16 MiB, and used to skip it without a notice. `gate` and
   `rating --fail-below` now exit `3` when such a file leaves the result open, also when the file was there

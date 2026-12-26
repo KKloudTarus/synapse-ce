@@ -32,6 +32,7 @@ import (
 	hotspotsuc "github.com/KKloudTarus/synapse-ce/internal/usecase/hotspots"
 	issuesuc "github.com/KKloudTarus/synapse-ce/internal/usecase/issues"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports/projectlist"
 	qualitygatesuc "github.com/KKloudTarus/synapse-ce/internal/usecase/qualitygates"
 	qualityprofilesuc "github.com/KKloudTarus/synapse-ce/internal/usecase/qualityprofiles"
 	scauc "github.com/KKloudTarus/synapse-ce/internal/usecase/sca"
@@ -319,7 +320,11 @@ func (s *Service) ListSummaries(ctx context.Context, tenantID shared.ID) ([]Proj
 	}
 	latest := map[shared.ID]projectanalysis.Analysis{}
 	if s.analyses != nil {
-		latest, err = s.analyses.LatestForProjects(ctx, tenantID, projectIDs)
+		read := s.analyses.LatestForProjects
+		if summaries, ok := s.analyses.(projectlist.Summaries); ok {
+			read = summaries.LatestProjectSummaries
+		}
+		latest, err = read(ctx, tenantID, projectIDs)
 		if err != nil {
 			return nil, fmt.Errorf("list latest project analyses: %w", err)
 		}

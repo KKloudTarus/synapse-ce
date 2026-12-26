@@ -2,7 +2,6 @@ package projectuc
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -12,6 +11,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/projectanalysis"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	issuesuc "github.com/KKloudTarus/synapse-ce/internal/usecase/issues"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports/projectlist"
 )
 
 // listBranchIssues lists the issues in one branch's latest analysis. The issue projection keeps a
@@ -21,6 +21,9 @@ import (
 func (s *Service) listBranchIssues(ctx context.Context, p *project.Project, branch string, filter issue.ListFilter) (issue.Page, error) {
 	if s.analyses == nil {
 		return issue.Page{}, shared.ErrNotFound
+	}
+	if store, ok := s.issues.(projectlist.BranchIssues); ok {
+		return store.ListBranchIssues(ctx, p.TenantID, p.ID, branch, filter, s.ruleCatalog)
 	}
 	analysis, result, err := s.analyses.LatestWithResult(ctx, p.TenantID, p.ID, branch)
 	if errors.Is(err, shared.ErrNotFound) {
@@ -45,34 +48,9 @@ func (s *Service) listBranchIssues(ctx context.Context, p *project.Project, bran
 
 // branchIssues also returns how many issues of the analysis it left out because they have no stored issue.
 func (s *Service) branchIssues(ctx context.Context, p *project.Project, analysis projectanalysis.Analysis, result []byte) ([]issue.Issue, int, error) {
-	var scan struct {
-		Findings    []finding.Finding `json:"findings"`
-		CodeQuality *struct {
-			Findings []finding.Finding `json:"findings"`
-		} `json:"code_quality"`
-	}
-	if err := json.Unmarshal(result, &scan); err != nil {
-		return nil, 0, fmt.Errorf("decode project analysis result: %w", err)
-	}
-	detection := scan.Findings
-	if scan.CodeQuality != nil {
-		detection = append(detection, scan.CodeQuality.Findings...)
-	}
-
-	// The stored result holds what the scanners reported. The analysis holds the issues left after
-	// hotspots were split off and the quality profile of that time was applied, with their severity.
-	recorded := make(map[string]projectanalysis.Issue, len(analysis.InternalIssues))
-	keys := make([]string, 0, len(analysis.InternalIssues))
-	for _, item := range analysis.InternalIssues {
-		recorded[item.Key] = item
-		keys = append(keys, item.Key)
-	}
-	kept := make([]finding.Finding, 0, len(recorded))
-	for _, item := range finding.Publishable(detection) {
-		if stored, ok := recorded[finding.Identity(item)]; ok {
-			item.Severity = stored.Severity
-			kept = append(kept, item)
-		}
+	kept, keys, err := issuesuc.BranchFindings(analysis, result)
+	if err != nil {
+		return nil, 0, err
 	}
 	candidates, err := issuesuc.Project(ctx, kept, s.ruleCatalog)
 	if err != nil {

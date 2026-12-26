@@ -242,7 +242,10 @@ func MigrateLocked(ctx context.Context, dsn string) error {
 		defer cancel()
 		_, _ = db.ExecContext(releaseCtx, "SELECT pg_advisory_unlock($1)", migrationLockKey())
 	}()
-	return migrate(ctx, db)
+	if err := migrate(ctx, db); err != nil {
+		return err
+	}
+	return backfillBranchIssues(ctx, dsn)
 }
 
 // migrationLockPoll is how often a waiting migrator retries the migration lock.
