@@ -554,6 +554,25 @@ func TestACargoPatternTakesOutputThatIsACrate(t *testing.T) {
 	}
 }
 
+func TestCargoGlobCannotRuleOutUnreadableManifest(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "Cargo.toml"), "[workspace]\nmembers = ['*']\n")
+	writeFile(t, filepath.Join(root, "src", "main.rs"), "use serde::Value;\n")
+	writeFile(t, filepath.Join(root, "vendor", "Cargo.toml"), "[package]\nname = 'vendor'\n")
+	dir := filepath.Join(root, "vendor")
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Skip(err)
+	}
+	defer os.Chmod(dir, 0700)
+	if _, err := os.Stat(filepath.Join(dir, "Cargo.toml")); !os.IsPermission(err) {
+		t.Skip("directory lookup is permitted")
+	}
+	g, err := NewRustScanner().ScanImports(t.Context(), root)
+	if err != nil || g.Complete() {
+		t.Fatalf("unreadable member: %+v, %v", g, err)
+	}
+}
+
 // Input that repeats the start of a construct must not take quadratic time.
 func TestCargoReferencesTakeLinearTime(t *testing.T) {
 	const size = 1 << 20

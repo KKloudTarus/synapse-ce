@@ -392,11 +392,11 @@ func (w *sourceWalker) walk(ctx context.Context, dir string, visit func(path str
 		if named {
 			break
 		}
-		_, statErr := rootDir.Stat(path.Join(dir, "Cargo.toml"))
+		_, statErr := rootDir.Lstat(path.Join(dir, "Cargo.toml"))
 		for target := range out.cargoTargets {
 			comparisons--
 			patternBytes -= int64(len(target) + len(dir))
-			if comparisons < 0 || patternBytes < 0 || cargoTargetIn(target, dir, statErr == nil) {
+			if comparisons < 0 || patternBytes < 0 || cargoTargetIn(target, dir, !os.IsNotExist(statErr)) {
 				named = true
 				break
 			}
