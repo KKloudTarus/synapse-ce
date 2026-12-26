@@ -173,6 +173,7 @@ func TestExcludedDirectoriesHideNoSource(t *testing.T) {
 		{"dist/shared", "->../src", false},
 		{".bin/notes", "no script", true},
 		{".cache/data.json", "{}", true},
+		{".cache/node_modules/pkg/README.md", "# pkg", true},
 		{"dist/logo.svg", "<svg/>", true},
 		{"node_modules/other/index.js", "require('left-pad')", true},
 	} {

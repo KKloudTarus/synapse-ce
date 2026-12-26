@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/pyimports"
@@ -41,10 +42,15 @@ func TestSkippedDirectoriesHideNoImport(t *testing.T) {
 		"own os.py":                  {map[string]string{"compat/os.py": "", "compat/x.py": use}, true},
 		"own activate_this.py":       {map[string]string{"app/activate_this.py": use}, true},
 		"venv":                       {map[string]string{".venv/pyvenv.cfg": "", ".venv/lib/python3.12/site-packages/x.py": use}, false},
-		"virtualenv":                 {map[string]string{"env/bin/activate": "", "env/bin/activate_this.py": "import runpy\nrunpy.run_path(this)\n"}, false},
+		"virtualenv":                 {map[string]string{"env/bin/activate": "", "env/bin/activate_this.py": activation}, false},
+		"uv":                         {map[string]string{"env/bin/activate": "", "env/bin/activate_this.py": "# Permission is hereby granted.\n#\n\n" + activation}, false},
+		"coding line":                {map[string]string{"env/bin/activate": "", "env/bin/activate_this.py": "# -*- coding: utf-8 -*-\n" + olderActivation}, false},
+		"virtualenv 20.25":           {map[string]string{"env/bin/activate": "", "env/bin/activate_this.py": strings.Replace(olderActivation, "}))", "})", 1)}, false},
+		"older virtualenv":           {map[string]string{"env/bin/activate": "", "env/bin/activate_this.py": olderActivation}, false},
 		"import in activate_this.py": {map[string]string{"env/bin/activate": "", "env/bin/activate_this.py": use}, true},
 		"interpreter library":        {map[string]string{"env/lib/python3.12/os.py": "", "env/lib/python3.12/site.py": "", "env/lib/python3.12/x.py": use}, false},
 		"own os.py and site.py":      {map[string]string{"rt/os.py": "", "rt/site.py": "", "rt/app/x.py": use}, true},
+		"script beside conda-meta":   {map[string]string{"conda-meta/history": "", "app/tool": "#!/usr/bin/python3\n" + use}, true},
 		"windowed script":            {map[string]string{"app/x.pyw": use}, true},
 		"script":                     {map[string]string{"bin/tool": "#!/usr/bin/env python3\n" + use}, true},
 		"pypy script":                {map[string]string{"tool": "#!/usr/bin/env pypy3\n" + use}, true},
@@ -89,6 +95,11 @@ func TestSkippedDirectoriesHideNoImport(t *testing.T) {
 		"app/tool":                {"../node_modules/tool", false},
 		"tools/npm":               {"../node_modules/npm/cli.js", true},
 		"env/lib/python3.1":       {"python3.12", true},
+		"app/command":             {"../tools/tool.txt", false},
+		"app/notes":               {"../tools/NOTES.txt", true},
+		"app/command-chain":       {"../tools/chain.txt", false},
+		"env/bin/pip":             {"pip3.12", true},
+		"conda/bin/pydoc":         {"pydoc3.12", true},
 		"app/n.ipynb":             {"../node_modules/lib.so", false},
 		"app/node_modules":        {outside, true},
 		"app/.venv":               {outside, true},
@@ -98,11 +109,12 @@ func TestSkippedDirectoriesHideNoImport(t *testing.T) {
 	} {
 		t.Run("link "+name, func(t *testing.T) {
 			root := project(t, map[string]string{
-				"tools/y.py": "import os\n", "tools/NOTES": "", "app/sub/z.py": "", "node_modules/x.py": use, "node_modules/lib.so": "", "node_modules/tool": "#!/usr/bin/python3\n", "node_modules/npm/cli.js": "#!/usr/bin/env node\n",
+				"tools/y.py": "import os\n", "env/bin/pip3.12": "#!/x/python\n", "conda/conda-meta/history": "", "conda/bin/pydoc3.12": "#!/x/python\n",
+				"tools/NOTES": "", "tools/NOTES.txt": "notes\n", "tools/tool.txt": "#!/usr/bin/python3\n" + use, "app/sub/z.py": "", "node_modules/x.py": use, "node_modules/lib.so": "", "node_modules/tool": "#!/usr/bin/python3\n", "node_modules/npm/cli.js": "#!/usr/bin/env node\n",
 				"env/lib/python3.12/os.py": "", "env/lib/python3.12/site.py": "",
 				"env/pyvenv.cfg": "", "env/bin/activate": "", "env/lib/python3.12/site-packages/x.py": use,
 			})
-			for link, target := range map[string]string{"link.py": "y.py", "dir": "../app", "venv": "../env"} {
+			for link, target := range map[string]string{"link.py": "y.py", "dir": "../app", "venv": "../env", "chain.txt": "tool.txt"} {
 				if err := os.Symlink(target, filepath.Join(root, "tools", link)); err != nil {
 					t.Skip("symlinks are not available")
 				}
@@ -115,6 +127,61 @@ func TestSkippedDirectoriesHideNoImport(t *testing.T) {
 			}
 			if reachable, verdict := analyzeRequests(t, root); reachable || verdict != tc.verdict {
 				t.Fatalf("reachable = %t, verdict = %t, want a verdict: %t", reachable, verdict, tc.verdict)
+			}
+		})
+	}
+}
+
+// activation is what matters of the activate_this.py that virtualenv writes.
+const activation = `"""Activate virtualenv for current interpreter:
+
+import runpy runpy.run_path(this_file)
+
+"""
+
+import os
+import site
+
+# runpy.run_path returns these globals.
+try:
+    abs_file = os.path.abspath(__file__)
+except NameError as exc:
+    msg = "You must use import runpy; runpy.run_path(this_file)"
+    raise AssertionError(msg) from exc
+`
+
+const olderActivation = `"""Activate virtualenv for current interpreter:
+
+Use exec(open(this_file).read(), {'__file__': this_file}).
+"""
+import os
+
+try:
+    abs_file = os.path.abspath(__file__)
+except NameError:
+    raise AssertionError("You must use exec(open(this_file).read(), {'__file__': this_file}))")
+`
+
+// An own activate_this.py can load a package by a name that the scan does not know.
+func TestADynamicImportInActivateThisAllowsNoVerdict(t *testing.T) {
+	for name, code := range map[string]string{
+		"call":               "import importlib, os\nimportlib.import_module(os.environ[\"PLUGIN\"])\n",
+		"after activation":   activation + "runpy.run_path(os.environ[\"PLUGIN\"])\n",
+		"escaped string":     "print(\"\\n\", eval(expr), \"y\")\n",
+		"mark in a string":   "a = '#'; exec(code)\n",
+		"quote in a string":  "a = '\"'; exec(code); b = '\"'\n",
+		"quote in long text": "a = \"\"\"x\"y\"\"\"; exec(code); b = \"z\"\n",
+		"mark in long text":  "a = \"\"\"\n# \"\"\"; exec(code)\n",
+		"formatted string":   "a = f\"{__import__(name)}\"\n",
+		"imported loader":    "from app.loading import import_module\nimport_module(name)\n",
+		"loader in a loop":   "for l in s.split(\"\\n\"): exec(l, {\"a\": 1})\n",
+		"code after a line":  "# x\nexec(code)\n\"\"\"Doc.\"\"\"\n",
+		"code after the doc": "\"\"\"Doc.\"\"\"; exec(code)\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := writePy(t, map[string]string{"pyproject.toml": "[project]\ndependencies = [\"requests\"]\n", "tools/activate": "", "tools/activate_this.py": code})
+			if reachable, verdict := analyzeRequests(t, root); reachable || verdict {
+				t.Fatalf("reachable = %t, verdict = %t, want no verdict", reachable, verdict)
 			}
 		})
 	}

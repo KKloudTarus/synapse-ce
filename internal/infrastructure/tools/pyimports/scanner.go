@@ -13,6 +13,7 @@ package pyimports
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -79,6 +80,9 @@ func isPython(name string) bool {
 	return strings.HasSuffix(name, ".py") || strings.HasSuffix(name, ".pyw")
 }
 
+// scriptDir names the directories in which conda installs the commands of an environment.
+var scriptDir = map[string]bool{"bin": true, "Scripts": true, "condabin": true}
+
 // pythonShebangRE matches the first line of a script that Python runs, directly or through uv or pipx.
 var pythonShebangRE = regexp.MustCompile(`^#!.*(?:\b(?:python|pypy)|\b(?:uv|pipx) run\b)`)
 
@@ -103,18 +107,21 @@ type tree struct {
 }
 
 // isPythonScript reports whether the file at path, whose name has no extension, is a first-party Python script.
-// The scripts beside `activate` or in a conda environment start installed packages.
 func (t *tree) isPythonScript(path string) bool {
-	parent := filepath.Dir(path)
-	if parent != t.scripts.dir {
-		t.scripts.dir = parent
-		t.scripts.installed = exists(parent, "activate") || exists(filepath.Dir(parent), "conda-meta")
+	if parent := filepath.Dir(path); parent != t.scripts.dir {
+		t.scripts.dir, t.scripts.installed = parent, installedScripts(parent)
 	}
 	if t.scripts.installed {
 		return false
 	}
 	t.probed++
 	return hasPythonShebang(path)
+}
+
+// installedScripts reports whether the scripts in dir start installed packages. That is so beside `activate` and where
+// conda puts the commands of an environment.
+func installedScripts(dir string) bool {
+	return exists(dir, "activate") || scriptDir[filepath.Base(dir)] && exists(filepath.Dir(dir), "conda-meta")
 }
 
 // hasPythonShebang reports whether Python runs the script at path. A file that cannot be read may be one.
@@ -133,7 +140,7 @@ func hasPythonShebang(path string) bool {
 // hidesSource reports whether the symlink at path, which the walk does not follow, can lead to Python source that
 // the walk does not read under its own path. That is any target that is missing, outside the tree or reached through
 // another link, because it is not examined, except where only an interpreter or installed packages belong. The
-// target is compared by name and never opened, so a link costs the same however deep it points.
+// target is compared by name, and at most its first line is read, so a link costs the same however deep it points.
 func (t *tree) hidesSource(path string) bool {
 	if exemptLink(path) {
 		return false
@@ -164,6 +171,8 @@ func (t *tree) hidesSource(path string) bool {
 		return isPython(name) || unreadSource[ext] || !info.Mode().IsRegular() || ext == "" && hasPythonShebang(target)
 	case info.Mode()&fs.ModeSymlink != 0 && exemptLink(target):
 		return true // the walk judges any other link itself
+	case ext == "" && filepath.Ext(target) != "" && !isPython(target): // a command that runs a file the walk ignores
+		return !info.Mode().IsRegular() || hasPythonShebang(target) && !installedScripts(filepath.Dir(target))
 	default:
 		return isPython(name) && !isPython(target)
 	}
@@ -321,11 +330,7 @@ func (s *Scanner) ScanImports(ctx context.Context, dir string) (ports.PyImportGr
 				firstParty[top] = true
 			}
 		}
-		dynamic := &dynamicUnknown
-		if d.Name() == "activate_this.py" && exists(filepath.Dir(path), "activate") {
-			dynamic = new(bool) // virtualenv writes it, and names runpy only to explain how to run the file
-		}
-		if !scanFile(path, s.maxFileLen, imported, dynamicModules, dynamic) {
+		if !scanFile(path, s.maxFileLen, imported, dynamicModules, &dynamicUnknown) {
 			degraded = true // the file was unreadable or byte-truncated: an import past the cut is unseen
 		}
 		return nil
@@ -346,6 +351,10 @@ func (s *Scanner) ScanImports(ctx context.Context, dir string) (ports.PyImportGr
 	}, nil
 }
 
+// activationTextRE matches the text with which the activate_this.py of virtualenv says how to run it: the docstring,
+// which only comments can precede, and the message of an error. Neither can hold code.
+var activationTextRE = regexp.MustCompile(`\A(?:\s*(?:#.*)?\n)*\s*"""[^"\\]*"""|"You must use (?:import runpy; runpy\.run_path\(this_file\)|exec\(open\(this_file\)\.read\(\), \{'__file__': this_file\}\)\)?)"`)
+
 // scanFile line-scans one .py file, adding top-level imported module names to imported and either recovering
 // a constant dynamic target or marking an unknown dynamic target. It JOINS backslash line-continuations and
 // SPLITS compound statements on ";" so `import a, \<newline> b` and `import a; import b` are both fully
@@ -358,7 +367,15 @@ func scanFile(path string, maxLen int64, imported, dynamicModules map[string]boo
 		return false // unreadable: its imports are unseen
 	}
 	defer func() { _ = f.Close() }()
-	sc := bufio.NewScanner(f)
+	var source io.Reader = f
+	if filepath.Base(path) == "activate_this.py" {
+		content, err := io.ReadAll(io.LimitReader(f, maxLen+1))
+		if err != nil || int64(len(content)) > maxLen {
+			return false
+		}
+		source = bytes.NewReader(activationTextRE.ReplaceAllLiteral(content, []byte(`""`)))
+	}
+	sc := bufio.NewScanner(source)
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	var read int64
 	var cont string // accumulates a backslash-continued logical line

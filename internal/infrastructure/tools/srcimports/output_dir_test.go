@@ -111,7 +111,8 @@ func TestAProjectUnderPackagesIsRead(t *testing.T) {
 	writeFile(t, filepath.Join(root, "App.sln"), "")
 	writeFile(t, filepath.Join(root, "packages", "own", "own.csproj"), `<Project><ItemGroup><PackageReference Include="Dapper" /><Using Include="Dapper" /></ItemGroup></Project>`)
 	writeFile(t, filepath.Join(root, "packages", "own", "a.cs"), "using System.Text;\nclass A {}\n")
-	if deps, ok := DirectDependencies(t.Context(), root, "nuget"); !ok || !deps["dapper"] {
+	writeFile(t, filepath.Join(root, ".vs", "Tool.csproj"), `<Project><ItemGroup><PackageReference Include="Hidden" /></ItemGroup></Project>`)
+	if deps, ok := DirectDependencies(t.Context(), root, "nuget"); !ok || !deps["dapper"] || deps["hidden"] {
 		t.Fatalf("dependencies = %v, %t", deps, ok)
 	}
 	graph, err := NewDotNetScanner().ScanImports(t.Context(), root)
