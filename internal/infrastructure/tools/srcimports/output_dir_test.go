@@ -63,12 +63,14 @@ func TestADirectoryNameIsNoProofOfBuildOutput(t *testing.T) {
 				"packages/Own/Own.1.0.0.nupkg":         "",
 				"packages/Own/tests/feed/A.1.0.nupkg":  "",
 				"packages/Set/Set.1.0.0.nupkg":         "",
+				"packages/Plain/Plain.nupkg":           "",
+				"packages/Plain/src/Plain.csproj":      "<Project />",
 				"packages/Set/src/Set.csproj":          "<Project />",
 				"packages/dapper/2.0/dapper.2.0.nupkg": "",
 				"app/Data/fake.csproj/notes.txt":       "",
 			},
 			"using Dapper;\nclass B {}\n",
-			[]string{"app/Data/bin/x.cs", "app/Data/obj/x.cs", "bin/Tool/x.cs", "TestResults/x.cs", "packages/Own/x.cs", "packages/Own/tests/feed/x.cs", "packages/Set/src/x.cs", "app/obj/Debug/x.cs"},
+			[]string{"app/Data/bin/x.cs", "app/Data/obj/x.cs", "bin/Tool/x.cs", "TestResults/x.cs", "packages/Own/x.cs", "packages/Own/tests/feed/x.cs", "packages/Set/src/x.cs", "packages/Plain/src/x.cs", "app/obj/Debug/x.cs"},
 			[]string{"app/bin/Release/x.cs", "packages/Dapper.2.0/contentFiles/x.cs", "packages/dapper/2.0/src/x.cs"},
 			[]string{".tools/x.cs", "app/Data/.vs/x.cs"},
 		},
@@ -102,6 +104,18 @@ func TestADirectoryNameIsNoProofOfBuildOutput(t *testing.T) {
 		for _, file := range l.partial {
 			check(file, false, false)
 		}
+	}
+}
+
+// A project file in packages/ itself owns the directories below it, also one that looks like an unpacked package.
+func TestAProjectInPackagesOwnsWhatIsBelow(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "packages", "App.csproj"), "<Project />")
+	writeFile(t, filepath.Join(root, "packages", "Lib.1.0", "Lib.1.0.nupkg"), "")
+	writeFile(t, filepath.Join(root, "packages", "Lib.1.0", "Lib.cs"), "using Dapper;\nclass B {}\n")
+	graph, err := NewDotNetScanner().ScanImports(t.Context(), root)
+	if err != nil || !contains(graph.ImportedPackages, "dapper") {
+		t.Fatalf("graph = %+v, %v, want dapper", graph, err)
 	}
 }
 
@@ -327,6 +341,7 @@ func TestCargoNormalPathsDoNotDegradeBuildOutput(t *testing.T) {
 		"[dependencies]\nlocal = { path = \"../local\" }\n",
 		"[lib]\npath = \"src/target.rs\"\n",
 		"[dependencies]\ntarget = { path = \"../target-lib\" }\n",
+		"[package]\ndescription = \"caf\\u00e9 \\x41\"\n# caf\\u00e9\n",
 		"[target.'cfg(target_os = \"linux\")'.build-dependencies]\ncc = \"1\"\n",
 	} {
 		root := t.TempDir()
@@ -368,6 +383,26 @@ func TestCargoManifestReadsShareAggregateBudget(t *testing.T) {
 	}
 	if !out.reasons["aggregate source byte budget exceeded; traversal stopped"] {
 		t.Fatalf("reasons = %v, want aggregate budget exhaustion", out.reasons)
+	}
+}
+
+// An escape can stand for a letter of "path" or of "target", so a line with one counts unless it sets only text.
+func TestCargoEscapedKeysAreIncomplete(t *testing.T) {
+	for manifest, complete := range map[string]bool{
+		"[lib]\n\"p\\u0061th\" = \"target/lib.rs\"\n":                         false,
+		"lib = { \"p\\u0061th\" = \"target/lib.rs\" }\n":                      false,
+		"lib = { \"p\\x61th\" = \"target/lib.rs\" }\n":                        false,
+		"bin = [{ name = \"a\",\n\"p\\u0061th\" = \"target/lib.rs\" }]\n":     false,
+		"[package]\nauthors = [\"Jos\\u00e9\", \"A\"] # \\u00e9\n":            true,
+		"[package]\ndescription = \"caf\\u00e9: a = { b }\"\n# { \\u00e9 }\n": true,
+	} {
+		root := t.TempDir()
+		writeFile(t, filepath.Join(root, "Cargo.toml"), manifest)
+		writeFile(t, filepath.Join(root, "src", "main.rs"), "use serde::Serialize;\n")
+		writeFile(t, filepath.Join(root, "target", "lib.rs"), "use openssl::ssl;\n")
+		if g, err := NewRustScanner().ScanImports(t.Context(), root); err != nil || g.Complete() != complete {
+			t.Errorf("%q: complete = %t, want %t (%v, %v)", manifest, g.Complete(), complete, g.CoverageReasons, err)
+		}
 	}
 }
 

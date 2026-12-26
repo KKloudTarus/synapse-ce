@@ -49,7 +49,7 @@ var skipDir = map[string]bool{
 }
 
 // interpreterLibRE names the directory of an interpreter's standard library: lib/python3.12, or Lib on Windows.
-var interpreterLibRE = regexp.MustCompile(`^(?:python\d[\d.]*|Lib)$`)
+var interpreterLibRE = regexp.MustCompile(`^(?:python\d[\d.]*t?|Lib)$`)
 
 // eggsDirRE matches the directory in which buildout unpacks eggs: eggs, or since version 5 eggs/v5 and eggs/v5/cp313.
 var eggsDirRE = regexp.MustCompile(`(?:^|/)eggs(?:/v\d+(?:/[^/]+)?)?$`)
@@ -103,11 +103,11 @@ func exists(dir, name string) bool {
 var unreadSource = map[string]bool{".ipynb": true, ".pyx": true}
 
 func isPython(name string) bool {
-	return strings.HasSuffix(name, ".py") || strings.HasSuffix(name, ".pyw")
+	return strings.HasSuffix(name, ".py") || strings.HasSuffix(name, ".pyw") || strings.HasSuffix(name, ".wsgi")
 }
 
 // pythonShebangRE matches the first line of a script that Python runs, directly or through uv or pipx.
-var pythonShebangRE = regexp.MustCompile(`^#!.*(?:\b(?:python|pypy)|\b(?:uv|pipx) run\b)`)
+var pythonShebangRE = regexp.MustCompile(`(?i)^#!.*(?:\b(?:python|pypy)|\b(?:uv|pipx) run\b)`)
 
 // dirState says what the walk does with a path that should be a directory.
 type dirState uint8
@@ -126,12 +126,16 @@ type tree struct {
 	probed int                 // script candidates checked for a shebang
 }
 
-// versionedScriptRE matches the end of a command with a version in its name, such as pydoc3.12.
-var versionedScriptRE = regexp.MustCompile(`[0-9]+(?:\.[0-9]+)+$`)
+// versionedScriptRE matches the end of a command with a version in its name, such as pydoc3.12 or pydoc3.13t.
+var versionedScriptRE = regexp.MustCompile(`[0-9]+(?:\.[0-9]+)+t?$`)
 
 // scriptCandidate reports whether the file called name can be a script, so that its first line has to be read.
 func scriptCandidate(name string) bool {
-	return filepath.Ext(name) == "" || versionedScriptRE.MatchString(filepath.Base(name))
+	switch strings.ToLower(filepath.Ext(name)) {
+	case "", ".cgi", ".fcgi":
+		return true
+	}
+	return versionedScriptRE.MatchString(filepath.Base(name))
 }
 
 func (t *tree) isPythonScript(path string) bool {
@@ -218,12 +222,15 @@ func (t *tree) hidesSource(path string, maxFiles int) bool {
 	}
 }
 
+// interpreterRE matches the names under which a virtual environment links its interpreter.
+var interpreterRE = regexp.MustCompile(`^pythonw?\d*(?:\.\d+)*[dmtu]*(?:-intel64|-config)?$`)
+
 // exemptLink reports whether the name of the symlink at path says that it leads to an interpreter or to installed
 // packages, wherever that is.
 func exemptLink(path string) bool {
 	name := filepath.Base(path)
 	return skipDir[name] || name == ".venv" || name == "venv" ||
-		strings.HasPrefix(name, "python") && exists(filepath.Dir(path), "activate") // bin/python in a virtual environment
+		interpreterRE.MatchString(name) && exists(filepath.Dir(path), "activate") // bin/python in a virtual environment
 }
 
 // plainPath reports whether link climbs only at its start. In a/b/../c the directory b can be another link, and then
@@ -270,6 +277,9 @@ var importRE = regexp.MustCompile(`^\s*import\s+(.+)$`)
 
 // fromRE matches a `from a.b.c import ...` statement, capturing the (possibly dotted/relative) module.
 var fromRE = regexp.MustCompile(`^\s*from\s+(\.*[A-Za-z0-9_.]*)\s+import\b`)
+
+// inlineImportRE matches where an import follows the head of a compound statement: `try: import a`.
+var inlineImportRE = regexp.MustCompile(`:\s*(?:import|from)\b`)
 
 // Dynamic calls with a simple literal or constant module name provide affirmative
 // evidence for that module only. Every other dynamic loader remains a global
@@ -436,6 +446,7 @@ func (t *tree) scanFile(path string, maxLen int64, imported, dynamicModules map[
 		for _, stmt := range strings.Split(logical, ";") { // compound statements: import a; import b
 			scanStmt(stmt, imported, dynamicModules, dynamicUnknown, constants, dynamicState)
 		}
+		scanInlineImports(logical, imported)
 	}
 	for sc.Scan() {
 		line := sc.Text()
@@ -482,6 +493,33 @@ func scanStmt(
 	if pythonDynamicSurfaceRE.MatchString(pythonCodeOnly(trimmed)) && !bindingHandled && !callHandled {
 		*dynamicUnknown = true
 	}
+	scanImport(stmt, imported)
+}
+
+// scanInlineImports adds the modules of the imports that follow a colon. It takes the whole line, because the head of
+// the statement can hold a ";" in a string, or have begun on an earlier line.
+func scanInlineImports(line string, imported map[string]bool) {
+	line = stripComment(line)
+	if !inlineImportRE.MatchString(line) {
+		return
+	}
+	// The line can end a string that began before it, and then its quotes do not pair up. Text can look like code then.
+	if !strings.Contains(line, `"""`) && !strings.Contains(line, "'''") {
+		line = pythonCodeOnly(line)
+	}
+	matches := inlineImportRE.FindAllStringIndex(line, -1)
+	for i, match := range matches {
+		end := len(line)
+		if i+1 < len(matches) {
+			end = matches[i+1][0]
+		}
+		stmt, _, _ := strings.Cut(line[match[0]+1:end], ";")
+		scanImport(stmt, imported)
+	}
+}
+
+// scanImport adds the modules of one import statement.
+func scanImport(stmt string, imported map[string]bool) {
 	if m := fromRE.FindStringSubmatch(stmt); m != nil {
 		if top := topLevelOfModule(m[1]); top != "" {
 			imported[top] = true

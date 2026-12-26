@@ -49,6 +49,26 @@ func TestSkippedDirectoriesHideNoImport(t *testing.T) {
 		"older virtualenv":           {map[string]string{"env/bin/activate": "", "env/bin/activate_this.py": olderActivation}, false},
 		"import in activate_this.py": {map[string]string{"env/bin/activate": "", "env/bin/activate_this.py": use}, true},
 		"interpreter library":        {map[string]string{"env/lib/python3.12/os.py": "", "env/lib/python3.12/site.py": "", "env/bin/python3.12": "", "env/lib/python3.12/x.py": use}, false},
+		"free-threaded library":      {map[string]string{"env/bin/python3.13t": "", "env/lib/python3.13t/os.py": "", "env/lib/python3.13t/site.py": "exec(line)\n", "env/lib/python3.13t/x.py": use}, false},
+		"free-threaded script":       {map[string]string{"bin/tool3.13t": "#!/usr/bin/python3\n" + use}, true},
+		"CGI script":                 {map[string]string{"cgi-bin/tool.cgi": "#!/usr/bin/env python3\n" + use}, true},
+		"FastCGI script":             {map[string]string{"cgi-bin/tool.fcgi": "#!/usr/bin/env python3\n" + use}, true},
+		"CGI script of a shell":      {map[string]string{"cgi-bin/tool.cgi": "#!/bin/sh\n" + use}, false},
+		"WSGI file":                  {map[string]string{"app.wsgi": use}, true},
+		"import after if":            {map[string]string{"app/x.py": "if True: import requests\n"}, true},
+		"import after try":           {map[string]string{"app/x.py": "try:import requests\nexcept ImportError: pass\n"}, true},
+		"import from after else":     {map[string]string{"app/x.py": "if a: pass\nelse: from requests import get\n"}, true},
+		"import in a function":       {map[string]string{"app/x.py": "def f(a: int, b={1: 2}) -> dict: import requests; return b\n"}, true},
+		"import after a long head":   {map[string]string{"app/x.py": "if (a and\n    b): import requests\n"}, true},
+		"import after def on lines":  {map[string]string{"app/x.py": "def f(a,\n      b): from requests import get\n"}, true},
+		"semicolon in the head":      {map[string]string{"app/x.py": "for p in s.split(';'): import requests\n"}, true},
+		"import in the head":         {map[string]string{"app/x.py": "if s == 'usage: import x': import requests\n"}, true},
+		"from in the head":           {map[string]string{"app/x.py": "if s.startswith('mail: from '): import requests\n"}, true},
+		"import after a docstring":   {map[string]string{"app/x.py": "\"\"\"It's\n\"\"\"; x = 1\nif x: import os, requests as r; y = 2\n"}, true},
+		"head on a docstring's line": {map[string]string{"app/x.py": "a = \"\"\"It's\nb\"\"\" if (c) else [\"\"\"\n\"\"\", lambda: 1][1:]\nwhile a: import requests\n"}, true},
+		"import after async def":     {map[string]string{"app/x.py": "async def f(): import requests\n"}, true},
+		"upper-case CGI script":      {map[string]string{"cgi-bin/TOOL.CGI": "#!C:\\Python39\\Python.exe\n" + use}, true},
+		"import in a string":         {map[string]string{"app/x.py": "text = 'usage: import requests'\n"}, false},
 		"embedded interpreter":       {map[string]string{"rt/python.exe": "", "rt/Lib/os.py": "", "rt/Lib/site.py": "", "rt/Lib/x.py": use}, false},
 		"own tree named python3.12":  {map[string]string{"lib/python3.12/os.py": "", "lib/python3.12/site.py": "", "lib/python3.12/x.py": use}, true},
 		"own tree named Lib":         {map[string]string{"app/Lib/os.py": "", "app/Lib/site.py": "", "app/Lib/x.py": use}, true},
@@ -137,6 +157,11 @@ func TestSkippedDirectoriesHideNoImport(t *testing.T) {
 		"app/notes3.12":           {"../tools/NOTES.txt", true},
 		"app/again3.12":           {"../env/bin/pip3.12", true},
 		"app/linked3.12":          {"../tools/pip3.1", true},
+		"env/bin/python_help.py":  {"../../tools/NOTES.txt", false},
+		"env/bin/python3.12":      {filepath.Join(outside, "python3"), true},
+		"env/bin/python3.13td":    {filepath.Join(outside, "python3"), true},
+		"env/bin/python3-intel64": {filepath.Join(outside, "python3"), true},
+		"env/bin/python3-config":  {filepath.Join(outside, "python3"), true},
 		"app/fast.pyx":            {"../tools/NOTES.txt", false},
 		"app/notebook.ipynb":      {"../tools/NOTES.txt", false},
 		"app/notes":               {"../tools/NOTES.txt", true},
@@ -154,7 +179,7 @@ func TestSkippedDirectoriesHideNoImport(t *testing.T) {
 			root := project(t, map[string]string{
 				"tools/y.py": "import os\n", "env/bin/pip3.12": "#!/x/python\n", "conda/conda-meta/history": "", "conda/bin/pydoc3.12": "#!/x/python\n",
 				"tools/NOTES": "", "tools/NOTES.txt": "notes\n", "tools/tool.txt": "#!/usr/bin/python3\n" + use, "app/sub/z.py": "", "node_modules/x.py": use, "node_modules/lib.so": "", "node_modules/tool": "#!/usr/bin/python3\n", "node_modules/npm/cli.js": "#!/usr/bin/env node\n",
-				"env/lib/python3.12/os.py": "", "env/lib/python3.12/site.py": "", "env/bin/python3.12": "",
+				"env/lib/python3.12/os.py": "", "env/lib/python3.12/site.py": "", "env/bin/python3.12.exe": "",
 				"env/pyvenv.cfg": "", "env/bin/activate": "", "env/lib/python3.12/site-packages/x.py": use,
 			})
 			for link, target := range map[string]string{"link.py": "y.py", "dir": "../app", "venv": "../env", "chain.txt": "tool.txt", "pip3.1": "../env/bin/pip3.12"} {
@@ -267,5 +292,19 @@ func TestActivationScriptDynamicImportAllowsNoVerdict(t *testing.T) {
 	})
 	if reachable, verdict := analyzeRequests(t, root); reachable || verdict {
 		t.Fatalf("reachable = %t, verdict = %t, want no verdict", reachable, verdict)
+	}
+}
+
+// A loader in the head of a statement, or as a default value, is seen although an import follows on the line.
+func TestALoaderBeforeAnInlineImportGivesNoVerdict(t *testing.T) {
+	for _, code := range []string{
+		"with importlib.import_module(n) as f: import os\n",
+		"def f(c, h='x: import y', e=eval): return e(c)\n",
+		"if x: import os; exec(c)\n",
+	} {
+		root := writePy(t, map[string]string{"pyproject.toml": "[project]\ndependencies = [\"requests\"]\n", "app/x.py": code})
+		if reachable, verdict := analyzeRequests(t, root); verdict {
+			t.Errorf("%q: reachable = %t, want no verdict", code, reachable)
+		}
 	}
 }

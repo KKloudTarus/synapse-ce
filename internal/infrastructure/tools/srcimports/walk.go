@@ -196,13 +196,17 @@ func (f *outputFinder) isOutput(p string) bool {
 	if f.rules.installed == nil || !slices.Contains(strings.Split(parent, "/"), f.rules.installedUnder) {
 		return false
 	}
-	for dir := parent; path.Base(dir) != f.rules.installedUnder; dir = path.Dir(dir) {
+	for dir := parent; ; dir = path.Dir(dir) {
 		if f.holdsManifest(dir) {
 			return false
 		}
+		if path.Base(dir) == f.rules.installedUnder {
+			break
+		}
 	}
 	if !strings.ContainsAny(name, "0123456789") {
-		return false // an unpacked package has its version in the name, so the others are not listed
+		// NuGet can leave the version out of the name, but `nuget pack` can do so too, beside the source of a project.
+		return false
 	}
 	entries, err := fs.ReadDir(f.fsys, p)
 	return err == nil && f.rules.installed(p, entries)
@@ -454,14 +458,20 @@ var exemptFromCoverage = map[string]bool{
 	"vendor": true, "node_modules": true, ".git": true, ".hg": true, ".svn": true,
 }
 
+// tomlOtherLineRE matches a comment, or a line that sets a plain key to a string or to a list of strings. A table on
+// the line could have an escaped key of its own.
+var tomlOtherLineRE = regexp.MustCompile(`^\s*(?:#|[A-Za-z0-9_-]+\s*=\s*(?:"[^"]*"|\[[^{}=]*\])\s*(?:#.*)?$)`)
+
 // cargoMayReferenceOutput conservatively identifies source path declarations in excluded output. The name counts only
 // as a whole path component, so src/target.rs does not name target.
 func cargoMayReferenceOutput(manifest []byte, output string) bool {
 	for _, line := range strings.Split(string(manifest), "\n") {
-		if strings.Contains(line, `\u`) || strings.Contains(line, `\U`) || strings.Contains(line, `\x`) { // escapes in TOML 1.1
-			return true
+		declares := strings.Contains(line, "path") || strings.Contains(line, "build")
+		escaped := strings.Contains(line, `\u`) || strings.Contains(line, `\U`) || strings.Contains(line, `\x`)
+		if escaped && (declares || !tomlOtherLineRE.MatchString(line)) {
+			return true // the escape can stand for a part of the path, or of a quoted key
 		}
-		if (strings.Contains(line, "path") || strings.Contains(line, "build")) && strings.Contains(line, "=") {
+		if declares && strings.Contains(line, "=") {
 			if namesPathComponent(line, output) || strings.Contains(line, `"""`) || strings.Contains(line, "'''") {
 				return true
 			}
