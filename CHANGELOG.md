@@ -561,6 +561,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   correlation has started, for example by one call of the correlate route. This can create many incidents
   and notifications at once.
 
+- **The Go call graph no longer judges packages of other ecosystems.** In a repository with a Go module, a finding on a
+  crate or another non-Go package whose advisory names functions could become `not_reachable`, and OpenVEX said
+  `not_affected`. The next scan withdraws such verdicts.
+
 - **A NuGet package that another package uses is no longer reported as `not_reachable`.** The .NET analysis looked only
   for references in first-party source, so a declared package whose code runs through another restored package looked
   unused. Such a package now gets no verdict. No package counts as unused while a project with references is not

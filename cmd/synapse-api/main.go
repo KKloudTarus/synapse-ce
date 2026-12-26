@@ -3535,7 +3535,12 @@ func main() {
 		// per-subject verdicts from the cached graph), so it is always safe to enable.
 		coord = coord.WithCache(reachproof.NewInMemoryCache(), reachcache.NewTreeFingerprinter(),
 			"callgraph/"+cfg.ReachabilityBuilder+"/v1", "reach-coverage/v1")
-		scaService.SetReachability(coord.WithObservationLock(reachabilityLock))
+		goRecorder, gerr := reachproof.NewGoRecorder(coord.WithObservationLock(reachabilityLock))
+		if gerr != nil {
+			log.Error("go reachability recorder init failed", "err", gerr)
+			os.Exit(1)
+		}
+		scaService.SetReachability(goRecorder)
 		log.Info("Tier-2 reachability proof ENABLED (deterministic overrides LLM Tier-1.5)", "builder", cfg.ReachabilityBuilder)
 	}
 
