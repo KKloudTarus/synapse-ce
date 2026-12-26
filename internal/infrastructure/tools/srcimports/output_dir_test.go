@@ -468,6 +468,10 @@ func TestCargoReferencesIntoOutputMakeTheScanPartial(t *testing.T) {
 		"packaged files":           {"Cargo.toml", pkg + "include = [\"src/**/*\", \"build.rs\", \"vendor/**\"]\nexclude = [\"build\", \"target\"] # path\n", false},
 		"commented path":           {"Cargo.toml", pkg + "build = \"build.rs\" # writes into 'target'\n# x = { path = \"vendor/foo\" }\n", false},
 
+		"example in a string":   {"lib.rs", `const S: &str = "mod vendor;";`, false},
+		"example in raw string": {"lib.rs", `const S: &str = r#"#[path = "vendor/x.rs"] mod x;"#;`, false},
+		"embedded raw quote":    {"src/lib.rs", `#[path = r#"../foo"/../vendor/foo/src/main.rs"#] mod foo;`, true},
+		"own raw path":          {"src/lib.rs", `#[path = r##"os/unix.rs"##] mod os;`, false},
 		"module of two paths":   {"src/lib.rs", "#[cfg_attr(a, cfg_attr(unix, path = \"../vendor/a.rs\"), cfg_attr(windows, path = \"win.rs\"))]\nmod foo;\n", true},
 		"bracket in a string":   {"src/lib.rs", "#[cfg_attr(feature = \"a]\", path = \"../vendor/a.rs\")]\nmod foo;\n", true},
 		"comments in a module":  {"src/lib.rs", "# [path = /* own */ \"../vendor/a.rs\"]\nmod foo;\n", true},
@@ -576,5 +580,26 @@ func TestCargoReferencesTakeLinearTime(t *testing.T) {
 				t.Fatalf("%d bytes took %s", len(tc.body), took)
 			}
 		})
+	}
+}
+
+func TestCargoComparisonBudget(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "Cargo.toml"), "[workspace]\nmembers = ['aaa','bbb','ccc','ddd','eee','fff']\n")
+	writeFile(t, filepath.Join(root, "lib.rs"), "use serde::Value;\n")
+	for _, dir := range []string{"vendor", "target"} {
+		writeFile(t, filepath.Join(root, dir, "lib.rs"), "use openssl::ssl;\n")
+	}
+	for _, limits := range []scanLimits{
+		{maxEntries: 10, maxSourceBytes: 1000},
+		{maxEntries: 100, maxSourceBytes: 100},
+	} {
+		scanner := NewRustScanner()
+		scanner.limits.maxEntries = limits.maxEntries
+		scanner.limits.maxSourceBytes = limits.maxSourceBytes
+		graph, err := scanner.ScanImports(t.Context(), root)
+		if err != nil || graph.Complete() {
+			t.Errorf("limits %+v: expected incomplete coverage, got %+v, %v", limits, graph, err)
+		}
 	}
 }

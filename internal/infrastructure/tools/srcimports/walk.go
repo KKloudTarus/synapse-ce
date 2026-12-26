@@ -383,6 +383,8 @@ func (w *sourceWalker) walk(ctx context.Context, dir string, visit func(path str
 	for name := range excluded {
 		named = named || referenced[name]
 	}
+	// Bound the product of excluded directories and workspace patterns.
+	comparisons, patternBytes := w.limits.maxEntries, w.limits.maxSourceBytes
 	for dir := range out.excluded {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, fmt.Errorf("source scan cancelled: %w", ctxErr)
@@ -392,7 +394,9 @@ func (w *sourceWalker) walk(ctx context.Context, dir string, visit func(path str
 		}
 		_, statErr := rootDir.Stat(path.Join(dir, "Cargo.toml"))
 		for target := range out.cargoTargets {
-			if cargoTargetIn(target, dir, statErr == nil) {
+			comparisons--
+			patternBytes -= int64(len(target) + len(dir))
+			if comparisons < 0 || patternBytes < 0 || cargoTargetIn(target, dir, statErr == nil) {
 				named = true
 				break
 			}

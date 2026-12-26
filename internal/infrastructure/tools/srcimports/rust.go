@@ -15,7 +15,6 @@ import (
 	"context"
 	"path"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
@@ -87,28 +86,60 @@ type rustOutputModules struct {
 	names map[string]bool // names that occur in the path of a module
 }
 
-// rustModuleRE matches a module that is called like build output, or the path that an attribute gives to a module. It
-// must not span an attribute, because a match that can grow to the end of the file takes quadratic time.
-var rustModuleRE = regexp.MustCompile(`\bmod\s+(?:r#)?(target|vendor)\s*[;{]|[\[(,]\s*path\s*=\s*r?#*"([^"]*)"`)
+var rustModuleRE = regexp.MustCompile(`\bmod\s+(?:r#)?(target|vendor)\s*[;{]`)
 
-// observe reads a body without comments.
+// A path follows the opening bracket or a comma in cfg_attr. Its condition can contain a quoted bracket.
+var rustPathRE = regexp.MustCompile(`[\[(,]\s*(?:r#)?path\s*=\s*$`)
+
+// Only look for declarations outside literals, keeping the string value of a path attribute.
 func (m rustOutputModules) observe(file, body string) {
-	matches := rustModuleRE.FindAllStringSubmatch(body, -1)
-	moved := slices.ContainsFunc(matches, func(match []string) bool { return match[1] == "" })
-	for _, match := range matches {
-		if match[1] != "" {
-			m.dirs[path.Join(path.Dir(file), match[1])] = true
-			m.dirs[path.Join(strings.TrimSuffix(file, ".rs"), match[1])] = true
-			if moved {
-				m.names[match[1]] = true // the path can belong to a module around this one
+	b := []byte(body)
+	start := 0
+	moved := false
+	modules := map[string]bool{}
+	observe := func(code string) {
+		for _, match := range rustModuleRE.FindAllStringSubmatch(code, -1) {
+			modules[match[1]] = true
+		}
+	}
+	for i := 0; i < len(b); {
+		var end int
+		switch {
+		case rustRawStringStart(b, i):
+			end = rustRawStringEnd(b, i)
+		case b[i] == '"':
+			end = skipQuotedLiteral(b, i, '"', true)
+		case b[i] == '\'':
+			if last, ok := quotedCharEnd(b, i); ok {
+				i = last + 1
+			} else {
+				i++
 			}
 			continue
+		default:
+			i++
+			continue
 		}
-		for name := range rustSkip.output {
-			// The path starts at a directory that depends on the enclosing modules, so only its elements count.
-			if strings.Contains(match[2], `\`) || strings.Contains("/"+match[2]+"/", "/"+name+"/") {
-				m.names[name] = true
+		code := body[start:i]
+		observe(code)
+		if rustPathRE.MatchString(code) {
+			moved = true
+			literal := body[i:end]
+			first, last := strings.IndexByte(literal, '"'), strings.LastIndexByte(literal, '"')
+			for name := range rustSkip.output {
+				if last <= first || strings.Contains(literal, `\`) || strings.Contains("/"+literal[first+1:last]+"/", "/"+name+"/") {
+					m.names[name] = true
+				}
 			}
+		}
+		start, i = end, end
+	}
+	observe(body[start:])
+	for name := range modules {
+		m.dirs[path.Join(path.Dir(file), name)] = true
+		m.dirs[path.Join(strings.TrimSuffix(file, ".rs"), name)] = true
+		if moved {
+			m.names[name] = true // the path can belong to a module around this one
 		}
 	}
 }
