@@ -428,9 +428,10 @@ Rules that apply to `--platform`:
 - An index entry whose image configuration names another OS, architecture or variant than the index does is
   scanned, because some publishers ship such images, and the exit code does not change. stderr and
   `source_warnings` name both platforms. `image.os`, `image.architecture` and `image.variant` hold the platform of
-  the configuration, and `image.index_platform` the one of the index; it is absent when they agree. A platform or
-  variant that only one of them names agrees, and `aarch64` and `x86_64` count as `arm64` and `amd64`. With `--platform`, an index entry that names no
-  platform counts as `linux/amd64`.
+  the configuration, and `image.index_platform` the one of the index; it is absent when they agree. Every field
+  (`os`, `architecture`, `variant`) the configuration does state is compared; a field left out on one side agrees,
+  and `aarch64` and `x86_64` count as `arm64` and `amd64`. If an index entry omits its platform,
+  the default pull and `--platform` (including `all`) infer `linux/amd64` for selection and comparison.
 - `all` cannot be combined with `--json`, `--sarif`, `--sarif-out`, `--sbom` or `--push-sbom`, which each
   produce or replace one document; an engagement keeps one active imported SBOM. Run one scan per
   `--platform` for those outputs.
@@ -438,10 +439,14 @@ Rules that apply to `--platform`:
   type `container`, the manifest SHA-256, and `synapse:image:platform`, `synapse:image:digest` and
   `synapse:image:index_digest` properties for the values the scan recorded. An SBOM imported with `--push-sbom`
   keeps these properties when they hold a valid digest or platform, so the CycloneDX export of the engagement
-  names the same image. `synapse:image:index_platform` is added when the index names another platform.
+  names the same image, and marks each digest it takes from the imported SBOM as declared, not verified, with
+  `synapse:image:digest:source` and `synapse:image:index_digest:source` set to
+  `imported SBOM (declared, not verified)`. `synapse:image:index_platform` is added when the index names
+  another platform.
 - SARIF names the same values in `synapse.imagePlatform`, `synapse.imageDigest`, `synapse.imageIndexDigest` and
-  `synapse.imageIndexPlatform`, on the run and on each result. A finding stored with `--engagement` names the
-  platform in its message, and its fingerprint differs per platform, unless two image
+  `synapse.imageIndexPlatform`, on the run and on each result. When an image index has platforms that were not
+  scanned, SARIF also names them in `invocations[0].toolExecutionNotifications`. A finding stored with
+  `--engagement` names the platform in its message, and its fingerprint differs per platform, unless two image
   configurations name the same one. The stored finding does not hold the digest.
 - `all` resolves the tag once and pins every platform's pull to that index digest, selecting each entry
   by its manifest digest. A tag pushed again during the run cannot mix two pushes into one result: the
@@ -935,11 +940,14 @@ synapse-cli sync-advisories --secdb <dir>
 A `--csaf` import walks the directory in lexical path order and keeps one current record per advisory
 id. When the input holds several different revisions of an id, each change is delivered; an exact repeat
 of the latest revision is not delivered again. The writer may skip a delivery that conflicts with stored
-data and continue, so the current revision of an id is the last one the writer accepted. When revision A
+data and continue, so the current revision of an id is the last one the writer accepted unless a later
+import displaces it. When revision A
 was accepted and a later revision B was skipped, B was delivered and A stays current. The import prints
 the advisory records delivered, the distinct advisory ids among them, and the records the writer
 persisted and skipped as conflicting, so a revised advisory does not read as two stored records. If the
-writer skipped the last delivered revision of at least one id, a second line counts those ids.
+writer skipped the last delivered revision of at least one id, a second line counts those ids. A conflicting
+record displaced by a later winner is counted separately from skipped deliveries. Delivery counts can differ
+with input order even when the final catalog and withheld notices agree.
 
 A `--csaf` import prints a `warning:` line on stderr for each Red Hat platform stream whose package
 bindings it read but could not associate, with the reason and the number of distinct bindings. The
@@ -978,10 +986,11 @@ record names is unchanged. The next import from the same source that merges the 
 withheld entry, and the notice clears. The notice also clears for a package version when catalog
 advisories that match it carry the record's own id and every CVE it names, hold the same affected ranges
 with at least its severity and CVSS score. A record that itself names several CVEs is
-withheld in any input order. When two records each name one CVE and conflict only through a shared alias,
-the one that arrives second is withheld, so the order decides which of the two is a finding and which is
-a notice. An `alias_owned_by_other_canonical`
-conflict withholds whichever of the two records arrives second, and the scan discloses that one. The
+withheld in any input order. When two records each name one CVE and claim the same alias for different
+CVEs, the catalog keeps the record that sorts first by source id, then record id, and withholds the other
+even if it arrived first. Re-importing the withheld record after the conflict is removed merges it and
+clears its notice. An `alias_owned_by_other_canonical` conflict, or a conflict involving a canonical
+already merged from several records, withholds the incoming record and the scan discloses it. The
 scheduled vulnerability-source sync keeps the records it quarantines the same way.
 
 Enable the store at scan time with `SYNAPSE_OWNED_ADVISORY=true`, then it runs alongside the

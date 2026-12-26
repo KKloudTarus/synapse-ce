@@ -20,6 +20,7 @@ import (
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/gosum"
 	"github.com/KKloudTarus/synapse-ce/internal/platform/fssecurity"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
@@ -83,7 +84,8 @@ const (
 	// An SBOM cached under 0.38.0 can lack it.
 	// 0.40.0: nested Go modules that require one version keep its content checksum only when they agree on the
 	// source and the checksum. An SBOM cached under 0.39.0 can carry the checksum of the first folder by name.
-	ownsbomVersion = "ownsbom/0.40.0"
+	// 0.41.0: a workspace replacement can change the source of a Go module checksum.
+	ownsbomVersion = "ownsbom/0.41.0"
 	// maxManifestBytes caps a single manifest read so a hostile/corrupt repo cannot OOM the scan with an
 	// absurd file. Real manifests are KB–low-MB; exceeding this is malicious or wrong, so it fails loud.
 	maxManifestBytes = 64 << 20
@@ -107,6 +109,7 @@ type ParseInput struct {
 	Root       string
 	workspaces map[npmWorkspace]bool
 	goContents goContents
+	goWork     goWorkspaces
 	// inputs records a file that a parser opens and SBOMProducerIdentity does not cover. Nil records nothing.
 	inputs *inputRecorder
 }
@@ -163,7 +166,7 @@ var (
 // only there, so the caller does not store such a document.
 //
 // The identity folds the relative path and SHA-256 of each manifest and each companion file a parser reads beside
-// it (go.sum, package.json, Cargo.toml, Gemfile, pubspec.yaml). A lockfile can also name a workspace member that
+// it (go.sum, go.work, package.json, Cargo.toml, Gemfile, pubspec.yaml). A lockfile can also name a workspace member that
 // this walk does not reach; generation then sets SBOM.UnkeyedInput and the caller does not store the document.
 // The SBOM cache's own key is file metadata only, so without this two trees whose manifests share path, size and
 // modification time, as reproducible archives make them, would share an entry and one tree's packages would be
@@ -187,7 +190,18 @@ func (r *Registry) SBOMProducerIdentity(ctx context.Context, dir string) (string
 			return fs.SkipAll
 		}
 		return add('m', path)
-	}, func(path string) error { return add('c', path) })
+	}, func(path string) error {
+		if filepath.Base(path) == "go.work" {
+			if data, ok := readManifestFile(path); ok {
+				_, absolute, err := gosum.ParseWorkspace(data, filepath.Dir(path))
+				if absolute || err != nil {
+					cacheable = false
+					return fs.SkipAll
+				}
+			}
+		}
+		return add('c', path)
+	})
 	if err != nil || !cacheable || unreadable.Total != 0 {
 		return ownsbomVersion, false, err
 	}
@@ -313,6 +327,7 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 	workspaces := make(map[npmWorkspace]bool)
 	nestedRoots := make(map[int]string)
 	goSums := goContents{}
+	goWork := goWorkspaces{}
 	index := map[string]int{} // component identity -> position in comps
 	evidence := sbom.LicenseEvidenceIndex{}
 	pins := map[int]*lockPins{} // position in comps -> what each lockfile records, for a version several pin
@@ -343,7 +358,7 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 			content = decodeManifestText(content)
 		}
 		dir := filepath.Dir(path)
-		pcomps, pdeps, perr := parser.Parse(parseCtx, ParseInput{Dir: dir, Path: path, Content: content, Root: targetRef, workspaces: workspaces, goContents: goSums, inputs: inputs})
+		pcomps, pdeps, perr := parser.Parse(parseCtx, ParseInput{Dir: dir, Path: path, Content: content, Root: targetRef, workspaces: workspaces, goContents: goSums, goWork: goWork, inputs: inputs})
 		if perr != nil {
 			return fmt.Errorf("parse %s: %w", ports.DisplayPath(relToTarget(targetRef, path)), perr)
 		}
@@ -472,6 +487,9 @@ func (r *Registry) walkManifestInputs(ctx context.Context, targetRef string, unr
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if companion != nil && d.Name() == "go.work" && !d.Type().IsRegular() {
+			return companion(path)
 		}
 		if d.IsDir() {
 			if path == targetRef {
