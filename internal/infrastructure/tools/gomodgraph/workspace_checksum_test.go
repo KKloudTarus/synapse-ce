@@ -44,3 +44,43 @@ replace (
 		"pkg:golang/example.org/c@v1.0.0": {Selected: true, ContentH1: sumThird},
 	})
 }
+
+func TestWorkspaceChecksumUnknown(t *testing.T) {
+	for _, kind := range []string{"malformed", "directory", "symlink", "oversized"} {
+		t.Run(kind, func(t *testing.T) {
+			dir := t.TempDir()
+			writeModuleFiles(t, dir, "module app\nrequire example.org/a v1.0.0\n", "example.org/a v1.0.0 "+sumOld+"\n")
+			work := filepath.Join(dir, "go.work")
+			switch kind {
+			case "malformed":
+				if err := os.WriteFile(work, []byte("use .\nreplace example.org/a =>\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case "directory":
+				if err := os.Mkdir(work, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			case "symlink":
+				if err := os.Symlink("missing", work); err != nil {
+					t.Skipf("symlink unavailable: %v", err)
+				}
+			case "oversized":
+				f, err := os.Create(work)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := f.Truncate(maxSumBytes + 1); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			doc := &sbom.SBOM{Components: []sbom.Component{{Name: "example.org/a", Version: "v1.0.0", PURL: "pkg:golang/example.org/a@v1.0.0", Location: filepath.Join(dir, "go.mod"), GoModule: &sbom.GoModule{Requirement: "v1.0.0", ContentH1: sumOld}}}}
+			addSelected(doc, dir, map[string]selectedModule{"example.org/a": {version: "v1.0.0"}})
+			if got := doc.Components[0].GoModule.ContentH1; got != "" {
+				t.Fatalf("checksum = %q, want unknown", got)
+			}
+		})
+	}
+}

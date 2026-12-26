@@ -476,6 +476,9 @@ func (r *Registry) walkManifestInputs(ctx context.Context, targetRef string, unr
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		if companion != nil && d.Name() == "go.work" && !d.Type().IsRegular() {
+			return companion(path)
+		}
 		if d.IsDir() {
 			if path == targetRef {
 				return fssecurity.CheckDirectorySearch(path)

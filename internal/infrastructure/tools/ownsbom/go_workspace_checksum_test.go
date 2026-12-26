@@ -1,6 +1,8 @@
 package ownsbom
 
 import (
+	"context"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -63,6 +65,7 @@ func TestWorkspaceChecksumScope(t *testing.T) {
 		{"empty workspace", "", "", "", goSumA},
 		{"adjacent replacement", "", "replace example.org/dep => ./local\n", "", ""},
 		{"unresolved target", "", "use .\nreplace example.org/dep =>\n", "", ""},
+		{"malformed parent workspace", "go 1.22\nuse ./app\nreplace example.org/dep =>\n", "", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			files := map[string]string{"go.work": tc.root, "app/go.mod": mod + tc.replace, "app/go.sum": sum}
@@ -97,5 +100,54 @@ func TestWorkspaceChecksumCacheIdentity(t *testing.T) {
 	writeStamped(t, dir, map[string]string{"go.work": "use .\nreplace golang.org/x/crypto => ./b\n"})
 	if before == identityOf(t, reg, dir) {
 		t.Fatal("changing go.work reused the cached inventory")
+	}
+}
+
+func TestUnreadableWorkspaceChecksum(t *testing.T) {
+	const mod = "module app\nrequire example.org/dep v1.0.0\n"
+	for _, kind := range []string{"directory", "symlink", "oversized"} {
+		t.Run(kind, func(t *testing.T) {
+			root := t.TempDir()
+			writeStamped(t, root, map[string]string{"app/go.mod": mod, "app/go.sum": "example.org/dep v1.0.0 " + goSumA + "\n"})
+			work := filepath.Join(root, "go.work")
+			switch kind {
+			case "directory":
+				if err := os.Mkdir(work, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			case "symlink":
+				if err := os.Symlink("missing", work); err != nil {
+					t.Skipf("symlink unavailable: %v", err)
+				}
+			case "oversized":
+				f, err := os.Create(work)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := f.Truncate(maxManifestBytes + 1); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			in := ParseInput{Dir: filepath.Join(root, "app"), Root: root, Content: []byte(mod), inputs: &inputRecorder{}}
+			comps, _, err := (GoMod{}).Parse(t.Context(), in)
+			if err != nil || len(comps) != 1 || comps[0].GoModule.ContentH1 != "" {
+				t.Fatalf("components = %+v, err = %v", comps, err)
+			}
+			if !in.inputs.unkeyed {
+				t.Fatal("ambiguous workspace must not be cached")
+			}
+			if kind != "oversized" {
+				reg, err := DefaultRegistry()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, cacheable, err := reg.SBOMProducerIdentity(context.Background(), root); err != nil || cacheable {
+					t.Fatalf("nonregular workspace cacheable = %v, err = %v", cacheable, err)
+				}
+			}
+		})
 	}
 }

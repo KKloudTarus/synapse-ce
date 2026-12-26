@@ -177,8 +177,16 @@ func addSelected(doc *sbom.SBOM, dir string, selected map[string]selectedModule)
 	manifest := filepath.Join(dir, "go.mod")
 	sums := recordedSums(dir)
 	var work gosum.Replacements
-	if data, ok := readRegular(filepath.Join(dir, "go.work")); ok {
-		work = gosum.ParseWorkspace(data)["."]
+	workPath := filepath.Join(dir, "go.work")
+	if data, ok := readRegular(workPath); ok {
+		members, err := gosum.ParseWorkspace(data)
+		if err != nil {
+			sums = nil
+		} else {
+			work = members["."]
+		}
+	} else if _, err := os.Lstat(workPath); !os.IsNotExist(err) {
+		sums = nil
 	}
 	have := make(map[string]int, len(selected))
 	components := doc.Components[:0]

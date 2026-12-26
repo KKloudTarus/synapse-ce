@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -85,26 +86,45 @@ func appendModule(modules []sbom.Component, line, location, scope string) []sbom
 }
 
 // Cache each go.work once per walk, even when many modules share it.
-type goWorkspaces map[string]map[string]gosum.Replacements
+type goWorkspaces map[string]goWorkspace
 
-func (in ParseInput) workspaceReplacements() gosum.Replacements {
+type goWorkspace struct {
+	members map[string]gosum.Replacements
+	unknown bool
+}
+
+func (in ParseInput) workspaceReplacements() (gosum.Replacements, bool) {
 	dir, root := filepath.Clean(in.Dir), filepath.Clean(in.Root)
 	for {
-		members, seen := in.goWork[dir]
+		work, seen := in.goWork[dir]
 		if !seen {
-			if data, ok := readManifestFile(filepath.Join(dir, "go.work")); ok {
-				members = gosum.ParseWorkspace(data)
+			path := filepath.Join(dir, "go.work")
+			if _, err := os.Lstat(path); err == nil {
+				if data, ok := readManifestFile(path); ok {
+					work.members, err = gosum.ParseWorkspace(data)
+					work.unknown = err != nil
+				} else {
+					work.unknown = true
+				}
+			} else if !os.IsNotExist(err) {
+				work.unknown = true
 			}
 			if in.goWork != nil {
-				in.goWork[dir] = members
+				in.goWork[dir] = work
 			}
 		}
-		if members != nil {
+		if work.unknown {
+			if in.inputs != nil {
+				in.inputs.unkeyed = true
+			}
+			return nil, true
+		}
+		if work.members != nil {
 			rel, _ := filepath.Rel(dir, in.Dir)
-			return members[rel]
+			return work.members[rel], false
 		}
 		if in.Root == "" || dir == root || !withinDir(root, dir) {
-			return nil
+			return nil, false
 		}
 		dir = filepath.Dir(dir)
 	}
@@ -126,7 +146,7 @@ func assignContentSums(modules []sbom.Component, in ParseInput) {
 		sums = gosum.ContentSums(data)
 	}
 	module := gosum.ParseReplacements(in.Content)
-	work := in.workspaceReplacements()
+	work, unknown := in.workspaceReplacements()
 	root := in.Path == filepath.Join(in.Root, "go.mod")
 	for i := range modules {
 		m := &modules[i]
@@ -134,8 +154,11 @@ func assignContentSums(modules []sbom.Component, in ParseInput) {
 		if _, ok := work.Match(m.Name, m.Version); ok {
 			replaced = work
 		}
-		m.GoModule.ContentH1, m.GoModule.ContentModule = gosum.Lookup(sums, replaced, m.Name, m.Version)
-		source := replaced.Effective(m.Name, m.Version)
+		var source string
+		if !unknown {
+			m.GoModule.ContentH1, m.GoModule.ContentModule = gosum.Lookup(sums, replaced, m.Name, m.Version)
+			source = replaced.Effective(m.Name, m.Version)
+		}
 		if sum, listed := sums[source]; listed && sum == "" {
 			source = "" // go.sum contradicts itself
 		}
