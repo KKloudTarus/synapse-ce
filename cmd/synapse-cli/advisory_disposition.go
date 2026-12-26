@@ -36,13 +36,17 @@ func advisoryDisposition(a advisory.Advisory, cause error) string {
 
 // advisorySyncSummary reports the ingest totals. Any skipped or unresolved record makes the status
 // partial, so a run that dropped input never reads as a complete catalog.
-func advisorySyncSummary(ingested, unparseable, unresolved int, src string) string {
+func advisorySyncSummary(ingested, unparseable, unresolved, displaced int, src string) string {
 	status := "complete"
-	if unparseable > 0 || unresolved > 0 {
+	if unparseable > 0 || unresolved > 0 || displaced > 0 {
 		status = "partial"
 	}
-	return fmt.Sprintf("synapse-cli: ingested %d advisories, skipped %d unparseable, %d conflicting (from %s); status: %s",
-		ingested, unparseable, unresolved, src, status)
+	detail := ""
+	if displaced > 0 {
+		detail = fmt.Sprintf("; displaced %d previously stored", displaced)
+	}
+	return fmt.Sprintf("synapse-cli: ingested %d advisories, skipped %d unparseable, %d conflicting%s (from %s); status: %s",
+		ingested, unparseable, unresolved, detail, src, status)
 }
 
 func recordIdentities(a advisory.Advisory) []string {

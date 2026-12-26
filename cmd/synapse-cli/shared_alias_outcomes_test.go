@@ -137,8 +137,12 @@ func TestScanSharedAliasImportOrderCLI(t *testing.T) {
 			t.Fatalf("order=%d first import must be complete:\n%s", idx, stdout1)
 		}
 		stdout2, stderr2 := runWithheldCLI(t, bin, work, dsn, 0, "sync-advisories", feed2)
-		if !strings.Contains(stdout2, "1 conflicting") || !strings.Contains(stdout2, "status: partial") {
-			t.Fatalf("order=%d second import must report 1 conflicting / partial:\n%s", idx, stdout2)
+		wantSummary := "ingested 0 advisories, skipped 0 unparseable, 1 conflicting"
+		if reverse {
+			wantSummary = "ingested 1 advisories, skipped 0 unparseable, 0 conflicting; displaced 1 previously stored"
+		}
+		if !strings.Contains(stdout2, wantSummary) || !strings.Contains(stdout2, "status: partial") {
+			t.Fatalf("order=%d second import must distinguish skips from displacements and report partial:\n%s", idx, stdout2)
 		}
 		wantStderr := "unresolved advisory " + loserID + ": reason=multiple_cve_identities"
 		if !strings.Contains(stderr2, wantStderr) {

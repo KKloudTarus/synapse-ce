@@ -1662,10 +1662,7 @@ func syncAdvisories(args []string) error {
 	if err != nil {
 		return fmt.Errorf("ingest from %s: %w", src, err)
 	}
-	fmt.Println(advisorySyncSummary(stats.Ingested-outcomes.skipped, stats.Skipped, outcomes.skipped+outcomes.displaced, src))
-	if outcomes.displaced > 0 {
-		fmt.Printf("synapse-cli: %d previously stored advisory records were displaced by this import\n", outcomes.displaced)
-	}
+	fmt.Println(advisorySyncSummary(stats.Ingested-outcomes.skipped, stats.Skipped, outcomes.skipped, outcomes.displaced, src))
 	if isCSAF {
 		writeCSAFDeliverySummary(os.Stdout, csafFeed.Delivery(), outcomes)
 		writeCSAFCoverageWarning(os.Stderr, csafFeed.Coverage())
