@@ -109,18 +109,24 @@ func (s *Service) CorrelateEngagement(ctx context.Context, actor string, engagem
 					return Result{}, err
 				}
 				if !late {
-					return s.auditResult(ctx, actor, engagementID, result, 0, 0, 0, 0)
+					return result, s.auditStep(ctx, actor, engagementID, stepCounts{})
 				}
 				upper = state.Checkpoint.Completed
 			}
-			if _, err := s.state.BeginCorrelationSnapshot(ctx, engagementID, state.Checkpoint.Revision, upper, s.now().UTC(), policyDigest(s.cfg)); err != nil {
-				if errors.Is(err, shared.ErrConflict) {
-					conflict = err
-					continue
+			unaudited, err := s.commitStep(ctx, actor, engagementID, func(stepCtx context.Context) (stepCounts, error) {
+				if _, err := s.state.BeginCorrelationSnapshot(stepCtx, engagementID, state.Checkpoint.Revision, upper, s.now().UTC(), policyDigest(s.cfg)); err != nil {
+					return stepCounts{}, fmt.Errorf("begin correlation snapshot: %w", err)
 				}
-				return Result{}, fmt.Errorf("begin correlation snapshot: %w", err)
+				return stepCounts{}, nil
+			})
+			if errors.Is(err, shared.ErrConflict) {
+				conflict = err
+				continue
 			}
-			return s.auditResult(ctx, actor, engagementID, Result{Phase: correlation.PhaseSource, HasMore: true}, 0, 0, 0, 0)
+			if err != nil {
+				return Result{}, err
+			}
+			return Result{Phase: correlation.PhaseSource, HasMore: true}, unaudited
 		case correlation.PhaseSource:
 			result, err = s.materialize(ctx, actor, engagementID, state)
 		case correlation.PhaseConsume:
@@ -189,8 +195,14 @@ func (s *Service) materialize(ctx context.Context, actor string, engagementID sh
 		next.Phase = correlation.PhaseConsume
 		next.StagedCursor = correlation.SignalPosition{}
 	}
-	if err := s.state.StageCorrelationSignals(ctx, engagementID, cp.Revision, next, part.signals); err != nil {
-		return Result{}, fmt.Errorf("stage correlation source page: %w", err)
+	unaudited, err := s.commitStep(ctx, actor, engagementID, func(stepCtx context.Context) (stepCounts, error) {
+		if err := s.state.StageCorrelationSignals(stepCtx, engagementID, cp.Revision, next, part.signals); err != nil {
+			return stepCounts{}, fmt.Errorf("stage correlation source page: %w", err)
+		}
+		return stepCounts{timelineSkipped: len(part.skipped)}, nil
+	})
+	if err != nil {
+		return Result{}, err
 	}
 	for _, skip := range part.skipped {
 		attrs := []any{"engagement", engagementID, "detection", fmt.Sprintf("%.128s", skip.detection), "reason", string(skip.reason), "references", skip.references}
@@ -199,7 +211,7 @@ func (s *Service) materialize(ctx context.Context, actor string, engagementID sh
 		}
 		s.log.WarnContext(ctx, "correlation staged a detection without its causal timeline", attrs...)
 	}
-	return s.auditResult(ctx, actor, engagementID, Result{Phase: next.Phase, HasMore: next.Phase != ""}, 0, 0, 0, len(part.skipped))
+	return Result{Phase: next.Phase, HasMore: next.Phase != ""}, unaudited
 }
 
 func validateSourcePage(records []detection.Record, engagementID shared.ID, after, through correlation.SourcePosition, limit int) error {
@@ -424,26 +436,17 @@ func (s *Service) consume(ctx context.Context, actor string, engagementID shared
 		next.Phase = ""
 	}
 	var created, updated []incident.Incident
-	commit := func(commitCtx context.Context) error {
+	unaudited, err := s.commitStep(ctx, actor, engagementID, func(commitCtx context.Context) (stepCounts, error) {
 		var err error
 		created, updated, err = s.incidents.RecordCorrelation(commitCtx, plan.Events)
 		if err != nil {
-			return fmt.Errorf("record correlation: %w", err)
+			return stepCounts{}, fmt.Errorf("record correlation: %w", err)
 		}
 		if err = s.state.CommitCorrelationConsume(commitCtx, engagementID, state.Checkpoint.Revision, next, plan.Added, plan.ActiveSessions, cp.Snapshot, final); err != nil {
-			return fmt.Errorf("commit correlation consume page: %w", err)
+			return stepCounts{}, fmt.Errorf("commit correlation consume page: %w", err)
 		}
-		return nil
-	}
-	if s.transactions == nil {
-		err = commit(ctx)
-	} else {
-		tenant, ok := shared.TenantFrom(ctx)
-		if !ok || tenant.IsZero() {
-			return Result{}, fmt.Errorf("%w: correlation transaction requires tenant", shared.ErrValidation)
-		}
-		err = s.transactions.Run(ctx, tenant, commit)
-	}
+		return stepCounts{created: len(created), updated: len(updated), tooLate: plan.TooLate, suppressed: plan.Suppressed, evicted: plan.Evicted}, nil
+	})
 	if err != nil {
 		return Result{}, err
 	}
@@ -470,14 +473,50 @@ func (s *Service) consume(ctx context.Context, actor string, engagementID shared
 		}
 		result.Reassessed++
 	}
-	return s.auditResult(ctx, actor, engagementID, result, plan.TooLate, plan.Suppressed, plan.Evicted, 0)
+	return result, unaudited
 }
 
-func (s *Service) auditResult(ctx context.Context, actor string, engagementID shared.ID, result Result, late, suppressed, evicted, timelineSkipped int) (Result, error) {
-	if err := s.audit.Record(ctx, ports.AuditEntry{Actor: actor, Action: "fleet.correlate_engagement", Target: engagementID.String(), At: s.now().UTC(), Metadata: map[string]string{"created": strconv.Itoa(len(result.Created)), "updated": strconv.Itoa(len(result.Updated)), "too_late": strconv.Itoa(late), "suppressed": strconv.Itoa(suppressed), "evicted": strconv.Itoa(evicted), "timeline_skipped": strconv.Itoa(timelineSkipped)}}); err != nil {
-		return result, fmt.Errorf("audit correlate: %w", err)
+// commitStep runs write, which stores one step, and the audit entry for it in one tenant transaction. A step
+// that loses its audit entry is therefore rolled back, and the next run repeats it. The audit entry comes last,
+// because with PostgreSQL it holds back the audit entries of every other writer until the transaction ends.
+//
+// Without a transaction runner the step stays when its entry is lost. unaudited is then the reason, for the
+// caller to return once it has finished the step.
+func (s *Service) commitStep(ctx context.Context, actor string, engagementID shared.ID, write func(context.Context) (stepCounts, error)) (unaudited, err error) {
+	if s.transactions == nil {
+		counts, err := write(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return s.auditStep(ctx, actor, engagementID, counts), nil
 	}
-	return result, nil
+	tenant, ok := shared.TenantFrom(ctx)
+	if !ok || tenant.IsZero() {
+		return nil, fmt.Errorf("%w: correlation transaction requires tenant", shared.ErrValidation)
+	}
+	return nil, s.transactions.Run(ctx, tenant, func(txCtx context.Context) error {
+		counts, err := write(txCtx)
+		if err != nil {
+			return err
+		}
+		return s.auditStep(txCtx, actor, engagementID, counts)
+	})
+}
+
+// stepCounts are what the audit entry of a step reports.
+type stepCounts struct {
+	created, updated, tooLate, suppressed, evicted, timelineSkipped int
+}
+
+func (s *Service) auditStep(ctx context.Context, actor string, engagementID shared.ID, n stepCounts) error {
+	err := s.audit.Record(ctx, ports.AuditEntry{Actor: actor, Action: "fleet.correlate_engagement", Target: engagementID.String(), At: s.now().UTC(), Metadata: map[string]string{
+		"created": strconv.Itoa(n.created), "updated": strconv.Itoa(n.updated), "too_late": strconv.Itoa(n.tooLate),
+		"suppressed": strconv.Itoa(n.suppressed), "evicted": strconv.Itoa(n.evicted), "timeline_skipped": strconv.Itoa(n.timelineSkipped),
+	}})
+	if err != nil {
+		return fmt.Errorf("audit correlate: %w", err)
+	}
+	return nil
 }
 
 // earlierTimelineRefsPerDetection is the MaxTimelineRefsPerDetection default of earlier releases.

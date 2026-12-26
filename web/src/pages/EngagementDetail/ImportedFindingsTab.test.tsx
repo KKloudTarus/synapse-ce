@@ -37,6 +37,7 @@ function imported(overrides: Partial<ImportedFinding>): ImportedFinding {
     sourceDigest: 'sha256:doc',
     ingestedBy: 'human:alice',
     ingestedAt: '2026-11-24T10:00:00Z',
+    image: null,
     ...overrides,
   }
 }
@@ -88,6 +89,40 @@ describe('ImportedFindingsTab link column', () => {
     expect(within(table).getByText('Approved')).toBeInTheDocument()
     expect(within(table).getByText('Candidate')).toBeInTheDocument()
     expect(within(table).getByText('Not linked')).toBeInTheDocument()
+  })
+})
+
+describe('ImportedFindingsTab image', () => {
+  beforeEach(() => vi.resetAllMocks())
+
+  // One scan per platform stores the same finding once for each, so the row has to say which one it is.
+  it('names the platform and the digest of the scanned image', async () => {
+    const image = { digest: `sha256:${'a'.repeat(64)}`, indexDigest: `sha256:${'9'.repeat(64)}`, indexPlatform: '' }
+    vi.mocked(api.listImportedFindings).mockResolvedValue([
+      imported({ id: 'amd64', image: { ...image, platform: 'linux/amd64' } }),
+      imported({ id: 'arm64', image: { ...image, platform: 'linux/arm64/v8', digest: `sha256:${'b'.repeat(64)}` } }),
+      imported({ id: 'source' }),
+    ])
+    render(<ImportedFindingsTab engagementId="eng-1" />)
+
+    expect(await screen.findByText('linux/amd64 · sha256:aaaaaaaaaaaa…')).toBeInTheDocument()
+    const arm64 = screen.getByText('linux/arm64/v8 · sha256:bbbbbbbbbbbb…')
+    expect(arm64).toHaveAttribute('title', `Platform: linux/arm64/v8\nImage digest: sha256:${'b'.repeat(64)}\nIndex digest: sha256:${'9'.repeat(64)}`)
+    expect(screen.getAllByText(/sha256:/)).toHaveLength(2)
+  })
+
+  it('does not present the index as the image', async () => {
+    const image = { platform: '', digest: '', indexDigest: '', indexPlatform: '' }
+    vi.mocked(api.listImportedFindings).mockResolvedValue([
+      imported({ id: 'digest', image: { ...image, platform: 'linux/amd64', indexDigest: `sha256:${'9'.repeat(64)}` } }),
+      imported({ id: 'platform', path: '', image: { ...image, indexPlatform: 'linux/arm64' } }),
+      imported({ id: 'nothing', path: '' }),
+    ])
+    render(<ImportedFindingsTab engagementId="eng-1" />)
+
+    expect(await screen.findByText('linux/amd64 · index sha256:999999999999…')).toBeInTheDocument()
+    expect(screen.getByText('linux/arm64')).toHaveAttribute('title', 'Platform in the index: linux/arm64')
+    expect(screen.getAllByText('—')).toHaveLength(1)
   })
 })
 

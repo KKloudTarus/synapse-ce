@@ -94,30 +94,34 @@ type Service struct {
 	secretVerifier                   ports.SecretVerifier   // optional opt-in active secret verification (D6.3); nil = off
 	misconfig                        ports.MisconfigScanner // optional deterministic IaC/config misconfig scan over the live workspace
 	misconfigSelected                bool
-	imageConfig                      ports.ImageConfigChecker              // optional owned image config + build-history hardening checks (D7.10)
-	fpTriager                        ports.FPTriager                       // optional LLM false-positive critique of production-scope source findings
-	fpTriageMaxFindings              int                                   // hard per-scan candidate cap; untriaged findings remain gating
-	fpTriageMode                     aiTriageMode                          // shadow by default; enforce must be selected explicitly
-	aiReviews                        ports.AITriageReviewRecorder          // optional durable human-review queue sink
-	fpTriageIndependence             ports.AIIndependencePolicy            // deterministic verifier separation-of-duties requirement
-	fpTriageAlerts                   aiTriageAlertPolicy                   // scan-local safety metric baselines
-	osPkgCataloger                   ports.OSPackageCataloger              // optional owned OS-package cataloging from an image rootfs
-	instCataloger                    ports.InstalledPackageCataloger       // optional owned installed-package cataloging (Go binaries, Python dist-info, Java jars, Node.js, Ruby gems) from an image rootfs
-	artifactCataloger                ports.ArtifactCataloger               // optional owned standalone-artifact cataloging (.msi product identity) from the workspace dir
-	suppression                      ports.SuppressionLoader               // optional repo-committed .synapseignore accepted-risk policy
-	vexLoader                        ports.VEXLoader                       // optional in-repo OpenVEX (.synapse.vex.json) accepted-risk assertions
-	vexReapplier                     ports.VEXReapplier                    // optional re-apply of persisted imported VEX statements after a rescan (#1064)
-	complianceOn                     bool                                  // when set, attach the AppSec-baseline compliance report to a scan
-	dbMaxAgeDays                     int                                   // when > 0, warn if a reference DB (KEV/EPSS/vuln-DB) is older than this
-	strictSources                    bool                                  // when true, any detection-source error aborts the scan; default degrades (skip + warn)
-	detectionPriority                string                                // server default detection priority (comprehensive|precise); empty = comprehensive
-	reachability                     ports.ReachabilityRecorder            // optional deterministic Tier-2 reachability proof (Go call-graph)
-	goBinaryReachability             ports.ReachabilityRecorder            // optional raise-only Go binary reachability
-	pyReachability                   ports.ReachabilityRecorder            // optional deterministic Tier-1 Python import-reachability proof
-	pySymbolReachability             ports.ReachabilityRecorder            // optional deterministic Tier-2 Python semantic call-graph proof
-	rustSymbolReachability           ports.ReachabilityRecorder            // optional deterministic Tier-2 Rust affected-symbol reachability (raise-only)
-	jsReachability                   jsSBOMReachabilityRecorder            // optional deterministic Tier-1 JavaScript import-reachability proof
-	jsSymbolReachability             jsSBOMReachabilityRecorder            // optional deterministic Tier-2 JavaScript affected-export proof
+	imageConfig                      ports.ImageConfigChecker        // optional owned image config + build-history hardening checks (D7.10)
+	fpTriager                        ports.FPTriager                 // optional LLM false-positive critique of production-scope source findings
+	fpTriageMaxFindings              int                             // hard per-scan candidate cap; untriaged findings remain gating
+	fpTriageMode                     aiTriageMode                    // shadow by default; enforce must be selected explicitly
+	aiReviews                        ports.AITriageReviewRecorder    // optional durable human-review queue sink
+	fpTriageIndependence             ports.AIIndependencePolicy      // deterministic verifier separation-of-duties requirement
+	fpTriageAlerts                   aiTriageAlertPolicy             // scan-local safety metric baselines
+	osPkgCataloger                   ports.OSPackageCataloger        // optional owned OS-package cataloging from an image rootfs
+	instCataloger                    ports.InstalledPackageCataloger // optional owned installed-package cataloging (Go binaries, Python dist-info, Java jars, Node.js, Ruby gems) from an image rootfs
+	artifactCataloger                ports.ArtifactCataloger         // optional owned standalone-artifact cataloging (.msi product identity) from the workspace dir
+	suppression                      ports.SuppressionLoader         // optional repo-committed .synapseignore accepted-risk policy
+	vexLoader                        ports.VEXLoader                 // optional in-repo OpenVEX (.synapse.vex.json) accepted-risk assertions
+	vexReapplier                     ports.VEXReapplier              // optional re-apply of persisted imported VEX statements after a rescan (#1064)
+	complianceOn                     bool                            // when set, attach the AppSec-baseline compliance report to a scan
+	dbMaxAgeDays                     int                             // when > 0, warn if a reference DB (KEV/EPSS/vuln-DB) is older than this
+	strictSources                    bool                            // when true, any detection-source error aborts the scan; default degrades (skip + warn)
+	detectionPriority                string                          // server default detection priority (comprehensive|precise); empty = comprehensive
+	reachability                     ports.ReachabilityRecorder      // optional deterministic Tier-2 reachability proof (Go call-graph)
+	jsCallgraphReachability          ports.ReachabilityRecorder
+	goBinaryReachability             ports.ReachabilityRecorder // optional raise-only Go binary reachability
+	pyReachability                   ports.ReachabilityRecorder // optional deterministic Tier-1 Python import-reachability proof
+	pySymbolReachability             ports.ReachabilityRecorder // optional deterministic Tier-2 Python semantic call-graph proof
+	rustSymbolReachability           ports.ReachabilityRecorder // optional deterministic Tier-2 Rust affected-symbol reachability (raise-only)
+	jsReachability                   jsSBOMReachabilityRecorder // optional deterministic Tier-1 JavaScript import-reachability proof
+	jsSymbolReachability             jsSBOMReachabilityRecorder // optional deterministic Tier-2 JavaScript affected-export proof
+	packageDependents                ports.PackageDependents    // reads which packages other packages use; nil allows no import-based negative
+	packageMentions                  ports.PackageMentions
+	packageNames                     func(purlType, pkg string) []string
 	srcReachability                  map[string]ports.ReachabilityRecorder // optional Tier-1 provers keyed by package-URL type
 	srcSymbolReachability            map[string]ports.ReachabilityRecorder // optional Tier-2 raise-only symbol provers keyed by package-URL type (php/ruby/dotnet)
 	correlation                      ports.CorrelationRecorder             // optional cross-check disagreement → judgment minter
@@ -882,6 +886,11 @@ func (s *Service) attachCompliance(result *ScanResult) {
 // reachability judgments. Best-effort + opt-in: a no-coverage/un-buildable target leaves the prior
 // reachability tier standing (never a false "not reachable"). A setter keeps NewService call sites unchanged.
 func (s *Service) SetReachability(r ports.ReachabilityRecorder) { s.reachability = r }
+
+// SetJSCallgraphReachability configures JavaScript call graph proofs.
+func (s *Service) SetJSCallgraphReachability(r ports.ReachabilityRecorder) {
+	s.jsCallgraphReachability = r
+}
 
 // SetGoBinaryReachability wires the raise-only Go binary reachability recorder.
 func (s *Service) SetGoBinaryReachability(r ports.ReachabilityRecorder) { s.goBinaryReachability = r }
@@ -5519,9 +5528,19 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	// (LLM Tier-1.5) reachability claims. A no-coverage/un-buildable target (e.g. non-Go, or no module
 	// cache) returns an error here – IGNORED: reachability is an enhancement, so the prior tier stands and
 	// the scan is never failed (mirrors the best-effort sbom/risk enrichers). Runs while ws.Dir still exists.
+	var use packageUse
+	if opts.scansVulnerabilities() && s.recordsImportReachability() {
+		use = s.packageUseIn(ctx, ws.Dir, result.Findings, result.Vulnerabilities, result.SBOM)
+	}
 	if opts.scansVulnerabilities() && s.reachability != nil {
-		if subs := reachabilitySubjects(result.Findings, result.Vulnerabilities); len(subs) > 0 {
-			_, _ = s.reachability.Record(ctx, engagementID, ws.Dir, subs)
+		if subs := goReachabilitySubjects(result.Findings, result.Vulnerabilities); len(subs) > 0 {
+			_, _ = s.reachability.Record(ctx, engagementID, ws.Dir, use.mark(subs))
+		}
+	}
+
+	if opts.scansVulnerabilities() && s.jsCallgraphReachability != nil {
+		if subs := jsCallgraphSubjects(result.Findings, result.Vulnerabilities); len(subs) > 0 {
+			_, _ = s.jsCallgraphReachability.Record(ctx, engagementID, ws.Dir, use.mark(subs))
 		}
 	}
 
@@ -5549,7 +5568,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	// IGNORED (the prior tier stands; never a false "not reachable"). Runs while ws.Dir still exists.
 	if opts.scansVulnerabilities() && s.pyReachability != nil {
 		if subs := pyReachabilitySubjects(result.Findings, result.Vulnerabilities, result.SBOM); len(subs) > 0 {
-			_, _ = s.pyReachability.Record(ctx, engagementID, ws.Dir, subs)
+			_, _ = s.pyReachability.Record(ctx, engagementID, ws.Dir, use.mark(subs))
 		}
 	}
 
@@ -5557,7 +5576,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	// incomplete negative is filtered by the recorder and therefore leaves the Tier-1 judgment standing.
 	if opts.scansVulnerabilities() && s.pySymbolReachability != nil {
 		if subs := pySymbolReachabilitySubjects(result.Findings, result.Vulnerabilities, result.SBOM); len(subs) > 0 {
-			_, _ = s.pySymbolReachability.Record(ctx, engagementID, ws.Dir, subs)
+			_, _ = s.pySymbolReachability.Record(ctx, engagementID, ws.Dir, use.mark(subs))
 		}
 	}
 	// Tier-2 Rust affected-symbol reachability (raise-only): raise a finding whose vulnerable crate function
@@ -5577,7 +5596,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 				continue
 			}
 			if subs := ecosystemReachabilitySubjects(result.Findings, result.Vulnerabilities, result.SBOM, eco.prefix); len(subs) > 0 {
-				_, _ = recorder.Record(ctx, engagementID, ws.Dir, subs)
+				_, _ = recorder.Record(ctx, engagementID, ws.Dir, use.mark(subs))
 			}
 		}
 	}
@@ -5603,7 +5622,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	// is IGNORED here: reachability is an enhancement, so the prior tier stands and the scan never fails.
 	if opts.scansVulnerabilities() && s.jsReachability != nil {
 		if subs := jsReachabilitySubjects(result.Findings, result.Vulnerabilities, result.SBOM); len(subs) > 0 {
-			_, _ = s.jsReachability.RecordWithSBOM(ctx, engagementID, ws.Dir, result.SBOM, subs)
+			_, _ = s.jsReachability.RecordWithSBOM(ctx, engagementID, ws.Dir, result.SBOM, use.mark(subs))
 		}
 	}
 
@@ -5613,7 +5632,7 @@ func (s *Service) runPipeline(ctx context.Context, actor string, engagementID sh
 	// leaves both records, with the stronger one superseding.
 	if opts.scansVulnerabilities() && s.jsSymbolReachability != nil {
 		if subs := jsSymbolReachabilitySubjects(result.Findings, result.Vulnerabilities, result.SBOM); len(subs) > 0 {
-			_, _ = s.jsSymbolReachability.RecordWithSBOM(ctx, engagementID, ws.Dir, result.SBOM, subs)
+			_, _ = s.jsSymbolReachability.RecordWithSBOM(ctx, engagementID, ws.Dir, result.SBOM, use.mark(subs))
 		}
 	}
 

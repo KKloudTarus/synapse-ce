@@ -4,6 +4,7 @@ package sbom
 import (
 	"fmt"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -279,6 +280,25 @@ type DeclaredImage struct {
 	Digest        string `json:",omitempty"`
 	IndexDigest   string `json:",omitempty"`
 	IndexPlatform string `json:",omitempty"`
+}
+
+var (
+	declaredDigestRE   = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	declaredPlatformRE = regexp.MustCompile(`^[A-Za-z0-9._+-]{1,64}(/[A-Za-z0-9._+-]{1,64}){1,2}$`)
+)
+
+// Valid returns the image without the values that are not a digest or a platform name. They come from a client.
+func (i DeclaredImage) Valid() DeclaredImage {
+	keep := func(value string, valid *regexp.Regexp) string {
+		if valid.MatchString(value) {
+			return value
+		}
+		return ""
+	}
+	return DeclaredImage{
+		Platform: keep(i.Platform, declaredPlatformRE), Digest: keep(i.Digest, declaredDigestRE),
+		IndexDigest: keep(i.IndexDigest, declaredDigestRE), IndexPlatform: keep(i.IndexPlatform, declaredPlatformRE),
+	}
 }
 
 // GoBinaryOccurrence keeps the Go module sum separate from the digest of the file containing it.

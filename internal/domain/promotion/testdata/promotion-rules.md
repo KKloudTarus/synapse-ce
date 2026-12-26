@@ -18,6 +18,7 @@ confirm the proposal through the judgment gate.
 - **Inputs**: publishable deterministic not-reachable judgment
 - **Effect**: de-escalate (one level toward P5)
 - **Confidence**: deterministic proof
+- **Repetition**: applies once. Another proof lowers the priority again only after an escalation in between
 - **Reversal**: a later reachable proof is reevaluated
 
 ### promotion.deescalate.corroborating_signal_loss

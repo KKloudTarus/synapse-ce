@@ -99,6 +99,7 @@ func (s *Service) Query(ctx context.Context, tenantID shared.ID, query ap.Query)
 			if err != nil {
 				return ap.Result{}, fmt.Errorf("list attack path judgments: %w", err)
 			}
+			judgments = judgment.WithoutWithdrawn(judgments)
 		}
 		for _, b := range byEngagement[engagementID] {
 			if b.TargetKind == "" {

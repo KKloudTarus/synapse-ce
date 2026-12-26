@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/importedfinding"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/sarifingest"
 )
@@ -160,6 +161,9 @@ func TestImportedFindingsReadStatesTheGovernancePosition(t *testing.T) {
 			ToolName: "semgrep", ToolVersion: "1.2.3", RuleID: "rule.a", SourceDigest: "abc",
 			IngestedBy: "human:alice", IngestedAt: time.Unix(1700000000, 0).UTC(),
 		},
+		Image: sbom.DeclaredImage{Platform: "linux/arm64", Digest: "sha256:aa", IndexDigest: "sha256:bb", IndexPlatform: "linux/amd64"},
+	}, {
+		ID: "if-2", TenantID: shared.DefaultTenant, EngagementID: "eng-1", Severity: shared.SeverityLow, Title: "Without an image",
 	}}}
 	rt := &Router{}
 	rt.SetImportedFindings(reader)
@@ -183,14 +187,17 @@ func TestImportedFindingsReadStatesTheGovernancePosition(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if len(payload) != 1 {
-		t.Fatalf("expected one finding, got %d", len(payload))
+	if len(payload) != 2 || strings.Count(w.Body.String(), `"image"`) != 1 {
+		t.Fatalf("expected two findings, one of them with an image, got %s", w.Body)
 	}
 	if !payload[0].External || payload[0].CanSelfPromote {
 		t.Fatalf("an imported finding must render as external and unable to self-promote, got %+v", payload[0])
 	}
 	if payload[0].Severity != "unknown" {
 		t.Fatalf("severity = %q: an unmapped severity must stay unknown on the wire", payload[0].Severity)
+	}
+	if want := `"image":{"platform":"linux/arm64","digest":"sha256:aa","index_digest":"sha256:bb","index_platform":"linux/amd64"}`; !strings.Contains(w.Body.String(), want) {
+		t.Fatalf("the image must reach the reader: %s lacks %s", w.Body, want)
 	}
 	if payload[0].Tool == "" || payload[0].SourceDigest == "" {
 		t.Fatalf("provenance must reach the reader, got %+v", payload[0])

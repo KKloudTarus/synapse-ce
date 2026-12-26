@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 )
 
@@ -139,8 +140,10 @@ type ImportedFinding struct {
 	Suppressed bool
 	// Fingerprint is the tool's partial fingerprint, used for stable identity across re-scans.
 	Fingerprint string
-	Provenance  Provenance
-	Audit       shared.Audit
+	// Image is the container image that the document says it found the result in, empty for any other target.
+	Image      sbom.DeclaredImage `json:",omitzero"`
+	Provenance Provenance
+	Audit      shared.Audit
 }
 
 // MaxBindingIdentityBytes bounds a derived identity. The components it is built from are themselves
@@ -259,6 +262,9 @@ func (f ImportedFinding) Validate() error {
 	}
 	if err := f.Location.Validate(); err != nil {
 		return err
+	}
+	if f.Image != f.Image.Valid() {
+		return fmt.Errorf("%w: imported finding names an invalid image digest or platform", shared.ErrValidation)
 	}
 	if !validSeverity(f.Severity) {
 		return fmt.Errorf("%w: imported finding severity %q is not a known severity", shared.ErrValidation, f.Severity)

@@ -213,6 +213,7 @@ func (s *Service) ingestDocument(ctx context.Context, tenantID shared.ID, req In
 			Location:     c.location,
 			Suppressed:   c.suppressed,
 			Fingerprint:  c.fingerprint,
+			Image:        c.image,
 			Provenance: importedfinding.Provenance{
 				ToolName:     c.toolName,
 				ToolVersion:  c.toolVersion,

@@ -126,6 +126,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   workspace byte cap, and platform names read from a registry are sanitized and listed at most 32 at a
   time.
 
+- **Findings that an image scan stores on the server name the image (#1987).** `synapse-cli scan --image --engagement`
+  already sent the platform, the image digest and the index digest, but the server dropped them, so the same
+  finding on two platforms gave two rows that looked alike. The **Imported** tab now shows the platform and the
+  digest, and the API returns them in `image`. Findings imported earlier stay without them.
+
 - **Swift has a security rule pack in pattern SAST (#2095).** A Swift tree was admitted, reported
   complete, and produced only language-agnostic findings, because no SAST rule targeted Swift. Fourteen
   `swift-` rules now cover SQL statements and `NSPredicate` format strings built with `\( )`
@@ -326,6 +331,19 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Engagement lists refresh while scans are waiting or executing.** Queued and retried scans now move
+  to their recorded execution and final status without reloading the list. A failed refresh keeps the
+  last recorded state and the existing warning until a later read succeeds. The detail page reports a
+  failed scan-status lookup and blocks submission until the operator retries it successfully.
+
+- **Kustomize patch findings keep authored patch and base lines across list and namespace patches (#2365).**
+  Strategic-merge patches that only touch an existing prefix of a built-in workload list no longer invalidate
+  JSON 6902 list indices, and indexed JSON 6902 edits keep their item names across later list reorders while
+  ancestor writes that omit a reported child fall back to the resource instead of pointing at an unrelated
+  line. Removing `/metadata/namespace` now updates the resource's tracked namespace to `default`, JSON 6902
+  patches that set or remove `/metadata/namespace` own `kubernetes-default-namespace` findings, and unpinned
+  merge patches into container `resources` keep base `resources:` lines when the base already lacked the key.
+
 - **Sanitized DAST response records keep HSTS and cookie policy uncertainty (#2020).** Two valid
   `Strict-Transport-Security` headers that disagree on `max-age` or a directive, and the same cookie
   set twice with different `Secure`, `HttpOnly` or `SameSite` flags, are now recorded as `conflicting`
@@ -333,6 +351,7 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   recorded as `malformed`, and a bare, redacted or unrecognized header token reads as `unassessable`
   rather than weak. Merging responses for one endpoint keeps those states, and repeated serialization
   of sealed HEAD, session and scan policy evidence keeps them without storing raw header or cookie values.
+
 - **Terraform open-network attribution checks port bounds and keeps rule blocks separate (#2004).**
   Rules missing one of `from_port`/`to_port` (or setting `null`), inverted or out-of-range ports, mixed literal
   and unresolved port lists such as `["22", var.extra]`, and Azure `protocol = "*"` rules with a concrete port now
@@ -399,6 +418,16 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   print the same warning on stderr, including for an oversized generated file or a file under `deps`. The exit
   code does not change, stdout stays untouched, and a tree without such files prints nothing new.
 
+- **The Python import scan reads what follows a `#` in a string.** `if line[0] != "#": exec(line)` was cut at the `#`,
+  and a comment that ends in a backslash swallowed the next line. Imports there were lost without a notice, and their
+  package could become `not_reachable`. A file with a byte order mark or with lone carriage returns is read too. A
+  source encoding such as cp932, in which half of a character can look like a quote, makes the scan incomplete.
+
+- **One finding on a transitive package no longer removes every import verdict of its ecosystem.** The import
+  analysis for Python, Rust, PHP and Ruby gave up when a package with a finding was not a declared dependency. Most
+  projects have such a finding, so they got no verdict at all. Now only that package has none, unless first-party
+  source imports it. Declared packages keep theirs, and some become `reachable` or `not_reachable` on the next scan.
+
 - **Container images that carry `synapse-ast` now ship `LICENSE` and `NOTICE` (#2555).** The `full` and
   `production` targets of `deploy/Dockerfile` copied `synapse-ast` and the Liberation Sans font license but
   left out `LICENSE` and `NOTICE`, and `Dockerfile.cli` copied `NOTICE` without `LICENSE`. Both `deploy/Dockerfile`
@@ -445,6 +474,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   generator write `Code generated ... DO NOT EDIT` in the first three lines; for a notebook, clear its output or
   split it. In a pull-request pipeline, `gate --new-code-only` counts only changed files.
 
+- **Swift rules no longer miss code after a regex literal (#2540).** A `/*` or a quote inside some regex
+  literals hid the findings in the rest of the file. This happened when `#/ … /#` stood directly behind an
+  operator, ran over several lines with another slash before it on its first line, or held an escaped `\/#`. Code
+  between two plain regexes such as `/a #/` was missed too, and so was code behind a plain regex with a quote.
+  A `#/` that is never closed no longer hides the lines below it, and text inside a plain `/…/` regex is not
+  reported as an API call.
+
 - **A pushed Project scan runs the structural and bug checks, or its gate says they are missing.**
   `synapse-cli scan --project` never ran them and recorded a pass where a server scan of the same source
   failed. It now runs them through `synapse-ast`. When the helper is missing or fails, and for every push from
@@ -472,6 +508,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   findings on the changed lines and findings without a line count as new. The server cannot recognize a
   changed-lines result from an older CLI, so upgrade the CLI in pipelines that use `--base`.
 
+- **The Rust import scan notices source in `vendor` and `target` that the project itself names.** A workspace member,
+  a build script in a list, `#[path = "../vendor/x.rs"]` or `mod vendor;` can lead into a directory that the scan
+  leaves out. Crates used only there could become `not_reachable`. The scan is now partial in these cases.
+
 - **A capped static analysis no longer passes the Project gate.** When static analysis stopped at a file,
   source-byte or finding limit, the Project analysis recorded the shortened findings as complete, so the
   managed gate could pass and the overview could show an A for security. The analysis now names static
@@ -481,6 +521,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   limits are 500 for a Project and 50 for a file; raise `SYNAPSE_SAST_MAX_FINDINGS` and
   `SYNAPSE_SAST_MAX_FINDINGS_PER_FILE`, up to 2000, when a Project reaches them. A source file that does not parse
   completely, such as a test fixture with a syntax error, no longer makes the analysis incomplete.
+
+- **A correlation step no longer commits without its audit entry.** When the API stopped during a step, or the
+  audit write failed, the step stayed and its `fleet.correlate_engagement` entry was missing. With PostgreSQL
+  both are now stored together, or the next run repeats the step.
+
+- **The JavaScript import scan finishes on a comparison that looks like an element.** In `x = <a>b < 3` the scan stopped
+  advancing at the second `<` and never returned. Minified files can hold such text. It now goes on and calls the graph
+  partial. The check for a generic arrow function also no longer copies the rest of the file at each `<`.
 
 - **A worker no longer claims scans with a sandbox that has no resource limits.** The worker's own sandbox
   runners tried once to enable the delegated cgroup controllers. When the self-check process was still
@@ -502,6 +550,17 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   issue listed for a branch shows the file, line and severity from that branch's own analysis even when
   another branch was scanned later. Security Hotspots, Dependencies and Source findings cannot be
   limited to a branch and now say what they show. (#2476)
+
+- **A NuGet package that only a binary, XAML or a newly added package uses is no longer reported as `not_reachable`.**
+  The .NET scan now follows each project through the MSBuild files that it imports, and compares the packages with the
+  restore graph. It gives no negative verdict when the graph lacks one, or when a project uses a `.dll` or a file from
+  outside the scan. In `.xaml` and `.axaml` files it matches CLR namespaces, assemblies and XML namespaces with the
+  restored packages.
+
+- **A Rust module in a file that is not scanned no longer hides the use of a crate.** The import scan reads only
+  `.rs` files below the scanned directory. With `#[path = "tls.rs.in"] mod tls;`, or a path that leads out of the
+  directory, a crate that only this file uses could become `not_reachable`. Such a module now makes the scan partial,
+  and the scan gives no negative verdict.
 
 - **A Python command call is reported when its arguments start on the next line (#2482).**
   `generic-command-injection-sink` read only the line of the call, so `subprocess.run(` with every argument
@@ -538,6 +597,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   correlation has started, for example by one call of the correlate route. This can create many incidents
   and notifications at once.
 
+- **The Go call graph no longer judges packages of other ecosystems.** In a repository with a Go module, a finding on a
+  crate or another non-Go package whose advisory names functions could become `not_reachable`, and OpenVEX said
+  `not_affected`. The next scan withdraws such verdicts.
+
+- **A NuGet package that another package uses is no longer reported as `not_reachable`.** The .NET analysis looked only
+  for references in first-party source, so a declared package whose code runs through another restored package looked
+  unused. Such a package now gets no verdict. No package counts as unused while a project with references is not
+  restored, or while a referenced project lies outside the scan.
+
 - **A detection with an unusable timeline event no longer blocks correlation for its engagement (#2520).** When a
   detection cited an event that the endpoint timeline did not hold, cited one event twice, or cited an event of
   another agent, every step refused the page, and no later detection of the engagement got an incident. One agent
@@ -548,9 +616,19 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   many incidents and notifications at once. A skipped timeline is no longer reported again by every later
   snapshot, also for a detection over its reference limit.
 
+- **A package that a command or a setting names is no longer reported as `not_reachable`.** The import analysis reads
+  only imports, so `gunicorn` in a container command, `next` in an npm script or `corsheaders` in the Django settings
+  looked unused. A scan now searches the tree outside the dependency manifests for the names and programs of each
+  Python, npm, Composer and gem package with a finding, and gives no verdict for those it finds.
+
 - **Asset findings show only a confirmed reachability.** The findings of a Business Asset took the reachability from
   the strongest claim, even when nobody had confirmed it or a reviewer had refuted it, so a proposal could replace
   a proven result. The API still lists unconfirmed claims in the history with their status.
+
+- **A NuGet version that changed after the restore no longer hides the use of a package.** The .NET scan compares the
+  packages and versions that a project asks for with what its restore graph recorded, for each target framework. When
+  they differ, or a version or framework is not certain, no package gets a `not_reachable` verdict. The same holds when central
+  transitive pinning is on.
 
 - **A checksum that lockfiles disagree on stays out of the inventory for every lockfile type (#2481).**
   When two folders pinned one package version with different digests, the owned producer dropped the digest,
@@ -560,6 +638,21 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   Syft inventory. Two Python lockfiles that list different files of one release keep the smallest digest they
   share, where a file that only one of them lists could remove it before. The producer version is now
   `ownsbom/0.39.0`, so SBOMs cached under an earlier version are regenerated.
+
+- **A declared package that another package uses is no longer reported as not reachable.** The import analysis for
+  PyPI, npm, Cargo, Composer and RubyGems looked only at first-party source. A pinned `urllib3` beside `requests` could
+  become `not_reachable`, and OpenVEX `not_affected`. A negative verdict now requires SBOM dependency edges for the
+  ecosystem and lock files covering all installed packages. A dependent in either source prevents a negative
+  verdict. This also means Ruby projects with only the built-in Gemfile.lock inventory lose negative verdicts.
+  Projects with only a `requirements.txt` lose their negative verdicts,
+  and so do those with a lock file of Yarn 1 or npm 6, which leaves out peer dependencies. A `not_reachable` verdict
+  from an earlier scan stays in its engagement.
+
+- **A PHP package or a crate with another name in source is no longer reported as `not_reachable`.** `use Dotenv\Dotenv`
+  comes from `vlucas/phpdotenv`, and `use md5::Md5` from `md-5`. The scan now reads the namespaces of PHP packages from
+  each `composer.lock`. A package gets no negative verdict when source, a setting or a script names its namespace, or
+  when it has none in the lock file, as with a class map. In Rust, an
+  import that no dependency explains by its name rules out negative verdicts for all dependencies of that crate.
 
 - **A signal at the wrong moment no longer fails a sandbox run or a response action.** Very rarely, the
   egress broker refused an approved, in-scope run although its sandbox was fine, and the host agent recorded
@@ -575,6 +668,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   recorded the same result again. One finding whose confirmation failed also kept the findings after it from
   being recorded.
 
+- **A Python package whose import name differs from its own is no longer reported as `not_reachable`.** `import attr`
+  comes from `attrs`, and the scan knew only 18 such pairs. It knows 108 now. When first-party source imports a module
+  that no declared package explains, the scan gives no negative verdict, because any declared package can
+  provide it. The scan also reads `lazy import` and `pytest.importorskip`.
+
 - **A directory that cannot be read no longer counts as one without source.** The Ruby, PHP, Rust and .NET import
   scans leave out hidden directories and build output. When such a directory could not be read, the scan still
   counted as complete, and a package that only its files import became `not_reachable`. The scan is now partial and
@@ -588,6 +686,19 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   gives one finding of this rule. A token of a known provider or a private key inside it is still reported
   by its own rule. The new findings have high severity, so they can fail a `--fail-on` gate, and a
   suppression of `generic-high-entropy` no longer covers these values.
+
+- **A README, a page or a style sheet no longer removes the reachability of npm packages.** One `.md` or `.html` file
+  anywhere in a project, or one import such as `import './app.css'`, left every npm finding without a Tier-1 or Tier-2
+  verdict. Now only the packages that such a file names have none. Some findings can become `not_reachable` on the
+  next scan.
+
+- **A `not_reachable` verdict no longer outlives the scan that gave it.** When a later scan could not support the
+  verdict any more, for example after a dynamic import was added, the old one still made OpenVEX say `not_affected`.
+  The analysis now withdraws its own earlier verdict with a new judgment, and the audit log names both.
+  The finding panel hides the withdrawn verdict. The JavaScript call-graph analysis has its own identity,
+  `system:jscallgraph-scan`, in the judgments and the audit log. A repeated proof lowers the priority of a finding only
+  once. Pause scans and upgrade all judgment readers together before resuming writes. See the
+  [upgrade instructions](docs/guide/deployment.md#upgrading-reachability-judgments) for rollback limits.
 
 - **Assigned keys that contain symbols are detected.** `generic-secret` accepted only letters, digits and
   base64 punctuation, so it missed a Django `SECRET_KEY`, the WordPress keys and salts, and generated
@@ -670,6 +781,17 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 - **Grade badges and finding counts can be read in both themes.** The letter of grade B had the colour of its
   background in the dark theme, and grade D was faint in both. In the code view, the number of findings on a
   line disappeared in the light theme when the line was selected or under the pointer.
+
+- **Source in a directory that is only named like build output counts for reachability.** The import scans skipped
+  `src/target` (Rust), `lib/log` (Ruby), `src/cache` (PHP), `bin` and `packages` (.NET) or `env` and `build` (Python)
+  wherever they were, without saying so, and a package that only this source imports became `not_reachable`. These
+  directories are now left out only beside a manifest or project file, and `packages` only where a NuGet package is
+  unpacked. In a Python virtual environment only the installed packages and the standard library are left out, hidden
+  directories, scripts without an extension, CGI scripts and `.wsgi` files are read, `try: import x` on one line counts,
+  and a symlink that can lead to unread source makes the scan
+  partial. So does source that no scan reads: notebooks, Cython modules and F# projects. The JavaScript scan checks an
+  excluded directory for components, MDX, HTML and scripts without an extension too. Some
+  findings can lose a `not_reachable` on the next scan.
 
 - **The kill switch works on PostgreSQL.** `POST /api/v1/redteam/halt` answered 500 and left offensive work
   orders in flight. The signed halt command ends between two microseconds, PostgreSQL stores whole ones, and

@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/pressly/goose/v3"
 
-	"github.com/KKloudTarus/synapse-ce/internal/domain/importedfinding"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/importreceipt"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/migrations"
@@ -230,31 +229,24 @@ func TestMigration0178UpgradePreservesImportedFindings(t *testing.T) {
 		})
 	})
 
-	now := time.Now().UTC().Truncate(time.Millisecond)
-	preUpgrade := importedfinding.ImportedFinding{
-		ID: "if-before-0178", TenantID: "t-receipt-upgrade", EngagementID: "eng-upgrade",
-		Severity: shared.SeverityHigh, Title: "t", Message: "m",
-		Provenance: importedfinding.Provenance{
-			ToolName: "semgrep", ToolVersion: "1.0", RuleID: "rule.a", SourceDigest: "digest-before-0178",
-			IngestedBy: "human:test", IngestedAt: now,
-		},
-		Audit: shared.Audit{CreatedAt: now, UpdatedAt: now},
-	}
-	oldRepo := NewImportedFindingRepository(pool)
-	if stored, existing, err := oldRepo.Save(ctx, "t-receipt-upgrade", []importedfinding.ImportedFinding{preUpgrade}); err != nil || stored != 1 || existing != 0 {
-		t.Fatalf("seed pre-0178 imported finding = stored:%d existing:%d err:%v", stored, existing, err)
+	// The repository needs columns of later migrations, so the rows of this version are written and read with SQL.
+	if err := WithTenant(ctx, pool, "t-receipt-upgrade", func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO imported_findings
+			(id,tenant_id,engagement_id,severity,title,message,tool_name,tool_version,rule_id,source_digest,ingested_by,ingested_at)
+			VALUES ('if-before-0178','t-receipt-upgrade','eng-upgrade','high','t','m','semgrep','1.0','rule.a','digest-before-0178','human:test',now())`)
+		return err
+	}); err != nil {
+		t.Fatalf("seed pre-0178 imported finding: %v", err)
 	}
 
 	if err := goose.UpTo(db, ".", 178); err != nil {
 		t.Fatalf("up to 178: %v", err)
 	}
 
-	repo := NewImportedFindingRepository(pool)
-	rows, err := repo.ListByEngagement(ctx, "t-receipt-upgrade", "eng-upgrade")
-	if err != nil {
-		t.Fatalf("read pre-0178 finding after upgrade: %v", err)
-	}
-	if len(rows) != 1 || rows[0].ID != "if-before-0178" {
-		t.Fatalf("pre-0178 data changed across upgrade: %+v", rows)
+	var ids string
+	if err := WithTenant(ctx, pool, "t-receipt-upgrade", func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT string_agg(id||' '||source_digest, ',') FROM imported_findings WHERE engagement_id='eng-upgrade'`).Scan(&ids)
+	}); err != nil || ids != "if-before-0178 digest-before-0178" {
+		t.Fatalf("pre-0178 data changed across upgrade: %q, %v", ids, err)
 	}
 }

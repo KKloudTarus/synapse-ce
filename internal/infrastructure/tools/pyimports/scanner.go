@@ -13,14 +13,17 @@ package pyimports
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+	"syscall"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
@@ -37,20 +40,251 @@ var _ ports.PyImportScanner = (*Scanner)(nil)
 // New returns a scanner with bounded limits (a hostile/huge tree cannot exhaust memory or time).
 func New() *Scanner { return &Scanner{maxFiles: 20000, maxFileLen: 1 << 20} }
 
-// skipDir names directory trees that hold vendored / installed / generated code, NOT first-party source.
+// skipDir names directory trees that hold installed packages, caches or version control data wherever they are.
 // Scanning them would pollute the first-party import set (masking a dead dependency) and waste the budget.
 var skipDir = map[string]bool{
 	".git": true, ".hg": true, ".svn": true, "node_modules": true, "__pycache__": true,
-	"venv": true, ".venv": true, "env": true, ".env": true, "virtualenv": true,
-	"site-packages": true, ".tox": true, ".nox": true, "build": true, "dist": true,
-	".mypy_cache": true, ".pytest_cache": true, ".eggs": true, "eggs": true,
+	"site-packages": true, ".tox": true, ".nox": true, ".aws-sam": true, ".cache": true,
+	".mypy_cache": true, ".pytest_cache": true, ".hypothesis": true, ".eggs": true,
 }
 
-// importRE matches an `import a.b, c as d` statement, capturing the module list after `import`.
-var importRE = regexp.MustCompile(`^\s*import\s+(.+)$`)
+// interpreterLibRE names the directory of an interpreter's standard library: lib/python3.12, or Lib on Windows.
+var interpreterLibRE = regexp.MustCompile(`^(?:python\d[\d.]*t?|Lib)$`)
 
-// fromRE matches a `from a.b.c import ...` statement, capturing the (possibly dotted/relative) module.
-var fromRE = regexp.MustCompile(`^\s*from\s+(\.*[A-Za-z0-9_.]*)\s+import\b`)
+// eggsDirRE matches the directory in which buildout unpacks eggs: eggs, or since version 5 eggs/v5 and eggs/v5/cp313.
+var eggsDirRE = regexp.MustCompile(`(?:^|/)eggs(?:/v\d+(?:/[^/]+)?)?$`)
+
+// skippedDir reports whether the directory at rel holds something other than first-party source: an entry of
+// skipDir, an egg that buildout unpacked, or the standard library of an interpreter (conda and embedded Python
+// install it as ordinary source). An egg elsewhere can be the project's own plugin. Everything else is read. A
+// virtual environment is no exception, because an application can live in the directory that `python -m venv` was
+// run for; the packages installed there are in site-packages.
+//
+// The path is relative to the scanned directory, so nothing above that directory affects the answer.
+func (t *tree) skippedDir(rel string) bool {
+	switch name := filepath.Base(rel); {
+	case skipDir[name]:
+		return true
+	case strings.HasSuffix(name, ".egg"):
+		return eggsDirRE.MatchString(filepath.ToSlash(filepath.Dir(rel))) && t.has(rel, "EGG-INFO")
+	}
+	return t.isInterpreterLib(rel)
+}
+
+// isInterpreterLib requires the interpreter itself where an installation has it: bin/python3.12 for
+// lib/python3.12, python.exe or Scripts/python.exe for Lib. A project can have a directory with one of these names.
+func (t *tree) isInterpreterLib(rel string) bool {
+	parent, name := filepath.Dir(rel), filepath.Base(rel)
+	if !interpreterLibRE.MatchString(name) || !t.has(rel, "os.py") || !t.has(rel, "site.py") {
+		return false
+	}
+	if name == "Lib" {
+		return t.has(parent, "python.exe") || t.has(parent, "Scripts", "python.exe")
+	}
+	if lib := filepath.Base(parent); lib != "lib" && lib != "lib64" {
+		return false
+	}
+	prefix := filepath.Dir(parent)
+	return t.has(prefix, "bin", name) || t.has(prefix, "bin", name+".exe")
+}
+
+// has reports whether the path that elements join to exists in the scanned directory.
+func (t *tree) has(elements ...string) bool {
+	_, err := t.root.Lstat(filepath.Join(elements...))
+	return err == nil
+}
+
+func exists(dir, name string) bool {
+	_, err := os.Lstat(filepath.Join(dir, name))
+	return err == nil
+}
+
+// unreadSource names files that hold Python this scanner does not parse: notebooks and Cython modules.
+var unreadSource = map[string]bool{".ipynb": true, ".pyx": true}
+
+func isPython(name string) bool {
+	return strings.HasSuffix(name, ".py") || strings.HasSuffix(name, ".pyw") || strings.HasSuffix(name, ".wsgi")
+}
+
+// pythonShebangRE matches the first line of a script that Python runs, directly or through uv or pipx.
+var pythonShebangRE = regexp.MustCompile(`(?i)^#!.*(?:\b(?:python|pypy)|\b(?:uv|pipx) run\b)`)
+
+// dirState says what the walk does with a path that should be a directory.
+type dirState uint8
+
+const (
+	dirAbsent  dirState = iota // no directory, or one below a link, which the walk does not enter
+	dirSkipped                 // left out by skippedDir, itself or with a parent
+	dirRead
+)
+
+// tree answers questions about the scanned directory that the walk asks for many entries.
+type tree struct {
+	shared bool // the last file lets other distributions add to its package
+	dir    string
+	root   *os.Root
+	dirs   map[string]dirState // per path relative to dir
+	probed int                 // script candidates checked for a shebang
+}
+
+// versionedScriptRE matches the end of a command with a version in its name, such as pydoc3.12 or pydoc3.13t.
+var versionedScriptRE = regexp.MustCompile(`[0-9]+(?:\.[0-9]+)+t?$`)
+
+// scriptCandidate reports whether the file called name can be a script, so that its first line has to be read.
+func scriptCandidate(name string) bool {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case "", ".cgi", ".fcgi":
+		return true
+	}
+	return versionedScriptRE.MatchString(filepath.Base(name))
+}
+
+func (t *tree) isPythonScript(path string) bool {
+	t.probed++
+	return t.hasPythonShebang(path)
+}
+
+// hasPythonShebang reports whether Python runs the script at path. A file that cannot be read may be one.
+func (t *tree) hasPythonShebang(path string) bool {
+	f, err := t.openRegular(path)
+	if err != nil {
+		return true
+	}
+	defer func() { _ = f.Close() }()
+	head := make([]byte, 256) // Linux reads no more of the line
+	n, _ := io.ReadFull(f, head)
+	line, _, _ := strings.Cut(string(head[:n]), "\n")
+	return pythonShebangRE.MatchString(line)
+}
+
+func (t *tree) openRegular(path string) (*os.File, error) {
+	rel, err := filepath.Rel(t.dir, path)
+	if err != nil || !filepath.IsLocal(rel) {
+		return nil, fmt.Errorf("invalid path")
+	}
+	f, err := t.root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, fmt.Errorf("not a regular file")
+	}
+	return f, nil
+}
+
+// hidesSource reports whether the symlink at path, which the walk does not follow, can lead to Python source that
+// the walk does not read under its own path. That is any target that is missing, outside the tree or reached through
+// another link, because it is not examined, except where only an interpreter or installed packages belong. The
+// target is compared by name, and only its first line is read, so a link costs the same however deep it points.
+func (t *tree) hidesSource(path string, maxFiles int) bool {
+	if exemptLink(path) {
+		return false
+	}
+	link, err := os.Readlink(path)
+	if err != nil || filepath.IsAbs(link) || !plainPath(link) {
+		return true
+	}
+	target := filepath.Join(filepath.Dir(path), link)
+	rel, err := filepath.Rel(t.dir, target)
+	if err != nil || !filepath.IsLocal(rel) {
+		return true
+	}
+	parent := t.state(filepath.Dir(rel))
+	if parent == dirAbsent {
+		return true
+	}
+	info, err := os.Lstat(target)
+	if err != nil {
+		return true
+	}
+	name := filepath.Base(path)
+	script := scriptCandidate(name)
+	switch ext := filepath.Ext(name); {
+	case info.IsDir():
+		state := t.state(rel)
+		return state == dirAbsent || state == dirSkipped && !t.isInterpreterLib(rel) // lib/python3.1 -> python3.11
+	case script && parent == dirRead && scriptCandidate(target) &&
+		(info.Mode().IsRegular() || info.Mode()&fs.ModeSymlink != 0 && !exemptLink(target)):
+		return false // the walk judges script candidates, and links to them, under their own names
+	case script && (parent == dirSkipped || !isPython(target)):
+		if !info.Mode().IsRegular() || t.probed >= maxFiles {
+			return true
+		}
+		t.probed++
+		return t.hasPythonShebang(target)
+	case parent == dirSkipped:
+		return isPython(name) || unreadSource[ext] || !info.Mode().IsRegular()
+	case info.Mode()&fs.ModeSymlink != 0 && exemptLink(target):
+		return true // the walk judges any other link itself
+	default:
+		return (isPython(name) || unreadSource[ext]) && !isPython(target)
+	}
+}
+
+// interpreterRE matches the names under which a virtual environment links its interpreter.
+var interpreterRE = regexp.MustCompile(`^pythonw?\d*(?:\.\d+)*[dmtu]*(?:-intel64|-config)?$`)
+
+// exemptLink reports whether the name of the symlink at path says that it leads to an interpreter or to installed
+// packages, wherever that is.
+func exemptLink(path string) bool {
+	name := filepath.Base(path)
+	return skipDir[name] || name == ".venv" || name == "venv" ||
+		interpreterRE.MatchString(name) && exists(filepath.Dir(path), "activate") // bin/python in a virtual environment
+}
+
+// plainPath reports whether link climbs only at its start. In a/b/../c the directory b can be another link, and then
+// the path does not lead to a/c.
+func plainPath(link string) bool {
+	below := false
+	for element := range strings.SplitSeq(filepath.ToSlash(link), "/") {
+		switch element {
+		case "", ".":
+		case "..":
+			if below {
+				return false
+			}
+		default:
+			below = true
+		}
+	}
+	return true
+}
+
+// state reports what the walk does with the directory at rel. It asks the file system once per directory.
+func (t *tree) state(rel string) dirState {
+	if rel == "." {
+		return dirRead
+	}
+	state, known := t.dirs[rel]
+	if !known {
+		if state = t.state(filepath.Dir(rel)); state != dirAbsent {
+			path := filepath.Join(t.dir, rel)
+			switch info, err := os.Lstat(path); {
+			case err != nil || !info.IsDir():
+				state = dirAbsent
+			case t.skippedDir(rel):
+				state = dirSkipped
+			}
+		}
+		t.dirs[rel] = state
+	}
+	return state
+}
+
+// importRE matches an `import a.b, c as d` statement, capturing the module list after `import`. Python 3.15 has lazy
+// imports.
+var importRE = regexp.MustCompile(`^\s*(?:lazy\s+)?import\s+(.+)$`)
+
+// fromRE matches a `from a.b.c import d, e` statement, capturing the (possibly dotted/relative) module and the names.
+var fromRE = regexp.MustCompile(`^\s*(?:lazy\s+)?from\b\s*([\w.\s]+?)\s*\bimport\b\s*(.*)$`)
+
+// dotRE matches a dot with the spaces that Python allows around it.
+var dotRE = regexp.MustCompile(`\s*\.\s*`)
+
+// inlineImportRE matches where an import follows the head of a compound statement: `try: import a`.
+var inlineImportRE = regexp.MustCompile(`:\s*(?:lazy\s+)?(?:import|from)\b`)
 
 // Dynamic calls with a simple literal or constant module name provide affirmative
 // evidence for that module only. Every other dynamic loader remains a global
@@ -94,11 +328,24 @@ func (s *Scanner) ScanImports(ctx context.Context, dir string) (ports.PyImportGr
 	imported := map[string]bool{}
 	dynamicModules := map[string]bool{}
 	firstParty := map[string]bool{}
+	modules := newLocalModules()
 	dynamicUnknown := false
 	files := 0
 	degraded := false // some first-party source could not be fully observed → refuse a not-reachable verdict
 
-	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, walkErr error) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return ports.PyImportGraph{}, fmt.Errorf("open scan root: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	tree := &tree{dir: dir, root: root, dirs: map[string]dirState{}}
+	entries := 0
+	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, walkErr error) error {
+		entries++
+		if entries > s.maxFiles*10 {
+			degraded = true
+			return fs.SkipAll
+		}
 		if walkErr != nil {
 			degraded = true // an unreadable entry may hide first-party source; do not conclude "not imported"
 			return nil      // skip unreadable entries; never abort the whole walk
@@ -107,13 +354,36 @@ func (s *Scanner) ScanImports(ctx context.Context, dir string) (ports.PyImportGr
 			return ctx.Err()
 		}
 		if d.IsDir() {
-			if path != dir && (skipDir[d.Name()] || strings.HasPrefix(d.Name(), ".")) {
+			if rel, err := filepath.Rel(dir, path); path != dir && err == nil && tree.skippedDir(rel) {
 				return fs.SkipDir
 			}
 			return nil
 		}
-		if d.Type()&fs.ModeSymlink != 0 || !strings.HasSuffix(d.Name(), ".py") {
-			return nil // don't follow symlinks (escape guard); only .py
+		if d.Type()&fs.ModeSymlink != 0 {
+			if !degraded && tree.hidesSource(path, s.maxFiles) {
+				degraded = true // not followed (escape guard), so what it leads to is unseen
+			}
+			return nil
+		}
+		if d.Type().IsRegular() && unreadSource[filepath.Ext(d.Name())] {
+			degraded = true
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		script := !isPython(d.Name())
+		if script {
+			if !scriptCandidate(d.Name()) {
+				return nil
+			}
+			if tree.probed >= s.maxFiles {
+				degraded = true // a script beyond the cap is unscanned
+				return fs.SkipAll
+			}
+			if !tree.isPythonScript(path) {
+				return nil
+			}
 		}
 		if files >= s.maxFiles {
 			degraded = true // hit the file-count cap: source beyond it is unscanned
@@ -121,15 +391,34 @@ func (s *Scanner) ScanImports(ctx context.Context, dir string) (ports.PyImportGr
 		}
 		files++
 		// The file's own module path (pkg/sub/mod.py → top-level "pkg") marks first-party roots.
-		if rel, rerr := filepath.Rel(dir, path); rerr == nil {
+		// A script cannot be imported by its name.
+		rel, rerr := filepath.Rel(dir, path)
+		if rerr != nil {
+			return rerr
+		}
+		rel = filepath.ToSlash(rel)
+		if !script {
 			if top := topLevelOfPath(rel); top != "" {
 				firstParty[top] = true
 			}
 		}
-		if !scanFile(path, s.maxFileLen, imported, dynamicModules, &dynamicUnknown) {
+		statements, constants := map[string]bool{}, map[string]bool{}
+		if !tree.scanFile(ctx, path, s.maxFileLen, statements, constants, &dynamicUnknown) {
 			degraded = true // the file was unreadable or byte-truncated: an import past the cut is unseen
 		}
-		return nil
+		for name := range statements {
+			imported[strings.Clone(name)] = true
+		}
+		for name := range constants {
+			dynamicModules[strings.Clone(name)] = true
+			statements[name] = true
+		}
+		modules.add(rel, statements, tree.shared)
+		if modules.remaining < 0 {
+			degraded = true
+			return fs.SkipAll
+		}
+		return ctx.Err()
 	})
 	if err != nil {
 		return ports.PyImportGraph{}, fmt.Errorf("scan python imports: %w", err)
@@ -137,15 +426,27 @@ func (s *Scanner) ScanImports(ctx context.Context, dir string) (ports.PyImportGr
 	if files == 0 {
 		return ports.PyImportGraph{}, fmt.Errorf("%w: no python source under target (no coverage)", shared.ErrNotFound)
 	}
+	external, err := modules.external(ctx)
+	if err != nil {
+		return ports.PyImportGraph{}, fmt.Errorf("find the python modules of the project: %w", err)
+	}
 	return ports.PyImportGraph{
 		ImportedModules:   sortedKeys(imported),
 		DynamicModules:    sortedKeys(dynamicModules),
 		FirstPartyModules: sortedKeys(firstParty),
+		ExternalModules:   sortedKeys(external),
 		DynamicImports:    dynamicUnknown,
 		FilesScanned:      files,
 		CoverageDegraded:  degraded,
 	}, nil
 }
+
+// sharedPackageRE matches the calls with which the __init__.py of a package lets other distributions add to it.
+var sharedPackageRE = regexp.MustCompile(`\b(?:extend_path|declare_namespace)\s*\(`)
+
+// activationTextRE matches the text with which the activate_this.py of virtualenv says how to run it: the docstring,
+// which only comments can precede, and the message of an error. Neither can hold code.
+var activationTextRE = regexp.MustCompile(`\A(?:\s*(?:#.*)?\n)*\s*"""[^"\\]*"""|"You must use (?:import runpy; runpy\.run_path\(this_file\)|exec\(open\(this_file\)\.read\(\), \{'__file__': this_file\}\)\)?)"`)
 
 // scanFile line-scans one .py file, adding top-level imported module names to imported and either recovering
 // a constant dynamic target or marking an unknown dynamic target. It JOINS backslash line-continuations and
@@ -153,39 +454,73 @@ func (s *Scanner) ScanImports(ctx context.Context, dir string) (ports.PyImportGr
 // counted — a MISSED import is the dangerous direction (it can yield a false "not imported"). It returns
 // false when the file could not be FULLY observed (unreadable, or truncated at the per-file byte cap), so the
 // caller can mark the whole scan coverage-degraded and refuse a not-reachable verdict.
-func scanFile(path string, maxLen int64, imported, dynamicModules map[string]bool, dynamicUnknown *bool) (fullyRead bool) {
-	f, err := os.Open(path) //nolint:gosec // path from a bounded first-party walk under the scan root
+func (t *tree) scanFile(ctx context.Context, path string, maxLen int64, imported, dynamicModules map[string]bool, dynamicUnknown *bool) (fullyRead bool) {
+	f, err := t.openRegular(path)
 	if err != nil {
 		return false // unreadable: its imports are unseen
 	}
 	defer func() { _ = f.Close() }()
-	sc := bufio.NewScanner(f)
+	var source io.Reader = f
+	if filepath.Base(path) == "activate_this.py" {
+		content, err := io.ReadAll(io.LimitReader(f, maxLen+1))
+		if err != nil || int64(len(content)) > maxLen {
+			return false
+		}
+		source = bytes.NewReader(activationTextRE.ReplaceAllLiteral(content, []byte(`""`)))
+	}
+	sc := bufio.NewScanner(source)
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	sc.Split(scanPythonLines)
 	var read int64
-	var cont string // accumulates a backslash-continued logical line
+	checkSecondLine := false
+	var joined, joinedCode strings.Builder // the lines before this one that a backslash continues
+	var lexer pythonLexer
 	constants := map[string]string{}
 	dynamicState := newPythonDynamicState()
-	process := func(logical string) {
-		for _, stmt := range strings.Split(logical, ";") { // compound statements: import a; import b
-			scanStmt(stmt, imported, dynamicModules, dynamicUnknown, constants, dynamicState)
+	t.shared = false
+	process := func(logical, code string) {
+		t.shared = t.shared || sharedPackageRE.MatchString(code)
+		start := 0
+		for i := 0; i <= len(code); i++ {
+			if i == len(code) || code[i] == ';' {
+				scanImport(code[start:i], imported)
+				scanStmt(logical[start:i], dynamicModules, dynamicUnknown, constants, dynamicState)
+				start = i + 1
+			}
 		}
+		scanInlineImports(code, imported)
 	}
-	for sc.Scan() {
+	for lines := 1; sc.Scan(); lines++ {
 		line := sc.Text()
+		if lines == 1 {
+			line = strings.TrimPrefix(line, "\ufeff")
+			first := strings.TrimLeft(line, " \t\f")
+			checkSecondLine = first == "" || strings.HasPrefix(first, "#") && !encodingRE.MatchString(line)
+		}
+		if (lines == 1 || lines == 2 && checkSecondLine) && !readableEncoding(line) {
+			return false
+		}
 		read += int64(len(line)) + 1
 		if read > maxLen {
 			return false // truncated at the byte cap: an import past the cut would be missed
 		}
-		joined := cont + line
-		if t := strings.TrimRight(joined, " \t"); strings.HasSuffix(t, "\\") {
-			cont = strings.TrimSuffix(t, "\\") + " " // continuation → accumulate, defer processing
+		if ctx.Err() != nil {
+			return false
+		}
+		line, code := lexer.withoutComment(line)
+		if t := strings.TrimRight(line, " \t"); strings.HasSuffix(t, "\\") {
+			joined.WriteString(strings.TrimSuffix(t, "\\") + " ")
+			joinedCode.WriteString(code[:len(t)-1] + " ")
 			continue
 		}
-		cont = ""
-		process(joined)
+		joined.WriteString(line)
+		joinedCode.WriteString(code)
+		process(joined.String(), joinedCode.String())
+		joined.Reset()
+		joinedCode.Reset()
 	}
-	if cont != "" {
-		process(cont) // a trailing dangling continuation
+	if joined.Len() > 0 {
+		process(joined.String(), joinedCode.String()) // a trailing dangling continuation
 	}
 	if sc.Err() != nil {
 		return false // a line longer than the 1 MiB buffer (or a read error) left the rest of the file unseen
@@ -195,16 +530,14 @@ func scanFile(path string, maxLen int64, imported, dynamicModules map[string]boo
 
 // scanStmt extracts the top-level imported modules from ONE statement (already split off a logical line).
 // A plain constant dynamic target is an affirmative observation for that module; unrecognized dynamic forms
-// are explicitly marked unknown. Comment content is stripped first so a `# importlib` note does not affect
-// coverage and an inline `# comment` never pollutes a module name.
+// are explicitly marked unknown. The comment is already removed, so a `# importlib` note does not affect coverage.
 func scanStmt(
 	stmt string,
-	imported, dynamicModules map[string]bool,
+	dynamicModules map[string]bool,
 	dynamicUnknown *bool,
 	constants map[string]string,
 	dynamicState *pythonDynamicState,
 ) {
-	stmt = stripComment(stmt)
 	trimmed := strings.TrimSpace(stmt)
 	if trimmed == "" {
 		return
@@ -215,20 +548,39 @@ func scanStmt(
 	if pythonDynamicSurfaceRE.MatchString(pythonCodeOnly(trimmed)) && !bindingHandled && !callHandled {
 		*dynamicUnknown = true
 	}
+}
+
+// scanInlineImports adds the modules of the imports that follow a colon. It takes the whole line, because the head of
+// the statement can hold a ";" in a string, or have begun on an earlier line.
+func scanInlineImports(line string, imported map[string]bool) {
+	if !inlineImportRE.MatchString(line) {
+		return
+	}
+	matches := inlineImportRE.FindAllStringIndex(line, -1)
+	for i, match := range matches {
+		end := len(line)
+		if i+1 < len(matches) {
+			end = matches[i+1][0]
+		}
+		stmt, _, _ := strings.Cut(line[match[0]+1:end], ";")
+		scanImport(stmt, imported)
+	}
+}
+
+// scanImport only needs the module prefix, even for multiline from-lists.
+func scanImport(stmt string, imported map[string]bool) {
 	if m := fromRE.FindStringSubmatch(stmt); m != nil {
-		if top := topLevelOfModule(m[1]); top != "" {
+		if top := topLevelOfModule(dotRE.ReplaceAllString(m[1], ".")); top != "" {
 			imported[top] = true
 		}
 		return
 	}
 	if m := importRE.FindStringSubmatch(stmt); m != nil {
-		for _, part := range strings.Split(m[1], ",") {
-			part = strings.TrimSpace(part)
-			if i := strings.Index(part, " as "); i >= 0 {
-				part = part[:i] // drop an `as alias`
-			}
-			if top := topLevelOfModule(strings.TrimSpace(part)); top != "" {
-				imported[top] = true
+		for part := range strings.SplitSeq(dotRE.ReplaceAllString(m[1], "."), ",") {
+			if fields := strings.Fields(part); len(fields) == 1 || len(fields) == 3 && fields[1] == "as" {
+				if top := topLevelOfModule(fields[0]); top != "" {
+					imported[top] = true
+				}
 			}
 		}
 	}
@@ -292,6 +644,9 @@ func (s *pythonDynamicState) bindingForReference(reference string) (pythonDynami
 			kind, known = pythonDynamicCallableImport, true
 		case "exec", "eval":
 			kind, known = pythonDynamicCallableOpaque, true
+		}
+		if parts[len(parts)-1] == "importorskip" { // of pytest
+			return pythonDynamicCallableImport, true
 		}
 	}
 	if !known || len(parts) == 1 {
@@ -419,7 +774,15 @@ func normalizePythonReference(value string) string {
 	}, value)
 }
 
+// maxCallArgument limits what is read of the argument of a loader. The name of a module is far shorter.
+const maxCallArgument = 4096
+
+// pythonFirstCallArgument returns the first argument of the call that value starts in, or "" when it is too long.
 func pythonFirstCallArgument(value string) string {
+	long := len(value) > maxCallArgument
+	if long {
+		value = value[:maxCallArgument]
+	}
 	var quote byte
 	escaped := false
 	depth := 0
@@ -458,6 +821,9 @@ func pythonFirstCallArgument(value string) string {
 				return value[:i]
 			}
 		}
+	}
+	if long {
+		return ""
 	}
 	return value
 }
@@ -539,16 +905,6 @@ func pythonDynamicTopLevel(argument string, constants map[string]string) (string
 	}
 	top := topLevelOfModule(value)
 	return top, top != ""
-}
-
-// stripComment removes a trailing `# ...` comment. Heuristic (a "#" inside a string literal cuts early),
-// but that only ever REMOVES text from an import/dynamic check, and import statements never carry a
-// meaningful "#" before the module list, so it cannot cause a missed import.
-func stripComment(s string) string {
-	if i := strings.IndexByte(s, '#'); i >= 0 {
-		return s[:i]
-	}
-	return s
 }
 
 // topLevelOfModule returns the top-level package of a (possibly dotted) module name, or "" for a relative

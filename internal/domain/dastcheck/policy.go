@@ -472,7 +472,7 @@ func cookieState(line sanitizedCookieLine) PolicyState {
 // state that most limits a conclusion wins, and a response without headers never outranks one with.
 var hstsMergePrecedence = []PolicyState{PolicyWeak, PolicyConflicting, PolicyMalformed, PolicyAbsent, PolicyUnassessable, PolicySupported, PolicyNotApplicable, PolicyNotCaptured}
 
-// cookieMergePrecedence orders cookie states when merging records that have no CookieStates map.
+// cookieMergePrecedence ranks both counted and uncounted cookie states.
 var cookieMergePrecedence = []PolicyState{PolicyWeak, PolicyConflicting, PolicyMalformed, PolicyUnassessable, PolicySupported, PolicyAbsent, PolicyNotCaptured}
 
 func normalizePolicyState(state PolicyState) PolicyState {
@@ -539,12 +539,7 @@ func mergePolicy(a, b PolicyStatus) PolicyStatus {
 		}
 	}
 	counts := map[PolicyState]int{}
-	hasBareCookieState := false
 	for _, record := range []PolicyStatus{a, b} {
-		if len(record.CookieStates) == 0 {
-			hasBareCookieState = true
-			continue
-		}
 		for state, n := range record.CookieStates {
 			if n > 0 {
 				counts[normalizePolicyState(state)] += n
@@ -561,9 +556,9 @@ func mergePolicy(a, b PolicyStatus) PolicyStatus {
 				break
 			}
 		}
-		if hasBareCookieState {
-			merged.Cookies = pickCookieState(merged.Cookies, ac, bc)
-		}
+		// An earlier merge may have retained a state from a record without counts.
+		// Keep that state even when both summaries now have counts.
+		merged.Cookies = pickCookieState(merged.Cookies, ac, bc)
 		return merged
 	}
 	merged.Cookies = pickCookieState(ac, bc)

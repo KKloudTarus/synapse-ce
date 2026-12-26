@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
-	"sync"
+
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/correlation"
@@ -15,7 +15,7 @@ import (
 // CorrelationStateStore is the tenant-isolated in-memory twin of the durable
 // two-phase work store. Its mutex makes each checkpoint/cursor/staging change one critical section.
 type CorrelationStateStore struct {
-	mu     sync.Mutex
+	mu     correlationMutex
 	states map[shared.ID]map[shared.ID]correlation.State
 	ledger map[shared.ID]map[shared.ID]map[shared.ID]struct{}
 	staged map[shared.ID]map[shared.ID]map[correlation.SourcePosition][]correlation.Signal
@@ -32,6 +32,7 @@ func requireCorrelationTenant(ctx context.Context) (shared.ID, error) {
 	if !ok || tenant.IsZero() {
 		return "", fmt.Errorf("%w: correlation state operation requires a tenant in context", shared.ErrValidation)
 	}
+
 	return tenant, nil
 }
 func (s *CorrelationStateStore) current(tenant, engagement shared.ID) correlation.State {
@@ -48,7 +49,10 @@ func (s *CorrelationStateStore) LoadCorrelationState(ctx context.Context, engage
 	if engagementID.IsZero() {
 		return correlation.State{}, fmt.Errorf("%w: correlation state requires an engagement id", shared.ErrValidation)
 	}
-	s.mu.Lock()
+	_, err = s.mu.lock(ctx, tenant)
+	if err != nil {
+		return correlation.State{}, err
+	}
 	defer s.mu.Unlock()
 	state := s.current(tenant, engagementID)
 	if activeLimit > 0 && len(state.ActiveSessions) > activeLimit {
@@ -72,7 +76,10 @@ func (s *CorrelationStateStore) BeginCorrelationSnapshot(ctx context.Context, en
 	if engagementID.IsZero() || upper.RecordedAt.IsZero() || upper.ID.IsZero() || asOf.IsZero() || digest == "" {
 		return correlation.Checkpoint{}, fmt.Errorf("%w: invalid correlation snapshot", shared.ErrValidation)
 	}
-	s.mu.Lock()
+	step, err := s.mu.lock(ctx, tenant)
+	if err != nil {
+		return correlation.Checkpoint{}, err
+	}
 	defer s.mu.Unlock()
 	state := s.current(tenant, engagementID)
 	if state.Checkpoint.Revision != expected || state.Checkpoint.Phase != "" {
@@ -85,6 +92,7 @@ func (s *CorrelationStateStore) BeginCorrelationSnapshot(ctx context.Context, en
 	state.Checkpoint.PolicyDigest = digest
 	state.Checkpoint.SourceCursor = correlation.SourcePosition{}
 	state.Checkpoint.StagedCursor = correlation.SignalPosition{}
+	rememberCorrelation(step, s.states[tenant], engagementID)
 	s.states[tenant][engagementID] = state
 	return state.Checkpoint, nil
 }
@@ -101,7 +109,10 @@ func (s *CorrelationStateStore) StageCorrelationSignals(ctx context.Context, eng
 			return err
 		}
 	}
-	s.mu.Lock()
+	step, err := s.mu.lock(ctx, tenant)
+	if err != nil {
+		return err
+	}
 	defer s.mu.Unlock()
 	state := s.current(tenant, engagementID)
 	key := next.Snapshot
@@ -131,12 +142,14 @@ func (s *CorrelationStateStore) StageCorrelationSignals(ctx context.Context, eng
 	for _, signal := range signals {
 		byID[signal.ID] = signal
 	}
-	existing = existing[:0]
+	rememberCorrelation(step, s.staged[tenant][engagementID], key)
+	existing = make([]correlation.Signal, 0, len(byID))
 	for _, signal := range byID {
 		existing = append(existing, signal)
 	}
 	s.staged[tenant][engagementID][key] = existing
 	state.Checkpoint = next
+	rememberCorrelation(step, s.states[tenant], engagementID)
 	s.states[tenant][engagementID] = state
 	return nil
 }
@@ -187,7 +200,10 @@ func (s *CorrelationStateStore) ListStagedCorrelationSignals(ctx context.Context
 	if limit <= 0 {
 		return nil, false, fmt.Errorf("%w: invalid correlation page limit", shared.ErrValidation)
 	}
-	s.mu.Lock()
+	_, err = s.mu.lock(ctx, tenant)
+	if err != nil {
+		return nil, false, err
+	}
 	defer s.mu.Unlock()
 	list := append([]correlation.Signal(nil), s.staged[tenant][engagementID][snapshot]...)
 	sort.Slice(list, func(i, j int) bool {
@@ -221,7 +237,10 @@ func (s *CorrelationStateStore) CommitCorrelationConsume(ctx context.Context, en
 	if err := validateActiveSessions(active); err != nil {
 		return err
 	}
-	s.mu.Lock()
+	step, err := s.mu.lock(ctx, tenant)
+	if err != nil {
+		return err
+	}
 	defer s.mu.Unlock()
 	state := s.current(tenant, engagementID)
 	if err := validateConsumeTransition(state, expected, next, snapshot, complete); err != nil {
@@ -240,14 +259,17 @@ func (s *CorrelationStateStore) CommitCorrelationConsume(ctx context.Context, en
 		s.ledger[tenant][engagementID] = map[shared.ID]struct{}{}
 	}
 	for _, assignment := range added {
+		rememberCorrelation(step, s.ledger[tenant][engagementID], assignment.SignalID)
 		s.ledger[tenant][engagementID][assignment.SignalID] = struct{}{}
 	}
 	state.Checkpoint = next
 	state.ActiveSessions = append([]correlation.ActiveSession(nil), active...)
 	if complete {
 		state.Checkpoint = finalizedCheckpoint(next, snapshot)
+		rememberCorrelation(step, s.staged[tenant][engagementID], snapshot)
 		delete(s.staged[tenant][engagementID], snapshot)
 	}
+	rememberCorrelation(step, s.states[tenant], engagementID)
 	s.states[tenant][engagementID] = state
 	return nil
 }
@@ -327,7 +349,10 @@ func (s *CorrelationStateStore) advanceCorrelationState(ctx context.Context, eng
 	if err != nil {
 		return err
 	}
-	s.mu.Lock()
+	step, err := s.mu.lock(ctx, tenant)
+	if err != nil {
+		return err
+	}
 	defer s.mu.Unlock()
 	state := s.current(tenant, engagementID)
 	if state.Checkpoint.Revision != expected || next.Revision != expected+1 {
@@ -351,10 +376,12 @@ func (s *CorrelationStateStore) advanceCorrelationState(ctx context.Context, eng
 		}
 	}
 	for _, a := range added {
+		rememberCorrelation(step, s.ledger[tenant][engagementID], a.SignalID)
 		s.ledger[tenant][engagementID][a.SignalID] = struct{}{}
 	}
 	state.Checkpoint = next
 	state.ActiveSessions = append([]correlation.ActiveSession(nil), active...)
+	rememberCorrelation(step, s.states[tenant], engagementID)
 	s.states[tenant][engagementID] = state
 	return nil
 }

@@ -8,7 +8,7 @@ import (
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/importedfinding"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/observationbinding"
-
+	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/sarifingest"
 )
@@ -160,6 +160,15 @@ type importedFindingPayload struct {
 	// when the report was imported again, because a binding is keyed on an identity that outlives the
 	// row. Surfacing it means an approval inherited from another row is never invisible.
 	ApprovedObservationID string `json:"approved_observation_id,omitempty"`
+	// Image is what the uploaded document states about the scanned image. Nothing here verified it.
+	Image *importedImagePayload `json:"image,omitempty"`
+}
+
+type importedImagePayload struct {
+	Platform      string `json:"platform,omitempty"`
+	Digest        string `json:"digest,omitempty"`
+	IndexDigest   string `json:"index_digest,omitempty"`
+	IndexPlatform string `json:"index_platform,omitempty"`
 }
 
 // Binding states for importedFindingPayload.Binding.
@@ -216,6 +225,10 @@ func (rt *Router) listImportedFindings(w http.ResponseWriter, r *http.Request) {
 			SourceDigest:   f.Provenance.SourceDigest,
 			IngestedBy:     f.Provenance.IngestedBy.String(),
 			IngestedAt:     f.Provenance.IngestedAt.UTC().Format(time.RFC3339),
+		}
+		if f.Image != (sbom.DeclaredImage{}) {
+			image := importedImagePayload(f.Image)
+			payload.Image = &image
 		}
 		payload.Binding = bindingNone
 		if !f.FindingID.IsZero() {

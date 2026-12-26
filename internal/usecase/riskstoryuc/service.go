@@ -238,7 +238,7 @@ func (s *Service) load(ctx context.Context, tenantID, engagementID shared.ID) (*
 	// (Supersedes on the full typed claim, per ADR-0024 — a deterministic Tier-2 call-graph result
 	// overrides a weaker LLM tier); equal-or-lower tiers leave the stored verdict standing, so the first
 	// confirmed verdict at the strongest tier wins over the store's deterministic ordering.
-	for _, j := range judgments {
+	for _, j := range judgment.WithoutWithdrawn(judgments) {
 		if j.Capability != judgment.CapReachability || j.State != judgment.StateConfirmed {
 			continue
 		}

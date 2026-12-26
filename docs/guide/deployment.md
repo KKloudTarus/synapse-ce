@@ -729,6 +729,26 @@ T_ready is the time a new pod needs to pass readiness. At the defaults that is u
 replica. Set `helm upgrade --timeout` above that total, or the release is marked failed while pods are
 still draining.
 
+## Upgrading reachability judgments
+
+A withdrawal records the exact earlier judgment IDs in `withdrawn_ids`. Older binaries reject this
+field when reading stored claims. Use a coordinated upgrade for every service that shares the database.
+
+1. Pause scheduled and interactive scans. Drain jobs and traffic. Stop all old readers and writers,
+   including any scanner clients that access the database directly.
+2. Replace all judgment readers and writers, including API replicas, workers and MCP. Verify that the new readers
+   can list existing judgments before reopening traffic. Reload open dashboard tabs before using the results.
+3. Resume scans. Check a rescan that loses coverage against the finding panel, OpenVEX and the
+   `judgment.verdict` audit entry. The entry identifies each withdrawn judgment.
+
+Before a new claim is written, you can restore the previous binaries. After the first proposal containing
+`withdrawn_ids`, use a compatible release or roll forward. Keep the original judgments and audit chain intact.
+
+A scan withdraws only negative judgments already observed by the same prover for a finding in that scan.
+A disabled prover and a finding absent from a scan leave earlier judgments unchanged. The API serializes
+observations for the same engagement and prover. Overlapping scans take effect in the order that
+the prover processes their observations.
+
 ## Upgrading with pending correlation work
 
 Keep the previous application version running until `synapse-migrate` succeeds. Migration 0295 installs

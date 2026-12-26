@@ -5,6 +5,7 @@ package ports
 import (
 	"context"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/accuracy"
@@ -1947,6 +1948,41 @@ type ReachabilitySubject struct {
 	// package-exact attribution (notably JVM/Maven) use it to prevent a same-named symbol in another
 	// dependency from raising the wrong finding; analyzers that do not need it may ignore it.
 	PackagePURL string
+	// UsedByPackages reports that another package depends on this one, or may. The package can then run although
+	// first-party source never names it, so a recorder gives no not-reachable verdict.
+	UsedByPackages bool
+}
+
+// MaxDependencyBytes limits lock-file reads across all ecosystems in a scan.
+const MaxDependencyBytes = 128 << 20
+
+// PackageDependents reads which packages of an ecosystem, a package-URL type, other packages depend on.
+type PackageDependents interface {
+	Dependents(ctx context.Context, dir, purlType string, remaining *int64) (DependentPackages, error)
+}
+
+// DependentPackages is what the lock files of a project say about one ecosystem.
+type DependentPackages struct {
+	LocalCrates map[[2]string]bool       // exact Cargo name and version with a local manifest and unique source-less lock entry
+	Normalize   func(name string) string // gives the form of a name that the sets use
+	Locked      map[string]bool          // every package of a lock file, by LockedPackage
+	Depended    map[string]bool          // the packages that another package depends on
+	Complete    bool                     // false when a lock file could not be read
+	// Programs are the commands that a package installs, by normalized name. An empty one has an unknown name.
+	Programs map[string][]string
+}
+
+// PackageMentions finds packages that a tree names outside its dependency manifests, such as in a container command or a
+// setting. They can run although no first-party source imports them.
+type PackageMentions interface {
+	// Mentioned returns the keys of names of which the tree at dir mentions a name. complete is false when a part of the
+	// tree was not read.
+	Mentioned(ctx context.Context, dir string, names map[string][]string) (mentioned map[string]bool, complete bool, err error)
+}
+
+// LockedPackage is the key of DependentPackages.Locked for a normalized name. A leading v is no part of the version.
+func LockedPackage(name, version string) string {
+	return name + "@" + strings.TrimPrefix(strings.ToLower(strings.TrimSpace(version)), "v")
 }
 
 // ReachabilityRecorder runs deterministic reachability over a target and records the resulting Tier-2
@@ -2016,6 +2052,7 @@ type PyImportGraph struct {
 	ImportedModules   []string // top-level module names appearing in first-party absolute imports
 	DynamicModules    []string // top-level modules recovered from constant __import__/import_module calls
 	FirstPartyModules []string // the project's own top-level modules (import roots), for provenance
+	ExternalModules   []string // the imported and dynamic modules that the tree does not provide to an importing file
 	DynamicImports    bool     // an unresolved dynamic import or execution could load an unknown package
 	FilesScanned      int
 	// CoverageDegraded is true when some first-party source could not be fully observed (an unreadable entry,

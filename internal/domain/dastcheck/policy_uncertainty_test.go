@@ -427,3 +427,24 @@ func TestPolicySanitizersScaleLinearlyOnLargeInputs(t *testing.T) {
 		t.Fatalf("huge malformed cookie = %q, want %q", hugeMalformed, CookieTokenMalformed)
 	}
 }
+
+// A stored state without counts must survive subsequent merges, even after the first
+// merge adds counts to the summary (#2020).
+func TestSummarizePolicyKeepsUncountedCookieStateAcrossThreeRecords(t *testing.T) {
+	counted := PolicyStatus{
+		Endpoint: "https://app.test/m", HSTS: PolicySupported, Cookies: PolicySupported,
+		CookieStates: map[PolicyState]int{PolicySupported: 1},
+	}
+	for _, state := range []PolicyState{PolicyWeak, PolicyConflicting, PolicyMalformed, PolicyUnassessable} {
+		t.Run(string(state), func(t *testing.T) {
+			for i := range 3 {
+				records := []PolicyStatus{counted, counted, counted}
+				records[i] = PolicyStatus{Endpoint: counted.Endpoint, HSTS: PolicySupported, Cookies: state}
+				got := SummarizePolicy(records)
+				if len(got) != 1 || got[0].Cookies != state || !reflect.DeepEqual(got[0].CookieStates, map[PolicyState]int{PolicySupported: 2}) {
+					t.Errorf("uncounted record at index %d: got %+v, want %s and two supported cookies", i, got, state)
+				}
+			}
+		})
+	}
+}

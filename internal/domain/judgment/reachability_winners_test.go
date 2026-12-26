@@ -1,6 +1,11 @@
 package judgment
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+
+	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+)
 
 // TestWinningReachabilityClaimsAndReachableIDs pins the shared reconciliation snapshot both the VEX export
 // and VEX apply paths read: only publishable finding-scoped reachability claims count, a superseding claim
@@ -56,5 +61,60 @@ func TestSuppressionResistantIncludesConditional(t *testing.T) {
 	// Reachable is strictly a subset: the reachable-only set excludes the conditional one.
 	if reach := ReachableFindingIDs(winner); reach["cond"] {
 		t.Errorf("ReachableFindingIDs must be strictly reachable (exclude conditional), got %v", reach)
+	}
+}
+
+func TestAProverWithdrawsItsOwnNegative(t *testing.T) {
+	row := func(id shared.ID, proposer string, state ReachabilityState, tier ReachabilityTier) Judgment {
+		return Judgment{ID: id, Capability: CapReachability, SubjectKind: SubjectFinding, SubjectID: "f", State: StateConfirmed, EvidenceScore: 90,
+			ProposedBy: proposer, Claim: ReachabilityClaim{Reachable: state, Tier: tier, EntrypointsPresent: true}}
+	}
+	no, withdrawal, yes := row("no", "a", NotReachable, Tier1), row("withdrawal", "a", ReachUnknown, Tier1), row("yes", "a", Reachable, Tier1)
+	again, other := row("again", "a", NotReachable, Tier1), row("other", "b", NotReachable, Tier2)
+	withdrawal.Claim = ReachabilityClaim{Reachable: ReachUnknown, Tier: Tier1, WithdrawnIDs: []shared.ID{"no"}}
+	second := withdrawal
+	second.Claim = ReachabilityClaim{Reachable: ReachUnknown, Tier: Tier1, WithdrawnIDs: []shared.ID{"again"}}
+	proposed := withdrawal
+	proposed.State, proposed.EvidenceScore = StateProposed, 0
+	elsewhere := withdrawal
+	elsewhere.SubjectID = "g"
+	for name, tc := range map[string]struct {
+		rows, want []Judgment
+	}{
+		"nothing withdrawn":     {[]Judgment{no, yes}, []Judgment{no, yes}},
+		"withdrawn":             {[]Judgment{no, withdrawal}, []Judgment{withdrawal}},
+		"given again":           {[]Judgment{no, withdrawal, again}, []Judgment{withdrawal, again}},
+		"withdrawn twice":       {[]Judgment{no, withdrawal, again, second}, []Judgment{withdrawal, second}},
+		"another prover":        {[]Judgment{other, no, withdrawal}, []Judgment{other, withdrawal}},
+		"a positive stays":      {[]Judgment{yes, withdrawal}, []Judgment{yes, withdrawal}},
+		"not confirmed":         {[]Judgment{no, proposed}, []Judgment{no, proposed}},
+		"about another finding": {[]Judgment{no, elsewhere}, []Judgment{no, elsewhere}},
+		"reordered withdrawal":  {[]Judgment{withdrawal, no}, []Judgment{withdrawal}},
+	} {
+		if got := WithoutWithdrawn(tc.rows); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: got %v, want %v", name, got, tc.want)
+		}
+	}
+	if winner := WinningReachabilityClaims([]Judgment{no, withdrawal})["f"]; winner.SuppressesFinding() || winner.Decided() {
+		t.Errorf("a withdrawn negative still wins: %+v", winner)
+	}
+}
+
+func TestWithdrawalClaimRoundTrip(t *testing.T) {
+	claim := ReachabilityClaim{Reachable: ReachUnknown, Tier: Tier1, WithdrawnIDs: []shared.ID{"a", "b"}}
+	data, err := MarshalClaim(claim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := UnmarshalClaim(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, claim) {
+		t.Fatalf("round trip = %+v", got)
+	}
+	claim.WithdrawnIDs = []shared.ID{"b", "a"}
+	if err := claim.Validate(); err == nil {
+		t.Fatal("unsorted ids accepted")
 	}
 }

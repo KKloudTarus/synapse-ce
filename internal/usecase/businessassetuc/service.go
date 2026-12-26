@@ -354,6 +354,10 @@ func (s *Service) findingReachability(ctx context.Context, engagementID shared.I
 	if err != nil {
 		return ReachabilityProjection{}, err
 	}
+	standing := map[shared.ID]bool{}
+	for _, row := range judgment.WithoutWithdrawn(rows) {
+		standing[row.ID] = true
+	}
 	var selected *ReachabilityEvidence
 	var selectedClaim judgment.ReachabilityClaim
 	for _, row := range rows {
@@ -369,8 +373,8 @@ func (s *Service) findingReachability(ctx context.Context, engagementID shared.I
 			Path: append([]string(nil), claim.Path...), Status: row.State, ObservedAt: row.Audit.CreatedAt,
 		}
 		projection.History = append(projection.History, evidence)
-		// The history lists every claim. Only a confirmed one says what the finding's reachability is.
-		if row.Publishable() && (selected == nil || claim.Supersedes(selectedClaim)) {
+		// The history lists every claim. Only a confirmed one that stands says what the finding's reachability is.
+		if row.Publishable() && standing[row.ID] && (selected == nil || claim.Supersedes(selectedClaim)) {
 			selectedCopy := evidence
 			if claim.Reachable == judgment.NotReachable && !claim.SuppressesFinding() {
 				selectedCopy.State = judgment.ReachUnknown // it does not prove absence

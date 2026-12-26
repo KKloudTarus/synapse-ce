@@ -976,6 +976,7 @@ export interface ReachabilityClaim {
   path: string[] // "importPath.Symbol" chain – the call path from an entrypoint to the vulnerable symbol
   confidence: number // 0..100
   entrypoints_present?: boolean
+  withdrawn_ids?: string[]
   unknown_symbols?: string[]
   blind_constructs?: string[] // "<language>:unresolved_reference:<reason>" says why the verdict is unknown
 }
@@ -2656,6 +2657,8 @@ export interface ImportedFinding {
   sourceDigest: string
   ingestedBy: string
   ingestedAt: string
+  /** The scanned image as the uploaded document states it. Null for any other target. */
+  image: { platform: string; digest: string; indexDigest: string; indexPlatform: string } | null
 }
 
 /** One version of an approved observation-to-finding binding (#1184). */

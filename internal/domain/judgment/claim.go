@@ -71,18 +71,22 @@ func ExpectedEffect(rule string) (PromotionChange, bool) {
 // Reserved deterministic reachability proof identities. These are domain provenance
 // vocabulary; use cases may mint claims with them but cannot define new proof engines.
 const (
-	ProofActorCallgraphScan    = "system:callgraph-scan"
-	ProofActorCallgraphEngine  = "system:callgraph-engine"
-	ProofActorJSSymbolScan     = "system:jssymbol-scan"
-	ProofActorJSSymbolEngine   = "system:jssymbol-engine"
-	ProofActorPySemanticScan   = "system:pysemantic-scan"
-	ProofActorPySemanticEngine = "system:pysemantic-engine"
-	ProofActorJSImportScan     = "system:jsimport-scan"
-	ProofActorJSImportEngine   = "system:jsimport-engine"
-	ProofActorPyImportScan     = "system:pyimport-scan"
-	ProofActorPyImportEngine   = "system:pyimport-engine"
-	ProofActorRustImportScan   = "system:rustimport-scan"
-	ProofActorRustImportEngine = "system:rustimport-engine"
+	ProofActorCallgraphScan   = "system:callgraph-scan"
+	ProofActorCallgraphEngine = "system:callgraph-engine"
+	ProofActorJSSymbolScan    = "system:jssymbol-scan"
+	ProofActorJSSymbolEngine  = "system:jssymbol-engine"
+	// The JavaScript call graph is another prover than the analysis of bindings above. A prover withdraws its own
+	// verdicts, so two of them must not share an identity.
+	ProofActorJSCallgraphScan   = "system:jscallgraph-scan"
+	ProofActorJSCallgraphEngine = "system:jscallgraph-engine"
+	ProofActorPySemanticScan    = "system:pysemantic-scan"
+	ProofActorPySemanticEngine  = "system:pysemantic-engine"
+	ProofActorJSImportScan      = "system:jsimport-scan"
+	ProofActorJSImportEngine    = "system:jsimport-engine"
+	ProofActorPyImportScan      = "system:pyimport-scan"
+	ProofActorPyImportEngine    = "system:pyimport-engine"
+	ProofActorRustImportScan    = "system:rustimport-scan"
+	ProofActorRustImportEngine  = "system:rustimport-engine"
 	// Rust affected-symbol reachability is a Tier-2 RAISE-ONLY signal: a source scan can prove a
 	// qualified reference to a vulnerable function (raising urgency) but cannot prove ABSENCE (a method
 	// call or macro cannot be tied to a crate without type resolution). Its actors are deliberately absent
@@ -152,6 +156,7 @@ func IsDeterministicReachabilityProof(tier ReachabilityTier, proposer, verifier 
 	case Tier2:
 		return (proposer == ProofActorCallgraphScan && verifier == ProofActorCallgraphEngine) ||
 			(proposer == ProofActorJSSymbolScan && verifier == ProofActorJSSymbolEngine) ||
+			(proposer == ProofActorJSCallgraphScan && verifier == ProofActorJSCallgraphEngine) ||
 			(proposer == ProofActorPySemanticScan && verifier == ProofActorPySemanticEngine)
 	case Tier1:
 		return (proposer == ProofActorJSImportScan && verifier == ProofActorJSImportEngine) ||
@@ -260,10 +265,11 @@ func (t ReachabilityTier) Valid() bool { return t.Rank() > 0 }
 // ReachabilityClaim is the typed result of a reachability judgment: whether the vulnerable
 // symbol is reachable, by which tier, and along what call path. Confidence is 0..100.
 type ReachabilityClaim struct {
-	Reachable  ReachabilityState `json:"reachable"`
-	Tier       ReachabilityTier  `json:"tier"`
-	Path       []string          `json:"path,omitempty"`
-	Confidence int               `json:"confidence"`
+	WithdrawnIDs []shared.ID       `json:"withdrawn_ids,omitempty"`
+	Reachable    ReachabilityState `json:"reachable"`
+	Tier         ReachabilityTier  `json:"tier"`
+	Path         []string          `json:"path,omitempty"`
+	Confidence   int               `json:"confidence"`
 	// Coverage carries the sound-suppression evidence (EPIC #1042, 0.6): whether the analysis had a
 	// non-empty entry-point set, which of the finding's affected symbols it could NOT answer, and which
 	// reachable-surface constructs it is blind to (reflection, dynamic dispatch, ...). A not_reachable that
@@ -365,6 +371,43 @@ func (c ReachabilityClaim) Supersedes(prior ReachabilityClaim) bool {
 	return cs > ps
 }
 
+// WithoutWithdrawn removes explicitly withdrawn negatives from the same finding and prover.
+func WithoutWithdrawn(js []Judgment) []Judgment {
+	type key struct {
+		engagement, finding shared.ID
+		proposer            string
+		id                  shared.ID
+	}
+	withdrawn := map[key]bool{}
+	for _, j := range js {
+		if c, ok := findingReachability(j); ok && c.Reachable == ReachUnknown {
+			for _, id := range c.WithdrawnIDs {
+				withdrawn[key{j.EngagementID, j.SubjectID, j.ProposedBy, id}] = true
+			}
+		}
+	}
+	if len(withdrawn) == 0 {
+		return js
+	}
+	out := make([]Judgment, 0, len(js))
+	for _, j := range js {
+		if c, ok := findingReachability(j); ok && c.Reachable == NotReachable && withdrawn[key{j.EngagementID, j.SubjectID, j.ProposedBy, j.ID}] {
+			continue
+		}
+		out = append(out, j)
+	}
+	return out
+}
+
+// findingReachability returns the claim of a publishable judgment about the reachability of a finding.
+func findingReachability(j Judgment) (ReachabilityClaim, bool) {
+	if j.Capability != CapReachability || j.SubjectKind != SubjectFinding || !j.Publishable() {
+		return ReachabilityClaim{}, false
+	}
+	claim, ok := j.Claim.(ReachabilityClaim)
+	return claim, ok
+}
+
 // WinningReachabilityClaims resolves the WINNING reachability claim per finding-subject id from a judgment
 // list: only PUBLISHABLE (confirmed + evidence-gated), finding-scoped reachability claims are considered, and
 // a superseding claim (stronger tier, then stronger state) hides a stale one. Every consumer that reconciles
@@ -372,7 +415,7 @@ func (c ReachabilityClaim) Supersedes(prior ReachabilityClaim) bool {
 // snapshot, so the two surfaces can never disagree about whether a finding is reachable (EPIC #1042, 0.4).
 func WinningReachabilityClaims(js []Judgment) map[string]ReachabilityClaim {
 	winner := map[string]ReachabilityClaim{}
-	for _, j := range js {
+	for _, j := range WithoutWithdrawn(js) {
 		if !j.Publishable() || j.Capability != CapReachability || j.SubjectKind != SubjectFinding {
 			continue
 		}
@@ -420,6 +463,16 @@ func SuppressionResistantFindingIDs(winner map[string]ReachabilityClaim) map[str
 
 // Validate enforces the closed verdict + tier vocabularies and a 0..100 confidence.
 func (c ReachabilityClaim) Validate() error {
+	if len(c.WithdrawnIDs) > 0 {
+		if c.Reachable != ReachUnknown || len(c.WithdrawnIDs) > 4096 {
+			return fmt.Errorf("%w: invalid withdrawn judgments", shared.ErrValidation)
+		}
+		for i, id := range c.WithdrawnIDs {
+			if id.IsZero() || len(id) > 256 || (i > 0 && c.WithdrawnIDs[i-1] >= id) {
+				return fmt.Errorf("%w: withdrawn judgments must be sorted and distinct", shared.ErrValidation)
+			}
+		}
+	}
 	if !c.Reachable.Valid() {
 		return fmt.Errorf("%w: reachability must be reachable|not_reachable|unknown, got %q", shared.ErrValidation, c.Reachable)
 	}
