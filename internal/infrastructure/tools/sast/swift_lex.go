@@ -368,8 +368,9 @@ func swiftRegexEnds(lines []string) []swiftRegexEnd {
 	ends := make([]swiftRegexEnd, len(lines))
 	for i := len(lines) - 1; i >= 0; i-- {
 		line, end := lines[i], &ends[i]
+		first := len(line) - len(strings.TrimLeft(line, " \t"))
 		for at, n := swiftRegexClose(line, 0, 1); at >= 0; at, n = swiftRegexClose(line, at+1+n, 1) {
-			if strings.TrimLeft(line[:at], " \t") == "" {
+			if at == first {
 				end.first = n
 			}
 			end.most = max(end.most, n)
@@ -430,8 +431,11 @@ func swiftPlainRegex(line string, at int) int {
 				return 0
 			}
 		case '/':
+			// Swift can recover at the comment that starts on this slash. When comment
+			// starts overlap, prefer the later one so subsequent code stays visible.
 			if (line[i-1] == ' ' || line[i-1] == '\t') && line[i-2] != '\\' ||
-				i+1 < len(line) && !strings.ContainsRune(" \t\r)]},;:.!?", rune(line[i+1])) {
+				i+1 < len(line) && !strings.ContainsRune(" \t\r()[]},;:.!?+-=<>%&|^~", rune(line[i+1])) &&
+					!strings.HasPrefix(line[i+1:], "/*") && !strings.HasPrefix(line[i+1:], "//") {
 				return 0
 			}
 			return i + 1 - at

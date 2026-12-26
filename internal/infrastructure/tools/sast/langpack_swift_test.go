@@ -299,6 +299,14 @@ func TestSwiftRegexLiteralsHideNoCode(t *testing.T) {
 		{"code between plain regexes behind an operator", `f(!/a #/, Insecure.MD5.hash(), !/#/)`, []string{hash}},
 		{"plain regex that ends in # before a later end", "let r = /a #/\nlet d = Insecure.MD5.hash()\n/#", []string{hash}},
 		{"quote in a plain regex", `f(/"/, Insecure.MD5.hash())`, []string{hash}},
+		{"plain regex before adjacent block comment", `let r = /a//* c */; let d = Insecure.MD5.hash(data: x)`, []string{hash}},
+		{"quote before adjacent block comment", `f(/a"//* c */, Insecure.MD5.hash())`, []string{hash}},
+		{"plain regex before adjacent line comment", "/a/// c" + weak, []string{hash}},
+		{"quote before adjacent line comment", "/a\"/// c" + weak, []string{hash}},
+		{"call inside adjacent block comment", `let r = /a//* Insecure.MD5.hash() */`, []string{}},
+		{"call inside adjacent line comment", `/a/// Insecure.MD5.hash()`, []string{}},
+		{"quote before addition", `f(/a"/+Insecure.MD5.hash())`, []string{hash}},
+		{"quote before subscript", `f(/a"/[Insecure.MD5.hash()])`, []string{hash}},
 		{"text of a plain regex", `let r = /Insecure.MD5.hash()/`, []string{}},
 		{"text of a plain regex that ends in an escaped space", `let r = /Insecure.MD5.hash()\ /`, []string{}},
 
@@ -326,9 +334,23 @@ func TestSwiftRegexLiteralsHideNoCode(t *testing.T) {
 	}
 }
 
+// Overlapping comment starts recover at the end that leaves the following code visible.
+func TestSwiftPlainRegexSuffixes(t *testing.T) {
+	for _, suffix := range []string{"/* c */", "// c", "+x", "-x", "=x", "<x", ">x", "%x", "&x", "|x", "^x", "~x", "(x)", "[x]"} {
+		if got := swiftPlainRegex(`/a/`+suffix, 0); got != 3 {
+			t.Errorf("suffix %q: width = %d, want 3", suffix, got)
+		}
+	}
+	for _, src := range []string{`/a/* c */`, `/a// c`, `/a/b`, `/a/2`} {
+		if got := swiftPlainRegex(src, 0); got != 0 {
+			t.Errorf("ambiguous %q: width = %d, want 0", src, got)
+		}
+	}
+}
+
 // Code behind regex literals keeps its line, and a literal closes at the first end with enough #.
 func TestSwiftRegexLiteralsKeepLines(t *testing.T) {
-	src := "f(a / b, ##/\n  Insecure.MD5\n  /#\n  /# /#\n  /*\n  /##, Insecure.MD5.hash())\nlet r = x|#/a/*b/#\nlet d = Insecure.MD5.hash()"
+	src := "f(a / b, ##/\n  Insecure.MD5\n  /#\n  /# /#\n  /*\n  /##, Insecure.MD5.hash())\nlet r = x|#/a/*b/#\nlet d = Insecure.MD5.hash()\nf(/a\"//* c */, Insecure.MD5.hash())\n/a/// c\nlet d = Insecure.MD5.hash()"
 	for _, end := range []string{"\n", "\r\n"} {
 		var got []int
 		for i, v := range swiftLineViews(strings.Split(strings.ReplaceAll(src, "\n", end), "\n")) {
@@ -336,7 +358,7 @@ func TestSwiftRegexLiteralsKeepLines(t *testing.T) {
 				got = append(got, i+1)
 			}
 		}
-		if want := []int{6, 8}; !reflect.DeepEqual(got, want) {
+		if want := []int{6, 8, 9, 11}; !reflect.DeepEqual(got, want) {
 			t.Errorf("line end %q: lines = %v, want %v", end, got, want)
 		}
 	}
@@ -355,6 +377,17 @@ func TestSwiftRegexQuotesInMultiLineLiteral(t *testing.T) {
 // Literals that never end are not searched again and again. The limit is far above what a linear scan of
 // 1 MB needs and far below what a quadratic one takes.
 func TestSwiftRegexScanIsLinear(t *testing.T) {
+	// A comment can contain many possible ends behind the same indentation.
+	lines := strings.Split(strings.Repeat("// short\n", 20)+strings.Repeat(" ", 12000)+"//"+strings.Repeat("/# ", 12000), "\n")
+	start := time.Now()
+	for range 100 {
+		swiftLineViews(lines)
+	}
+	took := time.Since(start)
+	t.Logf("indented candidates, 100 scans: %v", took)
+	if took > time.Second {
+		t.Errorf("indented candidates: %v, want at most 1s", took)
+	}
 	for _, part := range []string{"#/ a ", "#/\n", " /a) "} {
 		lines := strings.Split(strings.Repeat(part, 1<<20/len(part)), "\n")
 		start := time.Now()
