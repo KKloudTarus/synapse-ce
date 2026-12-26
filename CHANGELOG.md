@@ -326,6 +326,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Terraform open-network attribution enforces complete port bounds, scope isolation, and multi-instance `for_each` rules (#2004).**
+  Rules missing one of `from_port`/`to_port` (or setting `null`), inverted or out-of-range ports, mixed literal
+  and unresolved port lists such as `["22", var.extra]`, and Azure `protocol = "*"` rules with a concrete port now
+  stay unclassified with the specific reason instead of claiming a service or falling back to `tcp port 0`, while
+  GCP `allow` blocks omitting `ports` report all ports (`0-65535`) as generic exposure. Nested `tags` maps, quoted
+  braces, inline `/* */` comments, `dynamic` ingress/egress blocks, one-line `security_rule` blocks, and
+  multi-instance `for_each` rules stay isolated and preserve every open instance's service attribution.
+
 - **When two advisory records claim the same alias for different CVEs, the catalog keeps a stable winner (#2358).**
   The record that sorts first by source id and then record id stays current, whatever order the records are
   imported in, and the other record is withheld and disclosed on scans of the packages it names. Re-importing
