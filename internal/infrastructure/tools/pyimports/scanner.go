@@ -440,6 +440,7 @@ func (t *tree) scanFile(ctx context.Context, path string, maxLen int64, imported
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	sc.Split(scanPythonLines)
 	var read int64
+	checkSecondLine := false
 	var joined, joinedCode strings.Builder // the lines before this one that a backslash continues
 	var lexer pythonLexer
 	constants := map[string]string{}
@@ -458,8 +459,10 @@ func (t *tree) scanFile(ctx context.Context, path string, maxLen int64, imported
 		line := sc.Text()
 		if lines == 1 {
 			line = strings.TrimPrefix(line, "\ufeff")
+			first := strings.TrimLeft(line, " \t\f")
+			checkSecondLine = first == "" || strings.HasPrefix(first, "#") && !encodingRE.MatchString(line)
 		}
-		if lines <= 2 && !readableEncoding(line) {
+		if (lines == 1 || lines == 2 && checkSecondLine) && !readableEncoding(line) {
 			return false
 		}
 		read += int64(len(line)) + 1

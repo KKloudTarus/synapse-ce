@@ -15,6 +15,7 @@ type pythonLexer struct {
 // pythonScope is an open string, or an open replacement field of an f-string.
 type pythonScope struct {
 	quote     string // that ends the string: one character, or three. Empty for a field.
+	delimiter string // delimiter of the enclosing formatted string
 	formatted bool   // an f-string or a t-string
 	brackets  int    // open in the code of the field
 	spec      bool   // the field has reached its format specification, which is text
@@ -44,14 +45,14 @@ func (l *pythonLexer) withoutComment(line string) (string, string) {
 		case top != nil && (top.quote != "" || top.spec):
 			quote := top.quote
 			if top.spec {
-				quote = l.open[len(l.open)-2].quote
+				quote = top.delimiter
 			}
 			formatted := top.spec || top.formatted
 			switch {
 			case char == '\\' && !(formatted && i+1 < len(line) && (line[i+1] == '{' || line[i+1] == '}')):
 				i++
 				continued = i >= len(line)
-			case strings.HasPrefix(line[i:], quote):
+			case quote != "" && strings.HasPrefix(line[i:], quote):
 				i += len(quote) - 1
 				if top.spec {
 					l.close() // the field was not closed
@@ -69,7 +70,7 @@ func (l *pythonLexer) withoutComment(line string) (string, string) {
 					i++ // a brace, not a field
 					continue
 				}
-				l.open = append(l.open, pythonScope{})
+				l.open = append(l.open, pythonScope{delimiter: quote})
 			case top.spec && char == '}':
 				l.close()
 			}
@@ -114,7 +115,7 @@ func (l *pythonLexer) endLine() {
 	switch top := &l.open[len(l.open)-1]; {
 	case len(top.quote) == 1:
 		l.close()
-	case top.spec && len(l.open[len(l.open)-2].quote) == 1:
+	case top.spec && len(top.delimiter) == 1:
 		top.spec = false
 	}
 }
