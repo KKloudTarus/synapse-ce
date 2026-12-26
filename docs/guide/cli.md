@@ -428,9 +428,10 @@ Rules that apply to `--platform`:
 - An index entry whose image configuration names another OS, architecture or variant than the index does is
   scanned, because some publishers ship such images, and the exit code does not change. stderr and
   `source_warnings` name both platforms. `image.os`, `image.architecture` and `image.variant` hold the platform of
-  the configuration, and `image.index_platform` the one of the index; it is absent when they agree. A platform or
-  variant that only one of them names agrees, and `aarch64` and `x86_64` count as `arm64` and `amd64`. With `--platform`, an index entry that names no
-  platform counts as `linux/amd64`.
+  the configuration, and `image.index_platform` the one of the index; it is absent when they agree. Every field
+  (`os`, `architecture`, `variant`) the configuration does state is compared; a field left out on one side agrees,
+  and `aarch64` and `x86_64` count as `arm64` and `amd64`. If an index entry omits its platform,
+  the default pull and `--platform` (including `all`) infer `linux/amd64` for selection and comparison.
 - `all` cannot be combined with `--json`, `--sarif`, `--sarif-out`, `--sbom` or `--push-sbom`, which each
   produce or replace one document; an engagement keeps one active imported SBOM. Run one scan per
   `--platform` for those outputs.
@@ -438,10 +439,14 @@ Rules that apply to `--platform`:
   type `container`, the manifest SHA-256, and `synapse:image:platform`, `synapse:image:digest` and
   `synapse:image:index_digest` properties for the values the scan recorded. An SBOM imported with `--push-sbom`
   keeps these properties when they hold a valid digest or platform, so the CycloneDX export of the engagement
-  names the same image. `synapse:image:index_platform` is added when the index names another platform.
+  names the same image, and marks each digest it takes from the imported SBOM as declared, not verified, with
+  `synapse:image:digest:source` and `synapse:image:index_digest:source` set to
+  `imported SBOM (declared, not verified)`. `synapse:image:index_platform` is added when the index names
+  another platform.
 - SARIF names the same values in `synapse.imagePlatform`, `synapse.imageDigest`, `synapse.imageIndexDigest` and
-  `synapse.imageIndexPlatform`, on the run and on each result. A finding stored with `--engagement` names the
-  platform in its message, and its fingerprint differs per platform, unless two image
+  `synapse.imageIndexPlatform`, on the run and on each result. When an image index has platforms that were not
+  scanned, SARIF also names them in `invocations[0].toolExecutionNotifications`. A finding stored with
+  `--engagement` names the platform in its message, and its fingerprint differs per platform, unless two image
   configurations name the same one. The stored finding does not hold the digest.
 - `all` resolves the tag once and pins every platform's pull to that index digest, selecting each entry
   by its manifest digest. A tag pushed again during the run cannot mix two pushes into one result: the
@@ -504,8 +509,10 @@ and the structural and bug checks. These differences remain:
   If the helper is missing, was built without its parser, or fails, the analysis is recorded as
   incomplete: a gate condition that reads a grade, a count of new or critical issues, new vulnerabilities or
   reviewed security hotspots cannot pass, and the CLI prints `INCOMPLETE` with the checks that are missing.
-- **Static analysis must stay on.** With `SYNAPSE_SAST_ENABLED=false` on the runner, a pushed analysis is
-  incomplete as well. A server that has it switched off keeps its gate, because there the operator chose it.
+- **Security scanners must stay on.** With `SYNAPSE_SAST_ENABLED=false` on the runner, a pushed analysis is
+  incomplete. With `SYNAPSE_SECRET_SCAN_ENABLED=false` or `SYNAPSE_MISCONFIG_ENABLED=false`, it is incomplete
+  when a gate condition reads results of that scanner, and the result names `secret_scan` or `misconfig_scan`.
+  A server that has a scanner switched off keeps its gate, because there the operator chose it.
 - **The helper parses the source without a sandbox**, as it does for complexity. A server runs these two checks
   only in its sandbox.
 - **An older CLI does not run these two checks.** The server records them as missing, so its gate reads
@@ -691,6 +698,7 @@ These files do not make the analysis incomplete:
 - A vendored file, or a minified or generated file that is not a notebook. SAST looks at the path and the start of the file, for example for
   `Code generated ... DO NOT EDIT`, `@generated` or "This file is auto-generated". A path with a directory such as
   `deps` or `Pods` counts as vendored; `external` or `cache` does not. The warning about skipped files counts the file.
+  `gate` and `rating` print the same warning on stderr without changing their exit code.
 - With `scan --base` or `gate --new-code-only`, a file that the change does not touch. `scan` still shows it as a
   missing file in the language coverage, except for a notebook.
 

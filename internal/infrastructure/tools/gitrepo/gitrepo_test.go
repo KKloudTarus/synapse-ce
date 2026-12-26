@@ -193,7 +193,7 @@ func TestOperatorRepository(t *testing.T) {
 // The home folder of a CI job can be the checkout.
 func TestGlobalConfigurationWritesNoFile(t *testing.T) {
 	r := gitrepotest.New(t)
-	traces := t.TempDir()
+	traces := filepath.ToSlash(t.TempDir())
 	global := filepath.Join(t.TempDir(), "gitconfig")
 	if err := os.WriteFile(global, []byte("[trace2]\n\tnormalTarget = "+traces+"/normal\n\teventTarget = "+traces+"/event\n\tperfTarget = "+traces+"/perf\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -418,7 +418,8 @@ func snapshot(t *testing.T, root string) map[string]string {
 		if err != nil {
 			return err
 		}
-		info, err := entry.Info()
+		// Windows directory listings can return stale modification times.
+		info, err := os.Lstat(path)
 		if err != nil {
 			return err
 		}
@@ -526,7 +527,7 @@ func TestEveryProtectionIsSet(t *testing.T) {
 	}
 	defer func() { _ = repo.Close() }()
 	for _, want := range []string{
-		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_ATTR_NOSYSTEM=1", "GIT_NO_LAZY_FETCH=1",
+		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_ATTR_NOSYSTEM=1", "GIT_NO_LAZY_FETCH=1",
 		"GIT_NO_REPLACE_OBJECTS=1", "GIT_ALLOW_PROTOCOL=none", "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=", "GIT_PAGER=cat",
 	} {
 		if !slices.Contains(repo.Env(), want) {
@@ -602,5 +603,35 @@ func TestStrayFilesAmongReferences(t *testing.T) {
 	args := []string{"rev-list", "--objects", "--all"}
 	if got, want := run(t, r.Dir, gitrepo.Open, args...), r.Git(args...); got != want {
 		t.Fatalf("objects = %s\nwant %s", got, want)
+	}
+}
+
+func TestGitCommandsIgnoreGlobalConfiguration(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	dir := t.TempDir()
+	cmd := exec.Command("git", "-C", dir, "init", "--quiet")
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+	global := filepath.Join(t.TempDir(), "global-config")
+	if err := os.WriteFile(global, []byte("[example]\n value = exposed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	repo, err := gitrepo.Open(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = repo.Close() }()
+	if out, err := repo.Command(t.Context(), "rev-parse", "--git-dir").CombinedOutput(); err != nil {
+		t.Fatalf("git rev-parse: %v: %s", err, out)
+	}
+	out, err := repo.Command(t.Context(), "config", "--global", "--get", "example.value").CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 || len(out) != 0 {
+		t.Fatalf("git global config = %q, %v, want no value", out, err)
 	}
 }
