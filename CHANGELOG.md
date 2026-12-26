@@ -468,6 +468,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   many incidents and notifications at once. A skipped timeline is no longer reported again by every later
   snapshot, also for a detection over its reference limit.
 
+- **Asset findings show only a confirmed reachability.** The findings of a Business Asset took the reachability from
+  the strongest claim, even when nobody had confirmed it or a reviewer had refuted it, so a proposal could replace
+  a proven result. The API still lists unconfirmed claims in the history with their status.
+
 - **A checksum that lockfiles disagree on stays out of the inventory for every lockfile type (#2481).**
   When two folders pinned one package version with different digests, the owned producer dropped the digest,
   and the step that fills in missing digests then took it from the first `package-lock.json`,

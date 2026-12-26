@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -245,6 +246,7 @@ func TestFindingsPreserveImportedProvenanceAndReachabilityTiers(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		row.State, row.EvidenceScore = judgment.StateConfirmed, 90
 		if err := judgments.Save(ctx, row); err != nil {
 			t.Fatal(err)
 		}
@@ -473,6 +475,55 @@ func TestUndecidedJudgmentKeepsTheFindingLabel(t *testing.T) {
 		got, err := service.findingReachability(context.Background(), "e1", finding.Finding{ID: "f1", Reachability: label})
 		if err != nil || got.State != want || len(got.History) != 1 || (len(got.Reasons) == 1) != (want == judgment.ReachUnknown) {
 			t.Fatalf("label %q: %+v, err %v", label, got, err)
+		}
+	}
+}
+
+// What nobody confirmed is listed in the history, but it does not say what the reachability is.
+func TestOnlyAConfirmedJudgmentDecidesTheReachability(t *testing.T) {
+	reachable := judgment.ReachabilityClaim{Reachable: judgment.Reachable, Tier: judgment.Tier1, Confidence: 70}
+	for unconfirmed, evidenceScore := range map[judgment.State]int{judgment.StateProposed: 0, judgment.StateRefuted: 40, judgment.StateConfirmed: 50} { // 50 is below the evidence bar
+		for _, tier := range []judgment.ReachabilityTier{judgment.Tier0, judgment.Tier1, judgment.Tier1_5, judgment.Tier2} {
+			for _, claimed := range []judgment.ReachabilityState{judgment.Reachable, judgment.NotReachable, judgment.ReachUnknown} {
+				for _, tc := range []struct {
+					name, label string
+					confirmed   bool
+					want        ReachabilityProjection
+				}{
+					{"nothing else", "", false, ReachabilityProjection{State: judgment.ReachUnknown, Tier: judgment.Tier0, Source: "none"}},
+					{"finding says reachable", "reachable", false, ReachabilityProjection{State: judgment.Reachable, Tier: judgment.Tier0, Source: "finding_metadata"}},
+					{"confirmed reachable", "", true, ReachabilityProjection{State: judgment.Reachable, Tier: judgment.Tier1, Confidence: 70, Status: judgment.StateConfirmed, Source: "judgment"}},
+				} {
+					t.Run(fmt.Sprintf("%s %s at %s, %s", unconfirmed, claimed, tier, tc.name), func(t *testing.T) {
+						service, _, _, _, _, judgments, clock := newBusinessAssetService(t)
+						save := func(id shared.ID, claim judgment.ReachabilityClaim, state judgment.State, score int) {
+							t.Helper()
+							row, err := judgment.New(id, "e1", judgment.CapReachability, judgment.SubjectFinding, "f1", claim, "agent", clock.now)
+							if err != nil {
+								t.Fatal(err)
+							}
+							row.State, row.EvidenceScore = state, score
+							if err := judgments.Save(context.Background(), row); err != nil {
+								t.Fatal(err)
+							}
+						}
+						history := 1
+						if tc.confirmed {
+							save("j1", reachable, judgment.StateConfirmed, 90)
+							history = 2
+						}
+						save("j2", judgment.ReachabilityClaim{Reachable: claimed, Tier: tier, Confidence: 100, EntrypointsPresent: true}, unconfirmed, evidenceScore)
+						got, err := service.findingReachability(context.Background(), "e1", finding.Finding{ID: "f1", Reachability: tc.label})
+						if err != nil || len(got.History) != history || got.History[history-1].Status != unconfirmed {
+							t.Fatalf("history = %+v, err %v", got.History, err)
+						}
+						got.History = nil
+						if !reflect.DeepEqual(got, tc.want) {
+							t.Fatalf("got %+v, want %+v", got, tc.want)
+						}
+					})
+				}
+			}
 		}
 	}
 }
