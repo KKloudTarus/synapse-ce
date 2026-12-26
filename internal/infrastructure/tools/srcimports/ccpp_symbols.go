@@ -115,13 +115,27 @@ var cppSkip = skipRules{dirs: map[string]bool{
 // cppExts are the C/C++ source and header extensions the scanner reads.
 var cppExts = []string{".c", ".h", ".cc", ".cpp", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h++", ".ipp", ".inl", ".tcc"}
 
+// defaultMaxCppRecords bounds the distinct references that a scan keeps, and separately the distinct calls that it
+// could not qualify. A call takes few bytes of source and a record takes a few hundred bytes of memory, so the limits
+// on the source alone let a hostile tree fill the memory.
+const defaultMaxCppRecords = 250_000
+
+// defaultMaxCppNamespaceBytes bounds the lists of opened namespaces that a scan keeps, one for each distinct list.
+const defaultMaxCppNamespaceBytes = 16 << 20
+
 // CppSymbolScanner observes qualified C/C++ symbol references for raise-only reachability.
-type CppSymbolScanner struct{ limits scanLimits }
+type CppSymbolScanner struct {
+	limits            scanLimits
+	maxRecords        int
+	maxNamespaceBytes int
+}
 
 var _ symreach.UnresolvedSymbolReferenceScanner = (*CppSymbolScanner)(nil)
 
 // NewCppSymbolScanner returns a C/C++ symbol-reference scanner with the default source-walk limits.
-func NewCppSymbolScanner() *CppSymbolScanner { return &CppSymbolScanner{limits: defaultScanLimits()} }
+func NewCppSymbolScanner() *CppSymbolScanner {
+	return &CppSymbolScanner{limits: defaultScanLimits(), maxRecords: defaultMaxCppRecords, maxNamespaceBytes: defaultMaxCppNamespaceBytes}
+}
 
 // ScanSymbolRefs walks dir and returns the scope-qualified C/C++ symbol references it observed.
 func (s *CppSymbolScanner) ScanSymbolRefs(ctx context.Context, dir string) ([]string, error) {
@@ -154,6 +168,7 @@ func (s *CppSymbolScanner) ScanSymbolRefsWithCoverage(ctx context.Context, dir s
 	seen := map[string]symreach.SymbolReference{}
 	unresolved := map[missKey]symreach.UnresolvedReference{}
 	opened, openedIndex := []string{""}, map[string]int{"": 0} // each distinct namespace list, joined once per file
+	openedBytes := 0
 	walker := newSourceWalker(s.limits, cppExts, cppSkip)
 	complete := true
 	coverage, err := walker.walk(ctx, dir, func(path string, content []byte, _ *scanAccumulator) {
@@ -161,19 +176,35 @@ func (s *CppSymbolScanner) ScanSymbolRefsWithCoverage(ctx context.Context, dir s
 		lines := newLineIndex(body)
 		var fileNamespaces []string // copies, so a record does not keep the file text in memory
 		fileIndex := 0
+		dropped := false // the namespaces of this file did not fit, so its unqualified calls are not kept
 		fileComplete := cppFileRefs(body, func(ref string, pos int) {
 			if ref = strings.TrimSpace(ref); ref == "" {
 				return
 			}
 			line := lines.line(pos)
-			if prior, ok := seen[ref]; !ok || path < prior.ModulePath || path == prior.ModulePath && line < prior.Line {
+			prior, ok := seen[ref]
+			if !ok && len(seen) >= s.maxRecords {
+				complete = false
+				return
+			}
+			if !ok || path < prior.ModulePath || path == prior.ModulePath && line < prior.Line {
+				ref = strings.Clone(ref) // it can be a part of the file text
 				seen[ref] = symreach.SymbolReference{Symbol: ref, ModulePath: path, Line: line}
 			}
 		}, func(member, reason string, namespaces []string, pos int) {
 			key := missKey{reason: reason, member: member}
+			if dropped {
+				return
+			}
 			if len(namespaces) > 0 {
 				if fileNamespaces == nil {
 					joined := strings.Join(namespaces, ",")
+					if _, ok := openedIndex[joined]; !ok {
+						if openedBytes += len(joined); openedBytes > s.maxNamespaceBytes {
+							complete, dropped = false, true
+							return
+						}
+					}
 					fileNamespaces = strings.Split(strings.Clone(joined), ",")
 					index, ok := openedIndex[joined]
 					if !ok {
@@ -187,7 +218,12 @@ func (s *CppSymbolScanner) ScanSymbolRefsWithCoverage(ctx context.Context, dir s
 				key.namespaces = fileIndex
 			}
 			line := lines.line(pos)
-			if prior, ok := unresolved[key]; !ok || path < prior.ModulePath || path == prior.ModulePath && line < prior.Line {
+			prior, ok := unresolved[key]
+			if !ok && len(unresolved) >= s.maxRecords {
+				complete = false
+				return
+			}
+			if !ok || path < prior.ModulePath || path == prior.ModulePath && line < prior.Line {
 				key.member = strings.Clone(member)
 				ref := symreach.UnresolvedReference{Member: key.member, Reason: reason, ModulePath: path, Line: line}
 				if len(namespaces) > 0 {
@@ -438,7 +474,7 @@ func cppFileRefs(body string, add func(string, int), miss cppMiss) bool {
 		}
 		miss(name, symreach.UnresolvedUsingNamespace, names.opened, m[2])
 	}
-	return complete
+	return complete && !*names.long
 }
 
 // cppDefinitionName reports whether a cppQualifiedCallRE match names a function being declared or defined,

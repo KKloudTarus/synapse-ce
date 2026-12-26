@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 	"unicode/utf8"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
@@ -155,6 +156,7 @@ type sourceWalker struct {
 
 // skipRules says which directories a language leaves out of its source walk.
 type skipRules struct {
+	cargoPaths bool
 	// dirs are left out wherever they are. One that holds source makes the scan partial, unless
 	// exemptFromCoverage names it.
 	dirs map[string]bool
@@ -255,6 +257,9 @@ func (w *sourceWalker) walk(ctx context.Context, dir string, visit func(path str
 
 	out := newScanAccumulator()
 	entries := 0
+	// A member manifest may name a source in a sibling or parent project's output.
+	// Accumulate by output name so manifest order does not affect coverage.
+	excluded, referenced := map[string]bool{}, map[string]bool{}
 	output := newOutputFinder(w.skip, rootDir.FS())
 	walkErr := fs.WalkDir(rootDir.FS(), ".", func(p string, d fs.DirEntry, err error) error {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -277,6 +282,9 @@ func (w *sourceWalker) walk(ctx context.Context, dir string, visit func(path str
 				return nil
 			}
 			if output.isOutput(p) {
+				if w.skip.cargoPaths {
+					excluded[path.Base(p)] = true
+				}
 				return fs.SkipDir
 			}
 			name := d.Name()
@@ -293,6 +301,31 @@ func (w *sourceWalker) walk(ctx context.Context, dir string, visit func(path str
 		}
 		if d.Type()&fs.ModeSymlink != 0 {
 			out.addReason("a symlink was not followed (" + p + ")")
+			return nil
+		}
+		if w.skip.cargoPaths && d.Name() == "Cargo.toml" {
+			remaining := w.limits.maxSourceBytes - out.sourceBytes
+			if remaining <= 0 {
+				out.addReason("aggregate source byte budget exceeded; traversal stopped")
+				return fs.SkipAll
+			}
+			limit := min(w.limits.maxFileBytes, remaining)
+			manifest, ok := readThroughRoot(rootDir, p, limit)
+			if !ok {
+				if limit < w.limits.maxFileBytes {
+					out.addReason("aggregate source byte budget exceeded; traversal stopped")
+					return fs.SkipAll
+				}
+				out.sourceBytes += limit
+				out.addReason("a Cargo manifest could not be read (" + p + ")")
+				return nil
+			}
+			out.sourceBytes += int64(len(manifest))
+			for name := range w.skip.output {
+				if !referenced[name] && cargoMayReferenceOutput(manifest, name) {
+					referenced[name] = true
+				}
+			}
 			return nil
 		}
 		if !d.Type().IsRegular() || !w.supported(p) {
@@ -334,6 +367,12 @@ func (w *sourceWalker) walk(ctx context.Context, dir string, visit func(path str
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, fmt.Errorf("source scan cancelled: %w", ctxErr)
+	}
+	for name := range excluded {
+		if referenced[name] {
+			out.addReason("a Cargo path may name source in an excluded directory")
+			break
+		}
 	}
 	if out.files == 0 {
 		return nil, fmt.Errorf("%w: no supported source under the target (no coverage)", shared.ErrNotFound)
@@ -415,6 +454,21 @@ var exemptFromCoverage = map[string]bool{
 	"vendor": true, "node_modules": true, ".git": true, ".hg": true, ".svn": true,
 }
 
+// cargoMayReferenceOutput conservatively identifies source path declarations in excluded output.
+func cargoMayReferenceOutput(manifest []byte, output string) bool {
+	for _, line := range strings.Split(string(manifest), "\n") {
+		if strings.Contains(line, `\u`) || strings.Contains(line, `\U`) {
+			return true
+		}
+		if (strings.Contains(line, "path") || strings.Contains(line, "build")) && strings.Contains(line, "=") {
+			if strings.Contains(line, output) || strings.Contains(line, `"""`) || strings.Contains(line, "'''") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // directoryHasSource reports whether an excluded directory holds at least one supported or unread file, or a
 // symlink, which the walk would report. The probe is bounded. Exhausting the budget, or a directory that cannot be read, assumes
 // source is present rather than claiming none.
@@ -446,7 +500,7 @@ func (w *sourceWalker) directoryHasSource(rootDir *os.Root, dir string) bool {
 
 // readThroughRoot reads a file through the confined root handle, bounded by the per-file budget.
 func readThroughRoot(rootDir *os.Root, rel string, maxBytes int64) ([]byte, bool) {
-	f, err := rootDir.Open(rel)
+	f, err := rootDir.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, false
 	}

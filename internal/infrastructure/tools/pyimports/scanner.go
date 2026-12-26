@@ -23,6 +23,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"syscall"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
@@ -80,9 +81,6 @@ func isPython(name string) bool {
 	return strings.HasSuffix(name, ".py") || strings.HasSuffix(name, ".pyw")
 }
 
-// scriptDir names the directories in which conda installs the commands of an environment.
-var scriptDir = map[string]bool{"bin": true, "Scripts": true, "condabin": true}
-
 // pythonShebangRE matches the first line of a script that Python runs, directly or through uv or pipx.
 var pythonShebangRE = regexp.MustCompile(`^#!.*(?:\b(?:python|pypy)|\b(?:uv|pipx) run\b)`)
 
@@ -97,36 +95,28 @@ const (
 
 // tree answers questions about the scanned directory that the walk asks for many entries.
 type tree struct {
-	dir     string
-	dirs    map[string]dirState // per path relative to dir
-	probed  int                 // files without an extension that isPythonScript looked at
-	scripts struct {            // of the last directory that isPythonScript was asked about
-		dir       string
-		installed bool
-	}
+	dir    string
+	root   *os.Root
+	dirs   map[string]dirState // per path relative to dir
+	probed int                 // script candidates checked for a shebang
 }
 
-// isPythonScript reports whether the file at path, whose name has no extension, is a first-party Python script.
+// versionedScriptRE matches the end of a command with a version in its name, such as pydoc3.12.
+var versionedScriptRE = regexp.MustCompile(`[0-9]+(?:\.[0-9]+)+$`)
+
+// scriptCandidate reports whether the file called name can be a script, so that its first line has to be read.
+func scriptCandidate(name string) bool {
+	return filepath.Ext(name) == "" || versionedScriptRE.MatchString(filepath.Base(name))
+}
+
 func (t *tree) isPythonScript(path string) bool {
-	if parent := filepath.Dir(path); parent != t.scripts.dir {
-		t.scripts.dir, t.scripts.installed = parent, installedScripts(parent)
-	}
-	if t.scripts.installed {
-		return false
-	}
 	t.probed++
-	return hasPythonShebang(path)
-}
-
-// installedScripts reports whether the scripts in dir start installed packages. That is so beside `activate` and where
-// conda puts the commands of an environment.
-func installedScripts(dir string) bool {
-	return exists(dir, "activate") || scriptDir[filepath.Base(dir)] && exists(filepath.Dir(dir), "conda-meta")
+	return t.hasPythonShebang(path)
 }
 
 // hasPythonShebang reports whether Python runs the script at path. A file that cannot be read may be one.
-func hasPythonShebang(path string) bool {
-	f, err := os.Open(path) //nolint:gosec // path from a bounded first-party walk under the scan root
+func (t *tree) hasPythonShebang(path string) bool {
+	f, err := t.openRegular(path)
 	if err != nil {
 		return true
 	}
@@ -137,11 +127,28 @@ func hasPythonShebang(path string) bool {
 	return pythonShebangRE.MatchString(line)
 }
 
+func (t *tree) openRegular(path string) (*os.File, error) {
+	rel, err := filepath.Rel(t.dir, path)
+	if err != nil || !filepath.IsLocal(rel) {
+		return nil, fmt.Errorf("invalid path")
+	}
+	f, err := t.root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, fmt.Errorf("not a regular file")
+	}
+	return f, nil
+}
+
 // hidesSource reports whether the symlink at path, which the walk does not follow, can lead to Python source that
 // the walk does not read under its own path. That is any target that is missing, outside the tree or reached through
 // another link, because it is not examined, except where only an interpreter or installed packages belong. The
-// target is compared by name, and at most its first line is read, so a link costs the same however deep it points.
-func (t *tree) hidesSource(path string) bool {
+// target is compared by name, and only its first line is read, so a link costs the same however deep it points.
+func (t *tree) hidesSource(path string, maxFiles int) bool {
 	if exemptLink(path) {
 		return false
 	}
@@ -167,12 +174,18 @@ func (t *tree) hidesSource(path string) bool {
 	case info.IsDir():
 		state := t.state(rel)
 		return state == dirAbsent || state == dirSkipped && !isInterpreterLib(target) // lib/python3.1 -> python3.11
+	case ext == "" && parent == dirRead && scriptCandidate(target) && info.Mode().IsRegular():
+		return false // the walk reads script candidates under their own names
+	case ext == "" && (parent == dirSkipped || !isPython(target)):
+		if !info.Mode().IsRegular() || t.probed >= maxFiles {
+			return true
+		}
+		t.probed++
+		return t.hasPythonShebang(target)
 	case parent == dirSkipped:
-		return isPython(name) || unreadSource[ext] || !info.Mode().IsRegular() || ext == "" && hasPythonShebang(target)
+		return isPython(name) || unreadSource[ext] || !info.Mode().IsRegular()
 	case info.Mode()&fs.ModeSymlink != 0 && exemptLink(target):
 		return true // the walk judges any other link itself
-	case ext == "" && filepath.Ext(target) != "" && !isPython(target): // a command that runs a file the walk ignores
-		return !info.Mode().IsRegular() || hasPythonShebang(target) && !installedScripts(filepath.Dir(target))
 	default:
 		return isPython(name) && !isPython(target)
 	}
@@ -277,8 +290,19 @@ func (s *Scanner) ScanImports(ctx context.Context, dir string) (ports.PyImportGr
 	files := 0
 	degraded := false // some first-party source could not be fully observed → refuse a not-reachable verdict
 
-	tree := &tree{dir: dir, dirs: map[string]dirState{}}
-	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, walkErr error) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return ports.PyImportGraph{}, fmt.Errorf("open scan root: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	tree := &tree{dir: dir, root: root, dirs: map[string]dirState{}}
+	entries := 0
+	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, walkErr error) error {
+		entries++
+		if entries > s.maxFiles*10 {
+			degraded = true
+			return fs.SkipAll
+		}
 		if walkErr != nil {
 			degraded = true // an unreadable entry may hide first-party source; do not conclude "not imported"
 			return nil      // skip unreadable entries; never abort the whole walk
@@ -293,7 +317,7 @@ func (s *Scanner) ScanImports(ctx context.Context, dir string) (ports.PyImportGr
 			return nil
 		}
 		if d.Type()&fs.ModeSymlink != 0 {
-			if !degraded && tree.hidesSource(path) {
+			if !degraded && tree.hidesSource(path, s.maxFiles) {
 				degraded = true // not followed (escape guard), so what it leads to is unseen
 			}
 			return nil
@@ -307,12 +331,12 @@ func (s *Scanner) ScanImports(ctx context.Context, dir string) (ports.PyImportGr
 		}
 		script := !isPython(d.Name())
 		if script {
-			if filepath.Ext(d.Name()) != "" {
+			if !scriptCandidate(d.Name()) {
 				return nil
 			}
 			if tree.probed >= s.maxFiles {
 				degraded = true // a script beyond the cap is unscanned
-				return nil
+				return fs.SkipAll
 			}
 			if !tree.isPythonScript(path) {
 				return nil
@@ -330,7 +354,7 @@ func (s *Scanner) ScanImports(ctx context.Context, dir string) (ports.PyImportGr
 				firstParty[top] = true
 			}
 		}
-		if !scanFile(path, s.maxFileLen, imported, dynamicModules, &dynamicUnknown) {
+		if !tree.scanFile(path, s.maxFileLen, imported, dynamicModules, &dynamicUnknown) {
 			degraded = true // the file was unreadable or byte-truncated: an import past the cut is unseen
 		}
 		return nil
@@ -361,8 +385,8 @@ var activationTextRE = regexp.MustCompile(`\A(?:\s*(?:#.*)?\n)*\s*"""[^"\\]*"""|
 // counted — a MISSED import is the dangerous direction (it can yield a false "not imported"). It returns
 // false when the file could not be FULLY observed (unreadable, or truncated at the per-file byte cap), so the
 // caller can mark the whole scan coverage-degraded and refuse a not-reachable verdict.
-func scanFile(path string, maxLen int64, imported, dynamicModules map[string]bool, dynamicUnknown *bool) (fullyRead bool) {
-	f, err := os.Open(path) //nolint:gosec // path from a bounded first-party walk under the scan root
+func (t *tree) scanFile(path string, maxLen int64, imported, dynamicModules map[string]bool, dynamicUnknown *bool) (fullyRead bool) {
+	f, err := t.openRegular(path)
 	if err != nil {
 		return false // unreadable: its imports are unseen
 	}

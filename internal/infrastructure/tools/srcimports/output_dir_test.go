@@ -271,3 +271,102 @@ func TestTheProjectDirectoryIsListedOnce(t *testing.T) {
 		t.Fatalf("listed %v, want each parent once", fsys.listed)
 	}
 }
+
+func TestHiddenProjectDoesNotSupplyDependencies(t *testing.T) {
+	for _, dir := range []string{".vs", ".idea", ".tools"} {
+		t.Run(dir, func(t *testing.T) {
+			root := t.TempDir()
+			writeFile(t, filepath.Join(root, "main.cs"), "using Dapper;\n")
+			writeFile(t, filepath.Join(root, dir, "hidden.csproj"), `<Project><ItemGroup><PackageReference Include="Dapper" /></ItemGroup></Project>`)
+			deps, found := DirectDependencies(t.Context(), root, "nuget")
+			if found || len(deps) != 0 {
+				t.Fatalf("hidden project supplied dependencies %v, found %t", deps, found)
+			}
+			analyzer, err := srcreach.New(NewDotNetScanner(), DotNetCandidates, func(ctx context.Context, dir string) (map[string]bool, bool) {
+				return DirectDependencies(ctx, dir, "nuget")
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result, err := analyzer.Analyze(t.Context(), root, []string{"Dapper"}); err == nil || result != nil {
+				t.Fatalf("analysis = %+v, err %v, want no coverage", result, err)
+			}
+		})
+	}
+}
+
+func TestCargoExplicitTargetInOutputIsIncomplete(t *testing.T) {
+	for _, section := range []string{"[lib]", "[[bin]]", "[[example]]", "[[test]]", "[[bench]]"} {
+		t.Run(section, func(t *testing.T) {
+			root := t.TempDir()
+			writeFile(t, filepath.Join(root, "Cargo.toml"), "[package]\nname = \"app\"\n"+section+"\npath = \"target/lib.rs\"\n[dependencies]\nopenssl = \"1\"\n")
+			writeFile(t, filepath.Join(root, "src", "main.rs"), "use serde::Serialize;\n")
+			writeFile(t, filepath.Join(root, "target", "lib.rs"), "use openssl::ssl;\n")
+			graph, err := NewRustScanner().ScanImports(t.Context(), root)
+			if err != nil || graph.Complete() {
+				t.Fatalf("graph = %+v, err %v, want incomplete", graph, err)
+			}
+		})
+	}
+}
+
+func TestCargoNormalPathsDoNotDegradeBuildOutput(t *testing.T) {
+	for _, manifest := range []string{
+		"[lib]\npath = \"src/lib.rs\"\n",
+		"[dependencies]\nlocal = { path = \"../local\" }\n",
+	} {
+		root := t.TempDir()
+		writeFile(t, filepath.Join(root, "Cargo.toml"), manifest)
+		writeFile(t, filepath.Join(root, "src", "lib.rs"), "use serde::Serialize;\n")
+		writeFile(t, filepath.Join(root, "target", "generated.rs"), "use ignored::Type;\n")
+		graph, err := NewRustScanner().ScanImports(t.Context(), root)
+		if err != nil || !graph.Complete() {
+			t.Fatalf("graph = %+v, err %v, want complete", graph, err)
+		}
+	}
+}
+
+func TestCargoBuildScriptInOutputIsIncomplete(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "Cargo.toml"), "[package]\nname = \"app\"\nbuild = \"target/build.rs\"\n")
+	writeFile(t, filepath.Join(root, "src", "lib.rs"), "use serde::Serialize;\n")
+	writeFile(t, filepath.Join(root, "target", "build.rs"), "use openssl::ssl;\n")
+	graph, err := NewRustScanner().ScanImports(t.Context(), root)
+	if err != nil || graph.Complete() {
+		t.Fatalf("graph = %+v, err %v, want incomplete", graph, err)
+	}
+}
+
+func TestCargoManifestReadsShareAggregateBudget(t *testing.T) {
+	root := t.TempDir()
+	manifest := "[package]\nname = \"app\"\n" + strings.Repeat("#", 64) + "\n"
+	for _, name := range []string{"a", "b"} {
+		writeFile(t, filepath.Join(root, name, "Cargo.toml"), manifest)
+		writeFile(t, filepath.Join(root, name, "target", "generated.rs"), "use serde::Serialize;\n")
+	}
+	writeFile(t, filepath.Join(root, "0.rs"), "use a::b;\n")
+	limits := defaultScanLimits()
+	limits.maxSourceBytes = int64(len(manifest) + 18)
+	walker := newSourceWalker(limits, []string{".rs"}, rustSkip)
+	out, err := walker.walk(t.Context(), root, func(string, []byte, *scanAccumulator) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !out.reasons["aggregate source byte budget exceeded; traversal stopped"] {
+		t.Fatalf("reasons = %v, want aggregate budget exhaustion", out.reasons)
+	}
+}
+
+func TestCargoMemberPathIntoWorkspaceOutputIsIncomplete(t *testing.T) {
+	for _, member := range []string{"app", "zlib"} {
+		root := t.TempDir()
+		writeFile(t, filepath.Join(root, "Cargo.toml"), "[workspace]\nmembers = ['"+member+"']\n")
+		writeFile(t, filepath.Join(root, member, "Cargo.toml"), "[lib]\npath = '../target/lib.rs'\n")
+		writeFile(t, filepath.Join(root, member, "src", "main.rs"), "use serde::Serialize;\n")
+		writeFile(t, filepath.Join(root, "target", "lib.rs"), "use openssl::ssl;\n")
+		g, err := NewRustScanner().ScanImports(t.Context(), root)
+		if err != nil || g.Complete() {
+			t.Fatalf("member %s: graph = %+v, err = %v", member, g, err)
+		}
+	}
+}

@@ -71,9 +71,10 @@ func (s *RustScanner) ScanImports(ctx context.Context, dir string) (ports.Source
 }
 
 var rustSkip = skipRules{
-	dirs:     map[string]bool{".git": true, ".hg": true, ".svn": true},
-	output:   map[string]bool{"target": true, "vendor": true},
-	manifest: func(name string) bool { return name == "Cargo.toml" },
+	cargoPaths: true,
+	dirs:       map[string]bool{".git": true, ".hg": true, ".svn": true},
+	output:     map[string]bool{"target": true, "vendor": true},
+	manifest:   func(name string) bool { return name == "Cargo.toml" },
 }
 
 // rustCrateReferences extracts crate names from `use` and `extern crate` statements.

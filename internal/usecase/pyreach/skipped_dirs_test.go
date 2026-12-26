@@ -56,8 +56,8 @@ func TestSkippedDirectoriesHideNoImport(t *testing.T) {
 		"pypy script":                {map[string]string{"tool": "#!/usr/bin/env pypy3\n" + use}, true},
 		"uv script":                  {map[string]string{"tool": "#!/usr/bin/env -S uv run --script\n" + use}, true},
 		"shell script":               {map[string]string{"bin/tool": "#!/bin/sh\n" + use}, false},
-		"installed script":           {map[string]string{"env/bin/activate": "", "env/bin/tool": "#!/x/env/bin/python\n" + use}, false},
-		"conda script":               {map[string]string{"env/conda-meta/history": "", "env/bin/tool": "#!/x/env/bin/python\n" + use}, false},
+		"installed script":           {map[string]string{"env/pyvenv.cfg": "", "env/bin/activate": "", "env/bin/tool": "#!/x/env/bin/python\nfrom pip._internal.cli.main import main\n"}, false},
+		"conda script":               {map[string]string{"env/conda-meta/history": "", "env/bin/tool": "#!/x/env/bin/python\nfrom pip._internal.cli.main import main\n"}, false},
 		"script named requests":      {map[string]string{"requests": "#!/usr/bin/python3\n" + use}, true},
 		"egg":                        {map[string]string{"eggs/requests-2.egg/EGG-INFO/PKG-INFO": "", "eggs/requests-2.egg/x.py": use}, false},
 		"tool directories":           {map[string]string{".tox/py/x.py": use, ".git/x.py": use, "node_modules/x.py": use, ".aws-sam/build/x.py": use}, false},
@@ -213,4 +213,16 @@ func analyzeRequests(t *testing.T, root string) (reachable, verdict bool) {
 		return false, false
 	}
 	return got.Results[0].Reachable, true
+}
+
+func TestActivationScriptDynamicImportAllowsNoVerdict(t *testing.T) {
+	root := writePy(t, map[string]string{
+		"pyproject.toml":           "[project]\ndependencies = [\"requests\"]\n",
+		"app/main.py":              "import os\n",
+		"env/bin/activate":         "",
+		"env/bin/activate_this.py": "import importlib\nimportlib.import_module(module_name)\n",
+	})
+	if reachable, verdict := analyzeRequests(t, root); reachable || verdict {
+		t.Fatalf("reachable = %t, verdict = %t, want no verdict", reachable, verdict)
+	}
 }
