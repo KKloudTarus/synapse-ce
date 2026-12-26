@@ -1641,8 +1641,13 @@ func syncAdvisories(args []string) error {
 	// Only the CSAF summary reports per-id outcomes; other feeds keep scalar totals.
 	csafFeed, isCSAF := feed.(*ownadvisory.CSAFDirFeed)
 	outcomes := newAdvisoryOutcomes(isCSAF)
-	onSkip := func(a advisory.Advisory, cause error) {
-		outcomes.markSkipped()
+	outcomes.sourceID = sourceKey
+	onSkip := func(a advisory.Advisory, cause error, displaced *advisory.DisplacedObservation) {
+		if displaced != nil {
+			outcomes.markDisplaced(displaced)
+		} else {
+			outcomes.markSkipped()
+		}
 		fmt.Fprintf(os.Stderr, "synapse-cli: %s\n", advisoryDisposition(a, cause))
 	}
 	writer, err := postgres.NewMaterializingAdvisoryWriter(ctx, pool, sourceKey, sourceName, bulkAdapter, onSkip)
@@ -1657,7 +1662,7 @@ func syncAdvisories(args []string) error {
 	if err != nil {
 		return fmt.Errorf("ingest from %s: %w", src, err)
 	}
-	fmt.Println(advisorySyncSummary(stats.Ingested-outcomes.skipped, stats.Skipped, outcomes.skipped, src))
+	fmt.Println(advisorySyncSummary(stats.Ingested-outcomes.skipped, stats.Skipped, outcomes.skipped, outcomes.displaced, src))
 	if isCSAF {
 		writeCSAFDeliverySummary(os.Stdout, csafFeed.Delivery(), outcomes)
 		writeCSAFCoverageWarning(os.Stderr, csafFeed.Coverage())
@@ -1668,16 +1673,16 @@ func syncAdvisories(args []string) error {
 // writeCSAFDeliverySummary separates what a CSAF import delivered from what the writer persisted. A revised
 // advisory is delivered once per change, so deliveries and distinct input ids differ when the input carries
 // more than one revision of an id. The writer may skip a conflicting delivery and continue, so the current
-// revision of an id is the last one the writer accepted, which need not be the last one in path order. A
+// revision of an id is the last one the writer accepted unless it was later displaced. A
 // second line names the ids whose last delivered revision was skipped.
 func writeCSAFDeliverySummary(w io.Writer, delivery ownadvisory.CSAFDelivery, outcomes *advisoryOutcomes) {
-	_, _ = fmt.Fprintf(w, "synapse-cli: CSAF input delivered %d advisory records for %d distinct advisory ids; the writer persisted %d records and skipped %d as conflicting; for an id with several revisions, the last revision the writer accepted is current\n",
+	_, _ = fmt.Fprintf(w, "synapse-cli: CSAF input delivered %d advisory records for %d distinct advisory ids; the writer persisted %d records and skipped %d as conflicting; for an id with several revisions, the last revision the writer accepted is current unless it was later displaced\n",
 		delivery.Delivered, delivery.DistinctIDs, outcomes.persisted, outcomes.skipped)
 	keptEarlier, noneAccepted := outcomes.finalSkipped()
 	if keptEarlier+noneAccepted == 0 {
 		return
 	}
-	_, _ = fmt.Fprintf(w, "synapse-cli: the last delivered revision of %d advisory ids was skipped: %d keep an earlier revision accepted in this run, %d had no revision accepted in this run\n",
+	_, _ = fmt.Fprintf(w, "synapse-cli: the last delivered revision of %d advisory ids was skipped: %d keep an earlier revision accepted in this run, %d have no earlier revision remaining current from this run\n",
 		keptEarlier+noneAccepted, keptEarlier, noneAccepted)
 }
 

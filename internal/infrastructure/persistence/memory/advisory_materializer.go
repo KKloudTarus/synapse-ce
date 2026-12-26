@@ -58,6 +58,7 @@ type AdvisoryMaterializer struct {
 	revisions            map[string][]advisoryRevision
 	snapshotPublications map[shared.ID]sourceSnapshotPublication
 	evaluated            map[shared.ID]map[string]evaluationCheckpoint
+	withheld             map[[2]string]ports.WithheldAdvisory
 	// now stamps each revision's createdAt. It defaults to the wall clock; tests inject a controlled
 	// clock so revision-pinning is deterministic regardless of the host clock resolution (Windows'
 	// ~15ms tick otherwise lets two closely-spaced Materialize calls share a createdAt).
@@ -76,6 +77,7 @@ func NewAdvisoryMaterializer() *AdvisoryMaterializer {
 		revisions:            map[string][]advisoryRevision{},
 		snapshotPublications: map[shared.ID]sourceSnapshotPublication{},
 		evaluated:            map[shared.ID]map[string]evaluationCheckpoint{},
+		withheld:             map[[2]string]ports.WithheldAdvisory{},
 		now:                  func() time.Time { return time.Now().UTC() },
 	}
 }
@@ -174,7 +176,7 @@ func (m *AdvisoryMaterializer) Materialize(ctx context.Context, records []adviso
 	if err != nil {
 		return advisory.MaterializationResult{}, err
 	}
-	result, err := working.materializeLocked(tenantID, records)
+	result, err := working.materializeLocked(tenantID, records, false)
 	if err != nil {
 		return advisory.MaterializationResult{}, err
 	}
@@ -186,6 +188,7 @@ func (m *AdvisoryMaterializer) Materialize(ctx context.Context, records []adviso
 	m.canonicals = working.canonicals
 	m.aliases = working.aliases
 	m.revisions = working.revisions
+	m.withheld = working.withheld
 	return result, nil
 }
 
@@ -264,7 +267,7 @@ func (m *AdvisoryMaterializer) materializeSourceSnapshot(ctx context.Context, pu
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		result, err := working.materializeLocked(tenantID, []advisory.ObservationRecord{record})
+		result, err := working.materializeLocked(tenantID, []advisory.ObservationRecord{record}, true)
 		if err != nil {
 			return nil, err
 		}
@@ -295,6 +298,7 @@ func (m *AdvisoryMaterializer) materializeSourceSnapshot(ctx context.Context, pu
 	m.aliases = working.aliases
 	m.revisions = working.revisions
 	m.snapshotPublications = working.snapshotPublications
+	m.withheld = working.withheld
 	return results, nil
 }
 
@@ -370,7 +374,7 @@ func normalizeSourceSnapshot(records []advisory.ObservationRecord) ([]advisory.O
 	return normalized, nil
 }
 
-func (m *AdvisoryMaterializer) materializeLocked(tenantID shared.ID, records []advisory.ObservationRecord) (advisory.MaterializationResult, error) {
+func (m *AdvisoryMaterializer) materializeLocked(tenantID shared.ID, records []advisory.ObservationRecord, snapshot bool) (advisory.MaterializationResult, error) {
 	normalized := make([]advisory.ObservationRecord, 0, len(records))
 	seenRecord := map[string]string{}
 	identitySet := map[string]struct{}{}
@@ -401,9 +405,33 @@ func (m *AdvisoryMaterializer) materializeLocked(tenantID shared.ID, records []a
 	}
 
 	observations := m.connectedObservations(identitySet)
-	canonical, err := advisory.Merge(observations)
+	canonical, displaced, err := advisory.MergeImport(observations, normalized, snapshot)
 	if err != nil {
 		return advisory.MaterializationResult{}, err
+	}
+	syncRuns := observationSyncRuns(tenantID, normalized)
+	// A snapshot must see the retirements and their successor together.
+	createdAt := m.now()
+	retired := make([]advisory.MaterializationResult, 0, 1)
+	if displaced != nil {
+		if err := m.removeDisplacedObservation(displaced); err != nil {
+			return advisory.MaterializationResult{}, err
+		}
+		result, err := m.displaceLocked(displaced.CanonicalID, syncRuns, createdAt)
+		if err != nil {
+			return advisory.MaterializationResult{}, err
+		}
+		if result.CreatedRevision {
+			retired = append(retired, result)
+		}
+		withheld, err := normalizeWithheldAdvisory(ports.WithheldAdvisory{
+			SourceID: displaced.SourceID, RecordID: displaced.RecordID,
+			Reason: string(advisory.ConflictMultipleCVEs), Identities: displaced.Identities, Advisory: displaced.Advisory,
+		})
+		if err != nil {
+			return advisory.MaterializationResult{}, err
+		}
+		m.putWithheldLocked(withheld)
 	}
 	canonicalIDs := append([]string{canonical.Advisory.ID}, canonical.Advisory.Aliases...)
 	subsumed := map[string]struct{}{}
@@ -420,10 +448,6 @@ func (m *AdvisoryMaterializer) materializeLocked(tenantID shared.ID, records []a
 		}
 		subsumed[existing] = struct{}{}
 	}
-	syncRuns := observationSyncRuns(tenantID, normalized)
-	// A snapshot must see the retirements and their successor together.
-	createdAt := m.now()
-	retired := make([]advisory.MaterializationResult, 0, len(subsumed))
 	for _, id := range sortedKeys(subsumed) {
 		result, err := m.supersedeLocked(id, canonical.Advisory.ID, syncRuns, createdAt)
 		if err != nil {
@@ -439,7 +463,7 @@ func (m *AdvisoryMaterializer) materializeLocked(tenantID shared.ID, records []a
 	if err != nil {
 		return advisory.MaterializationResult{}, err
 	}
-	result := advisory.MaterializationResult{Canonical: canonical, ContentHash: hash}
+	result := advisory.MaterializationResult{Canonical: canonical, ContentHash: hash, Displaced: displaced}
 	if len(retired) > 0 {
 		result.Superseded = retired
 	}
@@ -459,11 +483,55 @@ func (m *AdvisoryMaterializer) materializeLocked(tenantID shared.ID, records []a
 	if revisions := m.revisions[canonical.Advisory.ID]; len(revisions) > 0 && revisions[len(revisions)-1].hash == hash {
 		result.Revision = int64(len(revisions))
 		m.canonicals[canonical.Advisory.ID] = canonical
+		m.clearWithheldLocked(normalized)
 		return result, nil
 	}
 	m.canonicals[canonical.Advisory.ID] = canonical
 	m.revisions[canonical.Advisory.ID] = append(m.revisions[canonical.Advisory.ID], advisoryRevision{canonical: canonical, hash: hash, fields: append([]advisory.ChangedField(nil), result.ChangedFields...), syncRuns: append([]advisoryRevisionSyncRun(nil), syncRuns...), createdAt: createdAt})
 	result.Revision = int64(len(m.revisions[canonical.Advisory.ID]))
+	result.CreatedRevision = true
+	m.clearWithheldLocked(normalized)
+	return result, nil
+}
+
+func (m *AdvisoryMaterializer) removeDisplacedObservation(displaced *advisory.DisplacedObservation) error {
+	currentKey := displaced.SourceID + "\x00" + displaced.RecordID
+	hash, ok := m.current[currentKey]
+	if !ok {
+		return nil
+	}
+	if record, ok := m.observations[recordKey(displaced.SourceID, displaced.RecordID, hash)]; ok {
+		m.unindexObservation(currentKey, record)
+	}
+	delete(m.current, currentKey)
+	return nil
+}
+
+func (m *AdvisoryMaterializer) displaceLocked(id string, syncRuns []advisoryRevisionSyncRun, createdAt time.Time) (advisory.MaterializationResult, error) {
+	id = strings.ToUpper(strings.TrimSpace(id))
+	for alias, canonicalID := range m.aliases {
+		if canonicalID == id {
+			delete(m.aliases, alias)
+		}
+	}
+	previous, ok := m.canonicals[id]
+	if !ok {
+		return advisory.MaterializationResult{}, fmt.Errorf("displaced advisory %s: %w", id, shared.ErrNotFound)
+	}
+	retired := advisory.Displace(previous)
+	hash, err := retired.ContentHash()
+	if err != nil {
+		return advisory.MaterializationResult{}, err
+	}
+	result := advisory.MaterializationResult{Canonical: retired, ContentHash: hash, ChangedFields: advisory.Diff(previous, retired)}
+	revisions := m.revisions[id]
+	if len(revisions) > 0 && revisions[len(revisions)-1].hash == hash {
+		result.Revision = int64(len(revisions))
+		return result, nil
+	}
+	m.canonicals[id] = retired
+	m.revisions[id] = append(revisions, advisoryRevision{canonical: retired, hash: hash, fields: append([]advisory.ChangedField(nil), result.ChangedFields...), syncRuns: append([]advisoryRevisionSyncRun(nil), syncRuns...), createdAt: createdAt})
+	result.Revision = int64(len(m.revisions[id]))
 	result.CreatedRevision = true
 	return result, nil
 }
@@ -546,6 +614,9 @@ func (m *AdvisoryMaterializer) clone() (*AdvisoryMaterializer, error) {
 		for advisoryID, checkpoint := range checkpoints {
 			clone.evaluated[tenantID][advisoryID] = checkpoint
 		}
+	}
+	for key, withheld := range m.withheld {
+		clone.withheld[key] = withheld
 	}
 	clone.now = m.now
 	return clone, nil
