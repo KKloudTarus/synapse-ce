@@ -47,25 +47,29 @@ var rustDynamic = []dynamicConstruct{
 func (s *RustScanner) ScanImports(ctx context.Context, dir string) (ports.SourceImportGraph, error) {
 	walker := newSourceWalker(s.limits, []string{".rs"}, rustSkip)
 	modules := rustOutputModules{dirs: map[string]bool{}, names: map[string]bool{}}
-	scan, err := walker.walk(ctx, dir, func(path string, content []byte, out *scanAccumulator) {
+	owners := newRustOwners()
+	scan, err := walker.walk(ctx, dir, func(file string, content []byte, out *scanAccumulator) {
 		raw := string(content)
 		body := stripRustComments(raw)
-		for _, name := range rustCrateReferences(body) {
-			out.addPackage(name)
-		}
 		// Inline paths (serde_json::from_str(...)) and attribute macros (#[tokio::main]) reference a
 		// crate with no `use` at all, so they are read from the stripped body too.
 		for _, name := range rustInlinePathRoots(body) {
 			out.addPackage(name)
 		}
+		_, module := rustModule(file)
+		names := owners.readRustNames(body, module)
+		for _, name := range names.roots {
+			out.addPackage(name)
+		}
+		owners.add(file, names)
 		for _, name := range rustConditionalReferences(body) {
 			out.addConditionalPackage(name)
 		}
-		if modules.observe(path, body) {
-			out.addReason("a module path names a file that is not scanned (" + path + ")")
+		if modules.observe(file, body) {
+			out.addReason("a module path names a file that is not scanned (" + file + ")")
 		}
 		// Detected on the RAW body: over-stripping must never be able to delete an unknown region.
-		out.noteDynamic(raw, rustDynamic, path)
+		out.noteDynamic(raw, rustDynamic, file)
 	})
 	if err != nil {
 		return ports.SourceImportGraph{}, err
@@ -78,6 +82,7 @@ func (s *RustScanner) ScanImports(ctx context.Context, dir string) (ports.Source
 	// Cargo manifests declare the binary and library targets, which are the entrypoints a reader can
 	// check a proof against. Their absence is provenance, not a coverage failure.
 	scan.entrypoints = append(scan.entrypoints, cargoTargets(ctx, dir, s.limits)...)
+	scan.possiblePackages, scan.anyPackage = owners.packages(scan.crates)
 	return scan.graph(), nil
 }
 
@@ -220,32 +225,6 @@ var rustSkip = skipRules{
 	manifest:   func(name string) bool { return name == "Cargo.toml" },
 }
 
-// rustCrateReferences extracts crate names from `use` and `extern crate` statements.
-//
-// A `use` path's first segment is the crate, except for the keywords that address the current crate or an
-// enclosing module. Rust normalizes a hyphenated crate name to underscores in source, so the caller's
-// candidate namer must expand both forms.
-func rustCrateReferences(body string) []string {
-	var out []string
-	// Statements, not lines: a `use` group may span lines and two statements may share one line.
-	for _, statement := range splitRustStatements(body) {
-		trimmed := strings.TrimSpace(statement)
-		trimmed = strings.TrimPrefix(trimmed, "pub ")
-		// `#[macro_use] extern crate x;` puts the attribute on the same line.
-		if i := strings.Index(trimmed, "extern crate "); i >= 0 {
-			name := strings.TrimSpace(trimmed[i+len("extern crate "):])
-			if root := rustIdentifier(name); root != "" {
-				out = append(out, root)
-			}
-			continue
-		}
-		if strings.HasPrefix(trimmed, "use ") {
-			out = append(out, rustUseRoot(strings.TrimPrefix(trimmed, "use "))...)
-		}
-	}
-	return out
-}
-
 // splitRustStatements splits a body on semicolons that are not inside a brace group, so a multi-line
 // `use { ... };` stays one statement and `use a::X; use b::Y;` becomes two.
 func splitRustStatements(body string) []string {
@@ -271,54 +250,6 @@ func splitRustStatements(body string) []string {
 		out = append(out, body[start:])
 	}
 	return out
-}
-
-// rustUseRoot returns the crate roots named by one `use` statement, including every branch of a grouped
-// import like `use {serde, tokio::net};`.
-func rustUseRoot(rest string) []string {
-	rest = strings.TrimSuffix(strings.TrimSpace(rest), ";")
-	if rest == "" {
-		return nil
-	}
-	// A grouped import at the root names several crates.
-	if strings.HasPrefix(rest, "{") {
-		inner := strings.TrimSuffix(strings.TrimPrefix(rest, "{"), "}")
-		var out []string
-		for _, part := range strings.Split(inner, ",") {
-			out = append(out, rustUseRoot(part)...)
-		}
-		return out
-	}
-	// A leading "::" addresses the crate root: `use ::serde_json::Value;`.
-	rest = strings.TrimPrefix(rest, "::")
-	head := rest
-	if i := strings.Index(head, "::"); i >= 0 {
-		head = head[:i]
-	}
-	root := rustIdentifier(head)
-	switch root {
-	case "", "crate", "self", "super", "std", "core", "alloc":
-		// These address the current crate or the language's own libraries, not a dependency.
-		return nil
-	}
-	return []string{root}
-}
-
-// rustIdentifier keeps the leading identifier of a token, dropping aliases and punctuation.
-func rustIdentifier(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if i := strings.Index(trimmed, " as "); i >= 0 {
-		trimmed = trimmed[:i]
-	}
-	var sb strings.Builder
-	for _, r := range strings.TrimSpace(trimmed) {
-		if r == '_' || r == '-' || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
-			sb.WriteRune(r)
-			continue
-		}
-		break
-	}
-	return sb.String()
 }
 
 // rustConditionalReferences returns crate references inside conditional control-flow blocks. Those references
@@ -370,7 +301,7 @@ func rustConditionalReferences(body string) []string {
 		}
 	}
 	conditionalBody := string(masked)
-	out := rustCrateReferences(conditionalBody)
+	out := newRustOwners().readRustNames(conditionalBody, "crate").roots
 	return append(out, rustInlinePathRoots(conditionalBody)...)
 }
 

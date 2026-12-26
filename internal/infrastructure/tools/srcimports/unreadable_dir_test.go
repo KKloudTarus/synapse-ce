@@ -35,7 +35,7 @@ func TestAnUnreadableDirectoryIsNoProofOfAbsence(t *testing.T) {
 	}{
 		"ruby": {NewRubyScanner(), RubyCandidates, "gem", "nokogiri", "Gemfile", "gem 'nokogiri'\n", "app.rb", "require 'json'\n"},
 		"php":  {NewPHPScanner(), PHPCandidates, "composer", "acme/unused", "composer.json", `{"require":{"acme/unused":"^1"}}`, "app.php", "<?php\nuse Monolog\\Logger;\n"},
-		"rust": {NewRustScanner(), RustCandidates, "cargo", "openssl", "Cargo.toml", "[dependencies]\nopenssl = \"0.10\"\n", "main.rs", "use serde::Serialize;\n"},
+		"rust": {NewRustScanner(), RustCandidates, "cargo", "openssl", "Cargo.toml", "[dependencies]\nopenssl = \"0.10\"\nserde = \"1\"\n", "main.rs", "use serde::Serialize;\n"},
 	}
 	for language, l := range languages {
 		for _, tc := range []struct {
@@ -46,6 +46,9 @@ func TestAnUnreadableDirectoryIsNoProofOfAbsence(t *testing.T) {
 				root := t.TempDir()
 				writeFile(t, filepath.Join(root, l.manifest), l.deps)
 				writeFile(t, filepath.Join(root, l.file), l.body)
+				if language == "php" {
+					writeFile(t, filepath.Join(root, "composer.lock"), unusedLock)
+				}
 				if err := os.MkdirAll(filepath.Join(root, filepath.FromSlash(tc.closed)), 0o700); err != nil {
 					t.Fatal(err)
 				}

@@ -612,6 +612,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   and so do those with a lock file of Yarn 1 or npm 6, which leaves out peer dependencies. A `not_reachable` verdict
   from an earlier scan stays in its engagement.
 
+- **A PHP package or a crate with another name in source is no longer reported as `not_reachable`.** `use Dotenv\Dotenv`
+  comes from `vlucas/phpdotenv`, and `use md5::Md5` from `md-5`. The scan now reads the namespaces of PHP packages from
+  each `composer.lock`. A package gets no negative verdict when source, a setting or a script names its namespace, or
+  when it has none in the lock file, as with a class map. In Rust, an
+  import that no dependency explains by its name rules out negative verdicts for all dependencies of that crate.
+
 - **A signal at the wrong moment no longer fails a sandbox run or a response action.** Very rarely, the
   egress broker refused an approved, in-scope run although its sandbox was fine, and the host agent recorded
   a process stop or restart as unknown. Both read an interrupted `poll` call as a failed check of the process.
