@@ -155,6 +155,7 @@ type sourceWalker struct {
 
 // skipRules says which directories a language leaves out of its source walk.
 type skipRules struct {
+	cargoPaths bool
 	// dirs are left out wherever they are. One that holds source makes the scan partial, unless
 	// exemptFromCoverage names it.
 	dirs map[string]bool
@@ -277,6 +278,12 @@ func (w *sourceWalker) walk(ctx context.Context, dir string, visit func(path str
 				return nil
 			}
 			if output.isOutput(p) {
+				if w.skip.cargoPaths {
+					manifest, ok := readThroughRoot(rootDir, path.Join(path.Dir(p), "Cargo.toml"), w.limits.maxFileBytes)
+					if (!ok || cargoMayReferenceOutput(manifest, path.Base(p))) && w.directoryHasSource(rootDir, p) {
+						out.addReason("a Cargo path may name source in an excluded directory (" + p + ")")
+					}
+				}
 				return fs.SkipDir
 			}
 			name := d.Name()
@@ -413,6 +420,21 @@ func (w *sourceWalker) supported(p string) bool {
 // source, so excluding them is not a coverage limitation.
 var exemptFromCoverage = map[string]bool{
 	"vendor": true, "node_modules": true, ".git": true, ".hg": true, ".svn": true,
+}
+
+// cargoMayReferenceOutput conservatively identifies source path declarations in excluded output.
+func cargoMayReferenceOutput(manifest []byte, output string) bool {
+	for _, line := range strings.Split(string(manifest), "\n") {
+		if strings.Contains(line, `\u`) || strings.Contains(line, `\U`) {
+			return true
+		}
+		if (strings.Contains(line, "path") || strings.Contains(line, "build")) && strings.Contains(line, "=") {
+			if strings.Contains(line, output) || strings.Contains(line, `"""`) || strings.Contains(line, "'''") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // directoryHasSource reports whether an excluded directory holds at least one supported or unread file, or a

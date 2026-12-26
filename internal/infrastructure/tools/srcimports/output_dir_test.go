@@ -293,3 +293,45 @@ func TestHiddenProjectDoesNotSupplyDependencies(t *testing.T) {
 		})
 	}
 }
+
+func TestCargoExplicitTargetInOutputIsIncomplete(t *testing.T) {
+	for _, section := range []string{"[lib]", "[[bin]]", "[[example]]", "[[test]]", "[[bench]]"} {
+		t.Run(section, func(t *testing.T) {
+			root := t.TempDir()
+			writeFile(t, filepath.Join(root, "Cargo.toml"), "[package]\nname = \"app\"\n"+section+"\npath = \"target/lib.rs\"\n[dependencies]\nopenssl = \"1\"\n")
+			writeFile(t, filepath.Join(root, "src", "main.rs"), "use serde::Serialize;\n")
+			writeFile(t, filepath.Join(root, "target", "lib.rs"), "use openssl::ssl;\n")
+			graph, err := NewRustScanner().ScanImports(t.Context(), root)
+			if err != nil || graph.Complete() {
+				t.Fatalf("graph = %+v, err %v, want incomplete", graph, err)
+			}
+		})
+	}
+}
+
+func TestCargoNormalPathsDoNotDegradeBuildOutput(t *testing.T) {
+	for _, manifest := range []string{
+		"[lib]\npath = \"src/lib.rs\"\n",
+		"[dependencies]\nlocal = { path = \"../local\" }\n",
+	} {
+		root := t.TempDir()
+		writeFile(t, filepath.Join(root, "Cargo.toml"), manifest)
+		writeFile(t, filepath.Join(root, "src", "lib.rs"), "use serde::Serialize;\n")
+		writeFile(t, filepath.Join(root, "target", "generated.rs"), "use ignored::Type;\n")
+		graph, err := NewRustScanner().ScanImports(t.Context(), root)
+		if err != nil || !graph.Complete() {
+			t.Fatalf("graph = %+v, err %v, want complete", graph, err)
+		}
+	}
+}
+
+func TestCargoBuildScriptInOutputIsIncomplete(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "Cargo.toml"), "[package]\nname = \"app\"\nbuild = \"target/build.rs\"\n")
+	writeFile(t, filepath.Join(root, "src", "lib.rs"), "use serde::Serialize;\n")
+	writeFile(t, filepath.Join(root, "target", "build.rs"), "use openssl::ssl;\n")
+	graph, err := NewRustScanner().ScanImports(t.Context(), root)
+	if err != nil || graph.Complete() {
+		t.Fatalf("graph = %+v, err %v, want incomplete", graph, err)
+	}
+}
