@@ -56,8 +56,8 @@ var rawPoolExceptions = map[string]rawPoolException{
 	"advisory_materializer.go:GetCanonical":                             {3, rawGlobalCatalog},
 	"advisory_materializer.go:GetCanonicalAtRevision":                   {1, rawGlobalCatalog},
 	"advisory_materializer.go:ListAdvisoryRevisions":                    {1, rawGlobalCatalog},
-	"advisory_materializer.go:Materialize":                              {1, rawAdvisoryWrite},
 	"advisory_materializer.go:currentSourceRecordIDs":                   {1, rawGlobalCatalog},
+	"advisory_materializer.go:materializeOnce":                          {1, rawAdvisoryWrite},
 	"advisory_materializer.go:materializeSourceSnapshot":                {1, rawAdvisoryWrite},
 
 	"advisory_repo.go:AdvisoryAliasEdges":                          {1, rawGlobalCatalog},
@@ -215,6 +215,9 @@ func TestRawPoolInventory(t *testing.T) {
 // functions run only as table side effects; the callable ones are the global-access exceptions and
 // each must have a narrow EXECUTE grant.
 var securityDefinerExceptions = map[string]string{
+	"synapse_correlation_pending_insert":                      "trigger: track a detection for correlation",
+	"synapse_correlation_pending_assign":                      "trigger: clear the assigned detection",
+	"synapse_correlation_pending_delete":                      "trigger: clear the deleted detection",
 	"fn_sync_scan_run_engagement_tenant":                      "trigger: scan run tenant bridge",
 	"fn_assign_scan_run_tenant":                               "trigger: scan run tenant bridge",
 	"fn_assign_recon_run_tenant":                              "trigger: recon run tenant from the engagement bridge, refuses a conflicting or changed tenant",

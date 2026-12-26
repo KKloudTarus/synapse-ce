@@ -320,27 +320,37 @@ func normalArchitecture(arch string) string {
 
 // mislabeledPlatform returns the platform the index gives an entry when the image config names another one, and
 // "" when they agree. Publishers do ship such images, so the entry is scanned and the difference is reported.
-// listed holds the platforms the index lists for the digest. A config that names no OS or architecture does not
-// disagree, and neither does a variant that only one side names, because many configs leave it out.
+// listed holds the platforms the index lists for the digest. Each field the config states (OS, architecture,
+// variant) is compared; a field it leaves out does not disagree, and neither does a variant that only one side
+// names, because many configs leave it out.
 func mislabeledPlatform(img v1.Image, listed []v1.Platform) string {
 	cfg, err := img.ConfigFile()
-	if err != nil || len(listed) == 0 || cfg.OS == "" || cfg.Architecture == "" {
+	if err != nil || cfg == nil || len(listed) == 0 {
 		return ""
 	}
+	osName := strings.TrimSpace(cfg.OS)
+	arch := strings.TrimSpace(cfg.Architecture)
+	variant := strings.TrimSpace(cfg.Variant)
 	for _, p := range listed {
-		if cfg.OS == p.OS && normalArchitecture(cfg.Architecture) == normalArchitecture(p.Architecture) &&
-			(cfg.Variant == "" || p.Variant == "" || cfg.Variant == p.Variant) {
+		if (osName == "" || osName == p.OS) &&
+			(arch == "" || normalArchitecture(arch) == normalArchitecture(p.Architecture)) &&
+			(variant == "" || p.Variant == "" || variant == p.Variant) {
 			return ""
 		}
 	}
 	return platformString(listed[0])
 }
 
-// declaredPlatforms returns every platform the index itself states for digest.
+// declaredPlatforms returns each platform for digest, using the index default when it is omitted.
 func declaredPlatforms(manifests []v1.Descriptor, digest v1.Hash) []v1.Platform {
 	var out []v1.Platform
 	for _, d := range manifests {
-		if d.Digest == digest && d.Platform != nil {
+		if d.Digest != digest {
+			continue
+		}
+		if d.Platform == nil {
+			out = append(out, defaultImagePlatform)
+		} else {
 			out = append(out, *d.Platform)
 		}
 	}

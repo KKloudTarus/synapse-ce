@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -13,7 +14,7 @@ import (
 
 func TestParseRawChangesAndHunks(t *testing.T) {
 	raw := []byte(":100644 100644 aaaaaaa bbbbbbb M\x00a file.go\x00")
-	changes, err := parseRawChanges(raw)
+	changes, _, err := parseRawChanges(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,11 +146,103 @@ func gitFileChanges(t *testing.T, dir string, args ...string) string {
 
 func TestParseRawRename(t *testing.T) {
 	raw := []byte(":100644 100644 aaaaaaa bbbbbbb R100\x00old.go\x00new.go\x00")
-	changes, err := parseRawChanges(raw)
+	changes, _, err := parseRawChanges(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(changes) != 1 || changes[0].Status != projectanalysis.FileStatusRenamed || changes[0].OldPath != "old.go" || changes[0].NewPath != "new.go" {
 		t.Fatalf("changes=%+v", changes)
+	}
+}
+
+// A repository chooses its file names, so the text of one file must never be recorded under the name of another.
+func TestFileChangesKeepsTheTextOfAFileUnderItsOwnName(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not allow these file names")
+	}
+	commit := func(t *testing.T, dir string, files map[string]string) string {
+		t.Helper()
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			if entry.Name() != ".git" {
+				if err := os.RemoveAll(filepath.Join(dir, entry.Name())); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		for name, text := range files {
+			path, mode := filepath.Join(dir, strings.TrimSuffix(name, "*")), os.FileMode(0o600)
+			if strings.HasSuffix(name, "*") {
+				mode = 0o700
+			}
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(text), mode); err != nil {
+				t.Fatal(err)
+			}
+		}
+		gitFileChanges(t, dir, "add", "-A")
+		gitFileChanges(t, dir, "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "--no-gpg-sign", "-qm", "test: change")
+		return strings.TrimSpace(gitFileChanges(t, dir, "rev-parse", "HEAD"))
+	}
+	code := "one\ntwo\nthree\nfour\nfive\n"
+	env := "A=1\nB=2\nC=3\nD=4\nPASSWORD="
+	// A name that ends with "*" is written without it, as an executable file.
+	for _, tc := range []struct {
+		name         string
+		base, head   map[string]string
+		path         string
+		want         string
+		wantModeOnly bool
+	}{
+		{"glob", map[string]string{"[.]env": code, ".env": env + "old\n"}, map[string]string{"[.]env*": code, ".env": env + "new\n"}, "[.]env", "", true},
+		{"exclusion", map[string]string{":!x.go": code, ".env": env + "old\n"}, map[string]string{":!x.go*": code, ".env": env + "new\n"}, ":!x.go", "", true},
+		{"folder that takes the name of a file", map[string]string{"a.go": code, "b.go/.env": env + "old\n"}, map[string]string{"b.go": code, "a.go/.env": env + "new\n"}, "b.go", "", false},
+		{"folder that pairs better with another file", map[string]string{"a.go": code, "b.go/x": "p\nq\nr\ns\nt\n"}, map[string]string{"b.go": code + "six\n", "o.go": "p\nq\nr\ns\nt\nu\n"}, "b.go", "six", false},
+		{"deleted file with a similar file below its name", map[string]string{"a.go": code + "six\n", "b.go": code}, map[string]string{"a.go/x.go": code}, "a.go", "one\ntwo\nthree\nfour\nfive\nsix", false},
+		{"binary file in a folder of that name", map[string]string{"a.go": code, "b.go/z": "\x00\x01" + env}, map[string]string{"b.go": code + "six\n", "a.go/z": "\x00\x02" + env}, "b.go", "six", false},
+		{"glob with its own change", map[string]string{"k8s/*.go": code, "k8s/a.go": "a\n"}, map[string]string{"k8s/*.go": code + "six\n", "k8s/a.go": "b\n"}, "k8s/*.go", "six", false},
+		{"name that is no valid pattern", map[string]string{":(x)a.go": code}, map[string]string{":(x)a.go": code + "six\n"}, ":(x)a.go", "six", false},
+		{"quoted name", map[string]string{"t\u1ec7p \"m\u1edbi\".go": code}, map[string]string{"t\u1ec7p \"m\u1edbi\".go": code + "six\n"}, "t\u1ec7p \"m\u1edbi\".go", "six", false},
+		{"text that names a binary patch", map[string]string{"a.go": code}, map[string]string{"a.go": code + "Binary files a and b differ\n"}, "a.go", "Binary files a and b differ", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			gitFileChanges(t, dir, "init", "-q")
+			base := commit(t, dir, tc.base)
+			head := commit(t, dir, tc.head)
+			changes, err := FileChanges(context.Background(), dir, base, head)
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, change := range changes {
+				var changed []string
+				for _, hunk := range change.Hunks {
+					for _, row := range hunk.Rows {
+						if row.Kind != projectanalysis.DiffRowContext {
+							changed = append(changed, row.Text)
+						}
+						if strings.HasPrefix(row.Text, "PASSWORD=") && !strings.HasSuffix(change.NewPath, "/.env") && change.NewPath != ".env" {
+							t.Errorf("%q holds the text of another file: %q", change.NewPath, row.Text)
+						}
+					}
+				}
+				if change.NewPath != tc.path && (change.NewPath != "" || change.OldPath != tc.path) {
+					continue
+				}
+				found = true
+				if got := strings.Join(changed, "\n"); got != tc.want || change.Binary || (change.Status == projectanalysis.FileStatusModeOnly) != tc.wantModeOnly {
+					t.Errorf("text=%q status=%s binary=%v", got, change.Status, change.Binary)
+				}
+			}
+			if !found {
+				t.Errorf("no change for %q in %+v", tc.path, changes)
+			}
+		})
 	}
 }

@@ -729,6 +729,70 @@ T_ready is the time a new pod needs to pass readiness. At the defaults that is u
 replica. Set `helm upgrade --timeout` above that total, or the release is marked failed while pods are
 still draining.
 
+## Upgrading with pending correlation work
+
+Keep the previous application version running until `synapse-migrate` succeeds. Migration 0295 installs
+triggers that track new detections, assignments and retention deletes. Migration 0296 scans retained
+history in primary-key order. Each transaction commits at most 1,000 detections with its checkpoint.
+Budget the upgrade against the size of the retained history and check database disk space and WAL growth
+during a rehearsal. The backfill can outlast the migration command's two-minute deadline.
+
+The Helm migration Job retries once. If the Job exhausts its retries during backfill, keep the rollout
+paused. Run the same migration image with its existing private configuration as a pre-upgrade job.
+The following shell loop retries only while the checkpoint advances. It requires a private libpq service
+named `synapse_migration` for the schema owner on the same database. It prints no tenant or detection IDs.
+
+```sh
+set -eu
+previous=
+until synapse-migrate; do
+    current=$(PGSERVICE=synapse_migration psql -XAtq -v ON_ERROR_STOP=1 -c \
+        'SELECT row(tenant_id, engagement_id, signal_id)::text
+           FROM public.correlation_pending_backfill_progress WHERE singleton')
+    if [ -z "$current" ] || [ "$current" = "$previous" ]; then
+        exit 1
+    fi
+    previous=$current
+    sleep 5
+done
+```
+
+If the checkpoint stops moving, inspect the migration error, database locks and capacity before retrying.
+A missing progress table means the backfill has not started or has already finished. Check migration
+status and runtime grants before resuming the rollout. Never drop the checkpoint to clear a timeout.
+
+A concurrent delete or assignment can leave a stale marker during backfill. Both reads recheck the
+detection and assignment, so stale markers cannot cause duplicate assignments. If markers remain
+after the engagement has finished processing, pause writes to that engagement before cleanup. In
+`psql` as the schema owner, set the `tenant` and `engagement` variables to the affected IDs. Run the
+following transaction until it reports `DELETE 0`, then resume writes. Each transaction removes at
+most 1,000 markers and leaves unassigned detections in place.
+
+```sql
+BEGIN;
+SELECT set_config('app.current_tenant', :'tenant', true);
+WITH stale AS (
+    SELECT p.tenant_id, p.engagement_id, p.signal_id
+    FROM correlation_pending_detections p
+    WHERE p.tenant_id = :'tenant' AND p.engagement_id = :'engagement'
+      AND (EXISTS (
+          SELECT 1 FROM correlation_assignments a
+          WHERE (a.tenant_id, a.engagement_id, a.signal_id) =
+                (p.tenant_id, p.engagement_id, p.signal_id)
+      ) OR NOT EXISTS (
+          SELECT 1 FROM detections d
+          WHERE (d.tenant_id, d.engagement_id, d.id) =
+                (p.tenant_id, p.engagement_id, p.signal_id)
+      ))
+    ORDER BY p.signal_id
+    LIMIT 1000
+)
+DELETE FROM correlation_pending_detections p USING stale s
+WHERE (p.tenant_id, p.engagement_id, p.signal_id) =
+      (s.tenant_id, s.engagement_id, s.signal_id);
+COMMIT;
+```
+
 ## Upgrading with pending imported SBOM license jobs
 
 A license-only scan of an imported SBOM is admitted with the digest of the document active when it was
@@ -1158,6 +1222,18 @@ large table, run the `CREATE INDEX CONCURRENTLY` statement from
 `migrations/0285_detection_provenance_pending_index.sql` before the upgrade: the
 migration keeps a valid index of that name and only records it. An invalid index left
 by an interrupted build is dropped and built again on the next run.
+
+Migration `0297` replaces an index of the `evidence` table in the same way. The build reads the whole table and
+waits for transactions older than it, so do not run it beside a backup. On a large table, run the
+`CREATE INDEX CONCURRENTLY` statement from `migrations/0297_evidence_chain_head_index.sql` before the upgrade and
+let it finish. Allow about 100 bytes of disk space per evidence link. Check `pg_index.indisvalid` and
+`pg_get_indexdef` for `evidence_tenant_engagement_seq_idx`. It must be a valid non-unique B-tree on
+`evidence (tenant_id, engagement_id, seq)`. If either index name conflicts, inspect its table and definition
+before retrying. Leave indexes belonging to other tables intact.
+
+Removing an invalid index can queue writes for up to 5 seconds while waiting for the table lock. If the
+lock times out, retry after the blocking transaction finishes. A downgrade restores the non-unique index on
+`evidence (engagement_id)` before removing the new index.
 
 The distinction is intentional: an API with a stale schema stays running but reports `503` from
 `/readyz`, allowing the orchestrator to remove it from traffic. `synapse-worker` and `synapse-mcp`

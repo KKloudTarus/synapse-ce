@@ -642,6 +642,9 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
           "path": [
             "src/service/handler.go"
           ],
+          "reasons": [
+            "chained_member"
+          ],
           "source": "reachability",
           "tier": "tier-0"
         }
@@ -671,6 +674,9 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         ],
         "path": [
           "src/service/handler.go"
+        ],
+        "reasons": [
+          "chained_member"
         ],
         "source": "finding_metadata",
         "state": "reachable",
@@ -740,6 +746,9 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
           "path": [
             "src/service/handler.go"
           ],
+          "reasons": [
+            "chained_member"
+          ],
           "source": "reachability",
           "tier": "tier-0"
         }
@@ -769,6 +778,9 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         ],
         "path": [
           "src/service/handler.go"
+        ],
+        "reasons": [
+          "chained_member"
         ],
         "source": "finding_metadata",
         "state": "reachable",
@@ -838,6 +850,9 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
           "path": [
             "src/service/handler.go"
           ],
+          "reasons": [
+            "chained_member"
+          ],
           "source": "reachability",
           "tier": "tier-0"
         }
@@ -867,6 +882,9 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         ],
         "path": [
           "src/service/handler.go"
+        ],
+        "reasons": [
+          "chained_member"
         ],
         "source": "finding_metadata",
         "state": "reachable",
@@ -2702,65 +2720,8 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
           "path": [
             "src/service/handler.go"
           ],
-          "source": "reachability",
-          "tier": "tier-0"
-        }
-      },
-      {
-        "Assignee": "demo.operator",
-        "Audit": {
-          "CreatedAt": "2026-10-03T09:00:00Z",
-          "CreatedBy": "demo",
-          "UpdatedAt": "2026-10-03T09:00:00Z",
-          "UpdatedBy": "demo"
-        },
-        "CVSSVector": "demo",
-        "CWE": "demo",
-        "Class": "demo",
-        "ClassReachability": "demo",
-        "Confidence": "demo",
-        "DedupKey": "demo",
-        "Description": "Seeded playground record, not a real result.",
-        "DirectBumps": [
-          "demo"
-        ],
-        "EngagementID": "demo",
-        "EvidenceScore": 7,
-        "ID": "ID-001",
-        "Impact": "demo",
-        "KEV": true,
-        "Kind": "sca",
-        "Priority": 2,
-        "ProposedBy": "demo",
-        "PublicExploit": true,
-        "Reachability": "demo",
-        "RiskScore": 7.4,
-        "RuleKey": "demo",
-        "Scope": "demo",
-        "Severity": "high",
-        "SourceLocation": {
-          "EndLine": 2,
-          "File": "src/service/handler.go",
-          "StartLine": 2
-        },
-        "Sources": [
-          "demo"
-        ],
-        "Status": "open",
-        "Title": "Platform Security",
-        "Version": 1,
-        "assignee_user_id": "demo.operator",
-        "compliance_controls": [
-          {
-            "Framework": "demo",
-            "ID": "ID-001",
-            "Title": "Platform Security"
-          }
-        ],
-        "reachability_evidence": {
-          "label": "reachable",
-          "path": [
-            "src/service/handler.go"
+          "reasons": [
+            "chained_member"
           ],
           "source": "reachability",
           "tier": "tier-0"
@@ -2821,6 +2782,72 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
           "label": "reachable",
           "path": [
             "src/service/handler.go"
+          ],
+          "reasons": [
+            "chained_member"
+          ],
+          "source": "reachability",
+          "tier": "tier-0"
+        }
+      },
+      {
+        "Assignee": "demo.operator",
+        "Audit": {
+          "CreatedAt": "2026-10-03T09:00:00Z",
+          "CreatedBy": "demo",
+          "UpdatedAt": "2026-10-03T09:00:00Z",
+          "UpdatedBy": "demo"
+        },
+        "CVSSVector": "demo",
+        "CWE": "demo",
+        "Class": "demo",
+        "ClassReachability": "demo",
+        "Confidence": "demo",
+        "DedupKey": "demo",
+        "Description": "Seeded playground record, not a real result.",
+        "DirectBumps": [
+          "demo"
+        ],
+        "EngagementID": "demo",
+        "EvidenceScore": 7,
+        "ID": "ID-001",
+        "Impact": "demo",
+        "KEV": true,
+        "Kind": "sca",
+        "Priority": 2,
+        "ProposedBy": "demo",
+        "PublicExploit": true,
+        "Reachability": "demo",
+        "RiskScore": 7.4,
+        "RuleKey": "demo",
+        "Scope": "demo",
+        "Severity": "high",
+        "SourceLocation": {
+          "EndLine": 2,
+          "File": "src/service/handler.go",
+          "StartLine": 2
+        },
+        "Sources": [
+          "demo"
+        ],
+        "Status": "open",
+        "Title": "Platform Security",
+        "Version": 1,
+        "assignee_user_id": "demo.operator",
+        "compliance_controls": [
+          {
+            "Framework": "demo",
+            "ID": "ID-001",
+            "Title": "Platform Security"
+          }
+        ],
+        "reachability_evidence": {
+          "label": "reachable",
+          "path": [
+            "src/service/handler.go"
+          ],
+          "reasons": [
+            "chained_member"
           ],
           "source": "reachability",
           "tier": "tier-0"
@@ -4265,79 +4292,8 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         "path": [
           "src/service/handler.go"
         ],
-        "source": "reachability",
-        "tier": "tier-0"
-      }
-    },
-    {
-      "Assignee": "demo.operator",
-      "Audit": {
-        "CreatedAt": "2026-10-03T09:00:00Z",
-        "CreatedBy": "demo",
-        "UpdatedAt": "2026-10-03T09:00:00Z",
-        "UpdatedBy": "demo"
-      },
-      "CVSSVector": "demo",
-      "CWE": "demo",
-      "Class": "demo",
-      "ClassReachability": "demo",
-      "Confidence": "demo",
-      "DedupKey": "demo",
-      "Description": "Seeded playground record, not a real result.",
-      "DirectBumps": [
-        "demo",
-        "demo",
-        "demo"
-      ],
-      "EngagementID": "demo",
-      "EvidenceScore": 7,
-      "ID": "ID-001",
-      "Impact": "demo",
-      "KEV": true,
-      "Kind": "sca",
-      "Priority": 2,
-      "ProposedBy": "demo",
-      "PublicExploit": true,
-      "Reachability": "demo",
-      "RiskScore": 7.4,
-      "RuleKey": "demo",
-      "Scope": "demo",
-      "Severity": "high",
-      "SourceLocation": {
-        "EndLine": 2,
-        "File": "src/service/handler.go",
-        "StartLine": 2
-      },
-      "Sources": [
-        "demo",
-        "demo",
-        "demo"
-      ],
-      "Status": "open",
-      "Title": "Platform Security",
-      "Version": 1,
-      "assignee_user_id": "demo.operator",
-      "compliance_controls": [
-        {
-          "Framework": "demo",
-          "ID": "ID-001",
-          "Title": "Platform Security"
-        },
-        {
-          "Framework": "demo",
-          "ID": "ID-002",
-          "Title": "Payments Core"
-        },
-        {
-          "Framework": "demo",
-          "ID": "ID-003",
-          "Title": "Edge Delivery"
-        }
-      ],
-      "reachability_evidence": {
-        "label": "reachable",
-        "path": [
-          "src/service/handler.go"
+        "reasons": [
+          "chained_member"
         ],
         "source": "reachability",
         "tier": "tier-0"
@@ -4412,6 +4368,86 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         "label": "reachable",
         "path": [
           "src/service/handler.go"
+        ],
+        "reasons": [
+          "chained_member"
+        ],
+        "source": "reachability",
+        "tier": "tier-0"
+      }
+    },
+    {
+      "Assignee": "demo.operator",
+      "Audit": {
+        "CreatedAt": "2026-10-03T09:00:00Z",
+        "CreatedBy": "demo",
+        "UpdatedAt": "2026-10-03T09:00:00Z",
+        "UpdatedBy": "demo"
+      },
+      "CVSSVector": "demo",
+      "CWE": "demo",
+      "Class": "demo",
+      "ClassReachability": "demo",
+      "Confidence": "demo",
+      "DedupKey": "demo",
+      "Description": "Seeded playground record, not a real result.",
+      "DirectBumps": [
+        "demo",
+        "demo",
+        "demo"
+      ],
+      "EngagementID": "demo",
+      "EvidenceScore": 7,
+      "ID": "ID-001",
+      "Impact": "demo",
+      "KEV": true,
+      "Kind": "sca",
+      "Priority": 2,
+      "ProposedBy": "demo",
+      "PublicExploit": true,
+      "Reachability": "demo",
+      "RiskScore": 7.4,
+      "RuleKey": "demo",
+      "Scope": "demo",
+      "Severity": "high",
+      "SourceLocation": {
+        "EndLine": 2,
+        "File": "src/service/handler.go",
+        "StartLine": 2
+      },
+      "Sources": [
+        "demo",
+        "demo",
+        "demo"
+      ],
+      "Status": "open",
+      "Title": "Platform Security",
+      "Version": 1,
+      "assignee_user_id": "demo.operator",
+      "compliance_controls": [
+        {
+          "Framework": "demo",
+          "ID": "ID-001",
+          "Title": "Platform Security"
+        },
+        {
+          "Framework": "demo",
+          "ID": "ID-002",
+          "Title": "Payments Core"
+        },
+        {
+          "Framework": "demo",
+          "ID": "ID-003",
+          "Title": "Edge Delivery"
+        }
+      ],
+      "reachability_evidence": {
+        "label": "reachable",
+        "path": [
+          "src/service/handler.go"
+        ],
+        "reasons": [
+          "chained_member"
         ],
         "source": "reachability",
         "tier": "tier-0"
@@ -5831,7 +5867,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         "digest": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
         "policy": {
           "dispositions": {
-            "demo": "allow"
+            "process.env": "drop"
           },
           "hash_salt": "demo",
           "max_arg_count": 3,
@@ -5848,7 +5884,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         "digest": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
         "policy": {
           "dispositions": {
-            "demo": "allow"
+            "process.env": "drop"
           },
           "hash_salt": "demo",
           "max_arg_count": 3,
@@ -5865,7 +5901,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         "digest": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
         "policy": {
           "dispositions": {
-            "demo": "allow"
+            "process.env": "drop"
           },
           "hash_salt": "demo",
           "max_arg_count": 3,
@@ -5885,7 +5921,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       "digest": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
       "policy": {
         "dispositions": {
-          "demo": "allow"
+          "process.env": "drop"
         },
         "hash_salt": "demo",
         "max_arg_count": 3,
@@ -5904,7 +5940,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       "digest": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
       "policy": {
         "dispositions": {
-          "demo": "allow"
+          "process.env": "drop"
         },
         "hash_salt": "demo",
         "max_arg_count": 3,
@@ -11804,6 +11840,11 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         "src/service/handler.go",
         "src/service/handler.go"
       ],
+      "reasons": [
+        "chained_member",
+        "chained_member",
+        "chained_member"
+      ],
       "source": "reachability",
       "tier": "tier-0"
     }
@@ -13631,6 +13672,11 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         "src/service/handler.go",
         "src/service/handler.go"
       ],
+      "reasons": [
+        "chained_member",
+        "chained_member",
+        "chained_member"
+      ],
       "source": "reachability",
       "tier": "tier-0"
     }
@@ -13948,7 +13994,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       "digest": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
       "policy": {
         "dispositions": {
-          "demo": "allow"
+          "process.env": "drop"
         },
         "hash_salt": "demo",
         "max_arg_count": 3,
@@ -13968,7 +14014,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       "digest": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
       "policy": {
         "dispositions": {
-          "demo": "allow"
+          "process.env": "drop"
         },
         "hash_salt": "demo",
         "max_arg_count": 3,
@@ -15482,65 +15528,8 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
           "path": [
             "src/service/handler.go"
           ],
-          "source": "reachability",
-          "tier": "tier-0"
-        }
-      },
-      {
-        "Assignee": "demo.operator",
-        "Audit": {
-          "CreatedAt": "2026-10-03T09:00:00Z",
-          "CreatedBy": "demo",
-          "UpdatedAt": "2026-10-03T09:00:00Z",
-          "UpdatedBy": "demo"
-        },
-        "CVSSVector": "demo",
-        "CWE": "demo",
-        "Class": "demo",
-        "ClassReachability": "demo",
-        "Confidence": "demo",
-        "DedupKey": "demo",
-        "Description": "Seeded playground record, not a real result.",
-        "DirectBumps": [
-          "demo"
-        ],
-        "EngagementID": "demo",
-        "EvidenceScore": 7,
-        "ID": "ID-001",
-        "Impact": "demo",
-        "KEV": true,
-        "Kind": "sca",
-        "Priority": 2,
-        "ProposedBy": "demo",
-        "PublicExploit": true,
-        "Reachability": "demo",
-        "RiskScore": 7.4,
-        "RuleKey": "demo",
-        "Scope": "demo",
-        "Severity": "high",
-        "SourceLocation": {
-          "EndLine": 2,
-          "File": "src/service/handler.go",
-          "StartLine": 2
-        },
-        "Sources": [
-          "demo"
-        ],
-        "Status": "open",
-        "Title": "Platform Security",
-        "Version": 1,
-        "assignee_user_id": "demo.operator",
-        "compliance_controls": [
-          {
-            "Framework": "demo",
-            "ID": "ID-001",
-            "Title": "Platform Security"
-          }
-        ],
-        "reachability_evidence": {
-          "label": "reachable",
-          "path": [
-            "src/service/handler.go"
+          "reasons": [
+            "chained_member"
           ],
           "source": "reachability",
           "tier": "tier-0"
@@ -15601,6 +15590,72 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
           "label": "reachable",
           "path": [
             "src/service/handler.go"
+          ],
+          "reasons": [
+            "chained_member"
+          ],
+          "source": "reachability",
+          "tier": "tier-0"
+        }
+      },
+      {
+        "Assignee": "demo.operator",
+        "Audit": {
+          "CreatedAt": "2026-10-03T09:00:00Z",
+          "CreatedBy": "demo",
+          "UpdatedAt": "2026-10-03T09:00:00Z",
+          "UpdatedBy": "demo"
+        },
+        "CVSSVector": "demo",
+        "CWE": "demo",
+        "Class": "demo",
+        "ClassReachability": "demo",
+        "Confidence": "demo",
+        "DedupKey": "demo",
+        "Description": "Seeded playground record, not a real result.",
+        "DirectBumps": [
+          "demo"
+        ],
+        "EngagementID": "demo",
+        "EvidenceScore": 7,
+        "ID": "ID-001",
+        "Impact": "demo",
+        "KEV": true,
+        "Kind": "sca",
+        "Priority": 2,
+        "ProposedBy": "demo",
+        "PublicExploit": true,
+        "Reachability": "demo",
+        "RiskScore": 7.4,
+        "RuleKey": "demo",
+        "Scope": "demo",
+        "Severity": "high",
+        "SourceLocation": {
+          "EndLine": 2,
+          "File": "src/service/handler.go",
+          "StartLine": 2
+        },
+        "Sources": [
+          "demo"
+        ],
+        "Status": "open",
+        "Title": "Platform Security",
+        "Version": 1,
+        "assignee_user_id": "demo.operator",
+        "compliance_controls": [
+          {
+            "Framework": "demo",
+            "ID": "ID-001",
+            "Title": "Platform Security"
+          }
+        ],
+        "reachability_evidence": {
+          "label": "reachable",
+          "path": [
+            "src/service/handler.go"
+          ],
+          "reasons": [
+            "chained_member"
           ],
           "source": "reachability",
           "tier": "tier-0"

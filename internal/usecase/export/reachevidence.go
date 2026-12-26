@@ -25,6 +25,9 @@ const (
 	// judgment exists or the strongest one is inconclusive (unknown / unproven). Distinct from
 	// present_unreached: absence of analysis is never reported as a proven-unreached result.
 	LabelNoAnalysis ReachabilityLabel = "no_analysis"
+	// LabelUndecided: an analysis found a call that can be the affected symbol but could not resolve it. Reasons
+	// says why. It is no statement that the code is not reached.
+	LabelUndecided ReachabilityLabel = "undecided"
 )
 
 // ReachabilityEvidence is the tagged evidence item a finding renders for its reachability posture, adopting
@@ -36,6 +39,8 @@ type ReachabilityEvidence struct {
 	Label  ReachabilityLabel         `json:"label"`
 	Tier   judgment.ReachabilityTier `json:"tier,omitempty"`
 	Path   []string                  `json:"path,omitempty"`
+	// Reasons holds the fixed codes of an undecided result (judgment.UnresolvedReasonText).
+	Reasons []string `json:"reasons,omitempty"`
 }
 
 // DeriveReachabilityEvidence derives a finding's reachability evidence from its PUBLISHABLE, finding-scoped
@@ -45,7 +50,8 @@ type ReachabilityEvidence struct {
 //
 //   - a winning REACHABLE claim -> reachable (with its call path);
 //   - a winning proven not_reachable (SuppressesFinding) -> present_unreached;
-//   - a winning inconclusive claim, or NO reachability judgment at all -> no_analysis.
+//   - an undecided claim with a reason, and no verdict -> undecided;
+//   - any other inconclusive claim, or NO reachability judgment at all -> no_analysis.
 //
 // It never mints conditionally_reachable (reserved for the conditional engine). It ALWAYS returns a non-nil
 // evidence item so every finding carries an explicit reachability posture (no_analysis when nothing
@@ -54,6 +60,7 @@ type ReachabilityEvidence struct {
 func DeriveReachabilityEvidence(judgments []judgment.Judgment, findingID string) *ReachabilityEvidence {
 	var winner judgment.ReachabilityClaim
 	have := false
+	var own []judgment.Judgment
 	for _, j := range judgments {
 		if !j.Publishable() || j.Capability != judgment.CapReachability || j.SubjectKind != judgment.SubjectFinding {
 			continue
@@ -65,6 +72,7 @@ func DeriveReachabilityEvidence(judgments []judgment.Judgment, findingID string)
 		if !ok {
 			continue
 		}
+		own = append(own, j)
 		if !have || rc.Supersedes(winner) {
 			winner, have = rc, true
 		}
@@ -83,6 +91,9 @@ func DeriveReachabilityEvidence(judgments []judgment.Judgment, findingID string)
 	default:
 		// A reachability judgment exists but is inconclusive (unknown, or an unproven negative that cannot
 		// soundly claim present_unreached): report no_analysis rather than overstate a proven-unreached.
+		if reasons := judgment.UnresolvedReachability(own)[findingID]; len(reasons) > 0 {
+			return &ReachabilityEvidence{Source: "reachability", Label: LabelUndecided, Reasons: reasons}
+		}
 		return &ReachabilityEvidence{Source: "reachability", Label: LabelNoAnalysis}
 	}
 }

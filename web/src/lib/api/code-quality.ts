@@ -3,6 +3,7 @@ import type {
   CodeRating,
   CreateProjectInput,
   Grade,
+  FindingPosition,
   Hotspot,
   HotspotListFilter,
   HotspotPage,
@@ -185,9 +186,16 @@ function mapProjectDependencyGraph(r: any): ProjectDependencyGraph {
   }
 }
 
+function mapFindingPosition(r: any): FindingPosition | undefined {
+  return typeof r?.file === 'string' && r.file !== '' && Number.isSafeInteger(r.start_line) && r.start_line > 0
+    ? { file: r.file, startLine: r.start_line }
+    : undefined
+}
+
 function mapHotspot(r: any): Hotspot {
   return {
     id: r.id ?? '',
+    findingIdentity: r.finding_identity || undefined,
     ruleKey: r.rule_key ?? '',
     ruleName: r.rule_name ?? '',
     title: r.title ?? '',
@@ -196,6 +204,7 @@ function mapHotspot(r: any): Hotspot {
     kind: r.finding_kind ?? '',
     cwe: r.cwe ?? '',
     location: r.location ?? '',
+    sourceLocation: mapFindingPosition(r.source_location),
     status: (r.status ?? 'to_review') as HotspotStatus,
     version: r.version ?? 1,
     firstSeenAnalysisId: r.first_seen_analysis_id ?? '',
@@ -218,6 +227,7 @@ function mapHotspotReviewEvent(r: any): HotspotReviewEvent {
 function mapProjectIssue(r: any): ProjectIssue {
   return {
     id: r.id ?? '',
+    findingIdentity: r.finding_identity || undefined,
     ruleKey: r.rule_key ?? '',
     ruleName: r.rule_name ?? '',
     type: asRuleType(r.type),
@@ -229,6 +239,7 @@ function mapProjectIssue(r: any): ProjectIssue {
     language: r.language ?? '',
     file: r.file ?? '',
     location: r.location ?? '',
+    sourceLocation: mapFindingPosition(r.source_location),
     status: (r.status ?? 'open') as IssueStatus,
     version: r.version ?? 1,
     isNew: r.is_new ?? false,
@@ -537,11 +548,21 @@ export const codeQualityApi = {
     )
   },
 
-  listProjectCodeFiles: async (projectKey: string, analysisId: string, signal?: AbortSignal): Promise<ProjectCodeFileIndex> =>
-    mapProjectCodeFileIndex(await req(`/projects/${encodeURIComponent(projectKey)}/analyses/${encodeURIComponent(analysisId)}/code/files`, { signal })),
+  listProjectCodeFiles: async (projectKey: string, analysisId: string, signal?: AbortSignal): Promise<ProjectCodeFileIndex> => {
+    try {
+      return mapProjectCodeFileIndex(await req(`/projects/${encodeURIComponent(projectKey)}/analyses/${encodeURIComponent(analysisId)}/code/files?include_withheld=true`, { signal }))
+    } catch (error) {
+      // Older APIs do not enforce the diff policy. Keep the viewer closed during an upgrade.
+      if (error instanceof ApiError && error.status === 400 && error.message.includes('unsupported query parameter: include_withheld')) {
+        throw new ApiError(400, 'The Code page requires an API upgrade to enforce the source policy.')
+      }
+      throw error
+    }
+  },
 
-  projectCodeFile: async (projectKey: string, analysisId: string, path: string, fromLine: number, signal?: AbortSignal): Promise<ProjectCodeFileView> => {
+  projectCodeFile: async (projectKey: string, analysisId: string, path: string, fromLine: number, signal?: AbortSignal, toLine?: number): Promise<ProjectCodeFileView> => {
     const query = new URLSearchParams({ path, from_line: String(fromLine) })
+    if (toLine) query.set('to_line', String(toLine))
     return mapProjectCodeFileView(await req(`/projects/${encodeURIComponent(projectKey)}/analyses/${encodeURIComponent(analysisId)}/code/file?${query}`, { signal }))
   },
 
