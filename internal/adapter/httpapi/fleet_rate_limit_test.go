@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -14,6 +15,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -32,13 +34,16 @@ func fleetToken(id string) string {
 type countingFleetAgents struct {
 	fleetAgentService
 	lookups int
+	revoked bool
 }
 
 func (a *countingFleetAgents) Authenticate(_ context.Context, token string) (*fleetagent.Agent, error) {
 	a.lookups++
-	_, _, id, secret, _ := agenttoken.Parse(token)
+	_, tenant, id, secret, _ := agenttoken.Parse(token)
 	switch {
-	case secret == "secret" && strings.HasPrefix(id, "agent-"):
+	case secret == "secret" && tenant == "default" && id == "agent-0" && a.revoked:
+		return nil, fleetagentuc.ErrRevoked
+	case secret == "secret" && tenant == "default" && strings.HasPrefix(id, "agent-"):
 		return &fleetagent.Agent{ID: shared.ID(id), TenantID: "default"}, nil
 	case secret == "secret" && id == "revoked":
 		return nil, fleetagentuc.ErrRevoked
@@ -253,5 +258,127 @@ func TestCertificateRenewalsHaveTheirOwnBudget(t *testing.T) {
 	before := agents.lookups
 	if code := renew(stranger); code != http.StatusTooManyRequests || agents.lookups != before {
 		t.Fatalf("a renewal over the budget of the address answered %d with %d lookups", code, agents.lookups-before)
+	}
+}
+
+func TestExhaustedAgentRejectsForgedCredentialsAgainstAddressBudget(t *testing.T) {
+	for _, token := range []string{
+		fleetToken("agent-0") + "wrong",
+		strings.Join([]string{agenttoken.KindAgent, agenttoken.B64("other"), agenttoken.B64("agent-0"), "secret"}, "."),
+	} {
+		p := newFleetLimitPlane()
+		for range fleetRatePerMin {
+			if code := p.call(fleetToken("agent-0"), FleetProtoVersion); code != http.StatusNoContent {
+				t.Fatalf("legitimate: %d", code)
+			}
+		}
+		for i := range fleetIPRatePerMin {
+			if code := p.call(token, FleetProtoVersion); code != http.StatusUnauthorized {
+				t.Fatalf("forged request %d: %d", i, code)
+			}
+		}
+		if code := p.call(token, FleetProtoVersion); code != http.StatusTooManyRequests {
+			t.Fatalf("budget: %d", code)
+		}
+	}
+}
+
+type certificateLimitAgents struct {
+	fleetAgentService
+	expected string
+	lookups  int
+}
+
+func (a *certificateLimitAgents) AuthenticateCertificate(_ context.Context, tenant, id shared.ID, fingerprint string) (*fleetagent.Agent, error) {
+	a.lookups++
+	if tenant != "default" || id != "agent-0" || fingerprint != a.expected {
+		return nil, fleetagentuc.ErrUnauthenticated
+	}
+	return &fleetagent.Agent{ID: id, TenantID: tenant}, nil
+}
+func TestExhaustedAgentCertificateRequiresMatchingFingerprint(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	create := func(serial int64, before, after time.Time) ([]byte, string) {
+		c := &x509.Certificate{SerialNumber: big.NewInt(serial), Subject: pkix.Name{CommonName: "agent-0", OrganizationalUnit: []string{"default"}}, NotBefore: before, NotAfter: after}
+		der, err := x509.CreateCertificate(rand.Reader, c, c, &key.PublicKey, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return der, url.QueryEscape(string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})))
+	}
+	now := time.Now()
+	der, valid := create(1, now.Add(-time.Hour), now.Add(time.Hour))
+	_, forged := create(2, now.Add(-time.Hour), now.Add(time.Hour))
+	expiredDER, expired := create(3, now.Add(-2*time.Hour), now.Add(-time.Hour))
+	agents := &certificateLimitAgents{expected: fleetagent.CertFingerprint(der)}
+	f := &fleetRouter{agents: agents, clientCertHeader: "X-Client-Cert", log: discardLog(), agentLim: newKeyedLimiter(fleetRatePerMin, nil), ipLim: newKeyedLimiter(fleetIPRatePerMin, nil)}
+	route := f.entry(f.authed(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+	call := func(header string) int {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/fleet/heartbeat", nil)
+		req.Header.Set("X-Synapse-Fleet-Proto", FleetProtoVersion)
+		req.Header.Set("X-Client-Cert", header)
+		w := httptest.NewRecorder()
+		route(w, req)
+		return w.Code
+	}
+	for range fleetRatePerMin {
+		if code := call(valid); code != http.StatusNoContent {
+			t.Fatalf("valid: %d", code)
+		}
+	}
+	before := agents.lookups
+	if code := call(valid); code != http.StatusTooManyRequests || agents.lookups != before {
+		t.Fatalf("cached denial: %d, lookups %d", code, agents.lookups-before)
+	}
+	if code := call(forged); code != http.StatusUnauthorized {
+		t.Fatalf("forged: %d", code)
+	}
+	// Even a matching stored fingerprint must not permit early handling of an expired certificate.
+	f.agentLim.mu.Lock()
+	f.agentLim.windows["agent-0"].credential = sha256.Sum256(append([]byte("certificate\x00"), expiredDER...))
+	f.agentLim.mu.Unlock()
+	if code := call(expired); code != http.StatusUnauthorized {
+		t.Fatalf("expired: %d", code)
+	}
+}
+func TestAuthenticatedLimitConcurrentAndWindowReset(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	l := newKeyedLimiter(120, func() time.Time { return now })
+	fp := sha256.Sum256([]byte("authenticated"))
+	var wg sync.WaitGroup
+	for range 150 {
+		wg.Add(1)
+		go func() { defer wg.Done(); l.allowAuthenticated("agent", fp, true) }()
+	}
+	wg.Wait()
+	if !l.exhaustedWithCredential("agent", fp) {
+		t.Fatal("limit not reached")
+	}
+	now = now.Add(time.Minute)
+	if l.exhaustedWithCredential("agent", fp) {
+		t.Fatal("old fingerprint carried across window")
+	}
+	if !l.allowAuthenticated("agent", fp, true) {
+		t.Fatal("new window refused")
+	}
+}
+
+func TestExhaustedCredentialRevokedDuringWindowRemainsDenied(t *testing.T) {
+	p := newFleetLimitPlane()
+	for range fleetRatePerMin {
+		if code := p.call(fleetToken("agent-0"), FleetProtoVersion); code != http.StatusNoContent {
+			t.Fatalf("valid: %d", code)
+		}
+	}
+	p.agents.revoked = true
+	if code := p.call(fleetToken("agent-0"), FleetProtoVersion); code != http.StatusTooManyRequests {
+		t.Fatalf("cached denial: %d", code)
+	}
+	p.now = p.now.Add(time.Minute)
+	if code := p.call(fleetToken("agent-0"), FleetProtoVersion); code != http.StatusForbidden {
+		t.Fatalf("after window: %d", code)
 	}
 }

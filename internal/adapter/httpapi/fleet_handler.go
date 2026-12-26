@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
@@ -576,9 +577,7 @@ func clientIP(r *http.Request) string {
 // authed resolves the configured agent transport identity, rate-limits per agent, and stamps the
 // agent into the context. The tenant comes from the authenticated agent, never from the request.
 //
-// Only a request that authenticated counts against the limit of its agent. An agent that used it up is
-// refused by the id that the credential claims, without a lookup. That answer tells nothing about the
-// credential, so it does not need to be a valid one.
+// Only an authenticated credential is eligible for the early rejection and IP refund.
 func (f *fleetRouter) authed(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var (
@@ -603,7 +602,8 @@ func (f *fleetRouter) authed(next http.HandlerFunc) http.HandlerFunc {
 			}
 			credential = token
 		}
-		if f.agentLim.exhausted(f.claimedAgentID(credential)) {
+		id, fingerprint, fingerprintOK := f.credentialFingerprint(credential)
+		if fingerprintOK && f.agentLim.exhaustedWithCredential(id, fingerprint) {
 			f.refundAddress(r)
 			writeRateLimited(w)
 			return
@@ -627,7 +627,7 @@ func (f *fleetRouter) authed(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		f.refundAddress(r)
-		if !f.agentLim.allow(agent.ID.String()) {
+		if !f.agentLim.allowAuthenticated(agent.ID.String(), fingerprint, fingerprintOK) {
 			writeRateLimited(w)
 			return
 		}
@@ -654,17 +654,21 @@ func (f *fleetRouter) refundAddress(r *http.Request) {
 	f.ipLim.refund(window)
 }
 
-// claimedAgentID returns the agent id that a credential names, or "" for a malformed one. It proves nothing.
-func (f *fleetRouter) claimedAgentID(credential string) string {
+// credentialFingerprint recognizes a previously authenticated credential only for early rejection.
+func (f *fleetRouter) credentialFingerprint(credential string) (string, [sha256.Size]byte, bool) {
 	if f.clientCertHeader != "" {
 		cert, err := forwardedFleetCertificate(credential)
 		if err != nil {
-			return ""
+			return "", [sha256.Size]byte{}, false
 		}
-		return cert.Subject.CommonName
+		return cert.Subject.CommonName, sha256.Sum256(append([]byte("certificate\x00"), cert.Raw...)), true
 	}
-	_, _, id, _, _ := agenttoken.Parse(credential)
-	return id
+	kind, tenant, id, secret, ok := agenttoken.Parse(credential)
+	if !ok || kind != agenttoken.KindAgent || tenant == "" || id == "" {
+		return "", [sha256.Size]byte{}, false
+	}
+	encoded, _ := json.Marshal([]string{kind, tenant, id, secret})
+	return id, sha256.Sum256(encoded), true
 }
 
 func (f *fleetRouter) enrol(w http.ResponseWriter, r *http.Request) {
@@ -1183,8 +1187,10 @@ type keyedLimiter struct {
 const limiterMaxKeys = 8192
 
 type rateWindow struct {
-	start time.Time
-	count int
+	start         time.Time
+	count         int
+	credential    [sha256.Size]byte
+	hasCredential bool
 }
 
 func newKeyedLimiter(perMin int, now func() time.Time) *keyedLimiter {
@@ -1200,6 +1206,10 @@ func (l *keyedLimiter) allow(key string) bool { return l.take(key) != nil }
 func (l *keyedLimiter) take(key string) *rateWindow {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	return l.takeLocked(key)
+}
+
+func (l *keyedLimiter) takeLocked(key string) *rateWindow {
 	t := l.now()
 	win, ok := l.windows[key]
 	if !ok || t.Sub(win.start) >= time.Minute {
@@ -1215,6 +1225,26 @@ func (l *keyedLimiter) take(key string) *rateWindow {
 	}
 	win.count++
 	return win
+}
+
+// allowAuthenticated binds a fingerprint only after successful authentication.
+func (l *keyedLimiter) allowAuthenticated(key string, fingerprint [sha256.Size]byte, valid bool) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	win := l.takeLocked(key)
+	if win == nil {
+		return false
+	}
+	win.credential, win.hasCredential = fingerprint, valid
+	return true
+}
+
+func (l *keyedLimiter) exhaustedWithCredential(key string, fingerprint [sha256.Size]byte) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	win, ok := l.windows[key]
+	// shortcut: a recently revoked credential may receive 429 until this window ends; upgrade with cross-instance revocation invalidation.
+	return ok && win.hasCredential && win.credential == fingerprint && win.count >= l.perMin && l.now().Sub(win.start) < time.Minute
 }
 
 // exhausted reports whether allow would refuse key now. It does not count a request.
