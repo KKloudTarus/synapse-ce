@@ -495,6 +495,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   recorded the same result again. One finding whose confirmation failed also kept the findings after it from
   being recorded.
 
+- **A directory that cannot be read no longer counts as one without source.** The Ruby, PHP, Rust and .NET import
+  scans leave out hidden directories and build output. When such a directory could not be read, the scan still
+  counted as complete, and a package that only its files import became `not_reachable`. The scan is now partial and
+  gives no verdict. The JavaScript and C/C++ scans report the same limit. A C/C++ scan also records an unqualified
+  call that follows the nesting bound.
+
 - **Registry logins in Docker configuration files are reported.** The new `docker-registry-auth` rule reads the
   `auth` values in `config.json`, `.dockercfg` and Kubernetes pull secrets, at any length and without
   showing any part of them. Before, a short value was only a `generic-high-entropy` finding, which does not
