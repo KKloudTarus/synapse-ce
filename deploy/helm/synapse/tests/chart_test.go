@@ -11,6 +11,9 @@ func TestProductionChartSecurityAndDataGovernance(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the shell chart tests are covered by Helm CI on Linux")
 	}
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("helm is required to run the chart render tests")
+	}
 	chartDir, err := filepath.Abs("..")
 	if err != nil {
 		t.Fatal(err)

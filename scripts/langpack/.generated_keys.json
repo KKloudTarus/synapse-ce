@@ -2216,6 +2216,7 @@
 "swift-userdefaults-credential",
 "swift-webview-file-access",
 "swift-webview-js-interpolation",
+"swift-webview-script-bridge",
 "tf-cleartext-http-endpoint",
 "tf-deprecated-interpolation",
 "ts-array-type-generic",

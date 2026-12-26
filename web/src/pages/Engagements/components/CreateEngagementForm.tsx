@@ -7,6 +7,7 @@ import { RetestSourceChoice } from '../../../components/synapse/RetestSourceChoi
 import { kindLabel } from '../../../lib/format'
 import { formatFileSize, isSourceArchiveName, isSourceArchiveSizeAllowed } from '../../../lib/sourceArchive'
 import { CREATE_SCOPE_KINDS, PROCESS_SCOPE_HINT, SERVER_PATH_HINT } from '../../../lib/scopeTargets'
+import { AUTHORIZATION_WINDOW_TOLERANCE_NOTE } from '../../../lib/authorizationWindow'
 import type { AssessmentCycleSummary, BusinessAsset, Engagement, Project, ScopeTarget } from '../../../lib/types'
 import { Select } from '../../../components/ui'
 
@@ -515,6 +516,7 @@ export const CreateEngagementForm: FC<CreateEngagementFormProps> = ({
               </label>
               <input
                 id="auth-from-input"
+                aria-describedby="auth-window-tolerance"
                 type="datetime-local"
                 disabled={submitting}
                 value={authFrom}
@@ -529,6 +531,7 @@ export const CreateEngagementForm: FC<CreateEngagementFormProps> = ({
               </label>
               <input
                 id="auth-to-input"
+                aria-describedby="auth-window-tolerance"
                 type="datetime-local"
                 disabled={submitting}
                 value={authTo}
@@ -536,6 +539,7 @@ export const CreateEngagementForm: FC<CreateEngagementFormProps> = ({
                 className="mt-1.5 w-full rounded-lg border border-primary bg-primary px-3.5 py-2 text-sm text-primary shadow-xs outline-none focus:border-brand focus:ring-2 focus:ring-brand/20 disabled:cursor-not-allowed disabled:opacity-50"
               />
             </div>
+            <p id="auth-window-tolerance" className="text-xs text-tertiary sm:col-span-2">{AUTHORIZATION_WINDOW_TOLERANCE_NOTE}</p>
             {purpose === 'retest' ? <div className="sm:col-span-2"><label htmlFor="retest-tool-classes" className="block text-xs font-medium text-secondary">Allowed tool classes <span className="text-tertiary">(Required for executable authorization)</span></label><input id="retest-tool-classes" value={toolClasses} disabled={submitting} onChange={(event) => setToolClasses(event.target.value)} placeholder="sca, sast" className="mt-1.5 w-full rounded-lg border border-primary bg-primary px-3.5 py-2 text-sm text-primary shadow-xs outline-none focus:border-brand focus:ring-2 focus:ring-brand/20 disabled:cursor-not-allowed disabled:opacity-50" /><p className="mt-1.5 text-xs text-tertiary">Planned dates never authorize execution. Missing, expired, reversed, or invalid authorization/RoE remains a non-executable draft.</p></div> : null}
           </div>
         </div>

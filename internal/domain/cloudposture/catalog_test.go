@@ -1,6 +1,8 @@
 package cloudposture
 
 import (
+	"sort"
+	"strings"
 	"testing"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/asset"
@@ -76,5 +78,42 @@ func TestScopeKeyCanonicalizesProviderRoots(t *testing.T) {
 		if err != nil || got != tc.want {
 			t.Fatalf("ScopeKey(%q, %q) = %q, %v", tc.provider, tc.root, got, err)
 		}
+	}
+}
+
+func TestUndecidedNamesOnlyWhatUnreadFactsLeaveOpen(t *testing.T) {
+	const yes, no, unknown = StateEnabled, StateDisabled, StateUnknown
+	for name, tc := range map[string]struct {
+		resource Resource
+		want     string
+	}{
+		"everything read":             {Resource{Kind: asset.KindStorage, Public: no, Encrypted: yes, PublicNetwork: no, PolicyKnown: true, LastUseKnown: true}, ""},
+		"known match is decided":      {Resource{Kind: asset.KindStorage, Public: yes, Encrypted: no}, ""},
+		"public access unread":        {Resource{Kind: asset.KindStorage, Public: unknown, Encrypted: yes}, RuleIaCLiveDrift + "/public " + RuleStoragePublic},
+		"encryption unread":           {Resource{Kind: asset.KindStorage, Public: no, Encrypted: unknown}, RuleIaCLiveDrift + "/encrypted " + RuleEncryptionDisabled},
+		"network path unread":         {Resource{Kind: asset.KindHost, Public: yes, Encrypted: yes, PublicNetwork: unknown, Sensitive: true}, RuleComputePublic + " " + RuleSensitivePublicPath},
+		"no address, path unread":     {Resource{Kind: asset.KindHost, Public: no, Encrypted: yes, PublicNetwork: unknown}, ""},
+		"identity policy unread":      {Resource{Kind: asset.KindIdentity, Public: no, Encrypted: yes, LastUseKnown: true}, RuleIdentityWildcard},
+		"last use of an admin unread": {Resource{Kind: asset.KindIdentity, Public: no, Encrypted: yes, PolicyKnown: true, HighPrivilege: true}, RuleIdentityUnusedAdmin},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tc.resource.Provider, tc.resource.ID = ProviderAWS, "resource"
+			undecided, err := Undecided(Inventory{Provider: ProviderAWS, Resources: []Resource{tc.resource}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, f := range undecided {
+				rule := f.RuleKey
+				if rule == RuleIaCLiveDrift {
+					rule += "/" + f.Control
+				}
+				got = append(got, rule)
+			}
+			sort.Strings(got)
+			if strings.Join(got, " ") != tc.want {
+				t.Errorf("undecided = %v, want %q", got, tc.want)
+			}
+		})
 	}
 }

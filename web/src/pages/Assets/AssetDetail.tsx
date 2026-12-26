@@ -20,6 +20,7 @@ import { Link, NavLink, Outlet, useOutletContext, useParams } from 'react-router
 import { Button, Card, EmptyState, ErrorState, Field, Input, Pill, Select, SevBadge, Spinner, cn } from '../../components/ui'
 import { useFetch } from '../../hooks'
 import { api, ApiError } from '../../lib/api'
+import { assetReachabilityText } from '../../lib/reachability'
 import type {
   AssetCoverage,
   AssetCoverageVerdict,
@@ -690,7 +691,7 @@ export function AssetFindings() {
                   {row.suppressedByTool && <Pill>Suppressed by tool</Pill>}
                 </div>
                 <div className="mt-1 text-xs text-tertiary">
-                  {row.engagementName} · {row.external ? 'external result' : row.finding.status} · reachability {row.reachability.state} ({row.reachability.tier}){row.reachability.status ? ` · ${row.reachability.status}` : ''}
+                  {row.engagementName} · {row.external ? 'external result' : row.finding.status} · reachability {assetReachabilityText(row.reachability)}
                 </div>
                 {row.external && row.provenance && (
                   <div className="mt-1 font-mono text-[11px] text-quaternary">

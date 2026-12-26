@@ -85,9 +85,12 @@ export const evidenceApi = {
     await blobDownload(`/api/v1/engagements/${id}/evidence/${encodeURIComponent(sha)}`, filename || `${sha.slice(0, 12)}.bin`)
   },
 
-  downloadExport: async (engagementId: string, format: 'sarif' | 'openvex' | 'spdx' | 'cyclonedx'): Promise<void> => {
+  downloadExport: async (engagementId: string, format: 'sarif' | 'openvex' | 'spdx' | 'spdx-2.3' | 'cyclonedx'): Promise<void> => {
     const id = encodeURIComponent(engagementId)
-    await blobDownload(`/api/v1/engagements/${id}/export/${format}`, `synapse-${engagementId}.${format}.json`)
+    const legacySPDX = format === 'spdx-2.3'
+    const endpoint = legacySPDX ? 'spdx?version=2.3' : format
+    const extension = legacySPDX ? 'spdx' : format
+    await blobDownload(`/api/v1/engagements/${id}/export/${endpoint}`, `synapse-${engagementId}.${extension}.json`)
   },
 
   downloadReport: async (engagementId: string): Promise<void> => {

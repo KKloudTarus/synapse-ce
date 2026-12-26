@@ -288,7 +288,7 @@ func (e *Evaluator) VerifyProof(p ports.DASTProof) error {
 		if p.Version >= 2 && (p.Observation.Status < 200 || p.Observation.Status >= 300) {
 			return fmt.Errorf("%w: DAST artifact proof records an unserved response", shared.ErrValidation)
 		}
-		if p.Version >= artifactProofVersion && (!servedSuccessfully(p.Observation.Status) || strings.EqualFold(p.Observation.BodySHA256, emptyBodySHA256)) {
+		if p.Version >= artifactProofVersion && (!servedSuccessfully(p.Observation.Status) || !bodyCarried(p.Observation.Method, p.Observation.Status, p.Observation.BodySHA256)) {
 			return fmt.Errorf("%w: DAST artifact proof records an unserved or empty response", shared.ErrValidation)
 		}
 	case "auth-configured-weakness":
@@ -313,6 +313,12 @@ func normalizeEndpoint(raw string) (string, error) {
 	u.Fragment = ""
 	u.RawQuery = ""
 	u.ForceQuery = false
+	isMap := func() bool { return strings.HasSuffix(strings.ToLower(u.Path), ".map") }
+	wasMap := isMap()
+	dastcheck.DropPathParameters(u)
+	if wasMap && !isMap() { // a name such as "app;v=2.js.map": the source map check needs the extension
+		u.Path, u.RawPath = u.Path+";[REDACTED].map", u.RawPath+";%5BREDACTED%5D.map"
+	}
 	return u.String(), nil
 }
 func mustPath(raw string) string { u, _ := url.Parse(raw); return u.Path }

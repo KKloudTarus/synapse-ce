@@ -436,6 +436,18 @@ func TestFleetAuthByClientCert(t *testing.T) {
 	if w := request("fleet.example.test"); w.Code != http.StatusNoContent {
 		t.Fatalf("dedicated fleet mTLS host should authenticate the certificate, got %d", w.Code)
 	}
+	// A certificate has the budget of an agent, whatever its address sent before.
+	for i := range fleetRatePerMin - 2 { // two of the calls above authenticated
+		if w := request("fleet.example.test"); w.Code != http.StatusNoContent {
+			t.Fatalf("request %d with the certificate answered %d", i+1, w.Code)
+		}
+	}
+	if w := request("fleet.example.test"); w.Code != http.StatusTooManyRequests {
+		t.Fatalf("a certificate over its limit got %d", w.Code)
+	}
+	if !f.agentLim.exhausted(agent.ID.String()) {
+		t.Fatal("the budget belongs to the certificate, so a renewed one would start a new budget")
+	}
 	// Bootstrap enrollment is host-isolated from the strict mTLS plane. This permits the one-time
 	// bearer exchange without weakening any post-enrollment route.
 	f.enrollmentHost = "enroll.example.test"

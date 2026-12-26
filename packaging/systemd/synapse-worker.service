@@ -5,8 +5,8 @@ After=network-online.target synapse-worker-runtime-env.service synapse-egress-br
 Wants=network-online.target
 Requires=synapse-worker-runtime-env.service synapse-egress-broker.service synapse-worker-sandbox-check.service
 # Bounded restarts (#1559 section 5, AC14). A local failure (launch gate, exit 3; configuration, exit 1;
-# a crash) exits within one database attempt plus the launch gate, about 5 minutes, so 4 starts fit in
-# 30 minutes and the fifth is refused: the unit fails and the hook marks the host unhealthy for
+# a crash) exits within one database attempt, the wait for sandbox limits and the launch gate, about 7
+# minutes, so 4 starts fit in 30 minutes and the fifth is refused: the unit fails and the hook marks the host unhealthy for
 # replacement. A shared database outage exits only after SYNAPSE_WORKER_DB_WAIT_TIMEOUT (10 minutes or
 # more in production) with status 75, so its starts never fit the burst, and the hook ignores a failure
 # whose last exit was 75. cmd/synapse-worker/restart_contract_test.go checks these numbers.
@@ -43,12 +43,19 @@ ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
 PrivateDevices=true
-ProtectKernelTunables=true
 ProtectKernelModules=true
 RestrictSUIDSGID=true
 LockPersonality=true
 MemoryDenyWriteExecute=true
 SystemCallArchitectures=native
+
+# ProtectKernelTunables= is deliberately absent. It mounts /proc/sys and other parts of /proc
+# read-only. On Ubuntu 24.04 (kernel 7.0, bubblewrap 0.9) the kernel then refuses the fresh /proc
+# that Bubblewrap mounts for every tool run, and ReadOnlyPaths=/proc/sys fails the same way.
+# Amazon Linux 2023 accepts both, but one unit serves every host. Writes to /proc/sys and /sys
+# are still refused: the files are root-owned and this unit runs as a non-root user with an
+# empty capability bounding set. The sandbox startup probe mounts /proc, so a host that refuses
+# that mount fails at startup, not per run.
 
 # A blanket RestrictNamespaces or @system-service filter would block Bubblewrap's
 # namespace setup. The exact sandbox runner applies its own default-deny seccomp policy.

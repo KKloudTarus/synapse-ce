@@ -20,6 +20,7 @@ import (
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/gosum"
 	"github.com/KKloudTarus/synapse-ce/internal/platform/fssecurity"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
@@ -53,7 +54,38 @@ const (
 	// An SBOM cached under 0.26.0 cannot make that distinction.
 	// 0.28.0: a pnpm package version reached through several peer snapshots is one graph node per snapshot.
 	// A graph cached under 0.27.0 merges them and reaches peers the snapshot did not select.
-	ownsbomVersion = "ownsbom/0.28.0"
+	// 0.29.0: a pnpm workspace member is one graph node per importer directory and owns the links its importer
+	// declares. A graph cached under 0.28.0 has no member nodes or member links.
+	// 0.30.0: a bun.lock workspace's required HTTP(S) archive requests are counted on the document
+	// (BunArchiveOmissions) and disclosed as a source warning. A document cached under 0.29.0 carries no
+	// count, so a tree whose lock requires an archive could still read as fully resolved.
+	// 0.31.0: a versioned Go replacement carries its effective module and content checksum
+	// (GoModule.ContentModule). An SBOM cached under 0.30.0 lacks that source on replaced modules.
+	// 0.32.0: Pipfile.lock includes packages pinned in custom categories. An SBOM cached under 0.31.0
+	// lacks them.
+	// 0.33.0: Gemfile.lock components carry the SHA-256 recorded for their exact spec. An SBOM cached
+	// under an earlier version lacks those digests.
+	// 0.34.0: a pnpm lock that requires a remote tarball or git package discloses it as a source warning and
+	// partial resolution, and never lists its URL as a package. An SBOM cached under 0.33.0 can read as
+	// fully resolved, or carry that URL.
+	// 0.35.0: a pnpm lock with two YAML documents is read to its end. An SBOM cached under 0.34.0 can hold
+	// only the packages of pnpm's own document. A required pnpm package without a snapshot makes resolution
+	// partial at any depth. A package that Gemfile.lock or Pipfile.lock takes from git, a URL or a path is
+	// disclosed, and never listed as the registry package with the same name.
+	// 0.36.0: composer.lock components carry the licenses the lock records, with the lock as their source.
+	// An SBOM cached under 0.35.0 lists those packages without a license.
+	// 0.37.0: a package version pinned by several lockfiles lists every one of them, and keeps a checksum one
+	// of them recorded whatever the walk order (it is dropped only when two locks disagree). An SBOM cached
+	// under an earlier version names only the first lockfile walked.
+	// 0.38.0: two lockfiles that disagree about a checksum drop it whatever the folder order, a Python package
+	// keeps the smallest of its recorded hashes, and a pnpm member that two lockfiles cover lists its manifest
+	// once. An SBOM cached under 0.37.0 can differ in all three.
+	// 0.39.0: Python lockfiles that list different files of one release keep the smallest digest they share.
+	// An SBOM cached under 0.38.0 can lack it.
+	// 0.40.0: nested Go modules that require one version keep its content checksum only when they agree on the
+	// source and the checksum. An SBOM cached under 0.39.0 can carry the checksum of the first folder by name.
+	// 0.41.0: a workspace replacement can change the source of a Go module checksum.
+	ownsbomVersion = "ownsbom/0.41.0"
 	// maxManifestBytes caps a single manifest read so a hostile/corrupt repo cannot OOM the scan with an
 	// absurd file. Real manifests are KB–low-MB; exceeding this is malicious or wrong, so it fails loud.
 	maxManifestBytes = 64 << 20
@@ -76,6 +108,10 @@ type ParseInput struct {
 	// from here too (PathScope).
 	Root       string
 	workspaces map[npmWorkspace]bool
+	goContents goContents
+	goWork     goWorkspaces
+	// inputs records a file that a parser opens and SBOMProducerIdentity does not cover. Nil records nothing.
+	inputs *inputRecorder
 }
 
 // PathScope classifies the manifest's scope from the part of Path below Root. Parsers classify through it
@@ -123,23 +159,53 @@ var (
 	_ ports.SBOMProducerIdentity    = (*Registry)(nil)
 )
 
-// SBOMProducerIdentity identifies the registry, but Maven resolution can depend on external state. A tree with
-// a directory the walk cannot list, or a manifest it cannot stat, is not cacheable either: its inventory is a
-// lower bound, and a cached copy would be served as complete once the tree is readable again. A manifest that
-// stats but cannot be read shows up only in generation, so the caller does not store such a document.
+// SBOMProducerIdentity identifies the registry and the content of every input it would read, but Maven
+// resolution can depend on external state. A tree with a directory the walk cannot list, or a manifest it cannot
+// stat or read, is not cacheable either: its inventory is a lower bound, and a cached copy would be served as
+// complete once the tree is readable again. A manifest that stats but cannot be read during generation shows up
+// only there, so the caller does not store such a document.
+//
+// The identity folds the relative path and SHA-256 of each manifest and each companion file a parser reads beside
+// it (go.sum, go.work, package.json, Cargo.toml, Gemfile, pubspec.yaml). A lockfile can also name a workspace member that
+// this walk does not reach; generation then sets SBOM.UnkeyedInput and the caller does not store the document.
+// The SBOM cache's own key is file metadata only, so without this two trees whose manifests share path, size and
+// modification time, as reproducible archives make them, would share an entry and one tree's packages would be
+// reported for the other.
 func (r *Registry) SBOMProducerIdentity(ctx context.Context, dir string) (string, bool, error) {
 	cacheable := true
 	var unreadable ports.UnreadablePaths
-	err := r.walkManifests(ctx, dir, &unreadable, true, func(path string, parser EcosystemParser) error {
+	inputs := newInputDigest(dir)
+	add := func(kind byte, path string) error {
+		if !inputs.add(kind, path) {
+			cacheable = false
+			return fs.SkipAll
+		}
+		return nil
+	}
+	err := r.walkManifestInputs(ctx, dir, &unreadable, true, func(path string, parser EcosystemParser) error {
 		// Package warnings describe skipped inputs and are not persisted in the cache.
 		_, archive := parser.(packaged)
 		if archive || strings.EqualFold(filepath.Base(path), "pom.xml") {
 			cacheable = false
 			return fs.SkipAll
 		}
-		return nil
+		return add('m', path)
+	}, func(path string) error {
+		if filepath.Base(path) == "go.work" {
+			if data, ok := readManifestFile(path); ok {
+				_, absolute, err := gosum.ParseWorkspace(data, filepath.Dir(path))
+				if absolute || err != nil {
+					cacheable = false
+					return fs.SkipAll
+				}
+			}
+		}
+		return add('c', path)
 	})
-	return ownsbomVersion, cacheable && err == nil && unreadable.Total == 0, err
+	if err != nil || !cacheable || unreadable.Total != 0 {
+		return ownsbomVersion, false, err
+	}
+	return ownsbomVersion + "\x00inputs:" + inputs.sum256(), true, nil
 }
 
 // New builds a registry from the given parsers. Two parsers claiming the same marker is a configuration
@@ -260,7 +326,11 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 	var goGraph string
 	workspaces := make(map[npmWorkspace]bool)
 	nestedRoots := make(map[int]string)
+	goSums := goContents{}
+	goWork := goWorkspaces{}
 	index := map[string]int{} // component identity -> position in comps
+	evidence := sbom.LicenseEvidenceIndex{}
+	pins := map[int]*lockPins{} // position in comps -> what each lockfile records, for a version several pin
 	// Notes are per generation, so one scan's unresolved coordinates never reach another scan's report.
 	notes := &producerNotes{}
 	if r.mavenBuildWarning != "" {
@@ -275,6 +345,7 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 		parseCtx = withScanPOMFetcher(parseCtx, scanFetcher)
 	}
 	var unreadable ports.UnreadablePaths
+	inputs := &inputRecorder{reached: map[string]bool{}}
 	walkErr := r.walkManifests(ctx, targetRef, &unreadable, false, func(path string, parser EcosystemParser) error {
 		content, err := os.ReadFile(path) // #nosec G304 -- WalkDir entry under the target root, re-verified regular (non-symlink) via Lstat immediately above
 		if err != nil {
@@ -287,7 +358,7 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 			content = decodeManifestText(content)
 		}
 		dir := filepath.Dir(path)
-		pcomps, pdeps, perr := parser.Parse(parseCtx, ParseInput{Dir: dir, Path: path, Content: content, Root: targetRef, workspaces: workspaces})
+		pcomps, pdeps, perr := parser.Parse(parseCtx, ParseInput{Dir: dir, Path: path, Content: content, Root: targetRef, workspaces: workspaces, goContents: goSums, goWork: goWork, inputs: inputs})
 		if perr != nil {
 			return fmt.Errorf("parse %s: %w", ports.DisplayPath(relToTarget(targetRef, path)), perr)
 		}
@@ -301,7 +372,13 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 			// DependencyRef; those copies stay separate so their edges do not merge.
 			id := c.DependencyID()
 			if i, dup := index[id]; dup {
-				comps[i].MergeLicenseData(c)
+				evidence.Merge(i, &comps[i], c)
+				// Every lockfile that pins this version owns the finding, so all of them are kept.
+				if pins[i] == nil {
+					pins[i] = &lockPins{checksums: LockChecksums{}}
+					pins[i].add(comps[i])
+				}
+				pins[i].add(c)
 				// A nested go.mod can sort before the root and declare the same
 				// release indirectly. The build list resolves the root requirement.
 				if c.GoModule != nil && path == filepath.Join(targetRef, "go.mod") {
@@ -332,6 +409,16 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 	if walkErr != nil {
 		return nil, walkErr
 	}
+	for i := range comps {
+		if pins[i] != nil {
+			pins[i].apply(&comps[i])
+		} else {
+			comps[i].Checksums = OneChecksumPerAlgorithm(comps[i].Checksums)
+		}
+		if comps[i].GoModule != nil {
+			goSums.apply(&comps[i])
+		}
+	}
 	// A nested manifest can describe an installed workspace. Resolve owners
 	// after the walk so a parent lock sorted later can identify that workspace.
 	for i, dir := range nestedRoots {
@@ -344,16 +431,20 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 		bunPeers = &notes.bunPeers
 	}
 	return &sbom.SBOM{
-		TargetRef:        targetRef,
-		Source:           "ownsbom",
-		GeneratorVersion: ownsbomVersion,
-		Components:       comps,
-		Dependencies:     deps,
-		GoModuleGraph:    goGraph,
-		BunPeers:         bunPeers,
-		Warnings:         generationWarnings(notes, scanFetcher, r.mavenFetcher),
-		Unreadable:       unreadable.Paths,
-		UnreadableTotal:  unreadable.Total,
+		TargetRef:           targetRef,
+		Source:              "ownsbom",
+		GeneratorVersion:    ownsbomVersion,
+		Components:          comps,
+		Dependencies:        deps,
+		GoModuleGraph:       goGraph,
+		BunPeers:            bunPeers,
+		BunArchiveOmissions: bunArchiveOmissionsOf(notes),
+		Warnings:            generationWarnings(notes, scanFetcher, r.mavenFetcher),
+		Unreadable:          unreadable.Paths,
+		UnreadableTotal:     unreadable.Total,
+
+		UnresolvedRequiredSelection: notes.hasMissingRequiredSelection(),
+		UnkeyedInput:                inputs.unkeyed,
 	}, nil
 }
 
@@ -363,6 +454,13 @@ func (r *Registry) Generate(ctx context.Context, targetRef string) (*sbom.SBOM, 
 // inventory. stopAtUnreadable ends the walk at the first one, for a caller that only needs to know there is
 // one. An unreadable target still fails.
 func (r *Registry) walkManifests(ctx context.Context, targetRef string, unreadable *ports.UnreadablePaths, stopAtUnreadable bool, visit func(string, EcosystemParser) error) error {
+	return r.walkManifestInputs(ctx, targetRef, unreadable, stopAtUnreadable, visit, nil)
+}
+
+// walkManifestInputs is walkManifests that also reports each regular companion file (see companionInput) to
+// companion, when it is non-nil. Companions are not manifests: no parser is dispatched for them and they count
+// against no manifest cap.
+func (r *Registry) walkManifestInputs(ctx context.Context, targetRef string, unreadable *ports.UnreadablePaths, stopAtUnreadable bool, visit func(string, EcosystemParser) error, companion func(string) error) error {
 	skipped := func(path string) error {
 		unreadable.Add(relToTarget(targetRef, path))
 		if stopAtUnreadable {
@@ -390,6 +488,9 @@ func (r *Registry) walkManifests(ctx context.Context, targetRef string, unreadab
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		if companion != nil && d.Name() == "go.work" && !d.Type().IsRegular() {
+			return companion(path)
+		}
 		if d.IsDir() {
 			if path == targetRef {
 				return fssecurity.CheckDirectorySearch(path)
@@ -404,6 +505,9 @@ func (r *Registry) walkManifests(ctx context.Context, targetRef string, unreadab
 		}
 		parser, ok := r.parserFor(relToTarget(targetRef, path))
 		if !ok {
+			if companion != nil && companionInput(d.Name()) {
+				return companion(path)
+			}
 			return nil
 		}
 		// Re-stat via Lstat right before the read (parity with the SAST adapter): narrows the TOCTOU
@@ -480,8 +584,12 @@ func SkipDir(name string) bool {
 // CALLER CONTRACT: pass a fixed basename joined to a registry-derived directory – filepath.Join(in.Dir,
 // "<name>") – NEVER a path derived from manifest CONTENT. The Lstat/size guards block symlinks + oversize
 // but not an in-tree-relative `..`; a future content-derived companion path (e.g. a Maven module ref)
-// must add explicit root containment (filepath.Rel/Clean) before calling this.
+// must add explicit root containment (filepath.Rel/Clean) before calling this. The basename must be one that
+// companionInput lists: any other file is refused, because the cache identity would not cover it.
 func readManifestFile(path string) ([]byte, bool) {
+	if !companionInput(filepath.Base(path)) {
+		return nil, false
+	}
 	fi, err := os.Lstat(path)
 	if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxManifestBytes {
 		return nil, false

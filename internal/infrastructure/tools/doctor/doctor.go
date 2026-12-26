@@ -57,7 +57,9 @@ type ToolProbe struct {
 	Version string `json:"version,omitempty"`
 	Detail  string `json:"detail,omitempty"`
 
-	versionFailed bool
+	versionFailed   bool
+	versionTimedOut bool
+	repair          string // set when the synapse-ast sidecar was found but failed its check: what to do about it
 }
 
 // Inventory is the bounded target-tree inventory used to explain readiness.
@@ -117,6 +119,7 @@ type Options struct {
 	LookPath     func(string) (string, error)
 	Version      func(context.Context, string, ...string) (string, error)
 	SidecarPath  string
+	CheckSidecar func(context.Context, string) error
 	JavaHomePath string
 	MaxFiles     int
 	MaxEntries   int
@@ -171,6 +174,9 @@ func normalizeOptions(opts *Options) {
 	if opts.Version == nil {
 		opts.Version = commandVersion
 	}
+	if opts.CheckSidecar == nil {
+		opts.CheckSidecar = func(ctx context.Context, path string) error { return ast.New(path).Check(ctx) }
+	}
 	if opts.MaxFiles <= 0 {
 		opts.MaxFiles = defaultMaxFiles
 	}
@@ -209,7 +215,7 @@ func probeTools(ctx context.Context, opts Options) []ToolProbe {
 		out = append(out, probeCommand(ctx, opts, spec))
 	}
 	out = append(out, probeJDK(ctx, opts, out))
-	out = append(out, probeSidecar(opts))
+	out = append(out, probeSidecar(ctx, opts))
 	return out
 }
 
@@ -228,6 +234,10 @@ func probeCommand(ctx context.Context, opts Options, spec toolSpec) ToolProbe {
 		} else if spec.name == "helm" || spec.name == "kustomize" {
 			p.versionFailed = true
 			p.Detail = "version command failed; repair or reinstall this renderer"
+			if errors.Is(err, context.DeadlineExceeded) {
+				p.versionTimedOut = true
+				p.Detail = fmt.Sprintf("did not answer within %s; rerun doctor when the host is less busy", versionTimeout)
+			}
 		}
 	}
 	return p
@@ -262,7 +272,7 @@ func probeJDK(ctx context.Context, opts Options, tools []ToolProbe) ToolProbe {
 	return p
 }
 
-func probeSidecar(opts Options) ToolProbe {
+func probeSidecar(ctx context.Context, opts Options) ToolProbe {
 	candidate := strings.TrimSpace(opts.SidecarPath)
 	if candidate == "" {
 		candidate = strings.TrimSpace(os.Getenv("SYNAPSE_AST_BIN"))
@@ -277,9 +287,7 @@ func probeSidecar(opts Options) ToolProbe {
 	}
 	if strings.ContainsRune(candidate, os.PathSeparator) {
 		if fi, err := os.Stat(candidate); err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0o111 != 0 {
-			p.Found = true
-			p.Path = candidate
-			return p
+			return checkedSidecar(ctx, opts, p, candidate)
 		}
 		p.Detail = "sidecar candidate is not executable"
 		return p
@@ -289,8 +297,33 @@ func probeSidecar(opts Options) ToolProbe {
 		p.Detail = "not found on PATH or next to synapse-cli"
 		return p
 	}
+	return checkedSidecar(ctx, opts, p, path)
+}
+
+// checkedSidecar records the sidecar found at path and whether it works there. Detail is fixed text: the
+// sidecar's own output stays out of the report.
+func checkedSidecar(ctx context.Context, opts Options, p ToolProbe, path string) ToolProbe {
 	p.Found = true
 	p.Path = path
+	ctx, cancel := context.WithTimeout(ctx, versionTimeout)
+	defer cancel()
+	err := opts.CheckSidecar(ctx, path)
+	if err == nil {
+		return p
+	}
+	p.repair = "Install the synapse-ast released with this synapse-cli for this OS and CPU, or set SYNAPSE_AST_BIN to a working one."
+	switch {
+	case errors.Is(err, ast.ErrNoBackend):
+		p.Detail = "was built without its parser"
+	case errors.Is(err, ast.ErrNotChecked):
+		p.Detail = "could not be checked without a writable temporary directory"
+		p.repair = "Set TMPDIR to a writable directory and rerun doctor."
+	case ctx.Err() != nil:
+		p.Detail = fmt.Sprintf("did not answer within %s", versionTimeout)
+		p.repair = "Rerun doctor when the host is less busy, or set SYNAPSE_AST_BIN to a working synapse-ast."
+	default:
+		p.Detail = "failed its check on this host"
+	}
 	return p
 }
 
@@ -302,6 +335,9 @@ func commandVersion(ctx context.Context, path string, args ...string) (string, e
 	cmd.Stdout = &out
 	cmd.Stderr = &out
 	if err := cmd.Run(); err != nil {
+		if vctx.Err() != nil {
+			return "", vctx.Err() // the command's own error only says that it was killed
+		}
 		return "", err
 	}
 	return out.String(), nil
@@ -688,6 +724,9 @@ func misconfigReadiness(inv Inventory, tools []ToolProbe) DimensionReadiness {
 	if len(missing) > 0 {
 		reason := "render inputs were found but required renderers are missing or unusable: " + strings.Join(missing, ", ")
 		next := "Install or repair " + strings.Join(missing, " and ") + " on the CLI host and rerun doctor."
+		if toolByName(tools, "helm").versionTimedOut || toolByName(tools, "kustomize").versionTimedOut {
+			next = "Rerun doctor when the host is less busy. If that does not help: " + next
+		}
 		if inv.renderTruncated {
 			reason += "; target inventory was truncated and other requirements may be undiscovered"
 			next += " Also run doctor on a smaller target tree."
@@ -912,7 +951,10 @@ func codeQualityReadiness(inv Inventory, tools []ToolProbe) DimensionReadiness {
 		Reason:    "synapse-ast sidecar was not found; complexity and deeper bug detection will be limited",
 		NextStep:  "Ship synapse-ast next to synapse-cli or set SYNAPSE_AST_BIN.",
 	}
-	if foundTool(tools, "synapse-ast") {
+	if sidecar := toolByName(tools, "synapse-ast"); sidecar.repair != "" {
+		r.Reason = "synapse-ast sidecar was found but " + sidecar.Detail + "; complexity and deeper bug detection will be limited"
+		r.NextStep = sidecar.repair
+	} else if sidecar.Found {
 		r = DimensionReadiness{
 			Dimension: "code-quality",
 			Status:    StatusFull,

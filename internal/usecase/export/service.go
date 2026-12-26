@@ -26,6 +26,7 @@ type Service struct {
 	findings         ports.FindingRepository
 	judgments        judgmentReader // optional: confirmed not_reachable judgments refine VEX justification
 	aiGateExemptions ports.AIGateExemptionReader
+	proofs           dastProofPresenter // optional: DAST findings are exported against their sealed proof
 	clock            ports.Clock
 	version          string // tool version recorded in the output
 }
@@ -38,6 +39,15 @@ func NewService(findings ports.FindingRepository, clock ports.Clock, version str
 // SetJudgments wires the reachability-judgment reader so OpenVEX picks the not_affected justification
 // by reachability tier. nil ⇒ the default justification.
 func (s *Service) SetJudgments(j judgmentReader) { s.judgments = j }
+
+// dastProofPresenter relabels DAST findings whose sealed proof does not support them.
+// *dastworkflow.FindingPresenter satisfies it.
+type dastProofPresenter interface {
+	PresentFindings(ctx context.Context, engagementID shared.ID, findings []finding.Finding) ([]finding.Finding, error)
+}
+
+// SetDASTProofs wires the review of stored DAST proofs. nil exports DAST findings as stored.
+func (s *Service) SetDASTProofs(p dastProofPresenter) { s.proofs = p }
 
 // SetAIGateExemptions wires the latest-scan policy projection used to annotate retained SARIF results.
 // nil keeps legacy exports unannotated.
@@ -53,6 +63,11 @@ func (s *Service) SARIF(ctx context.Context, engagementID shared.ID) (*SARIFLog,
 	if err != nil {
 		return nil, err
 	}
+	if s.proofs != nil {
+		if fs, err = s.proofs.PresentFindings(ctx, engagementID, fs); err != nil {
+			return nil, err
+		}
+	}
 	exemptions := map[string]ports.AIGateExemption{}
 	if s.aiGateExemptions != nil {
 		items, readErr := s.aiGateExemptions.AIGateExemptions(ctx, engagementID, fs)
@@ -65,11 +80,17 @@ func (s *Service) SARIF(ctx context.Context, engagementID shared.ID) (*SARIFLog,
 			}
 		}
 	}
+	_, unresolved, err := s.reachabilitySnapshot(ctx, engagementID)
+	if err != nil {
+		return nil, err
+	}
 	// The store-backed export path has findings only (no SBOM), so no resolvers: SCA findings become
 	// repo-level alerts rather than logical-only locations a code-scanning UI would reject, and carry no
 	// inline fix version. AI gate metadata comes from the same persisted scan result that authorized the
 	// exemption and is revalidated before it reaches this service.
-	return buildSARIF(fs, s.version, SARIFOptions{AIGateExemption: func(item finding.Finding) (ports.AIGateExemption, bool) {
+	return buildSARIF(fs, s.version, SARIFOptions{Undecided: func(item finding.Finding) []string {
+		return unresolved[item.ID.String()]
+	}, AIGateExemption: func(item finding.Finding) (ports.AIGateExemption, bool) {
 		exemption, ok := exemptions[strings.TrimSpace(item.DedupKey)]
 		return exemption, ok
 	}}), nil
@@ -105,6 +126,7 @@ type vexInputData struct {
 	notReachable map[string]judgment.ReachabilityTier // findings soundly PROVED not_reachable (justification source)
 	reachable    map[string]bool                      // findings Synapse independently PROVED reachable (#1064 reconciliation)
 	vexJust      map[string]string                    // human-confirmed OpenVEX justifications
+	unresolved   map[string][]string                  // reasons of the findings whose reachability is undecided
 }
 
 // vexInputs gathers the shared inputs both VEX emitters read: the publishable findings, the not-reachable
@@ -116,7 +138,7 @@ func (s *Service) vexInputs(ctx context.Context, engagementID shared.ID) (vexInp
 	}
 	// One winner snapshot feeds BOTH the not_reachable justification map and the reachable reconciliation set,
 	// so the two verdicts can never disagree from separate reads of a store that changes mid-export.
-	winner, err := s.reachabilityWinners(ctx, engagementID)
+	winner, unresolved, err := s.reachabilitySnapshot(ctx, engagementID)
 	if err != nil {
 		return vexInputData{}, err
 	}
@@ -124,7 +146,7 @@ func (s *Service) vexInputs(ctx context.Context, engagementID shared.ID) (vexInp
 	if err != nil {
 		return vexInputData{}, err
 	}
-	return vexInputData{findings: fs, notReachable: notReachableTiersFrom(winner), reachable: suppressionResistantFrom(winner), vexJust: vexJust}, nil
+	return vexInputData{findings: fs, notReachable: notReachableTiersFrom(winner), reachable: suppressionResistantFrom(winner), vexJust: vexJust, unresolved: unresolved}, nil
 }
 
 // vexJustifications maps a finding id → the OpenVEX justification of a PUBLISHABLE (confirmed + verified
@@ -156,19 +178,20 @@ func (s *Service) vexJustifications(ctx context.Context, engagementID shared.ID)
 	return out, nil
 }
 
-// reachabilityWinners resolves the WINNING reachability claim per finding id (tier then state, EPIC #1042,
+// reachabilitySnapshot resolves the WINNING reachability claim per finding id (tier then state, EPIC #1042,
 // 0.4): a superseding claim hides a stale one, so both the not_reachable justification and the reachable
-// reconciliation read a single, consistent verdict. Empty when judgments are disabled.
-func (s *Service) reachabilityWinners(ctx context.Context, engagementID shared.ID) (map[string]judgment.ReachabilityClaim, error) {
+// reconciliation read a single, consistent verdict. It also returns, from the same read, why the reachability of the
+// other findings is undecided. Empty when judgments are disabled.
+func (s *Service) reachabilitySnapshot(ctx context.Context, engagementID shared.ID) (map[string]judgment.ReachabilityClaim, map[string][]string, error) {
 	if s.judgments == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	js, err := s.judgments.ListByEngagement(ctx, engagementID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// Shared with the VEX apply/reapply reconciliation, so export and apply read one identical verdict.
-	return judgment.WinningReachabilityClaims(js), nil
+	return judgment.WinningReachabilityClaims(js), judgment.UnresolvedReachability(js), nil
 }
 
 // notReachableTiersFrom maps a finding id → the strongest tier of a PUBLISHABLE (confirmed + evidence-gated)

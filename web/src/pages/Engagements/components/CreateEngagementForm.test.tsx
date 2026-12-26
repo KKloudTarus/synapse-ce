@@ -5,6 +5,7 @@ import type { AssessmentCycleSummary } from '../../../lib/types'
 import { CreateEngagementForm } from './CreateEngagementForm'
 import { MAX_SOURCE_BYTES } from '../../../lib/sourceArchive'
 import { SERVER_PATH_HINT } from '../../../lib/scopeTargets'
+import { AUTHORIZATION_WINDOW_TOLERANCE_NOTE } from '../../../lib/authorizationWindow'
 
 vi.mock('../../../lib/api', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../../lib/api')>(),
@@ -255,5 +256,23 @@ describe('CreateEngagementForm source package size and server path guidance', ()
     expect(SERVER_PATH_HINT).toMatch(/operator has enabled local targets/)
     expect(SERVER_PATH_HINT).toMatch(/inside an allowed directory/)
     expect(screen.queryByText('Use a repository URL, server path, domain, or other scoped target.')).not.toBeInTheDocument()
+  })
+})
+
+describe('CreateEngagementForm authorization window tolerance', () => {
+  beforeEach(() => {
+    vi.resetAllMocks()
+    vi.mocked(api.listProjects).mockResolvedValue([])
+    vi.mocked(api.listBusinessAssets).mockResolvedValue({ items: [], total: 0, limit: 200, offset: 0 })
+    vi.mocked(api.listAssessmentCycles).mockResolvedValue({ items: [cycle], nextCursor: '', migrationPending: [], migrationPendingTotal: 0 })
+    vi.mocked(api.uploadedSource).mockResolvedValue(null as never)
+  })
+
+  it('states the two-minute tolerance next to the window bounds and links it to both inputs', () => {
+    render(<CreateEngagementForm onCreated={vi.fn()} />)
+    const note = screen.getByText(AUTHORIZATION_WINDOW_TOLERANCE_NOTE)
+    expect(note).toHaveTextContent('Runs are accepted from 2 minutes before the start until 2 minutes after the end')
+    expect(screen.getByLabelText(/Authorized from/)).toHaveAttribute('aria-describedby', note.id)
+    expect(screen.getByLabelText(/Authorized to/)).toHaveAttribute('aria-describedby', note.id)
   })
 })

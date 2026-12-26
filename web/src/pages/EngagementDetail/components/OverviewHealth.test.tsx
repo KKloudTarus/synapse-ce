@@ -28,6 +28,16 @@ describe('ScanHealth', () => {
     expect(screen.getByText('unknown')).toBeInTheDocument()
   })
 
+  it('reads a job waiting for a retry as waiting', () => {
+    const job: ScanJob = {
+      id: 'job', engagementId: 'eng', target: 'repo', kind: 'repository', status: 'running', stage: 'deriving findings', queueState: 'retry', progress: 92, error: '', startedAt: '2026-12-15T10:00:00Z', finishedAt: null, debugEvents: [],
+    }
+    render(<ScanHealth scan={scan} job={job} />)
+    expect(screen.getByText('Retry queued')).toBeInTheDocument()
+    expect(screen.getByText('waiting')).toBeInTheDocument()
+    expect(screen.queryByText('Running')).not.toBeInTheDocument()
+  })
+
   it.each([
     { name: 'a job waiting for a worker', stage: 'queued', status: 'Queued', duration: 'not started', executing: false },
     { name: 'a running job without a recorded stage', stage: '', status: 'Submitted', duration: 'not reported', executing: false },

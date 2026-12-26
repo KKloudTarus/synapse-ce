@@ -390,7 +390,9 @@ Incident alerts are tenant `incident.created` notification rules. Correlation ru
 detection batch that seals new detections, off the agent's request, one run per engagement at a time
 (batches that arrive during a run are folded into a single rerun), and on demand through
 `POST /api/v1/fleet/engagements/{id}/correlate`; detections completed later by provenance
-reconciliation are correlated the same way. With `SYNAPSE_FLEET_DETECTION_INGEST_ENABLED`,
+reconciliation are correlated the same way. The reconciliation pass also resumes an engagement whose
+correlation is behind; see [Correlation signal limit](configuration.md#correlation-signal-limit) for the
+warning and its reasons. With `SYNAPSE_FLEET_DETECTION_INGEST_ENABLED`,
 `SYNAPSE_FLEET_CORRELATION_ENABLED` and an `incident.created` rule under **Settings > Alerting**, a
 detection on an agent becomes an incident and a notification without anyone calling an endpoint. The
 worker delivers the rule through the durable notification pipeline; see [Notifications](notifications.md).
@@ -458,7 +460,8 @@ queued command or an `applied` record alone does not establish a verified host e
 verification result. The `POST /api/v1/redteam/halt` kill switch also cancels pending response actions.
 Its `response_halt` field keeps the stored dispatch fence apart from commands dispatched before the halt
 that still await verification, and `GET /api/v1/blueteam/response/halt` reads both back after a restart.
-The Response operations page shows the same state under **Halt offensive work**.
+The Response operations page shows the same state under **Halt offensive work**. A halt stays in force: there
+is no resume yet, so response actions approved after it are cancelled.
 
 Verification waits for accepted process lifecycle telemetry and continuous process coverage before
 sealing a target receipt and dispatching the independent observer. It uses the authenticated agent's
@@ -628,6 +631,30 @@ package tests drive an in-process fake that throttles per client address, as the
 virtual clock, so a protocol always replays the same way. Those replays check the runner, not delivery. A
 delivery measurement needs a live arrangement with independently enrolled peers, each running
 `DriveClient` in its own process, behind a dedicated and a shared ingress.
+
+`test/livedelivery` is that arrangement on one host. `TestLiveDeliveryStudy` starts one `synapse-api`
+process per peer (the dedicated arm) and one more (the shared arm), all against the same database, so only
+the ingress differs between arms. Each peer is its own process: it enrols with its own token, reports its
+host, registers its telemetry key, and for every trial runs `DriveClient` against the ingress the arm
+assigns, shipping one signed telemetry batch per send and resending a refused batch unchanged. After each
+drain deadline the coordinator reads the stored event identities with the commit time of the batch that
+stored them, builds the trial from `TrialSkeleton`, and finally runs `Summarize`. The study is opt-in:
+
+```bash
+go build -o /tmp/synapse-api ./cmd/synapse-api
+SYNAPSE_LIVE_DELIVERY_MODE=study \
+SYNAPSE_LIVE_DELIVERY_API_BIN=/tmp/synapse-api \
+SYNAPSE_LIVE_DELIVERY_API_ENV=/path/to/api.env \
+SYNAPSE_LIVE_DELIVERY_OWNER_DSN='postgres://synapse:...@localhost:5432/trials?sslmode=disable' \
+SYNAPSE_LIVE_DELIVERY_OUT=/tmp/study.json \
+go test -run '^TestLiveDeliveryStudy$' -v -timeout 95m ./test/livedelivery
+```
+
+The API env file is the usual runtime configuration (runtime, migration and halt-writer DSNs,
+`SYNAPSE_API_TOKEN`) with `SYNAPSE_FLEET_ENABLED`, `SYNAPSE_FLEET_ASSETS_ENABLED`,
+`SYNAPSE_FLEET_HOST_INGEST_ENABLED`, `SYNAPSE_FLEET_TELEMETRY_INGEST_ENABLED` and
+`SYNAPSE_FLEET_KEY_REGISTRATION_ENABLED` set to `true`. The output file holds the record, every reduced
+trial, the comparison and the verdicts.
 
 ## Purple coverage
 

@@ -118,6 +118,9 @@ func (c *Client) Setup(ctx context.Context, runID string, slot, pid int, executi
 		Grant:         grant,
 		Rules:         rules,
 	})
+	if errors.Is(err, errRejected) {
+		return nil, fmt.Errorf("setup egress namespace: %w: %w", ports.ErrEgressRefused, err)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("setup egress namespace: %w", err)
 	}

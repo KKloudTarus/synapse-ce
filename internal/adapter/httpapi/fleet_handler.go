@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
@@ -25,6 +26,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/runtimereach"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/workorder"
+	"github.com/KKloudTarus/synapse-ce/internal/platform/agenttoken"
 	clusterinventoryuc "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/clusterinventory"
 	hostinventoryuc "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/hostinventory"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/processreport"
@@ -529,7 +531,8 @@ func (f *fleetRouter) guard(declared fleetRouteGuard, next http.HandlerFunc) htt
 
 // entry is the outermost wrapper on every fleet route. It throttles per client IP BEFORE any
 // database work (so unauthenticated enrol and failed-auth attempts cannot amplify into unbounded
-// DB lookups on this untrusted plane), then enforces the supported protocol version.
+// DB lookups on this untrusted plane), then enforces the supported protocol version. A request that
+// authenticates gets its place back in authed: every agent behind one proxy has the same client IP.
 func (f *fleetRouter) entry(next http.HandlerFunc) http.HandlerFunc {
 	return f.entryForHost(f.clientCertHost, next)
 }
@@ -540,11 +543,12 @@ func (f *fleetRouter) entryForHost(host string, next http.HandlerFunc) http.Hand
 			writeJSON(w, http.StatusUnauthorized, errorBody{Error: "unauthenticated"})
 			return
 		}
-		if !f.ipLim.allow(clientIP(r)) {
-			w.Header().Set("Retry-After", "1")
-			writeJSON(w, http.StatusTooManyRequests, errorBody{Error: "rate_limited"})
+		window := f.ipLim.take(clientIP(r))
+		if window == nil {
+			writeRateLimited(w)
 			return
 		}
+		r = r.WithContext(context.WithValue(r.Context(), ipWindowKey{}, window))
 		if r.Header.Get("X-Synapse-Fleet-Proto") != FleetProtoVersion {
 			writeJSON(w, http.StatusBadRequest, errorBody{Error: "unsupported_version"})
 			return
@@ -572,29 +576,42 @@ func clientIP(r *http.Request) string {
 
 // authed resolves the configured agent transport identity, rate-limits per agent, and stamps the
 // agent into the context. The tenant comes from the authenticated agent, never from the request.
+//
+// Only an authenticated credential is eligible for the early rejection and IP refund.
 func (f *fleetRouter) authed(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var (
-			agent *fleetagent.Agent
-			err   error
+			agent      *fleetagent.Agent
+			err        error
+			credential string
 		)
 		// SECURITY: this header is trusted only because configuration asserts that a trusted proxy
 		// verifies mTLS and strips any client-supplied value. Once configured, absence or invalidity
 		// is terminal; a bearer credential must never become a fallback around mTLS.
 		if f.clientCertHeader != "" {
-			headerVal := r.Header.Get(f.clientCertHeader)
-			if headerVal == "" {
+			credential = r.Header.Get(f.clientCertHeader)
+			if credential == "" {
 				writeJSON(w, http.StatusUnauthorized, errorBody{Error: "unauthenticated"})
 				return
 			}
-			agent, err = f.authByClientCert(r.Context(), headerVal)
 		} else {
 			token, ok := bearerToken(r)
 			if !ok {
 				writeJSON(w, http.StatusUnauthorized, errorBody{Error: "unauthenticated"})
 				return
 			}
-			agent, err = f.agents.Authenticate(r.Context(), token)
+			credential = token
+		}
+		id, fingerprint, fingerprintOK := f.credentialFingerprint(credential)
+		if fingerprintOK && f.agentLim.exhaustedWithCredential(id, fingerprint) {
+			f.refundAddress(r)
+			writeRateLimited(w)
+			return
+		}
+		if f.clientCertHeader != "" {
+			agent, err = f.authByClientCert(r.Context(), credential)
+		} else {
+			agent, err = f.agents.Authenticate(r.Context(), credential)
 		}
 		if err != nil {
 			switch {
@@ -609,9 +626,9 @@ func (f *fleetRouter) authed(next http.HandlerFunc) http.HandlerFunc {
 			}
 			return
 		}
-		if !f.agentLim.allow(agent.ID.String()) {
-			w.Header().Set("Retry-After", "1")
-			writeJSON(w, http.StatusTooManyRequests, errorBody{Error: "rate_limited"})
+		f.refundAddress(r)
+		if !f.agentLim.allowAuthenticated(agent.ID.String(), fingerprint, fingerprintOK) {
+			writeRateLimited(w)
 			return
 		}
 		ctx := context.WithValue(r.Context(), agentKeyCtx, agent)
@@ -626,6 +643,32 @@ func (f *fleetRouter) authed(next http.HandlerFunc) http.HandlerFunc {
 		}
 		next(w, r.WithContext(ctx))
 	}
+}
+
+// ipWindowKey is the context key of the window in which entry counted the request.
+type ipWindowKey struct{}
+
+// refundAddress takes back what entry counted for the address, for a request that authenticated.
+func (f *fleetRouter) refundAddress(r *http.Request) {
+	window, _ := r.Context().Value(ipWindowKey{}).(*rateWindow)
+	f.ipLim.refund(window)
+}
+
+// credentialFingerprint recognizes a previously authenticated credential only for early rejection.
+func (f *fleetRouter) credentialFingerprint(credential string) (string, [sha256.Size]byte, bool) {
+	if f.clientCertHeader != "" {
+		cert, err := forwardedFleetCertificate(credential)
+		if err != nil {
+			return "", [sha256.Size]byte{}, false
+		}
+		return cert.Subject.CommonName, sha256.Sum256(append([]byte("certificate\x00"), cert.Raw...)), true
+	}
+	kind, tenant, id, secret, ok := agenttoken.Parse(credential)
+	if !ok || kind != agenttoken.KindAgent || tenant == "" || id == "" {
+		return "", [sha256.Size]byte{}, false
+	}
+	encoded, _ := json.Marshal([]string{kind, tenant, id, secret})
+	return id, sha256.Sum256(encoded), true
 }
 
 func (f *fleetRouter) enrol(w http.ResponseWriter, r *http.Request) {
@@ -1126,21 +1169,30 @@ func (f *fleetRouter) applyTransition(w http.ResponseWriter, r *http.Request, ag
 	writeJSON(w, http.StatusOK, map[string]string{"state": string(to)})
 }
 
+func writeRateLimited(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "1")
+	writeJSON(w, http.StatusTooManyRequests, errorBody{Error: "rate_limited"})
+}
+
 // keyedLimiter is a minimal fixed-window rate limiter keyed by an arbitrary string (agent id or
 // client IP) with an injectable clock. Its key map is bounded: when it grows past maxKeys, expired
 // windows are pruned so an untrusted key space (client IPs) cannot grow it without bound.
 type keyedLimiter struct {
-	mu      sync.Mutex
-	perMin  int
-	now     func() time.Time
-	windows map[string]*rateWindow
+	mu        sync.Mutex
+	perMin    int
+	now       func() time.Time
+	windows   map[string]*rateWindow
+	lastPrune time.Time
 }
 
 const limiterMaxKeys = 8192
 
 type rateWindow struct {
-	start time.Time
-	count int
+	start           time.Time
+	count           int
+	credentials     [2][sha256.Size]byte
+	credentialCount int
+	credentialNext  int
 }
 
 func newKeyedLimiter(perMin int, now func() time.Time) *keyedLimiter {
@@ -1150,23 +1202,94 @@ func newKeyedLimiter(perMin int, now func() time.Time) *keyedLimiter {
 	return &keyedLimiter{perMin: perMin, now: now, windows: map[string]*rateWindow{}}
 }
 
-func (l *keyedLimiter) allow(key string) bool {
+func (l *keyedLimiter) allow(key string) bool { return l.take(key) != nil }
+
+// take counts a request and returns the window that counted it, or nil when the limit is reached.
+func (l *keyedLimiter) take(key string) *rateWindow {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	return l.takeLocked(key)
+}
+
+func (l *keyedLimiter) takeLocked(key string) *rateWindow {
 	t := l.now()
 	win, ok := l.windows[key]
 	if !ok || t.Sub(win.start) >= time.Minute {
-		if !ok && len(l.windows) >= limiterMaxKeys {
+		if !ok && len(l.windows) >= limiterMaxKeys && (l.lastPrune.IsZero() || t.Before(l.lastPrune) || t.Sub(l.lastPrune) >= time.Minute) {
 			l.pruneLocked(t)
+			l.lastPrune = t
 		}
-		l.windows[key] = &rateWindow{start: t, count: 1}
-		return true
+		win = &rateWindow{start: t, count: 1}
+		l.windows[key] = win
+		return win
 	}
 	if win.count >= l.perMin {
-		return false
+		return nil
 	}
 	win.count++
-	return true
+	return win
+}
+
+// allowAuthenticated binds a fingerprint only after successful authentication.
+func (l *keyedLimiter) allowAuthenticated(key string, fingerprint [sha256.Size]byte, valid bool) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	win := l.takeLocked(key)
+	allowed := win != nil
+	if !allowed {
+		win = l.windows[key]
+	}
+	if valid && win != nil {
+		found := false
+		for i := 0; i < win.credentialCount; i++ {
+			if win.credentials[i] == fingerprint {
+				found = true
+				break
+			}
+		}
+		if !found {
+			win.credentials[win.credentialNext] = fingerprint
+			win.credentialNext = (win.credentialNext + 1) % len(win.credentials)
+			if win.credentialCount < len(win.credentials) {
+				win.credentialCount++
+			}
+		}
+	}
+	return allowed
+}
+
+func (l *keyedLimiter) exhaustedWithCredential(key string, fingerprint [sha256.Size]byte) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	win, ok := l.windows[key]
+	// shortcut: a recently revoked credential may receive 429 until this window ends; upgrade with cross-instance revocation invalidation.
+	if !ok || win.count < l.perMin || l.now().Sub(win.start) >= time.Minute {
+		return false
+	}
+	for i := 0; i < win.credentialCount; i++ {
+		if win.credentials[i] == fingerprint {
+			return true
+		}
+	}
+	return false
+}
+
+// exhausted reports whether allow would refuse key now. It does not count a request.
+func (l *keyedLimiter) exhausted(key string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	win, ok := l.windows[key]
+	return ok && win.count >= l.perMin && l.now().Sub(win.start) < time.Minute
+}
+
+// refund takes back one request that take counted in win. A later window of the same key is not touched.
+func (l *keyedLimiter) refund(win *rateWindow) {
+	if win == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	win.count--
 }
 
 // pruneLocked drops windows whose fixed window has fully elapsed. Callers hold l.mu.

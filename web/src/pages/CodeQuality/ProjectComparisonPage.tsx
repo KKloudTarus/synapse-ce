@@ -17,7 +17,7 @@ interface CompareTarget {
   kind: 'default' | 'long_lived' | 'short_lived' | 'pull_request'
 }
 
-type Direction = 'better' | 'worse' | 'same'
+type Direction = 'better' | 'worse' | 'same' | 'unavailable'
 
 /** A single metric compared across the two sides, with the direction the change moved quality. */
 interface MetricRow {
@@ -40,7 +40,7 @@ function percentDisplay(metric: PercentageMetric): string {
 
 /** ratingDirection: a lower grade letter is better (A best, E worst), so a head grade below the base improved. */
 function ratingDirection(base: RatingMetric, head: RatingMetric): Direction {
-  if (base.grade == null || head.grade == null) return 'same'
+  if (base.availability !== 'available' || head.availability !== 'available' || base.grade == null || head.grade == null) return 'unavailable'
   const b = GRADE_RANK[base.grade]
   const h = GRADE_RANK[head.grade]
   if (h < b) return 'better'
@@ -51,7 +51,7 @@ function ratingDirection(base: RatingMetric, head: RatingMetric): Direction {
 /** percentDirection: for a metric where higher is better (coverage, hotspots reviewed) pass higherIsBetter=true;
  * for duplications, where lower is better, pass false. */
 function percentDirection(base: PercentageMetric, head: PercentageMetric, higherIsBetter: boolean): Direction {
-  if (base.value == null || head.value == null) return 'same'
+  if (base.availability !== 'available' || head.availability !== 'available' || base.value == null || head.value == null) return 'unavailable'
   if (head.value === base.value) return 'same'
   const rose = head.value > base.value
   return rose === higherIsBetter ? 'better' : 'worse'
@@ -266,6 +266,9 @@ function MetricDiff({ baseLabel, headLabel, base, head }: { baseLabel: string; h
 }
 
 function ChangeCell({ direction }: { direction: Direction }) {
+  if (direction === 'unavailable') {
+    return <span className="text-xs text-tertiary" title="A metric value is missing for at least one target">Unavailable</span>
+  }
   if (direction === 'same') {
     return (
       <span className="inline-flex items-center justify-end gap-1 text-tertiary" title="No change">

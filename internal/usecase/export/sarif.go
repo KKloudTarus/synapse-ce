@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
@@ -36,9 +37,21 @@ type SARIFLog struct {
 }
 
 type SARIFRun struct {
-	Tool       SARIFTool      `json:"tool"`
-	Results    []SARIFResult  `json:"results"`
-	Properties map[string]any `json:"properties,omitempty"`
+	Tool        SARIFTool         `json:"tool"`
+	Invocations []SARIFInvocation `json:"invocations,omitempty"`
+	Results     []SARIFResult     `json:"results"`
+	Properties  map[string]any    `json:"properties,omitempty"`
+}
+
+// SARIFInvocation carries what the run has to say about itself, such as results it left out.
+type SARIFInvocation struct {
+	ExecutionSuccessful        bool                `json:"executionSuccessful"` // required by SARIF
+	ToolExecutionNotifications []SARIFNotification `json:"toolExecutionNotifications,omitempty"`
+}
+
+type SARIFNotification struct {
+	Level   string    `json:"level"` // "none", "note", "warning" or "error"
+	Message SARIFText `json:"message"`
 }
 
 type SARIFTool struct {
@@ -159,11 +172,16 @@ type SARIFThreadFlowLocation struct {
 // SARIFOptions carries optional run metadata and per-finding resolvers.
 type SARIFOptions struct {
 	RunProperties map[string]any
+	// Notifications tell a reader of the document what its results do not show. Without any, the run has
+	// no invocation.
+	Notifications []SARIFNotification
 	// Manifest returns the repo-relative manifest/lockfile that declares a dependency finding's
 	// component, so the result gets a physical location a code-scanning UI can annotate. "" when unknown.
 	Manifest func(finding.Finding) string
 	// Fix returns the version that remediates a dependency finding. "" when there is no fix or it is unknown.
 	Fix func(finding.Finding) string
+	// Undecided returns the reason codes of a finding whose reachability could not be decided, or none.
+	Undecided func(finding.Finding) []string
 	// AIGateExemption returns policy metadata only when the finding's exemption has already passed the
 	// server-owned authorization re-check. SARIF renders it as an external accepted suppression while
 	// retaining the result. Advisory or review-required opinions must return false.
@@ -176,6 +194,11 @@ type SARIFOptions struct {
 	// finding's byte-offset columns can be converted to SARIF's UTF-16 columns. Without it, or when the
 	// line cannot be read, a result keeps only its line numbers: the exporter never guesses columns.
 	SourceLine func(file string, line int) (string, bool)
+	// Image carries the scanned container image's identity when the findings come from an image scan,
+	// and is nil otherwise. It names the platform, manifest digest and (for a multi-platform tag) index
+	// digest on the run and on every result, and scopes the per-platform fingerprints: the same advisory
+	// on linux/amd64 and linux/arm64 is two findings with two remediation paths, not one.
+	Image *sbom.ImageInfo
 }
 
 // spdxLicenseList is the license reference that resolves for every id. A per-license page exists but its
@@ -341,7 +364,14 @@ func securitySeverity(sev shared.Severity) string {
 // SARIF ingest keys an approved binding on it), so a decision recorded against one result would follow
 // every result sharing the value. A key that more than one finding carries therefore gets no fingerprint at
 // all: such a result is still valid, and is told apart by its rule and location instead.
-func findingFingerprints(findings []finding.Finding) map[string]string {
+//
+// imagePlatform scopes the hash when set: the same advisory on two platforms of one multi-arch image is
+// two results with different remediation paths, so it must never share a fingerprint. The platform, not
+// the manifest digest, is used: the digest changes with every build, and a fingerprint must stay the same
+// for the same finding across builds so approvals and code-scanning state follow it. An empty platform
+// (non-image scans, or an image whose platform is unknown) hashes the bare key, the pre-image behavior,
+// byte for byte.
+func findingFingerprints(findings []finding.Finding, imagePlatform string) map[string]string {
 	count := make(map[string]int, len(findings))
 	for _, f := range findings {
 		if key := strings.TrimSpace(f.DedupKey); key != "" {
@@ -351,18 +381,42 @@ func findingFingerprints(findings []finding.Finding) map[string]string {
 	out := make(map[string]string, len(count))
 	for key, n := range count {
 		if n == 1 {
-			sum := sha256.Sum256([]byte(key))
+			sum := sha256.Sum256([]byte(fingerprintPreimage(key, imagePlatform)))
 			out[key] = hex.EncodeToString(sum[:])
 		}
 	}
 	return out
 }
 
+// sarifImagePlatform returns the platform of the scanned image, or "" when it is unknown. The image's own
+// config supplies the text and it is copied into every result, so anything that is not a platform name,
+// such as a very long value or one with control characters, counts as unknown.
+func sarifImagePlatform(img *sbom.ImageInfo) string {
+	return sbom.DeclaredImage{Platform: img.PlatformString()}.Valid().Platform
+}
+
+// fingerprintPreimage returns the bytes a fingerprint hashes. Only a non-empty platform adds the
+// platform scope, so legacy (imageless) fingerprints are unchanged.
+func fingerprintPreimage(key, imagePlatform string) string {
+	imagePlatform = strings.TrimSpace(imagePlatform)
+	if imagePlatform == "" {
+		return key
+	}
+	return key + "\x00platform:" + imagePlatform
+}
+
 func buildSARIF(findings []finding.Finding, version string, opts SARIFOptions) *SARIFLog {
 	rules := make([]SARIFRule, 0)
 	seen := map[string]bool{}
 	results := make([]SARIFResult, 0, len(findings))
-	fingerprints := findingFingerprints(findings)
+	// Image attribution is computed once: the platform scopes fingerprints, and the platform and
+	// digest(s) are stamped on the run and every result. All empty for a non-image scan.
+	imagePlatform, imageDigest := "", ""
+	if opts.Image != nil {
+		imagePlatform = sarifImagePlatform(opts.Image)
+		imageDigest = strings.TrimSpace(opts.Image.Digest)
+	}
+	fingerprints := findingFingerprints(findings, imagePlatform)
 
 	for _, f := range findings {
 		p := parseDedup(f.DedupKey)
@@ -457,7 +511,7 @@ func buildSARIF(findings []finding.Finding, version string, opts SARIFOptions) *
 			// An advisory is not in the rule catalog, so it would otherwise carry only an id, a title and
 			// an NVD link. The finding's own description is the advisory summary and already names the
 			// release that fixes it, so it fills the same two fields a catalog rule gets.
-			if rule.FullDescription == nil {
+			if rule.FullDescription == nil && f.Kind != finding.KindSecret {
 				if desc := strings.TrimSpace(f.Description); desc != "" {
 					rule.FullDescription = &SARIFText{Text: desc}
 				}
@@ -485,6 +539,12 @@ func buildSARIF(findings []finding.Finding, version string, opts SARIFOptions) *
 		if fingerprint, ok := fingerprints[strings.TrimSpace(f.DedupKey)]; ok {
 			res.PartialFingerprints = map[string]string{sarifFingerprintKey: fingerprint}
 		}
+		for key, value := range imageResultProperties(imagePlatform, imageDigest, opts.Image) {
+			res.Properties[key] = value
+		}
+		if revision := secretHistoryRevision(f); revision != "" {
+			res.Properties["synapse.historyRevision"] = revision
+		}
 		if codeFlows := sarifDataFlows(f.DataFlow); len(codeFlows) > 0 {
 			res.CodeFlows = codeFlows
 			res.Properties["synapse.dataFlowLanguage"] = f.DataFlow.Language
@@ -499,6 +559,12 @@ func buildSARIF(findings []finding.Finding, version string, opts SARIFOptions) *
 			// consumer separate/deprioritize deps the app never references (priority already reflects it).
 			res.Properties["componentReachability"] = f.ClassReachability
 		}
+		if opts.Undecided != nil {
+			if reasons := opts.Undecided(f); len(reasons) > 0 {
+				res.Properties["reachability"] = string(LabelUndecided)
+				res.Properties["reachabilityReasons"] = reasons
+			}
+		}
 		if !structuredRule && p.component != "" && opts.Fix != nil {
 			// Only dependency (SCA) findings have a fix version; the p.component gate makes that structural
 			// rather than relying on the resolver returning "". Surface it as a property and inline in the
@@ -507,6 +573,13 @@ func buildSARIF(findings []finding.Finding, version string, opts SARIFOptions) *
 				res.Properties["fixedVersion"] = fix
 				res.Message.Text = f.Title + " (fixed in " + fix + ")"
 			}
+		}
+		// An image scan names the platform it was found on, in the message a reader and the SARIF ingest
+		// both see, so two platforms of one image stay two observations end to end. The digest stays in
+		// the result properties only: in the message it would change a fingerprintless result's identity
+		// with every build.
+		if suffix := imageAttributionSuffix(imagePlatform); suffix != "" {
+			res.Message.Text += suffix
 		}
 		// Minimal-upgrade remediation (D3.8): the direct dependencies to bump to remove a transitive vuln.
 		// It rides on the finding itself, so no resolver is needed; a code-scanning consumer gets the
@@ -542,6 +615,10 @@ func buildSARIF(findings []finding.Finding, version string, opts SARIFOptions) *
 		results = append(results, res)
 	}
 
+	var invocations []SARIFInvocation
+	if len(opts.Notifications) > 0 {
+		invocations = []SARIFInvocation{{ExecutionSuccessful: true, ToolExecutionNotifications: opts.Notifications}}
+	}
 	return &SARIFLog{
 		Schema:  sarifSchema,
 		Version: sarifVersion,
@@ -552,10 +629,70 @@ func buildSARIF(findings []finding.Finding, version string, opts SARIFOptions) *
 				InformationURI: infoURI,
 				Rules:          rules,
 			}},
-			Results:    results,
-			Properties: opts.RunProperties,
+			Invocations: invocations,
+			Results:     results,
+			Properties:  imageRunProperties(opts.RunProperties, imagePlatform, imageDigest, opts.Image),
 		}},
 	}
+}
+
+// imageAttributionSuffix is the deterministic message marker naming the scanned platform,
+// " [<platform>]", and empty when the platform is unknown: the pre-image message byte for byte.
+func imageAttributionSuffix(platform string) string {
+	if platform == "" {
+		return ""
+	}
+	return " [" + platform + "]"
+}
+
+// imageRunProperties returns the run-level properties with the scanned image's identity added.
+// The caller's map is cloned, never mutated: a caller that reuses its RunProperties across exports
+// (the CLI builds one map per scan, but nothing guarantees that) must not observe another scan's
+// image stamped onto it. Only non-empty values are set; without an image the map is returned as is.
+func imageRunProperties(runProperties map[string]any, platform, digest string, img *sbom.ImageInfo) map[string]any {
+	if img == nil {
+		return runProperties
+	}
+	props := make(map[string]any, len(runProperties)+3)
+	for k, v := range runProperties {
+		props[k] = v
+	}
+	if platform != "" {
+		props["synapse.imagePlatform"] = platform
+	}
+	if digest != "" {
+		props["synapse.imageDigest"] = digest
+	}
+	if index := strings.TrimSpace(img.IndexDigest); index != "" {
+		props["synapse.imageIndexDigest"] = index
+	}
+	if img.IndexPlatform != "" {
+		props["synapse.imageIndexPlatform"] = img.IndexPlatform
+	}
+	return props
+}
+
+// imageResultProperties is the per-result form of the image attribution, or nil without an image.
+// The same values the run carries, so a consumer reading one result sees the platform without
+// consulting the run.
+func imageResultProperties(platform, digest string, img *sbom.ImageInfo) map[string]any {
+	if img == nil {
+		return nil
+	}
+	props := map[string]any{}
+	if platform != "" {
+		props["synapse.imagePlatform"] = platform
+	}
+	if digest != "" {
+		props["synapse.imageDigest"] = digest
+	}
+	if index := strings.TrimSpace(img.IndexDigest); index != "" {
+		props["synapse.imageIndexDigest"] = index
+	}
+	if img.IndexPlatform != "" {
+		props["synapse.imageIndexPlatform"] = img.IndexPlatform
+	}
+	return props
 }
 
 // firstPartyFindingLoc prefers producer-owned structured identity because a
@@ -643,6 +780,69 @@ func sarifDataFlows(trace *finding.DataFlowTrace) []SARIFCodeFlow {
 	return []SARIFCodeFlow{{ThreadFlows: []SARIFThreadFlow{{Locations: locations}}}}
 }
 
+// parseSecretHistoryLocation splits a secret-history suffix of the form "<file>:<line>:history" or
+// "<file>:<line>:history:<revision>" into its validated legacy site and introducing revision. A
+// malformed site or a revision that is not a git object id is rejected so unsafe keys fail closed.
+func parseSecretHistoryLocation(value string) (site, revision string, isHistory bool) {
+	if candidate, ok := strings.CutSuffix(value, ":history"); ok {
+		if _, _, valid := validatedLegacyLocation(candidate); valid {
+			return candidate, "", true
+		}
+		return "", "", false
+	}
+	idx := strings.LastIndex(value, ":history:")
+	if idx <= 0 {
+		return "", "", false
+	}
+	revision = value[idx+len(":history:"):]
+	if !isGitObjectID(revision) {
+		return "", "", false
+	}
+	site = value[:idx]
+	if _, _, valid := validatedLegacyLocation(site); !valid {
+		return "", "", false
+	}
+	return site, revision, true
+}
+
+// isGitObjectID accepts 7 to 64 hex digits, an abbreviated or full SHA-1 or SHA-256 id. The history
+// scanner only writes full commit ids, so a crafted key cannot put arbitrary text into the revision property.
+func isGitObjectID(value string) bool {
+	if len(value) < 7 || len(value) > 64 {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
+			return false
+		}
+	}
+	return true
+}
+
+// secretHistoryRevision returns the validated introducing revision carried by a secret-history dedup
+// key, or "" when the finding is not a validated secret-history key. It reads only the structural dedup
+// key, never Description.
+func secretHistoryRevision(f finding.Finding) string {
+	rest, has := strings.CutPrefix(f.DedupKey, "secret:")
+	if !has {
+		return ""
+	}
+	if f.RuleKey != "" {
+		if rest, has = strings.CutPrefix(rest, f.RuleKey+":"); !has {
+			return ""
+		}
+	} else if _, after, found := strings.Cut(rest, ":"); found {
+		rest = after
+	} else {
+		return ""
+	}
+	if _, revision, isHistory := parseSecretHistoryLocation(rest); isHistory {
+		return revision
+	}
+	return ""
+}
+
 func legacyLocationForRule(key, ruleID string) (file string, line int, ok bool) {
 	var rest string
 	for _, kind := range []string{"cq:sast:", "cq:quality:", "cq:reliability:", "sast:", "secret:", "misconfig:"} {
@@ -655,13 +855,22 @@ func legacyLocationForRule(key, ruleID string) (file string, line int, ok bool) 
 	if !has {
 		return "", 0, false
 	}
-	return validatedLegacyLocation(location)
+	if file, line, ok = validatedLegacyLocation(location); ok {
+		return file, line, true
+	}
+	if strings.HasPrefix(key, "secret:") {
+		if site, _, isHistory := parseSecretHistoryLocation(location); isHistory {
+			return validatedLegacyLocation(site)
+		}
+	}
+	return "", 0, false
 }
 
 // firstPartyLoc parses a legacy first-party finding dedup key of the form
 // "<kind>:<ruleID>:<file>:<line>" or "cq:<kind>:<ruleID>:<file>:<line>" into the engine rule id
 // and its physical file:line. Legacy rule ids and trailing lines never contain ':', so a file path that does
-// is recovered as the middle join. Returns ok=false for SCA "vuln:...", "license:...", or malformed keys.
+// is recovered as the middle join. Secret-history keys recover the site before ":history" so rows stored
+// before structured source locations keep a location. Returns ok=false for SCA "vuln:...", "license:...", or malformed keys.
 func firstPartyLoc(key string) (ruleID, file string, line int, ok bool) {
 	var rest string
 	matched := false
@@ -678,7 +887,13 @@ func firstPartyLoc(key string) (ruleID, file string, line int, ok bool) {
 	if separator <= 0 || separator == len(rest)-1 {
 		return "", "", 0, false
 	}
-	file, line, ok = validatedLegacyLocation(rest[separator+1:])
+	location := rest[separator+1:]
+	file, line, ok = validatedLegacyLocation(location)
+	if !ok && strings.HasPrefix(key, "secret:") {
+		if site, _, isHistory := parseSecretHistoryLocation(location); isHistory {
+			file, line, ok = validatedLegacyLocation(site)
+		}
+	}
 	if !ok {
 		return "", "", 0, false
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -58,14 +59,18 @@ func (a *fakeApplier) Apply(_ context.Context, engagementID shared.ID, r dastver
 	return judgment.Judgment{ID: r.JudgmentID, EngagementID: engagementID, Capability: judgment.CapSAST, State: judgment.StateConfirmed, EvidenceScore: r.Score}, nil
 }
 
-func admittedAction(t *testing.T, mode agent.ApprovalMode, risk agent.RiskClass) safety.AdmittedAction {
+func admittedAction(t *testing.T, mode agent.ApprovalMode, risk agent.RiskClass, targets ...string) safety.AdmittedAction {
 	t.Helper()
+	target := "https://app.acme.test/search?q=synapse-canary"
+	if len(targets) > 0 {
+		target = targets[0]
+	}
 	now := time.Unix(1_700_000_000, 0).UTC()
 	eng, _ := engagement.New("eng-1", "", "Acme", "Acme", now)
 	eng.Status = engagement.StatusActive
 	from, to := now.Add(-time.Hour), now.Add(time.Hour)
 	_ = eng.SetAuthorizationWindow(&from, &to, "UTC", now)
-	eng.Scope = engagement.Scope{InScope: []engagement.Target{{Kind: engagement.TargetURL, Value: "https://app.acme.test/search?q=synapse-canary"}}}
+	eng.Scope = engagement.Scope{InScope: []engagement.Target{{Kind: engagement.TargetURL, Value: target}}}
 	repo := memory.NewEngagementRepository()
 	if err := repo.Create(context.Background(), eng); err != nil {
 		t.Fatal(err)
@@ -90,7 +95,7 @@ func admittedAction(t *testing.T, mode agent.ApprovalMode, risk agent.RiskClass)
 	p := agent.ProposedAction{
 		ID: "act-1", SessionID: "sess-1", EngagementID: "eng-1",
 		Tool: ToolRunDASTVerifier, Action: ActionSafeHTTPProbe,
-		Target: engagement.Target{Kind: engagement.TargetURL, Value: "https://app.acme.test/search?q=synapse-canary"},
+		Target: engagement.Target{Kind: engagement.TargetURL, Value: target},
 		Argv:   []string{"curl", "https://app.acme.test/search?q=synapse-canary"},
 		Risk:   risk,
 	}
@@ -266,6 +271,27 @@ func TestExecuteSealsDurableVerdictUnderRunResultID(t *testing.T) {
 			sealed, ok, err := svc.evidence.LookupSealedByID(context.Background(), "eng-1", got.Evidence)
 			if err != nil || !ok || sealed.Kind != ports.DASTResultEvidenceKind {
 				t.Fatalf("sealed verdict not found by id: ok=%v kind=%q err=%v", ok, sealed.Kind, err)
+			}
+		})
+	}
+}
+
+func TestExecuteRefusesPreviouslyApprovedAddress(t *testing.T) {
+	for _, runID := range []shared.ID{"", "broker-run"} {
+		t.Run(string(runID), func(t *testing.T) {
+			runner := &fakeRunner{}
+			svc := newServiceForTest(t, runner, &fakeApplier{})
+			svc.resolve = func(context.Context, string) ([]netip.Addr, error) {
+				t.Fatal("address reached resolution")
+				return nil, nil
+			}
+			raw := "https://203.0.113.10/search?q=synapse-canary"
+			_, err := svc.Execute(context.Background(), admittedAction(t, agent.ModeManual, agent.RiskIntrusive, raw), Probe{JudgmentID: "j-1", URL: raw, RunID: runID})
+			if !errors.Is(err, shared.ErrValidation) || !strings.Contains(err.Error(), "DAST verifier probe must use a host name") {
+				t.Fatalf("want hostname refusal, got %v", err)
+			}
+			if runner.spec.Name != "" {
+				t.Fatal("address reached tool runner")
 			}
 		})
 	}

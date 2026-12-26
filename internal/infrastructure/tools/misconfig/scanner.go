@@ -11,6 +11,7 @@
 package misconfig
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -218,6 +219,8 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 	var tfConfigs, tfVarFiles []tfInputFile
 	// kustomizationDirs lists the kustomizations the walk saw, by directory, for the disabled case.
 	var kustomizationDirs []string
+	// charts lists the Helm charts that rendered or that the report names as not rendered, by directory.
+	var charts []string
 	count := 0         // config files actually scanned
 	walked := 0        // total tree entries visited
 	truncated := false // set when a cap stopped the walk, so the caller never reads a bounded scan as complete
@@ -286,6 +289,9 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 			result := scanHelmChart(ctx, s.helmRun, s.helmDir, s.helmBin, filepath.Dir(path), relDir)
 			out = append(out, result.findings...)
 			result.findings = nil
+			if !IsHelmLibraryChart(path) {
+				charts = append(charts, relDir)
+			}
 			mergeK8sScanResult(&kubernetes, result)
 			return nil
 		}
@@ -331,7 +337,13 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 			// A manifest that a SUCCESSFUL kustomize render already covered (an explicit resource in a root's
 			// closure) is patched in the render, so scanning it raw as well would double-count the resource.
 			if !kustomizeCovered[path] {
-				mergeK8sScanResult(&kubernetes, scanKubernetes(rel, data))
+				result := scanKubernetes(ctx, rel, data)
+				if isHelmTemplate(rel, charts) {
+					// The chart stands for its templates: its render was read, or the report names it. The
+					// walk reads Chart.yaml before the directories beside it.
+					result.partialLists, result.unevaluated = nil, nil
+				}
+				mergeK8sScanResult(&kubernetes, result)
 			}
 		case cfgTerraform:
 			// Defer: Terraform is evaluated per module directory after the walk, so a child module sees the
@@ -388,6 +400,15 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 	if n := len(tfWorkspace.skippedCallSites); n > 0 {
 		noteUnassessed(n, "the Terraform module call-site budget was reached, so those callers' configurations were not evaluated: "+tfNameSites(tfWorkspace.skippedCallSites))
 	}
+	if n := len(kubernetes.partialLists); n > 0 {
+		noteUnassessed(n, "a Kubernetes object or List item could not be read, so it was not evaluated: "+tfNameSites(kubernetes.partialLists))
+	}
+	if n := len(kubernetes.unfinished); n > 0 {
+		noteUnassessed(n, "a Kubernetes object takes too much work to read, usually because its aliases repeat, so that object was not evaluated: "+tfNameSites(kubernetes.unfinished))
+	}
+	unresolved := append(tfUnresolved, kubernetes.unevaluated...)
+	slices.Sort(unresolved)
+	unresolved = slices.Compact(unresolved)
 	out = append(out, kubernetes.findings...)
 	out = append(out, networkPolicyFindings(kubernetes)...)
 	out = append(out, secretReaderFindings(kubernetes)...)
@@ -396,7 +417,7 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 		UnrenderedCharts:   kubernetes.chartRenderFailures,
 		ChartRenderReasons: kubernetes.chartRenderReasons,
 		Truncated:          truncated,
-		UnresolvedInputs:   tfUnresolved,
+		UnresolvedInputs:   unresolved,
 		UnassessedInputs:   unassessed,
 		UnassessedReasons:  unassessedReasons,
 		Unreadable:         unreadable,
@@ -542,24 +563,52 @@ func looksKubernetes(data []byte) bool {
 // looksKubernetesJSONRoot reports whether the document's own root declares a Kubernetes object, either
 // directly or as a List of them.
 func looksKubernetesJSONRoot(data []byte) bool {
-	var root map[string]json.RawMessage
-	if err := json.Unmarshal(data, &root); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
 		return false
 	}
-	var apiVersion, kind string
-	if json.Unmarshal(root["apiVersion"], &apiVersion) != nil || apiVersion == "" {
+	var apiVersion, kind, armSchema, armContent bool
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		key, ok := tok.(string)
+		if !ok {
+			return false
+		}
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			return false
+		}
+		switch key {
+		case "apiVersion":
+			var v string
+			if json.Unmarshal(raw, &v) == nil && v != "" {
+				apiVersion = true
+			}
+		case "kind":
+			var v string
+			if json.Unmarshal(raw, &v) == nil && v != "" {
+				kind = true
+			}
+		case "$schema":
+			armSchema = true
+		case "contentVersion":
+			armContent = true
+		}
+	}
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('}') {
 		return false
 	}
-	if json.Unmarshal(root["kind"], &kind) != nil || kind == "" {
+	if _, err := dec.Token(); err != io.EOF {
 		return false
 	}
 	// An ARM template declares its own schema and contentVersion at the root; a Kubernetes object does not.
-	if _, arm := root["$schema"]; arm {
-		if _, versioned := root["contentVersion"]; versioned {
-			return false
-		}
+	if armSchema && armContent {
+		return false
 	}
-	return true
+	return apiVersion && kind
 }
 
 // looksCloudFormation is a cheap pre-filter for a CloudFormation template: it declares the format version

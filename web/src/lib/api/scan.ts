@@ -129,6 +129,7 @@ export function mapScanJob(r: any): ScanJob {
     kind: r.kind ?? '',
     status: r.status ?? 'running',
     stage: r.stage ?? '',
+    queueState: r.queue_state ?? undefined,
     progress: r.progress ?? 0,
     startedAt: r.started_at ?? null,
     finishedAt: r.finished_at ?? null,

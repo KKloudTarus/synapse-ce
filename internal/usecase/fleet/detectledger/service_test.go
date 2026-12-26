@@ -1637,7 +1637,7 @@ func TestIngestCorrelationProgressExhaustionIsAudited(t *testing.T) {
 		t.Fatalf("correlator calls = %d, want budget %d", calls, correlationIterationBudget)
 	}
 	e, ok := h.audit.last[correlationExhaustedAuditName]
-	if !ok || e.Metadata["reason"] != "iteration_budget_exhausted" || e.Metadata["budget"] != fmt.Sprint(correlationIterationBudget) || e.Metadata["engagement"] != "eng-1" {
+	if !ok || e.Metadata["reason"] != "iteration_budget_exhausted" || e.Metadata["budget"] != fmt.Sprint(correlationIterationBudget) || e.Metadata["engagement"] != "eng-1" || e.Metadata["sealed"] != "1" {
 		t.Fatalf("progress exhaustion not auditable: %+v (actions %v)", e, h.audit.actions)
 	}
 }
@@ -1728,7 +1728,7 @@ func TestCorrelationRunsAreBoundedAcrossEngagements(t *testing.T) {
 	release := make(chan struct{})
 	const engagements = 20
 	for i := range engagements {
-		runs.schedule(context.Background(), "system", "t1", shared.ID(fmt.Sprintf("eng-%d", i)), func(context.Context, string) {
+		runs.schedule(context.Background(), "system", 1, "t1", shared.ID(fmt.Sprintf("eng-%d", i)), func(context.Context, string, int) {
 			mu.Lock()
 			running++
 			peak = max(peak, running)

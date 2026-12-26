@@ -116,8 +116,9 @@ jobs:
           tag="${RELEASE_TAG}"
           test -n "${tag}"
           mkdir -p ./tarball ./tarball/extract
-          # goreleaser name_template is synapse_<ver>_Linux_<arch>.tar.gz; glob the arch string so this
-          # is robust whether goreleaser emits amd64 or x86_64.
-          gh release download "${tag}" --dir ./tarball --pattern 'synapse_*_Linux_*.tar.gz'
-          tar -xzf ./tarball/synapse_*_Linux_*.tar.gz -C ./tarball/extract
+          # The runner is amd64. The name follows the synapse-cli archive in .goreleaser.yaml.
+          gh release download "${tag}" --dir ./tarball --pattern "synapse-cli_*_linux_amd64.tar.gz"
+          tar -xzf ./tarball/synapse-cli_*_linux_amd64.tar.gz -C ./tarball/extract
           ./scripts/release/smoke-scan.sh ./tarball/extract
+          # Exits 3 when the helper was built without its parser.
+          ./tarball/extract/synapse-ast metrics ./scripts > /dev/null

@@ -12,6 +12,8 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
+// ProjectArchiveStore writes uploads to <dir>/<projectID><ext>. The tenant does not change the path:
+// bindings stored before the tenant reached this store must keep naming the same file.
 type ProjectArchiveStore struct {
 	dir      string
 	maxBytes int64
@@ -33,7 +35,7 @@ func archiveExtension(name string) string {
 	return ""
 }
 
-func (s *ProjectArchiveStore) Save(ctx context.Context, projectID shared.ID, filename string, src io.Reader) (string, error) {
+func (s *ProjectArchiveStore) Save(ctx context.Context, _ shared.ID, projectID shared.ID, filename string, src io.Reader) (string, error) {
 	ext := archiveExtension(filename)
 	if projectID.IsZero() || ext == "" {
 		return "", fmt.Errorf("%w: uploaded source must be .zip, .tar.gz, or .tgz", shared.ErrValidation)
@@ -74,7 +76,7 @@ func (s *ProjectArchiveStore) Save(ctx context.Context, projectID shared.ID, fil
 	return filepath.Abs(final)
 }
 
-func (s *ProjectArchiveStore) Delete(_ context.Context, projectID shared.ID) error {
+func (s *ProjectArchiveStore) Delete(_ context.Context, _ shared.ID, projectID shared.ID) error {
 	for _, ext := range []string{".tar.gz", ".tgz", ".zip"} {
 		if err := os.Remove(filepath.Join(s.dir, projectID.String()+ext)); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("delete project upload: %w", err)

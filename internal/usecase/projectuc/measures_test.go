@@ -92,7 +92,7 @@ func TestGetMeasures(t *testing.T) {
 	}
 
 	t.Run("root all domains", func(t *testing.T) {
-		res, err := svc.GetMeasures(ctx, "tenant", "project", "", nil, 50, "")
+		res, err := svc.GetMeasures(ctx, "tenant", "project", "", "", nil, 50, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -108,14 +108,14 @@ func TestGetMeasures(t *testing.T) {
 	})
 
 	t.Run("coupling domain exposes project maxima and module boundary", func(t *testing.T) {
-		root, err := svc.GetMeasures(ctx, "tenant", "project", "", []string{"coupling"}, 50, "")
+		root, err := svc.GetMeasures(ctx, "tenant", "project", "", "", []string{"coupling"}, 50, "")
 		if err != nil {
 			t.Fatal(err)
 		}
 		if root.Node.Coupling == nil || root.Node.Coupling.Efferent.Value == nil || *root.Node.Coupling.Efferent.Value != 1 {
 			t.Fatalf("root coupling=%+v", root.Node.Coupling)
 		}
-		src, err := svc.GetMeasures(ctx, "tenant", "project", "src", []string{"coupling"}, 50, "")
+		src, err := svc.GetMeasures(ctx, "tenant", "project", "", "src", []string{"coupling"}, 50, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -125,7 +125,7 @@ func TestGetMeasures(t *testing.T) {
 	})
 
 	t.Run("repeatable domain filtering and deduplication", func(t *testing.T) {
-		res, err := svc.GetMeasures(ctx, "tenant", "project", "", []string{"size", "coverage", "size"}, 50, "")
+		res, err := svc.GetMeasures(ctx, "tenant", "project", "", "", []string{"size", "coverage", "size"}, 50, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -135,14 +135,14 @@ func TestGetMeasures(t *testing.T) {
 	})
 
 	t.Run("invalid domain", func(t *testing.T) {
-		_, err := svc.GetMeasures(ctx, "tenant", "project", "", []string{"size", "foo"}, 50, "")
+		_, err := svc.GetMeasures(ctx, "tenant", "project", "", "", []string{"size", "foo"}, 50, "")
 		if err == nil {
 			t.Fatalf("expected error")
 		}
 	})
 
 	t.Run("empty domain defaults to all", func(t *testing.T) {
-		res, err := svc.GetMeasures(ctx, "tenant", "project", "", []string{}, 50, "")
+		res, err := svc.GetMeasures(ctx, "tenant", "project", "", "", []string{}, 50, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -152,7 +152,7 @@ func TestGetMeasures(t *testing.T) {
 	})
 
 	t.Run("issue availability reason mapping", func(t *testing.T) {
-		res, err := svc.GetMeasures(ctx, "tenant", "project", "src/b.go", nil, 50, "")
+		res, err := svc.GetMeasures(ctx, "tenant", "project", "", "src/b.go", nil, 50, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -179,7 +179,7 @@ func TestGetMeasures(t *testing.T) {
 	})
 
 	t.Run("directory ordering pagination", func(t *testing.T) {
-		res1, err := svc.GetMeasures(ctx, "tenant", "project", "src", nil, 1, "")
+		res1, err := svc.GetMeasures(ctx, "tenant", "project", "", "src", nil, 1, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -190,7 +190,7 @@ func TestGetMeasures(t *testing.T) {
 			t.Fatalf("expected next cursor")
 		}
 
-		res2, err := svc.GetMeasures(ctx, "tenant", "project", "src", nil, 50, *res1.Children.NextCursor)
+		res2, err := svc.GetMeasures(ctx, "tenant", "project", "", "src", nil, 50, *res1.Children.NextCursor)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -204,7 +204,7 @@ func TestGetMeasures(t *testing.T) {
 
 	t.Run("cursor mismatch", func(t *testing.T) {
 		cursor := &MeasureCursor{Version: 1, AnalysisID: "a1", Path: "src", LastKindRank: 1, LastChildPath: "src/unknown"}
-		_, err := svc.GetMeasures(ctx, "tenant", "project", "src", nil, 50, cursor.Encode(svc.cursorSecret))
+		_, err := svc.GetMeasures(ctx, "tenant", "project", "", "src", nil, 50, cursor.Encode(svc.cursorSecret))
 		if err == nil {
 			t.Fatalf("expected error for mismatch")
 		}
@@ -212,7 +212,7 @@ func TestGetMeasures(t *testing.T) {
 
 	t.Run("cross-project cursor rejection", func(t *testing.T) {
 		cursor := &MeasureCursor{Version: 1, AnalysisID: "a2", Path: "src", LastKindRank: 1, LastChildPath: "src/unknown"}
-		_, err := svc.GetMeasures(ctx, "tenant", "project", "src", nil, 50, cursor.Encode(svc.cursorSecret))
+		_, err := svc.GetMeasures(ctx, "tenant", "project", "", "src", nil, 50, cursor.Encode(svc.cursorSecret))
 		if err == nil {
 			t.Fatalf("expected error for cross-project cursor")
 		}
@@ -221,21 +221,21 @@ func TestGetMeasures(t *testing.T) {
 	t.Run("signed cursor tampering", func(t *testing.T) {
 		cursor := &MeasureCursor{Version: 1, AnalysisID: "a1", Path: "src", LastKindRank: 1, LastChildPath: "src/z-dir"}
 		encoded := cursor.Encode([]byte("fake-secret"))
-		_, err := svc.GetMeasures(ctx, "tenant", "project", "src", nil, 50, encoded)
+		_, err := svc.GetMeasures(ctx, "tenant", "project", "", "src", nil, 50, encoded)
 		if err == nil {
 			t.Fatalf("expected error for tampered cursor")
 		}
 	})
 
 	t.Run("canonical path rejection", func(t *testing.T) {
-		_, err := svc.GetMeasures(ctx, "tenant", "project", "src/../src", nil, 50, "")
+		_, err := svc.GetMeasures(ctx, "tenant", "project", "", "src/../src", nil, 50, "")
 		if err == nil {
 			t.Fatalf("expected error for non-canonical path")
 		}
 	})
 
 	t.Run("file children always empty", func(t *testing.T) {
-		res, err := svc.GetMeasures(ctx, "tenant", "project", "src/a.go", nil, 50, "")
+		res, err := svc.GetMeasures(ctx, "tenant", "project", "", "src/a.go", nil, 50, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -245,7 +245,7 @@ func TestGetMeasures(t *testing.T) {
 	})
 
 	t.Run("zero/unavailable complexity and duplication", func(t *testing.T) {
-		res, err := svc.GetMeasures(ctx, "tenant", "project", "", []string{"complexity", "duplication"}, 50, "")
+		res, err := svc.GetMeasures(ctx, "tenant", "project", "", "", []string{"complexity", "duplication"}, 50, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -272,7 +272,7 @@ func TestGetMeasures(t *testing.T) {
 			},
 		}
 		analyses.Save(ctx, a4)
-		res, err := svc.GetMeasures(ctx, "tenant", "p4", "", []string{"coverage"}, 50, "")
+		res, err := svc.GetMeasures(ctx, "tenant", "p4", "", "", []string{"coverage"}, 50, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -305,7 +305,7 @@ func TestGetMeasures(t *testing.T) {
 					NewCodeCoverage: tc.metric,
 				},
 			})
-			res, err := svc.GetMeasures(ctx, "tenant", key, "", []string{"coverage"}, 50, "")
+			res, err := svc.GetMeasures(ctx, "tenant", key, "", "", []string{"coverage"}, 50, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -322,7 +322,7 @@ func TestGetMeasures(t *testing.T) {
 			ID: "a-measured", TenantID: "tenant", ProjectID: string(pn.ID), CreatedAt: time.Now(),
 			Snapshot: measure.Snapshot{Nodes: []measure.Node{{Path: "", Kind: measure.NodeProject}}, NewCodeCoverage: measure.DecimalMetric{Availability: measure.AvailabilityAvailable, Value: &v}},
 		})
-		res, err := svc.GetMeasures(ctx, "tenant", key, "", []string{"coverage"}, 50, "")
+		res, err := svc.GetMeasures(ctx, "tenant", key, "", "", []string{"coverage"}, 50, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -345,7 +345,7 @@ func TestGetMeasures(t *testing.T) {
 			},
 		}
 		analyses.Save(ctx, a5)
-		res, err := svc.GetMeasures(ctx, "tenant", "p5", "", []string{"size"}, 50, "")
+		res, err := svc.GetMeasures(ctx, "tenant", "p5", "", "", []string{"size"}, 50, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -355,7 +355,7 @@ func TestGetMeasures(t *testing.T) {
 	})
 
 	t.Run("issue/debt root versus path availability", func(t *testing.T) {
-		res, err := svc.GetMeasures(ctx, "tenant", "project", "src", []string{"issues", "debt"}, 50, "")
+		res, err := svc.GetMeasures(ctx, "tenant", "project", "", "src", []string{"issues", "debt"}, 50, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -382,14 +382,14 @@ func TestGetMeasures(t *testing.T) {
 			},
 		}
 		analyses.Save(ctx, a3)
-		_, err := svc.GetMeasures(ctx, "tenant", "p6", "", nil, 50, "")
+		_, err := svc.GetMeasures(ctx, "tenant", "p6", "", "", nil, 50, "")
 		if err == nil {
 			t.Fatalf("expected error for corrupt rating Z")
 		}
 	})
 
 	t.Run("response internal-data leakage", func(t *testing.T) {
-		res, err := svc.GetMeasures(ctx, "tenant", "project", "", nil, 50, "")
+		res, err := svc.GetMeasures(ctx, "tenant", "project", "", "", nil, 50, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -432,7 +432,7 @@ func TestGetMeasures(t *testing.T) {
 		analyses.Save(ctx, a2)
 
 		cursor := &MeasureCursor{Version: 1, AnalysisID: "a1-pinned", Path: "src", LastKindRank: 2, LastChildPath: "src/unknown"}
-		res, err := svc.GetMeasures(ctx, "tenant", "p7", "src", nil, 50, cursor.Encode(svc.cursorSecret))
+		res, err := svc.GetMeasures(ctx, "tenant", "p7", "", "src", nil, 50, cursor.Encode(svc.cursorSecret))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -442,7 +442,7 @@ func TestGetMeasures(t *testing.T) {
 	})
 
 	t.Run("not found", func(t *testing.T) {
-		_, err := svc.GetMeasures(ctx, "tenant", "project", "missing", nil, 50, "")
+		_, err := svc.GetMeasures(ctx, "tenant", "project", "", "missing", nil, 50, "")
 		if err != shared.ErrNotFound {
 			t.Fatalf("missing path err=%v, want ErrNotFound", err)
 		}
@@ -450,7 +450,7 @@ func TestGetMeasures(t *testing.T) {
 
 	t.Run("not analyzed", func(t *testing.T) {
 		_, _ = svc.Create(ctx, CreateInput{TenantID: "tenant", CreatedBy: "alice", Name: "P2", Key: "p2", SourceBinding: project.SourceBinding{Kind: project.SourceLocal, Value: "/repo2"}})
-		res, err := svc.GetMeasures(ctx, "tenant", "p2", "", nil, 50, "")
+		res, err := svc.GetMeasures(ctx, "tenant", "p2", "", "", nil, 50, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -561,7 +561,7 @@ func TestGetMeasures_Postgres(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res, err := svc.GetMeasures(ctx, tenant, "project-pg", "", nil, 50, "")
+	res, err := svc.GetMeasures(ctx, tenant, "project-pg", "", "", nil, 50, "")
 	if err != nil {
 		t.Logf("FAILED: GetMeasures PG err: %v", err)
 		t.Fatalf("GetMeasures PG err: %v", err)
@@ -680,13 +680,13 @@ func TestCursorSecretValidation(t *testing.T) {
 		})
 
 		// svc1 generates a cursor
-		res1, err := svc1.GetMeasures(ctx, "t", "p", "src", nil, 1, "")
+		res1, err := svc1.GetMeasures(ctx, "t", "p", "", "src", nil, 1, "")
 		if err != nil || res1.Children.NextCursor == nil {
 			t.Fatalf("svc1: %v %v", err, res1)
 		}
 
 		// svc2 (same key, fresh instance) can decode the cursor
-		res2, err := svc2.GetMeasures(ctx, "t", "p", "src", nil, 50, *res1.Children.NextCursor)
+		res2, err := svc2.GetMeasures(ctx, "t", "p", "", "src", nil, 50, *res1.Children.NextCursor)
 		if err != nil {
 			t.Fatalf("svc2 failed to use cursor from svc1: %v", err)
 		}
@@ -710,35 +710,35 @@ func TestGetMeasures_LimitValidation(t *testing.T) {
 	})
 
 	t.Run("limit 0 rejected", func(t *testing.T) {
-		_, err := svc.GetMeasures(ctx, "t", "p", "", nil, 0, "")
+		_, err := svc.GetMeasures(ctx, "t", "p", "", "", nil, 0, "")
 		if !errors.Is(err, shared.ErrValidation) {
 			t.Fatalf("expected ErrValidation, got %v", err)
 		}
 	})
 
 	t.Run("limit -1 rejected", func(t *testing.T) {
-		_, err := svc.GetMeasures(ctx, "t", "p", "", nil, -1, "")
+		_, err := svc.GetMeasures(ctx, "t", "p", "", "", nil, -1, "")
 		if !errors.Is(err, shared.ErrValidation) {
 			t.Fatalf("expected ErrValidation, got %v", err)
 		}
 	})
 
 	t.Run("limit 201 rejected", func(t *testing.T) {
-		_, err := svc.GetMeasures(ctx, "t", "p", "", nil, 201, "")
+		_, err := svc.GetMeasures(ctx, "t", "p", "", "", nil, 201, "")
 		if !errors.Is(err, shared.ErrValidation) {
 			t.Fatalf("expected ErrValidation, got %v", err)
 		}
 	})
 
 	t.Run("limit 50 accepted", func(t *testing.T) {
-		_, err := svc.GetMeasures(ctx, "t", "p", "", nil, 50, "")
+		_, err := svc.GetMeasures(ctx, "t", "p", "", "", nil, 50, "")
 		if err != nil {
 			t.Fatalf("expected no error for limit 50: %v", err)
 		}
 	})
 
 	t.Run("limit 200 accepted", func(t *testing.T) {
-		_, err := svc.GetMeasures(ctx, "t", "p", "", nil, 200, "")
+		_, err := svc.GetMeasures(ctx, "t", "p", "", "", nil, 200, "")
 		if err != nil {
 			t.Fatalf("expected no error for limit 200: %v", err)
 		}

@@ -1,6 +1,6 @@
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
-import { mapRatingGaps } from '../../lib/api/code-quality'
+import { mapRatingGaps } from '../../lib/ratingGaps'
 import type { ProjectGateInfo, ProjectGateResult, RatingGap } from '../../lib/types'
 import { GateEvidence, GateStatus, describeRatingGap, ratingGapFailed } from './qualityPresentation'
 
@@ -29,6 +29,11 @@ describe('rating gap presentation', () => {
   it('names each missing check with its status and reason', () => {
     expect(describeRatingGap(failed)).toBe('This grade counts only the checks that ran. Missing: bug check failed (analysis failed).')
     expect(describeRatingGap(notRequested)).toBe('This grade counts only the checks that ran. Missing: structural check not requested.')
+  })
+
+  it('calls a check that covered part of its input incomplete', () => {
+    const capped: RatingGap = { dimension: 'security', missing: [{ check: 'static_analysis', status: 'failed', reason: 'truncated' }] }
+    expect(describeRatingGap(capped)).toBe('This grade counts only the checks that ran. Missing: static analysis incomplete.')
   })
 
   it('treats only unavailable and failed checks as an incomplete grade', () => {

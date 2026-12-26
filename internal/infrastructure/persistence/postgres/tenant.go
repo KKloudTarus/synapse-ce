@@ -64,13 +64,26 @@ func (runner *TenantTransactionRunner) RunIndependent(ctx context.Context, tenan
 // and mapping the empty string to NULL means a connection reused outside WithTenant still denies
 // rather than exposing default-tenant rows.
 func WithTenant(ctx context.Context, pool *pgxpool.Pool, tenantID string, fn func(pgx.Tx) error) (err error) {
+	return withTenantOptions(ctx, pool, tenantID, pgx.TxOptions{}, fn)
+}
+
+func withTenantOptions(ctx context.Context, pool *pgxpool.Pool, tenantID string, options pgx.TxOptions, fn func(pgx.Tx) error) (err error) {
 	if bound, ok := ctx.Value(tenantTransactionKey{}).(tenantTransaction); ok {
 		if bound.tenantID != tenantID {
 			return fmt.Errorf("%w: nested tenant transaction mismatch", shared.ErrValidation)
 		}
+		if options.IsoLevel == pgx.RepeatableRead {
+			var isolation string
+			if err := bound.tx.QueryRow(ctx, `SHOW transaction_isolation`).Scan(&isolation); err != nil {
+				return err
+			}
+			if isolation != "repeatable read" && isolation != "serializable" {
+				return fmt.Errorf("%w: repeatable read tenant transaction is required", shared.ErrValidation)
+			}
+		}
 		return normalizePersistenceError(fn(bound.tx))
 	}
-	tx, err := pool.Begin(ctx)
+	tx, err := pool.BeginTx(ctx, options)
 	if err != nil {
 		return fmt.Errorf("rls: begin tx: %w", err)
 	}

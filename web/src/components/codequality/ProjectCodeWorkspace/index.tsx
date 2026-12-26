@@ -45,6 +45,7 @@ export function ProjectCodeWorkspace({
   diff,
   selectedPath,
   selectedFindingId,
+  selectedLine = null,
   view,
   onSelectFile,
   onSelectFinding,
@@ -53,12 +54,14 @@ export function ProjectCodeWorkspace({
   onRetrySource,
   sourceError,
   diffError,
+  diffGone = false,
 }: {
   index: ProjectCodeFileIndex
   source: ProjectCodeFileView | null
   diff: ProjectCodeDiffResponse | null
   selectedPath: string | null
   selectedFindingId: string | null
+  selectedLine?: number | null
   view: ProjectCodeView
   onSelectFile: (path: string) => void
   onSelectFinding: (finding: ProjectCodeFinding | null) => void
@@ -67,6 +70,7 @@ export function ProjectCodeWorkspace({
   onRetrySource: () => void
   sourceError: string | null
   diffError: string | null
+  diffGone?: boolean
 }) {
   const [search, setSearch] = useState('')
   const [changedOnly, setChangedOnly] = useState(false)
@@ -88,11 +92,14 @@ export function ProjectCodeWorkspace({
     [source],
   )
   const selectedFinding = findings.find((finding) => finding.id === selectedFindingId) ?? null
-  const selectedFile = index.files.find((file) => file.path === selectedPath) ?? null
+  // The index leaves generated files out, but a finding can be in one.
+  const selectedFile = index.files.find((file) => file.path === selectedPath) ?? (source?.file.path === selectedPath ? source.file : null)
   const contentError = view === 'source' ? sourceError : diffError
 
   const workspaceStatus = !selectedFile
     ? 'No source file selected'
+    : selectedFile.sourceReason === 'withheld'
+      ? `${selectedFile.path}: ${unavailableHint(selectedFile, index.analysisId)}`
     : contentError
       ? `${selectedFile.path}: ${contentError}`
       : view === 'source' && !source || view !== 'source' && !diff
@@ -198,12 +205,18 @@ export function ProjectCodeWorkspace({
             findings={findings}
             onView={onView}
           />
-          {!selectedFile ? (
+          {!selectedFile && selectedPath && contentError ? (
+            <PaneError message={contentError} onRetry={onRetrySource} />
+          ) : !selectedFile && selectedPath ? (
+            <CodeSkeleton />
+          ) : !selectedFile ? (
             <EmptyState
               icon={FileCode2}
               title="Select a source file"
               hint="Choose a captured file to inspect the immutable analysis snapshot."
             />
+          ) : selectedFile.sourceReason === 'withheld' ? (
+            <Unavailable file={selectedFile} analysisId={index.analysisId} />
           ) : view === 'source' ? (
             !selectedFile.sourceAvailable ? (
               <Unavailable file={selectedFile} analysisId={index.analysisId} />
@@ -216,12 +229,13 @@ export function ProjectCodeWorkspace({
                 source={source}
                 findings={findings}
                 selectedFinding={selectedFinding}
+                selectedLine={selectedLine}
                 onSelectFinding={onSelectFinding}
                 onNavigateLine={onNavigateLine}
               />
             )
           ) : diffError ? (
-            <PaneError message={diffError} onRetry={onRetrySource} />
+            <PaneError message={diffError} onRetry={diffGone ? undefined : onRetrySource} />
           ) : diff ? (
             <DiffPane diff={diff} split={view === 'split'} filename={selectedFile.path} />
           ) : (
@@ -430,15 +444,18 @@ function SourcePane({
   source,
   findings,
   selectedFinding,
+  selectedLine,
   onSelectFinding,
   onNavigateLine,
 }: {
   source: ProjectCodeFileView
   findings: ProjectCodeFinding[]
   selectedFinding: ProjectCodeFinding | null
+  selectedLine: number | null
   onSelectFinding: (finding: ProjectCodeFinding | null) => void
   onNavigateLine?: (line: number) => void
 }) {
+  const targetLine = !selectedFinding ? selectedLine : null
   const parent = useRef<HTMLDivElement>(null)
 
   const byLine = useMemo(() => {
@@ -463,12 +480,13 @@ function SourcePane({
   })
 
   useEffect(() => {
-    if (!selectedFinding) return
-    const index = source.lines.findIndex((line) => line.number === selectedFinding.location.startLine)
+    const start = selectedFinding?.location.startLine ?? targetLine
+    if (start === null) return
+    const index = source.lines.findIndex((line) => line.number === start)
     if (index >= 0) {
       virtual.scrollToIndex(index, { align: 'center' })
     }
-  }, [selectedFinding, source.lines, virtual])
+  }, [selectedFinding, source.lines, targetLine, virtual])
 
   const items = virtual.getVirtualItems()
   const visible = items.length ? items : source.lines.map((_, index) => ({ index, size: rowHeight, start: index * rowHeight }))
@@ -566,9 +584,10 @@ function SourcePane({
             const lineFindings = byLine[line.number] ?? []
             const hasFinding = lineFindings.length > 0
             const isHighlightLine =
-              !!selectedFinding &&
-              line.number >= selectedFinding.location.startLine &&
-              line.number <= selectedFinding.location.endLine
+              line.number === targetLine ||
+              (!!selectedFinding &&
+                line.number >= selectedFinding.location.startLine &&
+                line.number <= selectedFinding.location.endLine)
             // A line that carries a finding but isn't the currently-selected one still needs to stand out —
             // otherwise a vulnerable line reads identically to a clean one (only a tiny gutter marker set it
             // apart). Tint the whole row + a red rail, the way SonarQube/GitHub flag an issue line.
@@ -627,8 +646,8 @@ function SourcePane({
                         className={cn(
                           'flex size-4.5 items-center justify-center rounded-full text-[10px] font-extrabold shadow-2xs transition-all',
                           selectedFinding && lineFindings.some((f) => f.id === selectedFinding.id)
-                            ? 'bg-error-primary text-white ring-2 ring-error-primary/40'
-                            : 'bg-error-primary/20 text-error-primary ring-1 ring-inset ring-error-primary/40 hover:bg-error-primary hover:text-white',
+                            ? 'bg-error-solid text-white ring-2 ring-error-primary/40'
+                            : 'bg-error-primary/20 text-error-primary ring-1 ring-inset ring-error-primary/40 hover:bg-error-solid hover:text-white',
                         )}
                       >
                         {lineFindings.length}
@@ -1142,6 +1161,8 @@ export function unavailableHint(file: ProjectCodeFile, analysisId: string): stri
     case 'binary':
     case 'non_utf8':
       return 'This file is not UTF-8 text, so the snapshot keeps no rendered copy.'
+    case 'withheld':
+      return 'The project shows source code only. The source policy hides the content of this file.'
     case null:
     case '':
       return 'Source was not retained for this immutable analysis.'
@@ -1160,13 +1181,13 @@ function Unavailable({ file, analysisId }: { file: ProjectCodeFile; analysisId: 
   )
 }
 
-function PaneError({ message, onRetry }: { message: string; onRetry: () => void }) {
+function PaneError({ message, onRetry }: { message: string; onRetry?: () => void }) {
   return (
     <div className="m-4 rounded-xl border border-error-primary/30 bg-error-primary/10 p-4">
       <p className="text-sm text-error-primary font-medium">{message}</p>
-      <Button className="mt-3" variant="secondary" onClick={onRetry}>
+      {onRetry && <Button className="mt-3" variant="secondary" onClick={onRetry}>
         Retry
-      </Button>
+      </Button>}
     </div>
   )
 }

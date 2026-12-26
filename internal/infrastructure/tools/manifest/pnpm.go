@@ -3,9 +3,8 @@ package manifest
 import (
 	"strings"
 
-	"gopkg.in/yaml.v3"
-
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/ownsbom"
 )
 
 // Reuse the owned parser's exact snapshot traversal from the checksum pass.
@@ -49,7 +48,8 @@ type pnpmDep struct {
 // parsePnpmScopes recovers direct scope from a partial lock with only importers.
 func parsePnpmScopes(data []byte) map[string]string {
 	var lock pnpmLock
-	if yaml.Unmarshal(data, &lock) != nil {
+	root, err := ownsbom.PnpmProjectDocument(data)
+	if err != nil || root.Decode(&lock) != nil {
 		return nil
 	}
 	best := map[string]string{} // name@version -> most-production scope seen

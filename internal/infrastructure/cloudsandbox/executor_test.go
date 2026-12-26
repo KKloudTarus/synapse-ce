@@ -156,6 +156,53 @@ func TestExecutorClassifiesAuthorizationScopeMismatchAsForbidden(t *testing.T) {
 	}
 }
 
+// A helper that is killed at the timeout loses everything it read, so it must be told to stop earlier.
+func TestExecutorTellsTheHelperWhenToStop(t *testing.T) {
+	runner := &runnerStub{}
+	executor, err := New(runner, nilVault{}, "synapse-cspm", 5, 3*time.Minute, 1<<20, map[cloudposture.Provider][]string{cloudposture.ProviderAWS: {"organizations.us-east-1.amazonaws.com"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := time.Now()
+	if _, _, err = executor.EnumerateCloud(context.Background(), ports.CloudScope{EngagementID: "eng", Provider: cloudposture.ProviderAWS, Root: "o-test", ScopeKey: "aws:organizations/o-test", CredentialRef: "aws-prod", EgressExecutionKind: "cspm", EgressExecutionID: "run-1", Authorize: func(context.Context, ports.CloudOperation) error { return nil }}); err != nil {
+		t.Fatal(err)
+	}
+	var input struct {
+		Deadline time.Time `json:"deadline"`
+	}
+	if err := json.Unmarshal(runner.spec.Stdin, &input); err != nil {
+		t.Fatal(err)
+	}
+	if kill := before.Add(runner.spec.Timeout); !input.Deadline.Before(kill.Add(-10*time.Second)) || input.Deadline.Before(kill.Add(-20*time.Second)) {
+		t.Errorf("deadline = %s, want about 15s before the timeout at %s", input.Deadline, kill)
+	}
+}
+
+func TestHelperDeadline(t *testing.T) {
+	now := time.Now()
+	for name, tc := range map[string]struct {
+		timeout, run, want time.Duration
+	}{
+		"default timeout":     {3 * time.Minute, 0, 165 * time.Second},
+		"short timeout":       {10 * time.Second, 0, 9 * time.Second},
+		"run ends much later": {3 * time.Minute, 15 * time.Minute, 165 * time.Second},
+		"run ends first":      {20 * time.Minute, 15 * time.Minute, 14 * time.Minute},
+		"run is about to end": {3 * time.Minute, 50 * time.Second, 45 * time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			if tc.run != 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithDeadline(ctx, now.Add(tc.run))
+				defer cancel()
+			}
+			if got := helperDeadline(ctx, now, tc.timeout).Sub(now); got != tc.want {
+				t.Errorf("deadline in %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
 type nilVault struct{}
 
 func (nilVault) Resolve(context.Context, shared.ID, string) ([]byte, error)      { return nil, nil }

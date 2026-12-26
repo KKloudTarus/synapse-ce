@@ -8,7 +8,7 @@ import { ProjectSourceFindings } from './ProjectSourceFindings'
 let projectKey = 'payments'
 
 vi.mock('../../lib/api', () => ({ api: { listProjectSourceFindings: vi.fn(), getProjectSourceFinding: vi.fn(), updateProjectSourceFindingStatus: vi.fn(), me: vi.fn() } }))
-vi.mock('./CodeQualityProject', () => ({ useProjectRouteContext: () => ({ projectKey }) }))
+vi.mock('./CodeQualityProject', () => ({ ProjectScopeNote: () => null, useProjectRouteContext: () => ({ projectKey, branch: 'main' }) }))
 vi.mock('../EngagementDetail/components/TicketsPanel', () => ({ TicketsPanel: (props: { projectKey: string; findingId: string }) => <p data-testid="ticket-scope">{props.projectKey}:{props.findingId}</p> }))
 
 const finding = (id: string, overrides: Partial<ProjectSourceFinding> = {}): ProjectSourceFinding => ({

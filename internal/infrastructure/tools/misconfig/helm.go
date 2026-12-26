@@ -63,6 +63,9 @@ func scanHelmChart(ctx context.Context, runner ports.ToolRunner, direct bool, he
 			// (--unshare-all, no interface at all) rather than a filtered veth – stronger, and it does not
 			// depend on the egress applier being present. This neutralizes Helm's Sprig getHostByName.
 		})
+		if rendererNotStarted(ctx, res, err) {
+			return failed(notStartedReason(helmBin, helmNotFound, helmNotStarted))
+		}
 		if err != nil || res.ExitCode != 0 {
 			return failed(helmFailureReason(res.Stderr))
 		}
@@ -70,9 +73,6 @@ func scanHelmChart(ctx context.Context, runner ports.ToolRunner, direct bool, he
 	case direct:
 		// Trusted-local (CLI) direct exec, matching the CLI's maven/gradle posture. Output is capped
 		// DURING capture so a chart rendering gigabytes cannot OOM the process before a post-hoc cap.
-		if _, err := exec.LookPath(helmBin); err != nil {
-			return failed("the helm binary was not found, so the chart's values were not applied")
-		}
 		cctx, cancel := context.WithTimeout(ctx, helmRenderTimeout)
 		defer cancel()
 		cmd := exec.CommandContext(cctx, helmBin, args...)
@@ -81,6 +81,9 @@ func scanHelmChart(ctx context.Context, runner ports.ToolRunner, direct bool, he
 		stderr.max = maxHelmStderrBytes
 		cmd.Stdout, cmd.Stderr = cw, &stderr
 		if err := cmd.Run(); err != nil {
+			if rendererNotStarted(cctx, ports.ToolResult{}, err) {
+				return failed(notStartedReason(helmBin, helmNotFound, helmNotStarted))
+			}
 			return failed(helmFailureReason(stderr.buf.Bytes()))
 		}
 		rendered = cw.buf.Bytes()
@@ -92,8 +95,26 @@ func scanHelmChart(ctx context.Context, runner ports.ToolRunner, direct bool, he
 	if len(rendered) > maxRenderedBytes {
 		rendered = rendered[:maxRenderedBytes]
 	}
-	return scanKubernetesFrom(filepath.ToSlash(filepath.Join(relDir, "Chart.yaml")), rendered,
-		helmOriginIndex(chartDir, relDir, rendered))
+	return scanKubernetesFrom(ctx, filepath.ToSlash(filepath.Join(relDir, "Chart.yaml")), rendered,
+		helmOriginIndex(ctx, chartDir, relDir, rendered))
+}
+
+// isHelmTemplate reports whether rel is a template of one of the charts, or of a subchart in one of them. Any other
+// file below a chart directory is not part of the render.
+func isHelmTemplate(rel string, charts []string) bool {
+	for _, dir := range charts {
+		within := rel
+		if dir != "" {
+			var below bool
+			if within, below = strings.CutPrefix(rel, dir+"/"); !below {
+				continue
+			}
+		}
+		if strings.HasPrefix(within, "templates/") || strings.HasPrefix(within, "charts/") && strings.Contains(within, "/templates/") {
+			return true
+		}
+	}
+	return false
 }
 
 // helmOriginIndex maps each rendered document back to the template that produced it.
@@ -111,12 +132,13 @@ func scanHelmChart(ctx context.Context, runner ports.ToolRunner, direct bool, he
 // The line is resolved inside the named file too. A position in the render stream is a line the source
 // template usually does not have (a 718-line template reported at line 16628), so the document's own `kind:`
 // is located in the template when it appears exactly once there, and line 1 stands otherwise.
-func helmOriginIndex(chartDir, relDir string, rendered []byte) k8sOrigin {
+func helmOriginIndex(ctx context.Context, chartDir, relDir string, rendered []byte) k8sOrigin {
 	type origin struct {
 		path string
 		line int
 	}
 	index := map[string]origin{}
+	steps := newNodeSteps(ctx, len(rendered))
 	aliases := helmDependencyAliases(chartDir)
 	kindLines := map[string]map[string]int{} // source path -> kind -> unique line (0 when ambiguous)
 	for _, chunk := range bytes.Split(rendered, []byte("\n---")) {
@@ -141,23 +163,25 @@ func helmOriginIndex(chartDir, relDir string, rendered []byte) k8sOrigin {
 			}
 		}
 		dec := yaml.NewDecoder(bytes.NewReader(chunk))
-		for {
-			var doc k8sDoc
-			if err := dec.Decode(&doc); err != nil {
+		for ctx.Err() == nil {
+			var node yaml.Node
+			if err := dec.Decode(&node); err != nil {
 				break
 			}
-			key := k8sDocKey(doc)
-			if key == "" {
-				continue
-			}
-			if _, taken := index[key]; taken {
-				continue // first declaration wins; a duplicate key is ambiguous, not better
-			}
-			line := 0
-			if !packaged {
-				line = kindLines[within][doc.Kind]
-			}
-			index[key] = origin{path: rel, line: line}
+			eachK8sObject(steps, &node, func(object k8sObject) {
+				key := k8sDocKey(object.doc)
+				if key == "" {
+					return
+				}
+				if _, taken := index[key]; taken {
+					return // first declaration wins; a duplicate key is ambiguous, not better
+				}
+				line := 0
+				if !packaged {
+					line = kindLines[within][object.doc.Kind]
+				}
+				index[key] = origin{path: rel, line: line}
+			})
 		}
 	}
 	if len(index) == 0 {
@@ -199,11 +223,25 @@ func helmTemplateKindLines(path string) map[string]int {
 	if err != nil || len(data) == 0 || int64(len(data)) > maxFileBytes {
 		return nil
 	}
+	// A List item can open with its kind. An RBAC subject is written the same way, so that form does not count
+	// against a ServiceAccount the template declares.
+	out := templateKindLines(data, "kind:")
+	for kind, line := range templateKindLines(data, "- kind:") {
+		if _, declared := out[kind]; !declared {
+			out[kind] = line
+		} else if kind != "ServiceAccount" {
+			out[kind] = 0
+		}
+	}
+	return out
+}
+
+func templateKindLines(data []byte, prefix string) map[string]int {
 	out := map[string]int{}
 	seen := map[string]int{}
 	for i, raw := range strings.Split(string(data), "\n") {
 		line := strings.TrimSpace(stripYAMLComment(strings.TrimRight(raw, "\r")))
-		rest, ok := strings.CutPrefix(line, "kind:")
+		rest, ok := strings.CutPrefix(line, prefix)
 		if !ok {
 			continue
 		}

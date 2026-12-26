@@ -56,6 +56,12 @@ linters:
         linters:
           - gosec
         text: "G101"
+      # The published closure manifest pins the bytes of the scorer sources, so a rewrite that only
+      # satisfies the linter would need a new manifest revision. firstIndex is checked before use here.
+      - path: internal/usecase/benchcore/performance\.go
+        linters:
+          - gosec
+        text: "G602"
       # Tests may skip error checks and security rules on fixtures, and keep mock scaffolding
       # (unused struct fields / helper funcs) that documents an interface shape.
       - path: _test\.go

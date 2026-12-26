@@ -49,6 +49,20 @@ inputs bypass both cache lookup and storage; generation still runs. With a sandb
 runner, use an absolute Syft path to identify its executable rather than assuming
 the host and sandbox resolve a bare PATH name identically.
 
+## Lockfile digests
+
+A component carries the artifact digests its lockfiles record. When several lockfiles pin one package
+version and record different digests for one algorithm, the component carries none for that algorithm,
+whichever lockfile the scan reads first. Different digests can mean a changed or wrong artifact, so compare
+the lockfiles in the component's locations. The scan gives no warning for this, because the inventory itself
+is complete. With `SYNAPSE_SBOM_PRODUCER=syft`, a digest that Syft leaves out is filled from the lockfiles
+under the same rule. A version that one lockfile splits into several graph nodes, such as pnpm peer variants
+or Bun copies, keeps that lockfile's digest on those nodes.
+
+A Python lockfile lists one digest for each file of a release, and two lockfiles can list different files.
+The component carries the smallest digest that all of them list. If they have no file in common, it carries
+none, although no file has two different digests.
+
 ## Declared requests on dependency links
 
 A dependency row records the version a parent requested for each target beside the
@@ -67,6 +81,37 @@ whose lock records no specifier carries no request either.
 
 The CycloneDX dependency row carries only its endpoints (`ref` and `dependsOn`).
 Requests and declarations are in the native JSON result only.
+An [offline measurement](https://github.com/KKloudTarus/synapse-ce/blob/main/docs/evidence/pnpm-direct-requests/README.md)
+reconciles both exports with the pinned frontend lockfile.
+
+## Ruby gem platform builds
+
+A Gemfile.lock can lock several builds of one gem version, such as the source build
+`nokogiri (1.19.5)` and the precompiled `nokogiri (1.19.5-x86_64-linux-musl)`. Each build
+is its own component, keyed by its locked version with the platform suffix, and keeps the
+dependencies listed under it. Only the source build of nokogiri depends on
+`mini_portile2`.
+
+A dependency line names a gem, not a build. When that gem has several locked builds, the
+edge goes to one of them, in this order:
+
+1. the build for the same platform as the dependent build;
+2. otherwise the generic `ruby` build, the one without a platform suffix;
+3. otherwise the only build, when the gem has one;
+4. otherwise every build, because the lockfile does not say which one applies, when the
+   gem has at most 64 builds and the scan has added at most 100,000 edges this way;
+5. otherwise the first build in version order.
+
+Rule 5 keeps the work linear in the lockfile size. A scanned lockfile is untrusted, and
+linking every dependent build to every build of its dependency is quadratic: 6,000 builds
+of a gem depending on a gem with 6,000 builds would make 36 million edges. The
+limit of 64 leaves room for gems with many platform builds: `sass-embedded` 1.77.8 has 27.
+When rule 5 applies, the scan warns with the number of such dependencies and the names of
+the gems, and reports partial inventory coverage. A build that several lockfiles hold counts
+once.
+
+The order of entries in the lockfile does not change the result. The same edges reach
+dependency paths, the CycloneDX export and the SPDX 2.3 export.
 
 ## Maven profiles, version ranges and mirrors
 
@@ -129,7 +174,10 @@ separately from whether the engine executed. A Helm chart that was not rendered 
 reported as `unrendered_charts`; a Kustomize overlay that was not rendered is reported as
 `analysis_incomplete` with the unassessed input count. Both cases carry a reason naming
 what to enable, and the raw manifests behind them are still scanned, so the findings that
-were available remain. Execution completing never implies that every input was assessed.
+were available remain. A file whose Kubernetes `List` holds an item that could not be read, or a
+Kubernetes object whose aliases take more work to read than the file size allows, is also counted as
+`analysis_incomplete`, with a reason that names the file. Execution completing never implies that
+every input was assessed.
 
 The stored result lists up to 200 unprocessed charts and overlays in `iac_unprocessed_inputs`.
 Each entry gives the directory relative to the scan root, the kind (`helm_chart` or
@@ -138,10 +186,10 @@ inputs inside a container image.
 
 At the cap, the console and CLI show `200+`. The `unrendered_charts` count can include
 charts beyond the first 200 names. The `files_unscanned` count covers both unprocessed
-overlays and other inputs, such as skipped Terraform files. For example, 200 named
-overlays and 230 unscanned files establish a lower bound of 200 overlays. The displays
-call the totals exact only when a single `iac` outcome accounts for every named chart
-and the named overlays account for every unscanned file.
+overlays and other inputs, such as skipped Terraform files and partly read Kubernetes
+lists. For example, 200 named overlays and 230 unscanned files establish a lower bound of
+200 overlays. The displays call the totals exact only when a single `iac` outcome accounts
+for every named chart and the named overlays account for every unscanned file.
 
 The console shows the names beside a scan job only when the stored result carries that
 job's `scan_id`, so a cached result from an older run is never paired with a newer job's
@@ -169,6 +217,18 @@ archives and binary candidates—are counted as inventory gaps. Both bounds and 
 failures clear the inventory's confidence, mark the `inventory` engine's coverage
 partial with `analysis_incomplete`, and add a source warning. The components that
 were cataloged are kept and still match advisories.
+
+## Withheld advisory records
+
+An advisory import withholds a record it cannot merge, for example one that joins two CVE
+identities, and keeps it by source and record id. A scan of a package version the record
+names lists it in `withheld_advisories` and adds a source warning. When the record's ranges
+include the version or cannot be evaluated for it, the `sca` engine's coverage is partial
+with `advisory_withheld`. A version the ranges exclude keeps complete coverage. A later
+import of the record from the same source clears the notice once it merges. So does a catalog that reports
+the record's id and every CVE it names for that version, with the same affected ranges and at least its severity
+and CVSS score. [CLI](cli.md#advisory-sync-optional-owned-store) describes the
+import side.
 
 ## Go build metadata and dependency resolution
 

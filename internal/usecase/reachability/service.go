@@ -49,8 +49,8 @@ func NormalizeSourceProvenance(value SourceProvenance) (SourceProvenance, bool) 
 }
 
 // Result is one symbol's reachability verdict. Path is the proof – a shortest entrypoint→symbol call
-// chain ("main → … → vulnFunc") – present only when Reachable. Provenance is an optional source declaration
-// location for a lexical proof and is never used as a substitute for Path. BlindConstructs names any
+// chain ("main → … → vulnFunc") – present only when Reachable. Provenance is an optional source location
+// for a lexical proof (a local declaration, or the first use of a qualified symbol) and is never used as a substitute for Path. BlindConstructs names any
 // reachable-surface construct the analysis could NOT follow while deciding THIS symbol (reflection, dynamic
 // dispatch beyond its bound, cgo, generated code). A not_reachable Result carrying a blind construct is not a
 // sound proof of absence: the coordinator folds it into the claim so it can never drive an OpenVEX not_affected.
@@ -86,6 +86,9 @@ type Analysis struct {
 	BlindConstructs []string
 	ExecutableView  callgraph.ExecutableView
 	RootKinds       map[string]callgraph.RootKind
+	// SourceComplete is set by a source scanner that read every file. A call that a partial scan did not see may
+	// still be there.
+	SourceComplete bool
 }
 
 // Service answers reachability queries for a target by building its call graph once and querying it.

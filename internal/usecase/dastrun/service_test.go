@@ -294,3 +294,11 @@ func TestRunJobWithoutProberDoesNotClobberWhenStartLost(t *testing.T) {
 		t.Fatalf("worker that lost the claim wrote the run: finishCalls=%d terminWrites=%d", store.finishCalls, store.terminWrites)
 	}
 }
+
+func TestSubmitRefusesAddressProbe(t *testing.T) {
+	svc, _, _ := newHarness(t, &fakeProber{})
+	_, err := svc.Submit(tenantCtx(), "eng-1", "act-1", "alice", dastrunner.Probe{URL: "https://203.0.113.10/"})
+	if !errors.Is(err, shared.ErrValidation) {
+		t.Fatalf("want validation before queueing, got %v", err)
+	}
+}

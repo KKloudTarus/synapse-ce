@@ -66,7 +66,7 @@ dataplane-e2e: ## Run the Phase-A data-plane e2e + failure-matrix + soak harness
 vet: ## Run go vet
 	$(GO) vet ./...
 
-lint: ## Run golangci-lint (install separately)
+lint: ## Run golangci-lint v2.16.0, the CI version (install separately; it must support the go.mod Go version)
 	golangci-lint run
 
 format: ## Format Go code

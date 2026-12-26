@@ -1,3 +1,4 @@
+import { scanCompletion } from '../dastStoredOutcome'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '.'
 
@@ -35,6 +36,17 @@ describe('dast adapters', () => {
     const r = await api.runDastScan('eng-1', 'act-1', { target: 'https://t' })
     expect(r).toMatchObject({ digest: 'abc123', incomplete: false, requestCount: 2, coverageCount: 1 })
     expect(r.proofs[0]).toMatchObject({ checkId: 'xss.reflected', normalizedEndpoint: 'GET /q', hash: 'deadbeef' })
+  })
+
+  it('marks a live active phase that sent no check request, as the stored card does', async () => {
+    const accounting = { preparation_requests: 1, check_requests: 0, points_checked: 0, points_not_applicable: 1, points_already_confirmed: 0, points_not_reached: 0 }
+    const phase_status = { passive: { state: 'complete' }, active: { state: 'complete' } }
+    respond({ phase_status, active: { requests: 1, insertion_points: 1, accounting } })
+    const { phases } = await api.runDastScan('eng-1', 'act-1', { target: 'https://fixture.invalid' })
+    expect(phases.active).toEqual({ state: 'complete', reason: '', noCheckRequests: true })
+    expect(scanCompletion(phases)).toBe('Scan complete. No check request was sent.')
+    respond({ phase_status, active: { requests: 1, insertion_points: 1 } })
+    expect((await api.runDastScan('eng-1', 'act-1', { target: 'https://fixture.invalid' })).phases.active).toEqual({ state: 'complete', reason: '' })
   })
 
   it('prefers recorded phase status to the aggregate and keeps missing legacy phases unknown', async () => {

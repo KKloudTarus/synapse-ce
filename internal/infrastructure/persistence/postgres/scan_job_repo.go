@@ -56,7 +56,7 @@ func NewScanJobStore(pool *pgxpool.Pool) *ScanJobStore {
 var _ ports.ScanJobStore = (*ScanJobStore)(nil)
 var _ ports.HostScanReader = (*ScanJobStore)(nil)
 
-// LatestHostScans reads the active queue once for the fleet. The queue generates its own
+// LatestHostScans reads the latest scan of each engagement, host or not, and the active queue once. The queue generates its own
 // ID, so the scan identity comes from job.id. Retry can refund attempts but keeps the fence.
 func (r *ScanJobStore) LatestHostScans(ctx context.Context, tenantID shared.ID, engagementIDs []shared.ID) (map[shared.ID]*ports.HostScan, error) {
 	out := make(map[shared.ID]*ports.HostScan, len(engagementIDs))
@@ -69,7 +69,7 @@ func (r *ScanJobStore) LatestHostScans(ctx context.Context, tenantID shared.ID, 
 				FROM scan_jobs WHERE engagement_id=e.id
 				ORDER BY started_at DESC,id DESC LIMIT 1
 			) j
-			WHERE e.tenant_id=$1 AND e.host_asset_id IS NOT NULL AND e.id=ANY($2::text[])
+			WHERE e.tenant_id=$1 AND e.id=ANY($2::text[])
 		), active AS MATERIALIZED (
 			-- Only job.id is read. Its key and generated hex value are ASCII.
 			-- LATIN1 maps every nonzero byte, even in a damaged UTF-8 payload.

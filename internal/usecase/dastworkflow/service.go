@@ -9,12 +9,14 @@ package dastworkflow
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/agent"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/dastprobe"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/approval"
@@ -79,12 +81,12 @@ func (s *Service) Propose(ctx context.Context, actor string, engagementID shared
 	}
 	method := probe.NormalizedMethod()
 	probe.URL = strings.TrimSpace(probe.URL)
-	if err := validateDASTURL(probe.URL); err != nil {
+	if err := dastprobe.RequireVerifierHostName(probe.URL); err != nil {
 		return Proposal{}, err
 	}
 	p := agent.ProposedAction{
 		ID:           s.ids.NewID(),
-		SessionID:    shared.ID("dast:" + probe.JudgmentID.String()),
+		SessionID:    verifierSessionID(probe.JudgmentID, actor),
 		EngagementID: engagementID,
 		Tool:         dastrunner.ToolRunDASTVerifier,
 		Action:       dastrunner.ActionSafeHTTPProbe,
@@ -120,19 +122,32 @@ func (s *Service) Decide(ctx context.Context, human string, engagementID, action
 			return agent.ApprovalDecision{}, fmt.Errorf("%w: an active DAST scan must be approved by someone other than its proposer", shared.ErrForbidden)
 		}
 	}
+	if approve && p.Tool == dastrunner.ToolRunDASTVerifier {
+		if proposer, ok := verifierProposer(p.SessionID); !ok || proposer == strings.TrimSpace(human) {
+			return agent.ApprovalDecision{}, errVerifierSelfApproval
+		}
+	}
 	return s.approvals.Decide(ctx, human, actionID, approve, reason)
 }
 
 func (s *Service) Run(ctx context.Context, actor string, engagementID, actionID shared.ID, probe dastrunner.Probe) (dastrunner.Result, error) {
-	p, _, err := s.store.Get(ctx, actionID)
+	p, decision, err := s.store.Get(ctx, actionID)
 	if err != nil {
 		return dastrunner.Result{}, err
 	}
 	if p.EngagementID != engagementID || p.Tool != dastrunner.ToolRunDASTVerifier || p.Action != dastrunner.ActionSafeHTTPProbe {
 		return dastrunner.Result{}, fmt.Errorf("%w: DAST approval not found for this engagement", shared.ErrNotFound)
 	}
+	// The decision may have been recorded before this rule existed or through a route that reaches
+	// the shared approval service directly, so separation of duties is checked again where the probe
+	// is sent. An approval that does not name its proposer cannot show the rule held.
+	if decision.State == agent.ApprovalApproved {
+		if proposer, ok := verifierProposer(p.SessionID); !ok || proposer == decision.DecidedBy {
+			return dastrunner.Result{}, errVerifierSelfApproval
+		}
+	}
 	method := probe.NormalizedMethod()
-	if err := validateDASTURL(probe.URL); err != nil {
+	if err := dastprobe.RequireVerifierHostName(probe.URL); err != nil {
 		return dastrunner.Result{}, err
 	}
 	if len(p.Argv) != 2 || p.Argv[0] != "synapse-dast-probe" || subtle.ConstantTimeCompare([]byte(p.Argv[1]), []byte("--config-sha256="+probeDigest(probe, method))) != 1 {
@@ -229,4 +244,31 @@ func probeDigest(probe dastrunner.Probe, method string) string {
 // validation, so the durable submit edge and the execution edge reject exactly the same URLs.
 func validateDASTURL(raw string) error {
 	return dastrunner.ValidateURL(raw)
+}
+
+var errVerifierSelfApproval = fmt.Errorf("%w: a DAST verifier probe must be approved by someone other than its proposer; propose it again if it was proposed before this rule", shared.ErrForbidden)
+
+const verifierProposerMarker = "#proposer="
+
+// verifierSessionID keeps the judgment the probe verifies and records who proposed it, so a
+// decision can refuse a self-approval. The proposer is base64url encoded, which contains no '#',
+// so the last marker always starts the proposer even when the judgment id contains the marker.
+func verifierSessionID(judgment shared.ID, proposer string) shared.ID {
+	return shared.ID("dast:" + judgment.String() + verifierProposerMarker + base64.RawURLEncoding.EncodeToString([]byte(strings.TrimSpace(proposer))))
+}
+
+func verifierProposer(session shared.ID) (string, bool) {
+	raw := session.String()
+	if !strings.HasPrefix(raw, "dast:") {
+		return "", false
+	}
+	at := strings.LastIndex(raw, verifierProposerMarker)
+	if at < 0 {
+		return "", false
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(raw[at+len(verifierProposerMarker):])
+	if err != nil || len(decoded) == 0 {
+		return "", false
+	}
+	return string(decoded), true
 }

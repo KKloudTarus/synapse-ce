@@ -25,7 +25,7 @@ func TestKustomizeOriginIndexResolvesRenderedDocuments(t *testing.T) {
 	write("api.yaml", "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: api\n  namespace: prod\n")
 	write("worker.yaml", "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: worker\n")
 
-	origin := kustomizeOriginIndex(root, dir)
+	origin := kustomizeOriginIndex(t.Context(), root, dir)
 	if origin == nil {
 		t.Fatal("no origin index built from a kustomization that references two manifests")
 	}

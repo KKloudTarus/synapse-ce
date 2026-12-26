@@ -140,3 +140,60 @@ func TestPNPMHasSnapshotGraph(t *testing.T) {
 		})
 	}
 }
+
+// pnpm 11 and later can write a document for pnpm itself ahead of the project's. The project's document
+// selects the version, and a lock without it is a coverage issue instead of an empty selection.
+func TestPNPMToolingDocumentIsNotTheProject(t *testing.T) {
+	t.Parallel()
+
+	const tooling = `---
+lockfileVersion: '9.0'
+importers:
+  .:
+    configDependencies: {}
+    packageManagerDependencies:
+      pnpm: {specifier: 12.30.1, version: 12.30.1}
+packages:
+  pnpm@12.30.1: {}
+snapshots:
+  pnpm@12.30.1: {}
+`
+	const project = `---
+lockfileVersion: '9.0'
+importers:
+  .:
+    dependencies:
+      lodash: {specifier: 4.17.21, version: 4.17.21}
+packages:
+  lodash@4.17.21: {}
+snapshots:
+  lodash@4.17.21: {}
+`
+	for _, tc := range []struct {
+		name, lock string
+		resolved   bool
+	}{
+		{"both documents", tooling + project, true},
+		{"tooling document alone", tooling, false},
+		{"broken project document", tooling + project + "  broken: [\n", false},
+	} {
+		root := t.TempDir()
+		writeJSON(t, r2bJoin(root, "package.json"), map[string]any{
+			"name": "app", "version": "1.0.0",
+			"dependencies": map[string]string{"lodash": "4.17.21"},
+		})
+		writeFile(t, r2bJoin(root, "pnpm-lock.yaml"), tc.lock)
+		result, err := NewResolver().Resolve(context.Background(), root, twoDepGraph("lodash", "lodash"),
+			docWith("pkg:npm/lodash@4.17.20", "pkg:npm/lodash@4.17.21"))
+		if err != nil {
+			t.Fatalf("%s: resolve: %v", tc.name, err)
+		}
+		got := resolutionsBySpecifier(result.Imports)["lodash"]
+		if resolved := got.Status == jsresolution.StatusComponent && got.Package.Version == "4.17.21"; resolved != tc.resolved {
+			t.Errorf("%s: resolved to %+v", tc.name, got)
+		}
+		if hasCoverageKind(result.Coverage, jsresolution.CoverageUnsupportedPackageManager) == tc.resolved {
+			t.Errorf("%s: coverage issues %+v", tc.name, result.Coverage)
+		}
+	}
+}

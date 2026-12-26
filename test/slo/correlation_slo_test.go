@@ -81,7 +81,7 @@ func TestSLO_CorrelationPipelineIdempotent(t *testing.T) {
 	base := time.Unix(1_700_000_000, 0).UTC()
 	dets := makeDetections(base)
 	incs := &countingIncidents{seen: map[shared.ID]bool{}}
-	svc, err := correlationuc.NewService(fixedDetections{recs: dets}, memory.NewDetectionProvenanceStore(), memory.NewEndpointTimelineStore(), memory.NewCorrelationStateStore(), incs, nil, correlation.Config{Window: time.Hour, MaxPerIncident: 100000, PageSize: 1000}, noopAudit{}, func() time.Time { return base })
+	svc, err := newSLOCorrelation(fixedDetections{recs: dets}, memory.NewDetectionProvenanceStore(), memory.NewEndpointTimelineStore(), memory.NewCorrelationStateStore(), incs, nil, correlation.Config{Window: time.Hour, MaxPerIncident: 100000, PageSize: 1000}, noopAudit{}, func() time.Time { return base })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +244,7 @@ func (failingIncidents) RecordCorrelation(context.Context, []incident.IncidentEv
 // (coverage honesty under chaos).
 func TestSLO_ChaosStoreOutageFailsClosed(t *testing.T) {
 	base := time.Unix(1_700_000_000, 0).UTC()
-	svc, err := correlationuc.NewService(fixedDetections{recs: makeDetections(base)}, memory.NewDetectionProvenanceStore(), memory.NewEndpointTimelineStore(), memory.NewCorrelationStateStore(), failingIncidents{}, nil, correlation.Config{Window: time.Hour, MaxPerIncident: 100000, PageSize: 1000}, noopAudit{}, func() time.Time { return base })
+	svc, err := newSLOCorrelation(fixedDetections{recs: makeDetections(base)}, memory.NewDetectionProvenanceStore(), memory.NewEndpointTimelineStore(), memory.NewCorrelationStateStore(), failingIncidents{}, nil, correlation.Config{Window: time.Hour, MaxPerIncident: 100000, PageSize: 1000}, noopAudit{}, func() time.Time { return base })
 	if err != nil {
 		t.Fatal(err)
 	}

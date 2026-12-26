@@ -113,6 +113,57 @@ func Evaluate(inv Inventory) ([]PostureFinding, error) {
 	return out, nil
 }
 
+// Undecided returns the matches that unread facts leave open: they would exist if every unread fact of a
+// resource were bad. A run must not treat them as resolved.
+func Undecided(inv Inventory) ([]PostureFinding, error) {
+	actual, err := Evaluate(inv)
+	if err != nil {
+		return nil, err
+	}
+	type match struct{ rule, resource string }
+	decided := make(map[match]struct{}, len(actual))
+	for _, f := range actual {
+		decided[match{f.RuleKey, f.ResourceID}] = struct{}{}
+	}
+	unread := func(s State) bool { return s != StateEnabled && s != StateDisabled }
+	var out []PostureFinding
+	drift := func(r Resource, control string) {
+		out = append(out, PostureFinding{RuleKey: RuleIaCLiveDrift, ScopeKey: inv.ScopeKey, ResourceID: r.ID, Control: control})
+	}
+	worst := inv
+	worst.Resources = append([]Resource(nil), inv.Resources...)
+	for i := range worst.Resources {
+		r := &worst.Resources[i]
+		if unread(r.Public) {
+			drift(*r, "public")
+			r.Public = StateEnabled
+		}
+		if unread(r.Encrypted) {
+			drift(*r, "encrypted")
+			r.Encrypted = StateDisabled
+		}
+		if unread(r.PublicNetwork) {
+			r.PublicNetwork = StateEnabled
+		}
+		if !r.PolicyKnown {
+			r.PolicyKnown, r.WildcardAction, r.HighPrivilege = true, true, true
+		}
+		if !r.LastUseKnown {
+			r.LastUseKnown, r.UnusedDays = true, 91
+		}
+	}
+	possible, err := Evaluate(worst)
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range possible {
+		if _, ok := decided[match{f.RuleKey, f.ResourceID}]; !ok {
+			out = append(out, f)
+		}
+	}
+	return out, nil
+}
+
 // DetectDrift compares only explicit, matched control states.
 func DetectDrift(inv Inventory, expectations []Expectation) ([]PostureFinding, []CoverageIssue) {
 	live := make(map[string]State, len(inv.Resources)*2)

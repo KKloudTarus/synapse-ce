@@ -36,6 +36,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
@@ -92,6 +93,7 @@ type Runner struct {
 	bwrap                string                // resolved bwrap path
 	systemdRun           string                // resolved systemd-run path, or "" when its fallback is unavailable
 	directCgroupRoot     string                // systemd-delegated cgroup v2 subtree, or "" when unavailable
+	directCgroupErr      error                 // why directCgroupRoot is empty; nil when the direct cgroup works
 	directCgroupRequired bool                  // immutable direct-cgroup policy; never fall back after direct allocation fails
 	memMax               int64                 // default cgroup memory.max
 	pidsMax              int                   // default cgroup pids.max
@@ -269,24 +271,24 @@ func NewRunnerWithDelegatedCgroupRoot(timeout time.Duration, maxOut int, memMax 
 func newRunner(timeout time.Duration, maxOut int, memMax int64, pidsMax int, delegatedRoot string) (*Runner, error) {
 	bwrap, err := exec.LookPath("bwrap")
 	if err != nil {
-		return nil, fmt.Errorf("%w: bubblewrap (bwrap) not found", ErrUnavailable)
+		return nil, permanentConstruction(fmt.Errorf("%w: bubblewrap (bwrap) not found", ErrUnavailable))
 	}
 	// F1 fail-closed: a sandbox without a syscall filter is NOT a sandbox. If seccomp
 	// cannot be built on this platform, refuse to construct the runner – the caller then
 	// degrades rather than silently running tools with the full syscall table.
 	if !seccompSupported {
-		return nil, fmt.Errorf("%w: seccomp filtering is required but unsupported on this platform", ErrUnavailable)
+		return nil, permanentConstruction(fmt.Errorf("%w: seccomp filtering is required but unsupported on this platform", ErrUnavailable))
 	}
 	filter, err := seccompFile()
 	if err != nil {
-		return nil, fmt.Errorf("%w: seccomp self-check failed: %v", ErrUnavailable, err)
+		return nil, classifyConstruction(fmt.Errorf("%w: seccomp self-check failed: %w", ErrUnavailable, err))
 	}
 	defer func() { _ = filter.Close() }()
 	// Finding bwrap on PATH is insufficient in a container: the runtime seccomp profile or
 	// kernel policy can still deny namespace/mount setup. Exercise the same namespace and
 	// seccomp primitives used for real runs so production startup fails before accepting work.
 	if err := probeBubblewrap(bwrap, filter); err != nil {
-		return nil, fmt.Errorf("%w: bubblewrap isolation self-check failed: %v", ErrUnavailable, err)
+		return nil, classifyConstruction(fmt.Errorf("%w: bubblewrap isolation self-check failed: %w", ErrUnavailable, err))
 	}
 	slots := make(chan int, netnsSlotCount)
 	for i := 0; i < netnsSlotCount; i++ {
@@ -307,19 +309,9 @@ func newRunner(timeout time.Duration, maxOut int, memMax int64, pidsMax int, del
 	} else {
 		cgroupRoot, cgErr = prepareDelegatedCgroupRoot(delegatedRoot, os.Getpid())
 	}
+	r.directCgroupErr = cgErr
 	if cgErr == nil {
-		probeMem := memMax
-		if probeMem <= 0 {
-			probeMem = 1 << 30
-		}
-		probePids := pidsMax
-		if probePids <= 0 {
-			probePids = 512
-		}
-		if cg, probeErr := newRunCgroup(cgroupRoot, r.runSeq.Add(1), probeMem, probePids); probeErr == nil {
-			r.directCgroupRoot = cgroupRoot
-			cg.Close()
-		}
+		r.attachDelegatedCgroup(cgroupRoot)
 	}
 	if sd, err := exec.LookPath("systemd-run"); err == nil && probeSystemdRun(sd) {
 		r.systemdRun = sd
@@ -327,10 +319,55 @@ func newRunner(timeout time.Duration, maxOut int, memMax int64, pidsMax int, del
 	return r, nil
 }
 
+// attachDelegatedCgroup records the delegated subtree only after a probe cgroup with the
+// configured limits can actually be created under it.
+func (r *Runner) attachDelegatedCgroup(cgroupRoot string) {
+	probeMem := r.memMax
+	if probeMem <= 0 {
+		probeMem = 1 << 30
+	}
+	probePids := r.pidsMax
+	if probePids <= 0 {
+		probePids = 512
+	}
+	cg, err := newRunCgroup(cgroupRoot, r.runSeq.Add(1), probeMem, probePids)
+	if err != nil {
+		r.directCgroupErr = err
+		return
+	}
+	r.directCgroupRoot = cgroupRoot
+	cg.Close()
+}
+
 // NewRunnerReady constructs the production runner, retrying until a direct delegated cgroup
 // or verified systemd-run fallback can enforce resource limits, or until ctx expires.
 func NewRunnerReady(ctx context.Context, timeout time.Duration, maxOut int, memMax int64, pidsMax int, interval time.Duration) (*Runner, error) {
 	return newRunnerReady(ctx, timeout, maxOut, memMax, pidsMax, interval, false, NewRunner)
+}
+
+// NewRunnerAwaitingLimits constructs the runner a long-lived process keeps. The first attempt can end
+// without a limiter although the host has one: the bubblewrap self-check may still be leaving the service
+// cgroup, which makes the kernel refuse to enable its controllers. It retries as NewRunnerReady does until
+// ctx expires. If a runner was built but no limiter appeared, it returns that runner: CgroupLimitsEnforced is
+// false, every limited run is refused, and the caller must report it.
+func NewRunnerAwaitingLimits(ctx context.Context, timeout time.Duration, maxOut int, memMax int64, pidsMax int, interval time.Duration) (*Runner, error) {
+	return newRunnerAwaitingLimits(ctx, timeout, maxOut, memMax, pidsMax, interval, NewRunner)
+}
+
+func newRunnerAwaitingLimits(ctx context.Context, timeout time.Duration, maxOut int, memMax int64, pidsMax int, interval time.Duration, construct func(time.Duration, int, int64, int) (*Runner, error)) (*Runner, error) {
+	if memMax <= 0 && pidsMax <= 0 {
+		return construct(timeout, maxOut, memMax, pidsMax) // no limit is configured, so none has to be awaited
+	}
+	var last *Runner
+	ready, err := newRunnerReady(ctx, timeout, maxOut, memMax, pidsMax, interval, false, func(timeout time.Duration, maxOut int, memMax int64, pidsMax int) (*Runner, error) {
+		runner, constructErr := construct(timeout, maxOut, memMax, pidsMax)
+		last = runner
+		return runner, constructErr
+	})
+	if err != nil && last != nil {
+		return last, nil
+	}
+	return ready, err
 }
 
 // NewDirectCgroupRunnerReady constructs a runner that requires a direct delegated cgroup v2
@@ -354,6 +391,64 @@ func newDirectCgroupRunnerReady(ctx context.Context, timeout time.Duration, maxO
 	return newRunnerReady(ctx, timeout, maxOut, memMax, pidsMax, interval, true, construct)
 }
 
+// permanentConstructionError marks a runner construction failure that retrying cannot fix:
+// bubblewrap is missing, seccomp is unsupported, or a self-check failed for a cause that stays.
+// newRunnerReady returns it on the first attempt instead of waiting for cgroup limits.
+type permanentConstructionError struct{ err error }
+
+func (e permanentConstructionError) Error() string { return e.err.Error() }
+
+func (e permanentConstructionError) Unwrap() error { return e.err }
+
+func permanentConstruction(err error) error { return permanentConstructionError{err: err} }
+
+// userNamespaceLimitFile holds how many user namespaces the kernel allows; 0 turns them off.
+const userNamespaceLimitFile = "/proc/sys/user/max_user_namespaces"
+
+// classifyConstruction marks err as permanent unless its cause can clear while the caller waits.
+func classifyConstruction(err error) error {
+	if transientSelfCheck(err, userNamespaceLimitFile) {
+		return err
+	}
+	return permanentConstruction(err)
+}
+
+// transientSelfCheck reports whether a failed self-check can pass on a later attempt: it ran out of time,
+// the host was short of processes, memory, descriptors or space, or something killed the probe. Any cause it
+// does not know counts as a refusal.
+func transientSelfCheck(err error, namespaceLimitFile string) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var exit *exec.ExitError
+	probeExited := errors.As(err, &exit)
+	message := strings.ToLower(err.Error())
+	for _, errno := range []syscall.Errno{syscall.EAGAIN, syscall.ENOMEM, syscall.EMFILE, syscall.ENFILE, syscall.ENOSPC} {
+		// Bubblewrap reports a failed system call only as text, which ends with the C library's name for it.
+		if errors.Is(err, errno) || probeExited && strings.HasSuffix(message, ": "+errno.Error()) {
+			return true
+		}
+	}
+	if !probeExited {
+		return false
+	}
+	if strings.Contains(message, "(enospc)") {
+		// Its own wording for a reached namespace or mount limit. A limit of 0 is a policy, not a shortage.
+		limit, readErr := os.ReadFile(namespaceLimitFile)
+		return readErr != nil || strings.TrimSpace(string(limit)) != "0"
+	}
+	status, ok := exit.Sys().(syscall.WaitStatus)
+	if !ok {
+		return false
+	}
+	signal := status.Signal()
+	if !status.Signaled() {
+		signal = syscall.Signal(status.ExitStatus() - 128) // how bubblewrap reports a signal that ended its child
+	}
+	// SIGSYS (31 on Linux; package syscall has no name for it on Windows) is a seccomp policy's refusal.
+	return signal > 0 && signal < 65 && signal != 31
+}
+
 // newRunnerReady retries construction until its required cgroup limiter is available. The
 // injected constructor keeps readiness policy deterministic in tests without mutable
 // process-wide construction hooks.
@@ -364,7 +459,13 @@ func newRunnerReady(ctx context.Context, timeout time.Duration, maxOut int, memM
 	var lastErr error
 	for {
 		runner, err := construct(timeout, maxOut, memMax, pidsMax)
+		var permanent permanentConstructionError
 		switch {
+		case errors.As(err, &permanent):
+			// Waiting cannot fix a missing bwrap, an unsupported seccomp filter or a refused
+			// isolation probe. Report it now under its own name instead of retrying until the
+			// readiness window closes and blaming cgroup limits.
+			return nil, permanent.err
 		case err != nil:
 			lastErr = err
 		case runner != nil && requireDirect && runner.directCgroupRoot != "":
@@ -392,20 +493,31 @@ func newRunnerReady(ctx context.Context, timeout time.Duration, maxOut int, memM
 	}
 }
 
+// probeBubblewrapArgs is the startup probe argv. It mounts a fresh /proc and a minimal /dev the
+// way every real run does. Some kernels refuse a new proc mount inside a user namespace while
+// part of the host /proc is overmounted (a read-only /proc/sys from a service manager or a
+// container runtime, for example); a probe that skipped --proc would pass on such a host and
+// leave every run to fail.
+func probeBubblewrapArgs() []string {
+	return []string{
+		"--unshare-all",
+		"--die-with-parent",
+		"--new-session",
+		"--ro-bind", "/", "/",
+		"--proc", "/proc",
+		"--dev", "/dev",
+		"--seccomp", "3",
+		"--", "/bin/true",
+	}
+}
+
 // probeBubblewrap verifies that this process can create the namespace, mount, and seccomp
 // boundary required by the runner. It executes only /bin/true in a read-only view of the host;
 // no user-controlled argv, environment, or filesystem content enters this startup check.
 func probeBubblewrap(bwrap string, filter *os.File) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, bwrap,
-		"--unshare-all",
-		"--die-with-parent",
-		"--new-session",
-		"--ro-bind", "/", "/",
-		"--seccomp", "3",
-		"--", "/bin/true",
-	)
+	cmd := exec.CommandContext(ctx, bwrap, probeBubblewrapArgs()...)
 	cmd.ExtraFiles = []*os.File{filter}
 	output, err := cmd.CombinedOutput()
 	if err == nil {
@@ -416,7 +528,7 @@ func probeBubblewrap(bwrap string, filter *os.File) error {
 	}
 	message := strings.TrimSpace(string(output))
 	if len(message) > 512 {
-		message = message[:512]
+		message = message[len(message)-512:] // the cause is in its last line
 	}
 	if message == "" {
 		return err
@@ -428,6 +540,17 @@ func probeBubblewrap(bwrap string, filter *os.File) error {
 // or the verified systemd-run fallback can apply resource limits on this host.
 func (r *Runner) CgroupLimitsEnforced() bool {
 	return r.directCgroupRoot != "" || r.systemdRun != ""
+}
+
+// CgroupLimitsError reports why no resource limits can be applied, or nil when they can.
+func (r *Runner) CgroupLimitsError() error {
+	if r.CgroupLimitsEnforced() {
+		return nil
+	}
+	if r.directCgroupErr != nil {
+		return fmt.Errorf("no usable systemd-run fallback and no delegated cgroup: %w", r.directCgroupErr)
+	}
+	return errors.New("no delegated cgroup or systemd-run fallback")
 }
 
 // ControlSetIdentity reports the exact sandbox controls guaranteed by this runner.

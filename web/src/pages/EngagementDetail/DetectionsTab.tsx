@@ -128,15 +128,18 @@ export function DetectionsTab({ engagementId }: { engagementId: string }) {
             <EmptyState
               icon={AlertTriangle}
               title="No detections"
-              hint="Agent security detections for this engagement appear here once an enrolled agent ships a signed detection batch. Correlate folds them into incidents."
+              hint="Agent security detections for this engagement appear here once an enrolled agent ships a signed detection batch. When incident correlation is enabled, it folds them into incidents."
             />
           </div>
         )}
       </Card>
 
       <p className="flex items-center gap-1.5 text-xs text-quaternary">
-        <RefreshCw01 className="size-3.5" />
-        Correlation is operator-triggered over a stable window (it never auto-runs, to avoid duplicate incidents). Requires operate permission.
+        <RefreshCw01 className="size-3.5 shrink-0" />
+        <span>
+          When incident correlation is enabled, it runs automatically once a batch completes at least one detection. Pending detections can trigger a later run when missing telemetry arrives.
+          {canOperate && ' While it is enabled, the Correlate button also runs one step right away. A backlog can take several steps, and no step creates duplicates.'}
+        </span>
       </p>
     </div>
   )

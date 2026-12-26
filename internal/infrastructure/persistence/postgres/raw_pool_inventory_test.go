@@ -56,8 +56,8 @@ var rawPoolExceptions = map[string]rawPoolException{
 	"advisory_materializer.go:GetCanonical":                             {3, rawGlobalCatalog},
 	"advisory_materializer.go:GetCanonicalAtRevision":                   {1, rawGlobalCatalog},
 	"advisory_materializer.go:ListAdvisoryRevisions":                    {1, rawGlobalCatalog},
-	"advisory_materializer.go:Materialize":                              {1, rawAdvisoryWrite},
 	"advisory_materializer.go:currentSourceRecordIDs":                   {1, rawGlobalCatalog},
+	"advisory_materializer.go:materializeOnce":                          {1, rawAdvisoryWrite},
 	"advisory_materializer.go:materializeSourceSnapshot":                {1, rawAdvisoryWrite},
 
 	"advisory_repo.go:AdvisoryAliasEdges":                          {1, rawGlobalCatalog},
@@ -66,6 +66,8 @@ var rawPoolExceptions = map[string]rawPoolException{
 	"advisory_repo.go:ByPackage":                                   {1, rawGlobalCatalog},
 	"advisory_repo.go:CoveredEcosystems":                           {1, rawGlobalCatalog},
 	"advisory_repo.go:Upsert":                                      {1, rawGlobalCatalog},
+	"advisory_withheld_store.go:RecordWithheldAdvisory":            {1, rawGlobalCatalog},
+	"advisory_withheld_store.go:WithheldAdvisories":                {1, rawGlobalCatalog},
 	"agent_decision_store.go:AppendDecision":                       {2, rawLegacyGlobal},
 	"agent_decision_store.go:ListBySession":                        {1, rawLegacyGlobal},
 	"aup_audit.go:Accepted":                                        {1, rawLegacyGlobal},
@@ -73,6 +75,8 @@ var rawPoolExceptions = map[string]rawPoolException{
 	"aup_audit.go:Save":                                            {1, rawLegacyGlobal},
 	"aup_audit.go:VerifyGlobal":                                    {1, rawLegacyGlobal},
 	"aup_audit.go:recordOnce":                                      {1, rawTenantPrimitive},
+	"db.go:CheckMigrationsReady":                                   {1, rawProcessControl},
+	"project_list_backfill.go:backfillProjectLists":                {1, rawProcessControl},
 	"db.go:AcquireSingletonLock":                                   {1, rawProcessControl},
 	"engagement_repo.go:ListPromotionReconciliationScopes":         {1, rawTenantEnumerate},
 	"engagement_repo.go:ListTenantIDs":                             {1, rawTenantEnumerate},
@@ -114,7 +118,7 @@ var rawPoolExceptions = map[string]rawPoolException{
 	"telemetry_batch_retention.go:BatchEventFootprint":             {1, rawCatalogInspect},
 	"telemetry_repo.go:Footprint":                                  {1, rawCatalogInspect},
 	"tenant.go:CheckRLSRuntimeRole":                                {1, rawCatalogInspect},
-	"tenant.go:WithTenant":                                         {1, rawTenantPrimitive},
+	"tenant.go:withTenantOptions":                                  {1, rawTenantPrimitive},
 	"tenant.go:listTenantIDs":                                      {1, rawTenantEnumerate},
 	"timestamp_store.go:Get":                                       {1, rawProcessControl},
 	"timestamp_store.go:LatestHead":                                {1, rawProcessControl},
@@ -213,6 +217,9 @@ func TestRawPoolInventory(t *testing.T) {
 // functions run only as table side effects; the callable ones are the global-access exceptions and
 // each must have a narrow EXECUTE grant.
 var securityDefinerExceptions = map[string]string{
+	"synapse_correlation_pending_insert":                      "trigger: track a detection for correlation",
+	"synapse_correlation_pending_assign":                      "trigger: clear the assigned detection",
+	"synapse_correlation_pending_delete":                      "trigger: clear the deleted detection",
 	"fn_sync_scan_run_engagement_tenant":                      "trigger: scan run tenant bridge",
 	"fn_assign_scan_run_tenant":                               "trigger: scan run tenant bridge",
 	"fn_assign_recon_run_tenant":                              "trigger: recon run tenant from the engagement bridge, refuses a conflicting or changed tenant",

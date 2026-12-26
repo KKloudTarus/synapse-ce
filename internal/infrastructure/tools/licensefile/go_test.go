@@ -165,6 +165,13 @@ func TestGoNoticeHyphenatedScopedNotices(t *testing.T) {
 			licenses: []string{"BSD-3-Clause"},
 			evidence: []want{{"LICENSE", "BSD-3-Clause", ""}, {"LICENSE-3RD-PARTY.md", "MIT", ""}, {"LICENSE-LOGO", "MIT", ""}, {"LICENSE.docs", "MIT", ""}},
 		},
+		{
+			name:     "aggregate notices with a longer name",
+			module:   "example.org/team/tool",
+			files:    map[string]string{"LICENSE": bsdText, "LICENSE-3RD-PARTY-LICENSES.md": mitText, "LICENSE-THIRD-PARTY-NOTICES.txt": mitText},
+			licenses: []string{"BSD-3-Clause"},
+			evidence: []want{{"LICENSE", "BSD-3-Clause", ""}, {"LICENSE-3RD-PARTY-LICENSES.md", "MIT", ""}, {"LICENSE-THIRD-PARTY-NOTICES.txt", "MIT", ""}},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

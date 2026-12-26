@@ -45,6 +45,14 @@ func (f *fakeStore) ListByEngagement(_ context.Context, eng shared.ID) ([]judgme
 	}
 	return out, nil
 }
+func (f *fakeStore) GetByID(_ context.Context, eng, id shared.ID) (judgment.Judgment, error) {
+	for _, j := range f.saved {
+		if j.EngagementID == eng && j.ID == id {
+			return j, nil
+		}
+	}
+	return judgment.Judgment{}, shared.ErrNotFound
+}
 func (f *fakeStore) ListBySubject(_ context.Context, eng, subject shared.ID) ([]judgment.Judgment, error) {
 	var out []judgment.Judgment
 	for _, j := range f.saved {

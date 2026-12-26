@@ -87,7 +87,7 @@ func TestActiveScanRecordsActivity(t *testing.T) {
 	}{
 		{"helper accounting is carried and sealed", ports.DASTActiveOutcome{Requests: 12, InsertionPoints: 7, Accounting: &accounting, Proofs: []ports.DASTActiveProof{}},
 			dastcheck.ActivityRecorded, "", 12, &accounting},
-		{"a helper without accounting stays unknown", ports.DASTActiveOutcome{Requests: 3, Proofs: []ports.DASTActiveProof{xssProof("https://203.0.113.10:443/search")}},
+		{"a helper without accounting stays unknown", ports.DASTActiveOutcome{Requests: 3, Proofs: []ports.DASTActiveProof{xssProof("https://scan.example.test:443/search")}},
 			dastcheck.ActivityUnknown, dastcheck.ActivityReasonNotRecorded, 3, nil},
 	}
 	for _, tc := range cases {

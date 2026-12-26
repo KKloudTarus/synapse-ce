@@ -94,9 +94,10 @@ func TestWorkerUnitBoundsRestarts(t *testing.T) {
 	}
 	restartDelay := parseSystemdSpan(t, unit["[Service]"]["RestartSec"])
 
-	// A local failure: the database answers, then the slowest local step fails. One database attempt
-	// and the launch gate bound it.
-	localCycle := databaseAttemptTimeout + launchGateTimeout + restartDelay
+	// A local failure: the database answers, then the slowest local step fails. One database attempt, the
+	// wait of the scan and the tool runner for their limits, and the launch gate bound it.
+	limitsWait := 2 * config.Config{WorkerLaunchGate: config.LaunchGateEnforce}.SandboxLimitsWait()
+	localCycle := databaseAttemptTimeout + limitsWait + launchGateTimeout + restartDelay
 	if time.Duration(burst)*localCycle > interval {
 		t.Fatalf("%d local failures of %s each span %s, beyond StartLimitIntervalSec=%s: a persistently failing host would never be replaced",
 			burst+1, localCycle, time.Duration(burst)*localCycle, interval)

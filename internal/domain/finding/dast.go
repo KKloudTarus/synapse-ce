@@ -60,7 +60,7 @@ func NewDAST(id, engagementID shared.ID, in DASTInput, now time.Time) (Finding, 
 	return Finding{
 		ID:           id,
 		EngagementID: engagementID,
-		Title:        "Runtime-confirmed: " + rule + " (" + cwe + ") at " + loc,
+		Title:        dastConfirmedTitle + rule + " (" + cwe + ") at " + loc,
 		Description:  "A safe runtime probe (scope- and egress-governed, HITL-approved) confirmed a " + cwe + " is exploitable at runtime. Promoted from a runtime-verifier-confirmed judgment (rule " + rule + ").",
 		Severity:     sev,
 		CWE:          cwe,
@@ -71,7 +71,7 @@ func NewDAST(id, engagementID shared.ID, in DASTInput, now time.Time) (Finding, 
 		Priority:     priorityForSeverity(sev),
 		Status:       StatusOpen,
 		Kind:         KindDAST,
-		DedupKey:     dastDedupKey(anchor, source, fingerprint),
+		DedupKey:     DASTDedupKey(anchor, source, fingerprint),
 		// ProposedBy LEFT EMPTY (the judgment-layer gate already ran) – see the doc above.
 		Version:      1,
 		PagerEpisode: 1,
@@ -79,9 +79,41 @@ func NewDAST(id, engagementID shared.ID, in DASTInput, now time.Time) (Finding, 
 	}, nil
 }
 
-func dastDedupKey(judgmentID, source, fingerprint string) string {
+const (
+	dastConfirmedTitle = "Runtime-confirmed: "
+	dastProbeKeyPrefix = "dast:ai:"
+)
+
+// DASTDedupKey is the identity of a finding built by NewDAST: the check fingerprint for a scan proof,
+// otherwise the judgment that a runtime probe confirmed.
+func DASTDedupKey(judgmentID, source, fingerprint string) string {
 	if source != "" {
 		return "dast:" + source + ":" + fingerprint
 	}
-	return "dast:ai:" + judgmentID
+	return dastProbeKeyPrefix + judgmentID
+}
+
+// FromDASTScan reports whether the finding was created from a DAST scan proof.
+func (f Finding) FromDASTScan() bool {
+	return f.Kind == KindDAST && !strings.HasPrefix(f.DedupKey, dastProbeKeyPrefix)
+}
+
+// WithInvalidProof returns a copy that says the stored proof does not support the finding. The result is
+// for presentation and must not be stored.
+func (f Finding) WithInvalidProof() Finding {
+	return f.withoutConfirmation("Proof not valid: ", "but the evidence does not support that. The stored proof contradicts itself or the claim it was used for.")
+}
+
+// WithUncheckedProof returns a copy that says the confirmation could not be checked, which is not the
+// same as a proof that failed. The result is for presentation and must not be stored.
+func (f Finding) WithUncheckedProof(explanation string) Finding {
+	return f.withoutConfirmation("Proof not available: ", "but that could not be checked. "+explanation)
+}
+
+func (f Finding) withoutConfirmation(label, explanation string) Finding {
+	f.Title = label + strings.TrimPrefix(f.Title, dastConfirmedTitle)
+	f.Description = "An earlier scan recorded this " + f.CWE + " as confirmed at runtime, " + explanation +
+		" Scan the target again before relying on this finding."
+	f.Reachability = "unknown"
+	return f
 }

@@ -23,12 +23,13 @@ ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
 PrivateDevices=true
-ProtectKernelTunables=true
 ProtectKernelModules=true
 RestrictSUIDSGID=true
 LockPersonality=true
 MemoryDenyWriteExecute=true
 SystemCallArchitectures=native
+# ProtectKernelTunables= is absent for the reason given in synapse-worker.service: it blocks
+# the /proc mount every sandboxed run needs.
 
 [Install]
 WantedBy=multi-user.target

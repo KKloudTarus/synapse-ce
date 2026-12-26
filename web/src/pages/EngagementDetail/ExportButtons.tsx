@@ -16,6 +16,8 @@ import { ExcelExportMode, downloadStyledExcel, excelFileSafeName } from '../../l
 import type { ScanResult } from '../../lib/types'
 import { ReportBuilderModal } from './ReportBuilderModal'
 
+type DownloadKind = Parameters<typeof downloadExport>[1] | 'bundle'
+
 export function ExportButtons({
   engagementId,
   scan,
@@ -30,7 +32,7 @@ export function ExportButtons({
   onTogglePublishing: () => void
 }) {
   const [busy, setBusy] = useState<
-    'sarif' | 'openvex' | 'spdx' | 'cyclonedx' | 'bundle' | 'sbom' | 'vex' | 'excel' | null
+    DownloadKind | 'sbom' | 'vex' | 'excel' | null
   >(null)
   const [err, setErr] = useState<string | null>(null)
   const [msg, setMsg] = useState<string | null>(null)
@@ -39,7 +41,7 @@ export function ExportButtons({
   const sbomRef = useRef<HTMLInputElement>(null)
   const vexRef = useRef<HTMLInputElement>(null)
 
-  async function run(kind: 'sarif' | 'openvex' | 'spdx' | 'cyclonedx' | 'bundle') {
+  async function run(kind: DownloadKind) {
     setBusy(kind)
     setErr(null)
     setMsg(null)
@@ -133,7 +135,7 @@ export function ExportButtons({
             color="tertiary"
             iconLeading={Download01}
             iconTrailing={ChevronDown}
-            isLoading={busy !== null && ['sarif', 'openvex', 'spdx', 'cyclonedx', 'bundle', 'excel'].includes(busy)}
+            isLoading={busy !== null && busy !== 'sbom' && busy !== 'vex'}
           >
             Export
           </Button>
@@ -156,12 +158,18 @@ export function ExportButtons({
                 <Dropdown.Item onAction={() => run('spdx')}>
                   <div className="flex items-center gap-2">
                     <FileIcon type="json" size={16} />
-                    <span>SPDX 3.0</span>
+                    <span>SPDX 3.0.1</span>
+                  </div>
+                </Dropdown.Item>
+                <Dropdown.Item onAction={() => run('spdx-2.3')}>
+                  <div className="flex items-center gap-2">
+                    <FileIcon type="json" size={16} />
+                    <span>SPDX 2.3</span>
                   </div>
                 </Dropdown.Item>
                 <Dropdown.Item onAction={() => run('cyclonedx')}>
                   <div className="flex items-center gap-2">
-                    <FileIcon type="xml" size={16} />
+                    <FileIcon type="json" size={16} />
                     <span>CycloneDX 1.6</span>
                   </div>
                 </Dropdown.Item>

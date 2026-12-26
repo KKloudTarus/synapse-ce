@@ -17,7 +17,7 @@ func TestRenderMarkdownReturnsReusableSummary(t *testing.T) {
 	}
 	rep := rating.Report{Security: rating.GradeB, Reliability: rating.GradeA, Maintainability: rating.GradeC}
 
-	got := RenderMarkdown("pull request #42 → main", rep, 3.25, "91.2%", result)
+	got := RenderMarkdown("pull request #42 → main", rep, "3.2%", "91.2%", result)
 	for _, want := range []string{
 		"## Synapse quality gate",
 		"❌ **Quality gate failed** _(pull request #42 → main)_",
@@ -35,7 +35,7 @@ func TestRenderMarkdownReturnsReusableSummary(t *testing.T) {
 }
 
 func TestRenderMarkdownPassed(t *testing.T) {
-	got := RenderMarkdown("whole codebase", rating.Report{Security: rating.GradeA, Reliability: rating.GradeA, Maintainability: rating.GradeA}, 0, "n/a", Result{Passed: true})
+	got := RenderMarkdown("whole codebase", rating.Report{Security: rating.GradeA, Reliability: rating.GradeA, Maintainability: rating.GradeA}, "0.0%", "n/a", Result{Passed: true})
 	if !strings.Contains(got, "✅ **Quality gate passed**") {
 		t.Fatalf("RenderMarkdown() = %q, want passed marker", got)
 	}
@@ -43,7 +43,7 @@ func TestRenderMarkdownPassed(t *testing.T) {
 
 func TestRenderMarkdownShowsNoDataForUnmeasuredCondition(t *testing.T) {
 	result := Result{Passed: false, Results: []ConditionResult{{Condition: Condition{Metric: MetricCoveragePct, Op: OpGE, Threshold: 80}, Passed: false, Unmeasured: true}}}
-	got := RenderMarkdown("whole codebase", rating.Report{}, 0, "n/a", result)
+	got := RenderMarkdown("whole codebase", rating.Report{}, "0.0%", "n/a", result)
 	if !strings.Contains(got, "| `coverage >= 80` | no data | ❌ |") {
 		t.Fatalf("RenderMarkdown() = %q, want no-data condition", got)
 	}
@@ -55,7 +55,7 @@ func TestRenderMarkdownWithUnresolvedPreservesRowOrder(t *testing.T) {
 		{Condition: Condition{Metric: MetricTotalCritical, Op: OpGE, Threshold: 1}},
 		{Condition: Condition{Metric: MetricCoveragePct, Op: OpGE, Threshold: 80}, Unmeasured: true},
 	}}
-	got := RenderMarkdownWithUnresolved("changed lines", rating.Report{}, 0, "n/a", result, DecisionNoVerdict, func(cr ConditionResult) bool {
+	got := RenderMarkdownWithUnresolved("changed lines", rating.Report{}, "0.0%", "n/a", result, DecisionNoVerdict, func(cr ConditionResult) bool {
 		return cr.Condition.Metric == MetricTotalCritical
 	})
 	want := "| `new_critical <= 0` | actual 0 | ✅ |\n" +
@@ -142,7 +142,7 @@ func TestRenderMarkdownWithDecisionHeadingsAndRowOrder(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := RenderMarkdownWithDecision("whole codebase", rating.Report{Security: rating.GradeA, Reliability: rating.GradeA, Maintainability: rating.GradeA}, 0, "n/a", tc.result, tc.decision)
+			got := RenderMarkdownWithDecision("whole codebase", rating.Report{Security: rating.GradeA, Reliability: rating.GradeA, Maintainability: rating.GradeA}, "0.0%", "n/a", tc.result, tc.decision)
 			if !strings.Contains(got, tc.wantHeading) {
 				t.Fatalf("RenderMarkdownWithDecision() missing heading %q:\n%s", tc.wantHeading, got)
 			}
@@ -186,7 +186,7 @@ func TestRenderMarkdownKeepsFailedHeadingForIncompleteResults(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := RenderMarkdown("pull request #42 → main", rating.Report{}, 0, "n/a", tc.result)
+			got := RenderMarkdown("pull request #42 → main", rating.Report{}, "0.0%", "n/a", tc.result)
 			if !strings.Contains(got, "❌ **Quality gate failed** _(pull request #42 → main)_") {
 				t.Fatalf("RenderMarkdown() must keep failed heading:\n%s", got)
 			}

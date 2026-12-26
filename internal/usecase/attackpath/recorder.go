@@ -65,8 +65,9 @@ func (r *Recorder) Record(ctx context.Context, engagementID, assetID, producer, 
 	return r.RecordTargets(ctx, engagementID, assetID, producer, provenance, confidence, targets)
 }
 
-// RecordTargets replaces this producer's complete observation after its typed targets are persisted.
-func (r *Recorder) RecordTargets(ctx context.Context, engagementID, assetID, producer, provenance shared.ID, confidence asset.EdgeConfidence, targets []ap.FindingTarget) error {
+// RecordTargets replaces this producer's observation after its typed targets are persisted. Existing links
+// to the findings in keep stay.
+func (r *Recorder) RecordTargets(ctx context.Context, engagementID, assetID, producer, provenance shared.ID, confidence asset.EdgeConfidence, targets []ap.FindingTarget, keep ...shared.ID) error {
 	if producer.IsZero() || provenance.IsZero() || !confidence.Valid() {
 		return fmt.Errorf("%w: attribution requires producer, provenance, and confidence", shared.ErrValidation)
 	}
@@ -84,7 +85,7 @@ func (r *Recorder) RecordTargets(ctx context.Context, engagementID, assetID, pro
 		}
 		bindings = append(bindings, ap.Binding{TenantID: tenantID, EngagementID: engagementID, AssetID: assetID, FindingID: target.ID, TargetKind: target.Kind, Producer: producer, Provenance: provenance, Confidence: confidence})
 	}
-	return r.store.ReplaceBindings(ctx, tenantID, engagementID, producer, bindings)
+	return r.store.ReplaceBindings(ctx, tenantID, engagementID, producer, bindings, keep...)
 }
 
 // InheritedAssetID returns an asset only when every referenced finding has exactly one common binding.

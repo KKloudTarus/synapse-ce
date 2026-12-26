@@ -25,6 +25,28 @@ type findingView struct {
 	Reachability *export.ReachabilityEvidence `json:"reachability_evidence,omitempty"`
 }
 
+// dastProofPresenter relabels DAST findings whose sealed proof does not support them.
+type dastProofPresenter interface {
+	PresentFindings(ctx context.Context, engagementID shared.ID, findings []finding.Finding) ([]finding.Finding, error)
+}
+
+// SetDASTProofs wires the review of stored DAST proofs into the findings list. nil lists them as stored.
+func (rt *Router) SetDASTProofs(p dastProofPresenter) { rt.dastProofs = p }
+
+// shownFinding presents one finding after a triage action, whose response replaces the listed row. The
+// action is already stored, so a failed review reports the proof as unchecked instead of failing.
+func (rt *Router) shownFinding(ctx context.Context, f finding.Finding) finding.Finding {
+	if rt.dastProofs == nil {
+		return f
+	}
+	shown, err := rt.dastProofs.PresentFindings(ctx, f.EngagementID, []finding.Finding{f})
+	if err != nil {
+		rt.log.Error("review DAST proof for a finding response", "finding", f.ID.String(), "err", err)
+		return f.WithUncheckedProof("The proof review failed.")
+	}
+	return shown[0]
+}
+
 // listFindings returns the findings for an engagement (highest risk first), each annotated with the
 // suspected-FP flag and its curated compliance controls.
 func (rt *Router) listFindings(w http.ResponseWriter, r *http.Request) {
@@ -37,6 +59,12 @@ func (rt *Router) listFindings(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, rt.log, err)
 		return
+	}
+	if rt.dastProofs != nil {
+		if list, err = rt.dastProofs.PresentFindings(r.Context(), shared.ID(id), list); err != nil {
+			writeError(w, rt.log, err)
+			return
+		}
 	}
 	fp := rt.suspectedFP(r.Context(), shared.ID(id))
 	js, reachAvailable := rt.reachabilityJudgments(r.Context(), shared.ID(id))
@@ -52,6 +80,10 @@ func (rt *Router) listFindings(w http.ResponseWriter, r *http.Request) {
 // subsystem is unavailable the item is omitted rather than synthesized (see below).
 func findingViews(list []finding.Finding, fp map[shared.ID]bool, judgments []judgment.Judgment, reachAvailable bool) []findingView {
 	views := make([]findingView, len(list))
+	byFinding := map[shared.ID][]judgment.Judgment{}
+	for _, j := range judgments {
+		byFinding[j.SubjectID] = append(byFinding[j.SubjectID], j)
+	}
 	for i, f := range list {
 		views[i] = findingView{
 			Finding:     f,
@@ -63,7 +95,7 @@ func findingViews(list []finding.Finding, fp map[shared.ID]bool, judgments []jud
 		// a transient unavailability never mislabels a genuinely reachable finding as un-analyzed. When the
 		// load succeeded, a finding with no reachability judgment correctly derives no_analysis.
 		if reachAvailable {
-			views[i].Reachability = export.DeriveReachabilityEvidence(judgments, f.ID.String())
+			views[i].Reachability = export.DeriveReachabilityEvidence(byFinding[f.ID], f.ID.String())
 		}
 	}
 	return views
@@ -172,7 +204,7 @@ func (rt *Router) verifyFinding(w http.ResponseWriter, r *http.Request) {
 		writeError(w, rt.log, err) // verifier==proposer / bad score → ErrValidation → 400
 		return
 	}
-	writeJSON(w, http.StatusOK, updated)
+	writeJSON(w, http.StatusOK, rt.shownFinding(r.Context(), updated))
 }
 
 // updateFindingStatus applies a triage status change with optimistic concurrency
@@ -199,7 +231,7 @@ func (rt *Router) updateFindingStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, rt.log, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, updated)
+	writeJSON(w, http.StatusOK, rt.shownFinding(r.Context(), updated))
 }
 
 type assigneeRequest struct {
@@ -224,7 +256,7 @@ func (rt *Router) setFindingAssignee(w http.ResponseWriter, r *http.Request) {
 		writeError(w, rt.log, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, updated)
+	writeJSON(w, http.StatusOK, rt.shownFinding(r.Context(), updated))
 }
 
 // listFindingComments returns a finding's comment thread (oldest first).
@@ -290,7 +322,7 @@ func (rt *Router) recordRetest(w http.ResponseWriter, r *http.Request) {
 		writeError(w, rt.log, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"retest": rt2, "finding": f})
+	writeJSON(w, http.StatusCreated, map[string]any{"retest": rt2, "finding": rt.shownFinding(r.Context(), f)})
 }
 
 // cvssScore computes a CVSS v3.1 base score + severity from a vector, for the UI

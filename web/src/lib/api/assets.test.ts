@@ -17,7 +17,7 @@ describe('business asset finding reader compatibility', () => {
         external: true,
         can_self_promote: false,
         suppressed_by_tool: false,
-        reachability: { state: 'unknown', tier: 'tier-0', confidence: 0, source: 'external', history: [] },
+        reachability: { state: 'unknown', tier: 'tier-0', confidence: 0, source: 'external', reasons: ['chained_member'], history: [] },
         engagement_id: 'eng-1',
         engagement_name: 'Assessment',
       }],
@@ -34,7 +34,7 @@ describe('business asset finding reader compatibility', () => {
       external: true,
       canSelfPromote: false,
       finding: { id: 'if-1', kind: 'external', status: 'triage' },
-      reachability: { state: 'unknown', tier: 'tier-0', source: 'external' },
+      reachability: { state: 'unknown', tier: 'tier-0', source: 'external', reasons: ['chained_member'] },
     })
   })
 })

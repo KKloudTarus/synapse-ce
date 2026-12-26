@@ -146,8 +146,7 @@ resource "aws_db_instance" "d" {
 	})
 }
 
-// An instance finding names the instance it came from.
-func TestTerraformInstanceFindingNamesItsKey(t *testing.T) {
+func TestTerraformInstanceFindingOmitsItsKey(t *testing.T) {
 	got := scan(t, map[string]string{"main.tf": `variable "a" {
   default = { k1 = "0.0.0.0/0", k2 = "10.0.0.0/8" }
 }
@@ -164,8 +163,8 @@ resource "aws_security_group_rule" "one" {
 `})
 	for _, f := range got {
 		if f.RuleID == "terraform-open-cidr" {
-			if !strings.Contains(f.Description, `(for_each instance "k1")`) {
-				t.Fatalf("description %q does not name the instance", f.Description)
+			if !strings.Contains(f.Description, "(evaluated for_each instance)") || strings.Contains(f.Description, "k1") {
+				t.Fatal("expected instance context without the input key")
 			}
 			return
 		}

@@ -3,10 +3,98 @@ package ownsbom
 import (
 	"context"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 )
+
+func TestGemfileLockRetainsChecksumsByExactSpec(t *testing.T) {
+	const specs = `GEM
+  remote: https://rubygems.org/
+  specs:
+    fixture (1.0.0)
+    fixture (1.0.0-x86_64-linux)
+    old (1.0.0)
+    conflict (1.0.0)
+    malformed (1.0.0)
+GIT
+  remote: https://example.com/source.git
+  specs:
+    git-only (1.0.0)
+CHECKSUMS
+`
+	a, b := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	checksums := []string{
+		"  fixture (1.0.0-x86_64-linux) sha256=" + b,
+		"  fixture (1.0.0) sha256=" + a,
+		"  fixture (1.0.0) sha256=" + strings.ToUpper(a),
+		"  old (2.0.0) sha256=" + a,
+		"  conflict (1.0.0) sha256=" + a,
+		"  conflict (1.0.0) sha256=" + b,
+		"  malformed (1.0.0) sha256=1234",
+		"  git-only (1.0.0) sha256=" + b,
+	}
+	want := map[string]string{"pkg:gem/fixture@1.0.0": a, "pkg:gem/fixture@1.0.0-x86_64-linux": b}
+	parse := func(rows []string) []sbom.Component {
+		t.Helper()
+		lock := specs + strings.Join(rows, "\n") + "\nBUNDLED WITH\n  4.0.4\n"
+		components, deps, err := (Gem{}).Parse(t.Context(), ParseInput{Path: "Gemfile.lock", Content: []byte(lock)})
+		if err != nil || len(deps) != 0 || len(components) != 5 {
+			t.Fatalf("unexpected inventory size %d, dependencies %v or error %v", len(components), deps, err)
+		}
+		for _, c := range components {
+			hash := want[c.PURL]
+			var expected []sbom.Checksum
+			if hash != "" {
+				expected = []sbom.Checksum{{Algorithm: "SHA256", Value: hash}}
+			}
+			if !reflect.DeepEqual(c.Checksums, expected) {
+				t.Errorf("%s checksums = %v, want %v", c.PURL, c.Checksums, expected)
+			}
+		}
+		return components
+	}
+	first := parse(checksums)
+	checksums[0], checksums[1] = checksums[1], checksums[0]
+	checksums[4], checksums[5] = checksums[5], checksums[4]
+	if second := parse(checksums); !reflect.DeepEqual(first, second) {
+		t.Error("checksum row order changed the resulting inventory")
+	}
+}
+
+func TestGemfileLockChecksumRowForms(t *testing.T) {
+	a, b, sha512 := strings.Repeat("a", 64), strings.Repeat("b", 64), "sha512="+strings.Repeat("c", 128)
+	for _, tc := range []struct{ name, row, want string }{
+		{"other algorithm after", "  fixture (1.0.0) sha256=" + a + "," + sha512, a},
+		{"other algorithm before", "  fixture (1.0.0) " + sha512 + ",sha256=" + a, a},
+		{"repeated digest", "  fixture (1.0.0) sha256=" + a + ",sha256=" + a, a},
+		{"conflict within one row", "  fixture (1.0.0) sha256=" + a + ",sha256=" + b, ""},
+		{"no SHA-256", "  fixture (1.0.0) " + sha512, ""},
+		{"no digest", "  fixture (1.0.0)", ""},
+		{"empty digest", "  fixture (1.0.0) sha256=", ""},
+		{"not hexadecimal", "  fixture (1.0.0) sha256=" + strings.Repeat("z", 64), ""},
+		{"unexpected trailing field", "  fixture (1.0.0) sha256=" + a + " extra", ""},
+		{"no parentheses", "  fixture sha256=" + a, ""},
+		{"other platform", "  fixture (1.0.0-java) sha256=" + a, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lock := "GEM\n  specs:\n    fixture (1.0.0)\n\nCHECKSUMS\n" + tc.row + "\n"
+			components, _, err := (Gem{}).Parse(t.Context(), ParseInput{Path: "Gemfile.lock", Content: []byte(lock)})
+			if err != nil || len(components) != 1 {
+				t.Fatalf("components %+v, error %v", components, err)
+			}
+			var want []sbom.Checksum
+			if tc.want != "" {
+				want = []sbom.Checksum{{Algorithm: "SHA256", Value: tc.want}}
+			}
+			if !reflect.DeepEqual(components[0].Checksums, want) {
+				t.Errorf("checksums = %v, want %v", components[0].Checksums, want)
+			}
+		})
+	}
+}
 
 const gemfileLockFixture = `GEM
   remote: https://rubygems.org/

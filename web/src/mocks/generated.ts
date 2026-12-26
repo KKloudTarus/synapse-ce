@@ -642,6 +642,9 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
           "path": [
             "src/service/handler.go"
           ],
+          "reasons": [
+            "chained_member"
+          ],
           "source": "reachability",
           "tier": "tier-0"
         }
@@ -671,6 +674,9 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         ],
         "path": [
           "src/service/handler.go"
+        ],
+        "reasons": [
+          "chained_member"
         ],
         "source": "finding_metadata",
         "state": "reachable",
@@ -740,6 +746,9 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
           "path": [
             "src/service/handler.go"
           ],
+          "reasons": [
+            "chained_member"
+          ],
           "source": "reachability",
           "tier": "tier-0"
         }
@@ -769,6 +778,9 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         ],
         "path": [
           "src/service/handler.go"
+        ],
+        "reasons": [
+          "chained_member"
         ],
         "source": "finding_metadata",
         "state": "reachable",
@@ -838,6 +850,9 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
           "path": [
             "src/service/handler.go"
           ],
+          "reasons": [
+            "chained_member"
+          ],
           "source": "reachability",
           "tier": "tier-0"
         }
@@ -867,6 +882,9 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         ],
         "path": [
           "src/service/handler.go"
+        ],
+        "reasons": [
+          "chained_member"
         ],
         "source": "finding_metadata",
         "state": "reachable",
@@ -2702,65 +2720,8 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
           "path": [
             "src/service/handler.go"
           ],
-          "source": "reachability",
-          "tier": "tier-0"
-        }
-      },
-      {
-        "Assignee": "demo.operator",
-        "Audit": {
-          "CreatedAt": "2026-10-03T09:00:00Z",
-          "CreatedBy": "demo",
-          "UpdatedAt": "2026-10-03T09:00:00Z",
-          "UpdatedBy": "demo"
-        },
-        "CVSSVector": "demo",
-        "CWE": "demo",
-        "Class": "demo",
-        "ClassReachability": "demo",
-        "Confidence": "demo",
-        "DedupKey": "demo",
-        "Description": "Seeded playground record, not a real result.",
-        "DirectBumps": [
-          "demo"
-        ],
-        "EngagementID": "demo",
-        "EvidenceScore": 7,
-        "ID": "ID-001",
-        "Impact": "demo",
-        "KEV": true,
-        "Kind": "sca",
-        "Priority": 2,
-        "ProposedBy": "demo",
-        "PublicExploit": true,
-        "Reachability": "demo",
-        "RiskScore": 7.4,
-        "RuleKey": "demo",
-        "Scope": "demo",
-        "Severity": "high",
-        "SourceLocation": {
-          "EndLine": 2,
-          "File": "src/service/handler.go",
-          "StartLine": 2
-        },
-        "Sources": [
-          "demo"
-        ],
-        "Status": "open",
-        "Title": "Platform Security",
-        "Version": 1,
-        "assignee_user_id": "demo.operator",
-        "compliance_controls": [
-          {
-            "Framework": "demo",
-            "ID": "ID-001",
-            "Title": "Platform Security"
-          }
-        ],
-        "reachability_evidence": {
-          "label": "reachable",
-          "path": [
-            "src/service/handler.go"
+          "reasons": [
+            "chained_member"
           ],
           "source": "reachability",
           "tier": "tier-0"
@@ -2821,6 +2782,72 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
           "label": "reachable",
           "path": [
             "src/service/handler.go"
+          ],
+          "reasons": [
+            "chained_member"
+          ],
+          "source": "reachability",
+          "tier": "tier-0"
+        }
+      },
+      {
+        "Assignee": "demo.operator",
+        "Audit": {
+          "CreatedAt": "2026-10-03T09:00:00Z",
+          "CreatedBy": "demo",
+          "UpdatedAt": "2026-10-03T09:00:00Z",
+          "UpdatedBy": "demo"
+        },
+        "CVSSVector": "demo",
+        "CWE": "demo",
+        "Class": "demo",
+        "ClassReachability": "demo",
+        "Confidence": "demo",
+        "DedupKey": "demo",
+        "Description": "Seeded playground record, not a real result.",
+        "DirectBumps": [
+          "demo"
+        ],
+        "EngagementID": "demo",
+        "EvidenceScore": 7,
+        "ID": "ID-001",
+        "Impact": "demo",
+        "KEV": true,
+        "Kind": "sca",
+        "Priority": 2,
+        "ProposedBy": "demo",
+        "PublicExploit": true,
+        "Reachability": "demo",
+        "RiskScore": 7.4,
+        "RuleKey": "demo",
+        "Scope": "demo",
+        "Severity": "high",
+        "SourceLocation": {
+          "EndLine": 2,
+          "File": "src/service/handler.go",
+          "StartLine": 2
+        },
+        "Sources": [
+          "demo"
+        ],
+        "Status": "open",
+        "Title": "Platform Security",
+        "Version": 1,
+        "assignee_user_id": "demo.operator",
+        "compliance_controls": [
+          {
+            "Framework": "demo",
+            "ID": "ID-001",
+            "Title": "Platform Security"
+          }
+        ],
+        "reachability_evidence": {
+          "label": "reachable",
+          "path": [
+            "src/service/handler.go"
+          ],
+          "reasons": [
+            "chained_member"
           ],
           "source": "reachability",
           "tier": "tier-0"
@@ -3530,6 +3557,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       },
       "id": "id-001",
       "last_scan_date": "2026-10-03T09:00:00Z",
+      "last_scan_queue_state": "queued",
       "last_scan_stage": "demo",
       "last_scan_status": "active",
       "live_recon_enabled": true,
@@ -3587,6 +3615,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       },
       "id": "id-002",
       "last_scan_date": "2026-10-03T09:00:00Z",
+      "last_scan_queue_state": "queued",
       "last_scan_stage": "demo",
       "last_scan_status": "active",
       "live_recon_enabled": true,
@@ -3644,6 +3673,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       },
       "id": "id-003",
       "last_scan_date": "2026-10-03T09:00:00Z",
+      "last_scan_queue_state": "queued",
       "last_scan_stage": "demo",
       "last_scan_status": "active",
       "live_recon_enabled": true,
@@ -4262,79 +4292,8 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         "path": [
           "src/service/handler.go"
         ],
-        "source": "reachability",
-        "tier": "tier-0"
-      }
-    },
-    {
-      "Assignee": "demo.operator",
-      "Audit": {
-        "CreatedAt": "2026-10-03T09:00:00Z",
-        "CreatedBy": "demo",
-        "UpdatedAt": "2026-10-03T09:00:00Z",
-        "UpdatedBy": "demo"
-      },
-      "CVSSVector": "demo",
-      "CWE": "demo",
-      "Class": "demo",
-      "ClassReachability": "demo",
-      "Confidence": "demo",
-      "DedupKey": "demo",
-      "Description": "Seeded playground record, not a real result.",
-      "DirectBumps": [
-        "demo",
-        "demo",
-        "demo"
-      ],
-      "EngagementID": "demo",
-      "EvidenceScore": 7,
-      "ID": "ID-001",
-      "Impact": "demo",
-      "KEV": true,
-      "Kind": "sca",
-      "Priority": 2,
-      "ProposedBy": "demo",
-      "PublicExploit": true,
-      "Reachability": "demo",
-      "RiskScore": 7.4,
-      "RuleKey": "demo",
-      "Scope": "demo",
-      "Severity": "high",
-      "SourceLocation": {
-        "EndLine": 2,
-        "File": "src/service/handler.go",
-        "StartLine": 2
-      },
-      "Sources": [
-        "demo",
-        "demo",
-        "demo"
-      ],
-      "Status": "open",
-      "Title": "Platform Security",
-      "Version": 1,
-      "assignee_user_id": "demo.operator",
-      "compliance_controls": [
-        {
-          "Framework": "demo",
-          "ID": "ID-001",
-          "Title": "Platform Security"
-        },
-        {
-          "Framework": "demo",
-          "ID": "ID-002",
-          "Title": "Payments Core"
-        },
-        {
-          "Framework": "demo",
-          "ID": "ID-003",
-          "Title": "Edge Delivery"
-        }
-      ],
-      "reachability_evidence": {
-        "label": "reachable",
-        "path": [
-          "src/service/handler.go"
+        "reasons": [
+          "chained_member"
         ],
         "source": "reachability",
         "tier": "tier-0"
@@ -4409,6 +4368,86 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         "label": "reachable",
         "path": [
           "src/service/handler.go"
+        ],
+        "reasons": [
+          "chained_member"
+        ],
+        "source": "reachability",
+        "tier": "tier-0"
+      }
+    },
+    {
+      "Assignee": "demo.operator",
+      "Audit": {
+        "CreatedAt": "2026-10-03T09:00:00Z",
+        "CreatedBy": "demo",
+        "UpdatedAt": "2026-10-03T09:00:00Z",
+        "UpdatedBy": "demo"
+      },
+      "CVSSVector": "demo",
+      "CWE": "demo",
+      "Class": "demo",
+      "ClassReachability": "demo",
+      "Confidence": "demo",
+      "DedupKey": "demo",
+      "Description": "Seeded playground record, not a real result.",
+      "DirectBumps": [
+        "demo",
+        "demo",
+        "demo"
+      ],
+      "EngagementID": "demo",
+      "EvidenceScore": 7,
+      "ID": "ID-001",
+      "Impact": "demo",
+      "KEV": true,
+      "Kind": "sca",
+      "Priority": 2,
+      "ProposedBy": "demo",
+      "PublicExploit": true,
+      "Reachability": "demo",
+      "RiskScore": 7.4,
+      "RuleKey": "demo",
+      "Scope": "demo",
+      "Severity": "high",
+      "SourceLocation": {
+        "EndLine": 2,
+        "File": "src/service/handler.go",
+        "StartLine": 2
+      },
+      "Sources": [
+        "demo",
+        "demo",
+        "demo"
+      ],
+      "Status": "open",
+      "Title": "Platform Security",
+      "Version": 1,
+      "assignee_user_id": "demo.operator",
+      "compliance_controls": [
+        {
+          "Framework": "demo",
+          "ID": "ID-001",
+          "Title": "Platform Security"
+        },
+        {
+          "Framework": "demo",
+          "ID": "ID-002",
+          "Title": "Payments Core"
+        },
+        {
+          "Framework": "demo",
+          "ID": "ID-003",
+          "Title": "Edge Delivery"
+        }
+      ],
+      "reachability_evidence": {
+        "label": "reachable",
+        "path": [
+          "src/service/handler.go"
+        ],
+        "reasons": [
+          "chained_member"
         ],
         "source": "reachability",
         "tier": "tier-0"
@@ -4858,6 +4897,101 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       }
     ]
   },
+  "GET /api/v1/engagements/{id}/imported-findings": [
+    {
+      "approved_finding_id": "approved-finding-001",
+      "approved_observation_id": "approved-observation-001",
+      "binding": "approved",
+      "binding_version": 1,
+      "can_self_promote": true,
+      "external": true,
+      "finding_id": "finding-001",
+      "fingerprint": "demo",
+      "id": "id-001",
+      "image": {
+        "digest": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
+        "index_digest": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
+        "index_platform": "demo",
+        "platform": "demo"
+      },
+      "ingested_at": "2026-10-03T09:00:00Z",
+      "ingested_by": "demo",
+      "logical_name": "Platform Security",
+      "message": "Seeded playground record, not a real result.",
+      "path": "src/service/handler.go",
+      "rule": "demo",
+      "severity": "high",
+      "source_digest": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
+      "start_column": 2,
+      "start_line": 2,
+      "suppressed_by_tool": true,
+      "title": "Platform Security",
+      "tool": "demo",
+      "tool_version": "1.4.2"
+    },
+    {
+      "approved_finding_id": "approved-finding-002",
+      "approved_observation_id": "approved-observation-002",
+      "binding": "approved",
+      "binding_version": 1,
+      "can_self_promote": true,
+      "external": true,
+      "finding_id": "finding-002",
+      "fingerprint": "demo",
+      "id": "id-002",
+      "image": {
+        "digest": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
+        "index_digest": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
+        "index_platform": "demo",
+        "platform": "demo"
+      },
+      "ingested_at": "2026-10-03T09:00:00Z",
+      "ingested_by": "demo",
+      "logical_name": "Payments Core",
+      "message": "Seeded playground record, not a real result.",
+      "path": "src/service/handler.go",
+      "rule": "demo",
+      "severity": "high",
+      "source_digest": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
+      "start_column": 2,
+      "start_line": 2,
+      "suppressed_by_tool": true,
+      "title": "Payments Core",
+      "tool": "demo",
+      "tool_version": "1.4.2"
+    },
+    {
+      "approved_finding_id": "approved-finding-003",
+      "approved_observation_id": "approved-observation-003",
+      "binding": "approved",
+      "binding_version": 1,
+      "can_self_promote": true,
+      "external": true,
+      "finding_id": "finding-003",
+      "fingerprint": "demo",
+      "id": "id-003",
+      "image": {
+        "digest": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
+        "index_digest": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
+        "index_platform": "demo",
+        "platform": "demo"
+      },
+      "ingested_at": "2026-10-03T09:00:00Z",
+      "ingested_by": "demo",
+      "logical_name": "Edge Delivery",
+      "message": "Seeded playground record, not a real result.",
+      "path": "src/service/handler.go",
+      "rule": "demo",
+      "severity": "high",
+      "source_digest": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
+      "start_column": 2,
+      "start_line": 2,
+      "suppressed_by_tool": true,
+      "title": "Edge Delivery",
+      "tool": "demo",
+      "tool_version": "1.4.2"
+    }
+  ],
   "GET /api/v1/engagements/{id}/observation-bindings": null,
   "GET /api/v1/engagements/{id}/recon/runs/{rid}/results": {
     "available": true,
@@ -5828,7 +5962,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         "digest": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
         "policy": {
           "dispositions": {
-            "demo": "allow"
+            "process.env": "drop"
           },
           "hash_salt": "demo",
           "max_arg_count": 3,
@@ -5845,7 +5979,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         "digest": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
         "policy": {
           "dispositions": {
-            "demo": "allow"
+            "process.env": "drop"
           },
           "hash_salt": "demo",
           "max_arg_count": 3,
@@ -5862,7 +5996,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         "digest": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
         "policy": {
           "dispositions": {
-            "demo": "allow"
+            "process.env": "drop"
           },
           "hash_salt": "demo",
           "max_arg_count": 3,
@@ -5882,7 +6016,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       "digest": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
       "policy": {
         "dispositions": {
-          "demo": "allow"
+          "process.env": "drop"
         },
         "hash_salt": "demo",
         "max_arg_count": 3,
@@ -5901,7 +6035,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       "digest": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
       "policy": {
         "dispositions": {
-          "demo": "allow"
+          "process.env": "drop"
         },
         "hash_salt": "demo",
         "max_arg_count": 3,
@@ -10354,6 +10488,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     "id": "id-001",
     "kind": "demo",
     "progress": 2,
+    "queue_state": "queued",
     "source_package": {
       "associated_at": "2026-10-03T09:00:00Z",
       "associated_by": "demo",
@@ -11659,6 +11794,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     },
     "id": "id-001",
     "last_scan_date": "2026-10-03T09:00:00Z",
+    "last_scan_queue_state": "queued",
     "last_scan_stage": "demo",
     "last_scan_status": "active",
     "live_recon_enabled": true,
@@ -11798,6 +11934,11 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         "src/service/handler.go",
         "src/service/handler.go",
         "src/service/handler.go"
+      ],
+      "reasons": [
+        "chained_member",
+        "chained_member",
+        "chained_member"
       ],
       "source": "reachability",
       "tier": "tier-0"
@@ -13173,6 +13314,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     },
     "id": "id-001",
     "last_scan_date": "2026-10-03T09:00:00Z",
+    "last_scan_queue_state": "queued",
     "last_scan_stage": "demo",
     "last_scan_status": "active",
     "live_recon_enabled": true,
@@ -13275,6 +13417,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       },
       "id": "id-001",
       "last_scan_date": "2026-10-03T09:00:00Z",
+      "last_scan_queue_state": "queued",
       "last_scan_stage": "demo",
       "last_scan_status": "active",
       "live_recon_enabled": true,
@@ -13624,6 +13767,11 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
         "src/service/handler.go",
         "src/service/handler.go"
       ],
+      "reasons": [
+        "chained_member",
+        "chained_member",
+        "chained_member"
+      ],
       "source": "reachability",
       "tier": "tier-0"
     }
@@ -13941,7 +14089,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       "digest": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
       "policy": {
         "dispositions": {
-          "demo": "allow"
+          "process.env": "drop"
         },
         "hash_salt": "demo",
         "max_arg_count": 3,
@@ -13961,7 +14109,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
       "digest": "sha256:3f786850e387550fdab836ed7e6dc881de23001b",
       "policy": {
         "dispositions": {
-          "demo": "allow"
+          "process.env": "drop"
         },
         "hash_salt": "demo",
         "max_arg_count": 3,
@@ -15138,6 +15286,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     "updated_at": "2026-10-03T09:00:00Z"
   },
   "POST /api/v1/projects/{key}/analyses/import": {
+    "changed_lines_only": true,
     "ci": {
       "actor": "demo.operator",
       "branch": "main",
@@ -15153,6 +15302,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     "created_at": "2026-10-03T09:00:00Z",
     "delta": {},
     "duplication": {},
+    "duplication_available": true,
     "gate": {
       "passed": true,
       "results": [
@@ -15167,7 +15317,18 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     "measures": {
       "demo": 1.5
     },
-    "new_code": {},
+    "new_code": {
+      "added_checks": [
+        "demo",
+        "demo",
+        "demo"
+      ],
+      "dropped_checks": [
+        "demo",
+        "demo",
+        "demo"
+      ]
+    },
     "origin": "server",
     "rating": {},
     "source_commit": "9f1c2b7d4e5a6f8091a2b3c4d5e6f708192a3b4c",
@@ -15462,65 +15623,8 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
           "path": [
             "src/service/handler.go"
           ],
-          "source": "reachability",
-          "tier": "tier-0"
-        }
-      },
-      {
-        "Assignee": "demo.operator",
-        "Audit": {
-          "CreatedAt": "2026-10-03T09:00:00Z",
-          "CreatedBy": "demo",
-          "UpdatedAt": "2026-10-03T09:00:00Z",
-          "UpdatedBy": "demo"
-        },
-        "CVSSVector": "demo",
-        "CWE": "demo",
-        "Class": "demo",
-        "ClassReachability": "demo",
-        "Confidence": "demo",
-        "DedupKey": "demo",
-        "Description": "Seeded playground record, not a real result.",
-        "DirectBumps": [
-          "demo"
-        ],
-        "EngagementID": "demo",
-        "EvidenceScore": 7,
-        "ID": "ID-001",
-        "Impact": "demo",
-        "KEV": true,
-        "Kind": "sca",
-        "Priority": 2,
-        "ProposedBy": "demo",
-        "PublicExploit": true,
-        "Reachability": "demo",
-        "RiskScore": 7.4,
-        "RuleKey": "demo",
-        "Scope": "demo",
-        "Severity": "high",
-        "SourceLocation": {
-          "EndLine": 2,
-          "File": "src/service/handler.go",
-          "StartLine": 2
-        },
-        "Sources": [
-          "demo"
-        ],
-        "Status": "open",
-        "Title": "Platform Security",
-        "Version": 1,
-        "assignee_user_id": "demo.operator",
-        "compliance_controls": [
-          {
-            "Framework": "demo",
-            "ID": "ID-001",
-            "Title": "Platform Security"
-          }
-        ],
-        "reachability_evidence": {
-          "label": "reachable",
-          "path": [
-            "src/service/handler.go"
+          "reasons": [
+            "chained_member"
           ],
           "source": "reachability",
           "tier": "tier-0"
@@ -15581,6 +15685,72 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
           "label": "reachable",
           "path": [
             "src/service/handler.go"
+          ],
+          "reasons": [
+            "chained_member"
+          ],
+          "source": "reachability",
+          "tier": "tier-0"
+        }
+      },
+      {
+        "Assignee": "demo.operator",
+        "Audit": {
+          "CreatedAt": "2026-10-03T09:00:00Z",
+          "CreatedBy": "demo",
+          "UpdatedAt": "2026-10-03T09:00:00Z",
+          "UpdatedBy": "demo"
+        },
+        "CVSSVector": "demo",
+        "CWE": "demo",
+        "Class": "demo",
+        "ClassReachability": "demo",
+        "Confidence": "demo",
+        "DedupKey": "demo",
+        "Description": "Seeded playground record, not a real result.",
+        "DirectBumps": [
+          "demo"
+        ],
+        "EngagementID": "demo",
+        "EvidenceScore": 7,
+        "ID": "ID-001",
+        "Impact": "demo",
+        "KEV": true,
+        "Kind": "sca",
+        "Priority": 2,
+        "ProposedBy": "demo",
+        "PublicExploit": true,
+        "Reachability": "demo",
+        "RiskScore": 7.4,
+        "RuleKey": "demo",
+        "Scope": "demo",
+        "Severity": "high",
+        "SourceLocation": {
+          "EndLine": 2,
+          "File": "src/service/handler.go",
+          "StartLine": 2
+        },
+        "Sources": [
+          "demo"
+        ],
+        "Status": "open",
+        "Title": "Platform Security",
+        "Version": 1,
+        "assignee_user_id": "demo.operator",
+        "compliance_controls": [
+          {
+            "Framework": "demo",
+            "ID": "ID-001",
+            "Title": "Platform Security"
+          }
+        ],
+        "reachability_evidence": {
+          "label": "reachable",
+          "path": [
+            "src/service/handler.go"
+          ],
+          "reasons": [
+            "chained_member"
           ],
           "source": "reachability",
           "tier": "tier-0"
@@ -15872,6 +16042,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     },
     "id": "id-001",
     "last_scan_date": "2026-10-03T09:00:00Z",
+    "last_scan_queue_state": "queued",
     "last_scan_stage": "demo",
     "last_scan_status": "active",
     "live_recon_enabled": true,
@@ -15955,6 +16126,7 @@ export const GENERATED_FIXTURES: Record<string, unknown> = {
     },
     "id": "id-001",
     "last_scan_date": "2026-10-03T09:00:00Z",
+    "last_scan_queue_state": "queued",
     "last_scan_stage": "demo",
     "last_scan_status": "active",
     "live_recon_enabled": true,

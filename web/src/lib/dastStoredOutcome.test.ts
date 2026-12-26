@@ -26,7 +26,7 @@ describe('latestStoredDastOutcome', () => {
     const view = latestStoredDastOutcome(ledger([item('ev-1', DAST_ACTIVE_KIND, INCOMPLETE_ACTIVE)]))
     expect(view).toEqual({
       state: 'record',
-      outcome: { phase: 'active', incomplete: true, reason: 'request budget exhausted', requests: 40, insertionPoints: 12, skipped: 3, proofs: 1, confirmed: 1, evidenceId: 'ev-1', hash: 'hash-ev-1', sealedAt: '2026-12-01T10:00:00Z' },
+      outcome: { phase: 'active', incomplete: true, reason: 'request budget exhausted', requests: 40, insertionPoints: 12, skipped: 3, proofs: 1, confirmed: 1, accounting: null, evidenceId: 'ev-1', hash: 'hash-ev-1', sealedAt: '2026-12-01T10:00:00Z' },
     })
   })
 
@@ -134,7 +134,7 @@ describe('latestStoredDastOutcome', () => {
     const view = latestStoredDastOutcome(ledger([item('ev-1', DAST_ACTIVE_KIND, { incomplete: false, requests: 4, insertion_points: 1, skipped: 0, proofs: [] })]))
     expect(view).toEqual({
       state: 'record',
-      outcome: { phase: 'active', incomplete: false, reason: '', requests: 4, insertionPoints: 1, skipped: 0, proofs: 0, confirmed: null, evidenceId: 'ev-1', hash: 'hash-ev-1', sealedAt: '2026-12-01T10:00:00Z' },
+      outcome: { phase: 'active', incomplete: false, reason: '', requests: 4, insertionPoints: 1, skipped: 0, proofs: 0, confirmed: null, accounting: null, evidenceId: 'ev-1', hash: 'hash-ev-1', sealedAt: '2026-12-01T10:00:00Z' },
     })
     const passive = latestStoredDastOutcome(ledger([item('ev-2', DAST_PASSIVE_KIND, [])]))
     expect(passive).toMatchObject({ state: 'record', outcome: { phase: 'passive', incomplete: false, proofs: 0 } })
@@ -199,5 +199,44 @@ describe('latestStoredDastOutcome', () => {
     const bad = { ...item('ev-bad', DAST_ACTIVE_KIND, {}), contentBase64: '%%%' }
     const imported = { ...item('ev-imp', DAST_PASSIVE_KIND, []), imported: true }
     expect(latestStoredDastOutcome(ledger([bad, imported]))).toEqual({ state: 'unreadable', evidenceId: 'ev-bad' })
+  })
+})
+
+describe('stored active request split', () => {
+  const SPLIT = { preparation_requests: 1, check_requests: 0, points_checked: 0, points_not_applicable: 1, points_already_confirmed: 0, points_not_reached: 0 }
+  const RECORD = { requests: 1, insertion_points: 1, skipped: 0, incomplete: false, proofs: [], accounting: SPLIT }
+
+  function read(content: unknown) {
+    const view = latestStoredDastOutcome(ledger([item('ev-1', DAST_ACTIVE_KIND, content)]))
+    if (view.state !== 'record') throw new Error('Expected a readable record')
+    return view.outcome
+  }
+
+  it('marks a preparation-only phase as having sent no check request', () => {
+    const outcome = read(RECORD)
+    expect(outcome.requests).toBe(1)
+    expect(outcome.accounting).toEqual({ preparationRequests: 1, checkRequests: 0, pointsChecked: 0, pointsNotApplicable: 1, pointsAlreadyConfirmed: 0, pointsNotReached: 0 })
+    expect(storedPhaseStatuses(outcome).active).toEqual({ state: 'complete', reason: '', noCheckRequests: true })
+  })
+
+  it('does not mark a phase that sent check requests', () => {
+    const outcome = read({ ...RECORD, requests: 3, accounting: { ...SPLIT, check_requests: 2, points_checked: 1, points_not_applicable: 0 } })
+    expect(storedPhaseStatuses(outcome).active).toEqual({ state: 'complete', reason: '' })
+  })
+
+  it.each([
+    ['missing', undefined],
+    ['null', null],
+    ['a list', []],
+    ['missing a field', { ...SPLIT, points_not_reached: undefined }],
+    ['holding a null field', { ...SPLIT, points_not_reached: null }],
+    ['holding a negative field', { ...SPLIT, preparation_requests: 2, check_requests: -1 }],
+    ['not adding up to the requests', { ...SPLIT, preparation_requests: 2 }],
+    ['not adding up to the insertion points', { ...SPLIT, points_not_reached: 1 }],
+    ['counting check requests without a checked point', { ...SPLIT, preparation_requests: 0, check_requests: 1 }],
+  ])('keeps the record and its request count when the split is %s', (_name, accounting) => {
+    const outcome = read({ ...RECORD, accounting })
+    expect(outcome.requests).toBe(1)
+    expect(outcome.accounting).toBeNull()
   })
 })

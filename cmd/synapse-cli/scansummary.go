@@ -98,8 +98,20 @@ func pushStatusWriter(jsonOut, sbomOut, sarifOut bool, sarifPath string) io.Writ
 	return os.Stdout
 }
 
-// writeScanCompletionSummary closes a --json scan on stderr with what a reader would otherwise have to
-// dig out of the document: whether every required engine completed, which did not and why, and the
+// incompleteEngines describes each required engine that did not complete, with its reason and coverage.
+func incompleteEngines(res *scauc.ScanResult) []string {
+	var out []string
+	for _, o := range res.EngineOutcomes {
+		if !o.Required || o.Execution == scanrun.EngineCompleted && o.Coverage == scanrun.CoverageComplete {
+			continue
+		}
+		out = append(out, fmt.Sprintf("%s %s (%s), coverage %s", o.Engine, o.Execution, reasonText(o.Reason, "no reason recorded"), o.Coverage))
+	}
+	return out
+}
+
+// writeScanCompletionSummary closes a --json scan, or a --sarif scan that owns stdout, on stderr with what a
+// reader would otherwise have to dig out of the document: whether every required engine completed, which did not and why, and the
 // source warnings. It reads the structured engine outcomes and coverage, never the warning text, so an
 // engine left out on purpose is reported as excluded rather than as a failure. Warnings are printed in
 // full, because a truncated one is where the reason gets cut.
@@ -114,12 +126,10 @@ func writeScanCompletionSummary(w io.Writer, res *scauc.ScanResult) {
 	for _, o := range res.EngineOutcomes {
 		if !o.Required {
 			excluded = append(excluded, fmt.Sprintf("%s (%s)", o.Engine, reasonText(o.Reason, "not required")))
-			continue
 		}
-		if o.Execution == scanrun.EngineCompleted && o.Coverage == scanrun.CoverageComplete {
-			continue
-		}
-		_, _ = fmt.Fprintf(w, "synapse-cli:   incomplete: %s %s (%s), coverage %s\n", o.Engine, o.Execution, reasonText(o.Reason, "no reason recorded"), o.Coverage)
+	}
+	for _, engine := range incompleteEngines(res) {
+		_, _ = fmt.Fprintf(w, "synapse-cli:   incomplete: %s\n", engine)
 	}
 	if len(excluded) > 0 {
 		_, _ = fmt.Fprintf(w, "synapse-cli:   excluded from this scan: %s\n", strings.Join(excluded, ", "))
@@ -135,17 +145,25 @@ func writeScanCompletionSummary(w io.Writer, res *scauc.ScanResult) {
 // writeSBOMCoverageDiagnostic closes a CycloneDX export on stderr when a required engine did not complete.
 // The document on stdout has no field for a failed step, so a failed inventory and an empty project export
 // the same metadata-only document; the recorded engine outcomes are the only thing that tells them apart.
-// It decides from those outcomes, never from the component count. Complete runs can still report
-// optional or workspace-supplied Bun peers, which the incomplete summary already lists as a warning.
+// It decides from those outcomes, never from the component count. A complete run prints its source warnings
+// alone, because the document has no field for them either.
 func writeSBOMCoverageDiagnostic(w io.Writer, res *scauc.ScanResult) {
 	complete := res.EngineCoverage.Complete()
+	diagnostic := ""
 	if res.SBOM != nil {
-		if diagnostic := res.SBOM.BunPeers.Diagnostic(); diagnostic != "" && (complete || !slices.Contains(res.SourceWarnings, diagnostic)) {
-			_, _ = fmt.Fprintln(w, "synapse-cli:", diagnostic)
-		}
+		diagnostic = res.SBOM.BunPeers.Diagnostic()
+	}
+	if diagnostic != "" && (complete || !slices.Contains(res.SourceWarnings, diagnostic)) {
+		_, _ = fmt.Fprintln(w, "synapse-cli:", diagnostic)
 	}
 	if !complete {
 		writeScanCompletionSummary(w, res)
+		return
+	}
+	for _, warning := range res.SourceWarnings {
+		if warning != diagnostic {
+			_, _ = fmt.Fprintf(w, "synapse-cli: warning: %s\n", warning)
+		}
 	}
 }
 

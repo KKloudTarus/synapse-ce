@@ -4,6 +4,7 @@ package sbom
 import (
 	"fmt"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -103,6 +104,29 @@ type SBOM struct {
 	Unreadable      []string `json:"-"`
 	UnreadableTotal int      `json:"-"`
 
+	// UnresolvedRequiredSelection records that the producer recognized a package that a lock requires and
+	// the inventory does not hold, in THIS generation: a selection without a snapshot, or a package from
+	// a remote tarball, git or a path that the scan does not read. A pnpm lock whose layout the parser does
+	// not know counts too. The
+	// component the lock would have selected cannot be inventoried, so resolution is a lower bound even
+	// when every component it did read is pinned. The structured bit, not the warning text, is what the
+	// resolution decision reads, so rewording a warning cannot change coverage. Like Warnings, it belongs
+	// to one generation and is never persisted or cached (json:"-").
+	UnresolvedRequiredSelection bool `json:"-"`
+
+	// BunArchiveOmissions counts the dependency requests a bun.lock's workspaces declared as required
+	// (dependencies/devDependencies) against a direct HTTP(S) archive, in THIS generation. Such a locator
+	// identifies an artifact, not a version, so the parser keeps the lock's pinned components but cannot
+	// represent the archive as one. A non-zero count means dependency resolution covered a subset of what
+	// the lock requires, even when every retained component is pinned and the graph is clean. Like
+	// Warnings it belongs to one generation and is never persisted or cached (json:"-").
+	BunArchiveOmissions int `json:"-"`
+
+	// UnkeyedInput records that the producer opened a file that its cache identity does not cover, in THIS
+	// generation, such as a workspace member behind a symlink or below vendor. Another tree with the same
+	// identity can hold a different file there, so the document must not be cached.
+	UnkeyedInput bool `json:"-"`
+
 	Audit shared.Audit
 }
 
@@ -141,12 +165,18 @@ type GoModule struct {
 	Requirement string `json:",omitempty"` // original minimum, empty for a selection without a root declaration
 	Indirect    bool   `json:",omitempty"` // the require directive has a // indirect comment
 	Selected    bool
-	// ContentH1 is the h1: module content checksum that the go.sum beside the manifest records for exactly
-	// this path and version. It is a recorded declaration: nothing fetched or hashed the module. It covers
-	// the module's file tree, so it is not a digest of the module zip, an executable or a single file, and a
-	// "/go.mod" checksum never fills it. Empty when go.sum records no content line for this version, when the
-	// line is malformed or contradicted, or when a replace directive builds the module from another source.
+	// ContentH1 is the h1: module content checksum that the go.sum beside the manifest records for the
+	// component's own path and version, or for the ContentModule coordinate when a versioned replace
+	// supplied a different module. It is a recorded declaration: nothing fetched or hashed the module. It
+	// covers the module's file tree, so it is not a digest of the module zip, an executable or a single file,
+	// and a "/go.mod" checksum never fills it. Empty when go.sum records no content line for this version,
+	// when the line is malformed or contradicted, when a local or unresolved replacement supplies the module, or
+	// when nested modules without a root requirement disagree about its source or checksum.
 	ContentH1 string `json:",omitempty"`
+	// ContentModule is the effective "<path>@<version>" that ContentH1 hashes when a versioned
+	// replace directive supplied the module from a different path or version. Empty when ContentH1
+	// is empty or applies directly to the component's own path and version.
+	ContentModule string `json:",omitempty"`
 }
 
 // Component is a single dependency / package.
@@ -177,6 +207,8 @@ type Component struct {
 	DependencyRef    string          `json:",omitempty"`
 	DeclaredLicenses []LicenseChoice `json:",omitempty"`
 	DeclaredScope    string          `json:",omitempty"`
+	// DeclaredImage names the container image an imported SBOM describes. Only its subject carries it.
+	DeclaredImage *DeclaredImage `json:",omitempty"`
 
 	// License provenance: where the license data came from and, when it
 	// is still unknown, why – so coverage is explainable + audit-ready.
@@ -240,6 +272,33 @@ type Component struct {
 
 	// DeclaredEvidence is supplied by the importing client. It does not establish a local path or verify artifact bytes.
 	DeclaredEvidence *DeclaredEvidence `json:",omitempty"`
+}
+
+// DeclaredImage is the identity of a container image as the importing client states it.
+type DeclaredImage struct {
+	Platform      string `json:",omitempty"`
+	Digest        string `json:",omitempty"`
+	IndexDigest   string `json:",omitempty"`
+	IndexPlatform string `json:",omitempty"`
+}
+
+var (
+	declaredDigestRE   = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	declaredPlatformRE = regexp.MustCompile(`^[A-Za-z0-9._+-]{1,64}(/[A-Za-z0-9._+-]{1,64}){1,2}$`)
+)
+
+// Valid returns the image without the values that are not a digest or a platform name. They come from a client.
+func (i DeclaredImage) Valid() DeclaredImage {
+	keep := func(value string, valid *regexp.Regexp) string {
+		if valid.MatchString(value) {
+			return value
+		}
+		return ""
+	}
+	return DeclaredImage{
+		Platform: keep(i.Platform, declaredPlatformRE), Digest: keep(i.Digest, declaredDigestRE),
+		IndexDigest: keep(i.IndexDigest, declaredDigestRE), IndexPlatform: keep(i.IndexPlatform, declaredPlatformRE),
+	}
 }
 
 // GoBinaryOccurrence keeps the Go module sum separate from the digest of the file containing it.
@@ -452,6 +511,11 @@ const (
 	ReasonFirstPartyModule    = "first_party_module" // the project's own module
 	ReasonNoVersion           = "no_version"         // version unresolvable (UNKNOWN)
 	ReasonLocalComponent      = "local_component"    // no PURL (local dir / CI action)
+	// ReasonLicenseOnlyInSubfolder: a notice covers only a subfolder; the rest of the package has none.
+	ReasonLicenseOnlyInSubfolder = "license_only_in_subfolder"
+	// ReasonLicenseFileUnrecognized: a license file of the package matched no known license, was too large
+	// or was not read. It also applies to a package that has other, recognized licenses.
+	ReasonLicenseFileUnrecognized = "license_file_unrecognized"
 )
 
 // LicenseCoverage summarizes how much of the SBOM has a resolved license.
@@ -460,6 +524,11 @@ type LicenseCoverage struct {
 	Detected int     `json:"detected"`
 	Unknown  int     `json:"unknown"`
 	Pct      float64 `json:"pct"`
+}
+
+// LicenseResolved reports whether every license file seen for the component is accounted for by a license.
+func (c Component) LicenseResolved() bool {
+	return len(c.Licenses) > 0 && c.UnknownReason != ReasonLicenseFileUnrecognized
 }
 
 // ComputeLicenseCoverage tallies resolved vs unknown licenses across THIRD-PARTY
@@ -472,7 +541,7 @@ func ComputeLicenseCoverage(comps []Component) LicenseCoverage {
 			continue
 		}
 		c.Total++
-		if len(comp.Licenses) > 0 {
+		if comp.LicenseResolved() {
 			c.Detected++
 		} else {
 			c.Unknown++
@@ -694,6 +763,9 @@ func (c *Component) DependencyID() string {
 	}
 	return ComponentID(c.Name, c.Version, c.PURL)
 }
+
+// PnpmWorkspaceRefPrefix marks inventory-relative pnpm workspace references.
+const PnpmWorkspaceRefPrefix = "synapse:pnpm-workspace:"
 
 // PnpmSnapshotRefPrefix marks opaque references for distinct pnpm snapshots.
 const PnpmSnapshotRefPrefix = "synapse:pnpm-snapshot:"

@@ -50,6 +50,9 @@ const (
 	// tfMaxInlineLen caps a rewritten literal, so a generated multi-megabyte list cannot be pushed into the
 	// normalized source a rule then scans.
 	tfMaxInlineLen = 512
+	// tfMaxRuleListLen is that cap for a list of network rules. One rule with every attribute set takes about
+	// 250 bytes, and a security group holds 60 rules by default.
+	tfMaxRuleListLen = 32 << 10
 	// tfMaxValueDepth caps nesting inside one rewritten literal.
 	tfMaxValueDepth = 6
 	// tfMaxScenarios caps the number of extra, manually selected variable-file scenarios evaluated across
@@ -956,13 +959,15 @@ func (m *tfModule) bindInputsFrom(site string, inputs map[string]cty.Value) {
 // tfRenderValue writes a known cty value as the HCL literal the rules will read. It refuses anything that
 // would disturb the normalized source the rules scan line by line: a value containing a brace or a newline
 // keeps its source text instead.
-func tfRenderValue(v cty.Value) (string, bool) {
+func tfRenderValue(v cty.Value) (string, bool) { return tfRenderValueWithin(v, tfMaxInlineLen) }
+
+func tfRenderValueWithin(v cty.Value, limit int) (string, bool) {
 	var b strings.Builder
 	if !tfWriteValue(&b, v, 0) {
 		return "", false
 	}
 	s := b.String()
-	if len(s) > tfMaxInlineLen {
+	if len(s) > limit {
 		return "", false
 	}
 	return s, true
@@ -1081,6 +1086,29 @@ func lowerTFSourceInstance(src *tfSource, ctx *hcl.EvalContext, target *hclsynta
 	var walk func(b *hclsyntax.Body, carriesValues bool, ctx *hcl.EvalContext)
 	walk = func(b *hclsyntax.Body, carriesValues bool, ctx *hcl.EvalContext) {
 		for _, attr := range b.Attributes {
+			// A list of rule objects keeps its layout, so a finding points at the line of the field. Only the
+			// values inside it are replaced.
+			ruleList := carriesValues && tfRuleListNames[attr.Name]
+			if objects := tfRuleObjects(attr); ruleList && objects != nil {
+				for _, item := range objects {
+					rng, references := item.Range(), len(item.Variables())
+					if references == 0 && rng.Start.Line != rng.End.Line || !tfEvaluable(item, references, nil) {
+						continue // a literal list over several lines keeps the line of each entry
+					}
+					v, diags := tfEval(item, ctx)
+					if diags.HasErrors() || !v.IsWhollyKnown() {
+						continue
+					}
+					text, ok := tfRenderValueWithin(v, tfMaxRuleListLen)
+					if !ok {
+						if references > 0 { // a literal is read as it is written
+							unresolved = append(unresolved, fmt.Sprintf("%s:%d: %s", src.rel, attr.Expr.Range().Start.Line, attr.Name))
+						}
+						continue
+					}
+					reps = append(reps, repl{rng.Start.Byte, rng.End.Byte, text, rng.End.Line - rng.Start.Line})
+				}
+			}
 			rng := attr.Expr.Range()
 			if rng.Start.Byte < 0 || rng.End.Byte > len(src.data) || rng.End.Byte < rng.Start.Byte {
 				continue
@@ -1100,7 +1128,17 @@ func lowerTFSourceInstance(src *tfSource, ctx *hcl.EvalContext, target *hclsynta
 				}
 				continue
 			}
-			text, ok := tfRenderValue(v)
+			if ruleList && tfRuleObjects(attr) != nil {
+				continue // replaced value by value above
+			}
+			limit := tfMaxInlineLen
+			if _, inPlace := attr.Expr.(*hclsyntax.TupleConsExpr); ruleList && !inPlace {
+				limit = tfMaxRuleListLen // a list written in place keeps its lines when it is long
+			}
+			text, ok := tfRenderValueWithin(v, limit)
+			if !ok && ruleList && len(references) > 0 {
+				unresolved = append(unresolved, fmt.Sprintf("%s:%d: %s", src.rel, rng.Start.Line, attr.Name))
+			}
 			if !ok || text == source {
 				continue
 			}
@@ -1131,16 +1169,17 @@ func lowerTFSourceInstance(src *tfSource, ctx *hcl.EvalContext, target *hclsynta
 	if len(reps) == 0 {
 		return string(src.data), unresolved
 	}
-	sort.Slice(reps, func(i, j int) bool { return reps[i].start > reps[j].start })
-	out := make([]byte, len(src.data))
-	copy(out, src.data)
+	sort.Slice(reps, func(i, j int) bool { return reps[i].start < reps[j].start })
+	out := make([]byte, 0, len(src.data))
+	end := 0
 	for _, r := range reps {
 		// The replacement carries the newlines the original expression spanned, so every later line keeps
 		// its number and a finding still points at the line the operator wrote.
-		text := r.text + strings.Repeat("\n", r.newlines)
-		out = append(out[:r.start], append([]byte(text), out[r.end:]...)...)
+		out = append(append(out, src.data[end:r.start]...), r.text...)
+		out = append(out, strings.Repeat("\n", r.newlines)...)
+		end = r.end
 	}
-	return string(out), unresolved
+	return string(append(out, src.data[end:]...)), unresolved
 }
 
 // renderTFJSON writes a .tf.json file as equivalent HCL, placing each construct on the line its JSON
@@ -1972,7 +2011,7 @@ func (ws *tfWorkspace) scanWorkspace(ctx context.Context) ([]ports.MisconfigRawF
 					if perFile && baseText[src.rel] == texts[i] {
 						continue
 					}
-					batch = append(batch, scanTerraformText(src.rel, texts[i], &facts, spans)...)
+					batch = append(batch, scanTerraformText(src.rel, texts[i], true, &facts, spans)...)
 				}
 			}
 			batch = facts.apply(batch)
@@ -1988,7 +2027,7 @@ func (ws *tfWorkspace) scanWorkspace(ctx context.Context) ([]ports.MisconfigRawF
 				}
 			}
 			for _, f := range batch {
-				key := fmt.Sprintf("%s|%s|%d", f.RuleID, f.File, f.Line)
+				key := fmt.Sprintf("%s|%s|%d|%s", f.RuleID, f.File, f.Line, f.ListItem)
 				if seen[key] {
 					continue
 				}
@@ -2085,7 +2124,7 @@ func (ws *tfWorkspace) scanWorkspace(ctx context.Context) ([]ports.MisconfigRawF
 			return nil, nil, 0, err
 		}
 		var facts tfBucketFacts
-		out = append(out, facts.apply(scanTerraformText(f.rel, string(f.data), &facts, nil))...)
+		out = append(out, facts.apply(scanTerraformText(f.rel, string(f.data), false, &facts, nil))...)
 	}
 	out = dropEBSDefaultEncrypted(out, ebsCovered)
 	sort.Strings(unresolved)

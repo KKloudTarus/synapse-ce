@@ -176,7 +176,11 @@ func newCodeRepo(t *testing.T, base, change map[string]string) string {
 	commit := func(msg string, files map[string]string) {
 		t.Helper()
 		for name, content := range files {
-			if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o600); err != nil {
+			full := filepath.Join(root, filepath.FromSlash(name))
+			if err := os.MkdirAll(filepath.Dir(full), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -363,7 +367,7 @@ func TestScanRejectsInvalidSettingsBeforeSetup(t *testing.T) {
 			t.Setenv("SYNAPSE_DB_DSN", "postgres://synapse@127.0.0.1:1/none?sslmode=disable&connect_timeout=1")
 			missing := filepath.Join(t.TempDir(), "does-not-exist")
 			_, err := captureStdout(t, func() error {
-				return run(missing, shared.SeverityHigh, scauc.ScanModeFull, "", "", "", false, false, false, "", ports.ImagePin{}, true, false, false, "", false, false, false, false, pushTarget{})
+				return run(missing, shared.SeverityHigh, scauc.ScanModeFull, "", "", "", false, false, false, "", ports.ImagePin{}, true, false, false, "", false, false, false, false, false, pushTarget{})
 			})
 			if err == nil || exitCodeFor(err) != exitUsage {
 				t.Fatalf("scan err=%v (exit %d), want usage exit %d", err, exitCodeFor(err), exitUsage)

@@ -1,5 +1,7 @@
 package ports
 
+import "github.com/KKloudTarus/synapse-ce/internal/domain/dastcheck"
+
 // DAST scan phases a report can show from stored evidence.
 const (
 	ReportDASTPhasePassive = "passive"
@@ -41,4 +43,7 @@ type ReportDASTPhase struct {
 	InsertionPoints    int
 	Skipped            int
 	Proofs             int
+	// Activity splits an active record's requests into preparation and check work. It is empty for a
+	// passive or unreadable record, and its status is unknown when the record stores no usable split.
+	Activity dastcheck.ActiveActivity
 }

@@ -41,6 +41,9 @@ type Flags struct {
 	InboundWebhooks      bool // SYNAPSE_INBOUND_WEBHOOKS_ENABLED
 	Notifications        bool // SYNAPSE_NOTIFICATIONS_ENABLED
 	Ticketing            bool // SYNAPSE_TICKETING_ENABLED
+	Misconfig            bool // SYNAPSE_MISCONFIG_ENABLED
+	// ASTHelper reports that an engine in this deployment runs synapse-ast. No single switch controls it.
+	ASTHelper bool
 	// DocumentPublishing reports that durable PostgreSQL-backed document routes are wired.
 	// There is no independent environment switch: a running API has these routes only when its
 	// composition root created a database pool and successfully constructed the document service.
@@ -190,7 +193,7 @@ func (s *Service) List() []Capability {
 // this process wired after its constructors succeeded, so the running process is the evidence.
 func readinessClassFor(key string) readinessClass {
 	switch key {
-	case "cspm", "sandbox", "dast", "notifications", "ticketing", "docpublish":
+	case "cspm", "sandbox", "dast", "notifications", "ticketing", "docpublish", "synapse_ast", "helm", "kustomize":
 		return runsOnWorker
 	case "agent", "ai_triage":
 		return callsModel
@@ -288,5 +291,15 @@ func build(f Flags) []Capability {
 		// Ticketing has a switch. Durable route wiring enables document publishing.
 		{Key: "ticketing", Name: "Ticketing", Enabled: f.Ticketing, Switch: "SYNAPSE_TICKETING_ENABLED"},
 		{Key: "docpublish", Name: "Documentation publishing", Enabled: f.DocumentPublishing, Derived: true},
+		// The analysis helpers. Helm and Kustomize execute untrusted templates, so scans run them only in a sandbox.
+		{Key: "synapse_ast", Name: "Source parsing (synapse-ast)", Enabled: f.ASTHelper, Derived: true},
+		{
+			Key: "helm", Name: "Helm chart rendering", Enabled: f.Misconfig && f.Sandbox,
+			Switch: "SYNAPSE_MISCONFIG_ENABLED", Requires: []string{"sandbox"},
+		},
+		{
+			Key: "kustomize", Name: "Kustomize overlay rendering", Enabled: f.Misconfig && f.Sandbox,
+			Switch: "SYNAPSE_MISCONFIG_ENABLED", Requires: []string{"sandbox"},
+		},
 	}
 }

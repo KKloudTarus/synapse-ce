@@ -4,10 +4,20 @@
       {
         "text": {
           "emoji": false,
-          "text": "🟠 Report generated",
+          "text": "Report generated",
           "type": "plain_text"
         },
         "type": "header"
+      },
+      {
+        "elements": [
+          {
+            "emoji": false,
+            "text": "Synapse · High severity",
+            "type": "plain_text"
+          }
+        ],
+        "type": "context"
       },
       {
         "elements": [
@@ -72,7 +82,9 @@
         "type": "rich_text"
       }
     ],
-    "text": "🟠 Report generated",
+    "mrkdwn": false,
+    "parse": "none",
+    "text": "Report generated\nSynapse · High severity\n\nSeverity: high\nReport type: engagement_report\nFindings: 7\nGenerated: 2026-10-23T09:00:00Z\nEngagement: Live acceptance\nTitle: Security assessment report: Live acceptance\nContent hash: 3f786850e387550fdab836ed7e6dc881de23001b1b4ca1f1e1b9a1c0d2e3f4a5",
     "unfurl_links": false,
     "unfurl_media": false
   }

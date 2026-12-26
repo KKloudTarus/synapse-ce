@@ -2,6 +2,7 @@ package sca
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -66,5 +67,28 @@ func TestScanReportsUnscannedImagePlatforms(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("source warnings %q do not name the unscanned linux/arm64 platform", result.SourceWarnings)
+	}
+}
+
+// An image whose config contradicts its index is scanned: the result names both platforms and the required
+// engines stay complete, so the exit code does not depend on the mismatch.
+func TestScanReportsMislabeledImagePlatform(t *testing.T) {
+	scan := func(indexPlatform string) *ScanResult {
+		img := &sbom.ImageInfo{Reference: "registry.example/app:1", Digest: "sha256:m", OS: "linux", Architecture: "amd64", IndexDigest: "sha256:idx", IndexPlatform: indexPlatform}
+		svc := newSvc(&fakeEngRepo{eng: engagementWithScope(t, "myrepo")}, fakeClock{t: time.Unix(0, 0).UTC()}, &fakeAcquirer{dir: t.TempDir(), image: img}, &fakeAudit{}, &fakeDetector{})
+		result, err := svc.Scan(context.Background(), "operator", "e1", ports.AcquireRequest{Kind: ports.TargetLocal, Value: "myrepo"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	same, differs := scan(""), scan("linux/arm64")
+	if len(differs.SourceWarnings) != len(same.SourceWarnings)+1 || !slices.ContainsFunc(differs.SourceWarnings, func(w string) bool {
+		return strings.Contains(w, `sha256:m as "linux/arm64"`) && strings.Contains(w, `says "linux/amd64"`)
+	}) {
+		t.Errorf("source warnings = %q, want one more than %q that names both platforms", differs.SourceWarnings, same.SourceWarnings)
+	}
+	if differs.EngineCoverage.Complete() != same.EngineCoverage.Complete() || differs.Image.IndexPlatform != "linux/arm64" {
+		t.Errorf("coverage %+v, want %+v; index platform %q", differs.EngineCoverage, same.EngineCoverage, differs.Image.IndexPlatform)
 	}
 }

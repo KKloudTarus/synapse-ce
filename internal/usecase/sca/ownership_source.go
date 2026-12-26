@@ -89,13 +89,21 @@ type ownershipManifestIndex struct {
 	packages      sbom.PackageGraph
 	components    map[string][]sbom.Component
 	byNameVersion map[string][]string
+	// projectRoots are a manifest's synthetic parents. They have no component, and the lockfile that declares
+	// one is already a location of every package it pins.
+	projectRoots map[string]bool
 }
 
 // newOwnershipManifestIndex keys components by package. A package version split into several graph nodes
 // (one per installed copy) is one package here, and graph reads go through the package graph over the shared
 // dependency index so every copy's introducers count.
 func newOwnershipManifestIndex(doc *sbom.SBOM) ownershipManifestIndex {
-	index := ownershipManifestIndex{doc: doc, graph: sbom.NewDependencyIndex(doc.Dependencies), packages: sbom.NewPackageGraph(doc.Components), components: map[string][]sbom.Component{}, byNameVersion: map[string][]string{}}
+	index := ownershipManifestIndex{doc: doc, graph: sbom.NewDependencyIndex(doc.Dependencies), packages: sbom.NewPackageGraph(doc.Components), components: map[string][]sbom.Component{}, byNameVersion: map[string][]string{}, projectRoots: map[string]bool{}}
+	for _, row := range doc.Dependencies {
+		if row.ProjectRoot {
+			index.projectRoots[row.Ref] = true
+		}
+	}
 	for _, component := range doc.Components {
 		id := sbom.ComponentID(component.Name, component.Version, component.PURL)
 		index.components[id] = append(index.components[id], component)
@@ -142,8 +150,9 @@ func (s *Service) ownershipManifestPaths(root string, index ownershipManifestInd
 					found = true
 				}
 			}
-			// Do not select only the known half of a multi-root dependency graph.
-			if reference != id && len(introducers) > 1 && !found {
+			// Do not select only the known half of a multi-root dependency graph. A project root is not an
+			// unknown half: its lockfile is one of the package's own locations, routed above.
+			if reference != id && len(introducers) > 1 && !found && !index.projectRoots[reference] {
 				out.Invalid = true
 			}
 		}

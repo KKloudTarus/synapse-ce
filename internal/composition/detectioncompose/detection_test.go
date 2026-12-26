@@ -63,6 +63,7 @@ func (p acknowledgedProvenance) ListTransitions(context.Context, shared.ID, shar
 type correlator struct {
 	mu          sync.Mutex
 	engagements []shared.ID
+	backlog     []shared.ID
 }
 
 func (c *correlator) CorrelateEngagement(_ context.Context, _ string, engagementID shared.ID) (correlationuc.Result, error) {
@@ -71,6 +72,8 @@ func (c *correlator) CorrelateEngagement(_ context.Context, _ string, engagement
 	c.engagements = append(c.engagements, engagementID)
 	return correlationuc.Result{}, nil
 }
+
+func (c *correlator) Backlog(context.Context) ([]shared.ID, error) { return c.backlog, nil }
 
 func ledgerDeps(t *testing.T) LedgerDeps {
 	t.Helper()
@@ -150,6 +153,32 @@ func TestLedgerRunnerCorrelatesARepairedDetection(t *testing.T) {
 				t.Fatalf("correlated engagements = %v, want [e1]", tc.corr.engagements)
 			}
 		})
+	}
+}
+
+// noPending has no detection to repair, so a pass starts correlation for the backlog alone.
+type noPending struct{ ports.DetectionProvenanceStore }
+
+func (noPending) ListPending(context.Context, ports.PendingCursor, int) ([]detectionprovenance.Current, error) {
+	return nil, nil
+}
+
+// TestLedgerRunnerResumesTheCorrelationBacklog: a pass continues an engagement that waits for correlation,
+// also when no detection arrives or is repaired.
+func TestLedgerRunnerResumesTheCorrelationBacklog(t *testing.T) {
+	corr := &correlator{backlog: []shared.ID{"e7"}}
+	d := ledgerDeps(t)
+	d.Provenance, d.Correlator = noPending{}, corr
+	ledger, err := NewLedger(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Runner.RunOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ledger.Service.WaitCorrelation()
+	if len(corr.engagements) != 1 || corr.engagements[0] != "e7" {
+		t.Fatalf("correlated engagements = %v, want [e7]", corr.engagements)
 	}
 }
 

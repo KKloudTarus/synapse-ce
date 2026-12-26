@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
+	"net/http"
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/fleetagent"
@@ -25,6 +27,11 @@ type sensorStateTransportAdapter struct {
 
 func (a sensorStateTransportAdapter) ShipSensorState(ctx context.Context, token string, report fleetagent.SensorStateReport) (sensorstateship.ACK, error) {
 	response, err := a.api.ShipSensorState(ctx, token, report)
+	var status *fleetclient.HTTPStatusError
+	if errors.As(err, &status) && status.StatusCode == http.StatusConflict {
+		// The control plane answers 409 when the report ID already holds different signed content.
+		err = fmt.Errorf("%w: %w", sensorstateship.ErrReportConflict, err)
+	}
 	return sensorstateship.ACK{Acknowledged: response.Acknowledged, ReportID: response.ReportID}, err
 }
 

@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"net/http"
 	"testing"
 	"time"
 
@@ -42,5 +45,31 @@ func TestSensorStateTransportAdapterPreservesRetryError(t *testing.T) {
 	_, err := (sensorStateTransportAdapter{api: api}).ShipSensorState(context.Background(), "token", fleetagent.SensorStateReport{ReportID: "report-1"})
 	if err != want {
 		t.Fatalf("adapter error=%v, want original transport error", err)
+	}
+}
+
+func TestSensorStateTransportAdapterMapsConflictToReportConflict(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		err      error
+		conflict bool
+	}{
+		{name: "409 conflict", err: &fleetclient.HTTPStatusError{StatusCode: http.StatusConflict}, conflict: true},
+		{name: "wrapped 409", err: fmt.Errorf("ship: %w", &fleetclient.HTTPStatusError{StatusCode: http.StatusConflict}), conflict: true},
+		{name: "429 retry", err: &fleetclient.HTTPStatusError{StatusCode: http.StatusTooManyRequests}},
+		{name: "403 refused", err: &fleetclient.HTTPStatusError{StatusCode: http.StatusForbidden}},
+		{name: "network", err: errors.New("connection reset")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := &fakeSensorStateTransport{err: tc.err}
+			_, err := (sensorStateTransportAdapter{api: api}).ShipSensorState(context.Background(), "token", fleetagent.SensorStateReport{ReportID: "report-1"})
+			if errors.Is(err, sensorstateship.ErrReportConflict) != tc.conflict {
+				t.Fatalf("err=%v conflict=%t, want %t", err, errors.Is(err, sensorstateship.ErrReportConflict), tc.conflict)
+			}
+			var status *fleetclient.HTTPStatusError
+			if _, isStatus := tc.err.(*fleetclient.HTTPStatusError); isStatus && !errors.As(err, &status) {
+				t.Fatalf("mapped error lost the HTTP status used for retry decisions: %v", err)
+			}
+		})
 	}
 }

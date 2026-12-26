@@ -218,8 +218,9 @@ type Config struct {
 	ReconMaxOutput   int
 	ReconConcurrency int
 	ReconQueueSize   int
-	// ReconAllowCapabilitySensitive permits capability-sensitive tools (naabu – raw
-	// sockets) to run. Default false: they stay behind the sandbox.
+	// ReconAllowCapabilitySensitive is the development override that lets a process run
+	// capability-sensitive tools (naabu, raw sockets) without a sandbox that enforces scoped
+	// egress. Default false. A dispatch-only API does not need it: the worker decides.
 	ReconAllowCapabilitySensitive bool
 	// EvidenceSigningSeed is the ed25519 seed (64 hex chars or base64 of 32 bytes)
 	// used to attest evidence chain heads (non-repudiation). Empty = an ephemeral
@@ -939,6 +940,14 @@ func Load() Config {
 	if completionTimeout <= 0 {
 		completionTimeout = time.Minute
 	}
+	// A stock agent cites up to 64 references for one detection. A lower limit per page also lowers this default,
+	// so a deployment that sets only that limit still starts.
+	timelineRefsPerPage := getint("SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_PAGE", 500)
+	timelineRefsPerDetection := 64
+	if timelineRefsPerPage > 0 {
+		timelineRefsPerDetection = min(timelineRefsPerDetection, timelineRefsPerPage)
+	}
+	timelineRefsPerDetection = getint("SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_DETECTION", timelineRefsPerDetection)
 	cfg := Config{
 		HTTPAddr:                         getenv("SYNAPSE_HTTP_ADDR", ":8080"),
 		MetricsEnabled:                   getbool("SYNAPSE_METRICS_ENABLED", false),
@@ -1100,8 +1109,8 @@ func Load() Config {
 		FleetCorrelationMaxPerIncident:    getint("SYNAPSE_FLEET_CORRELATION_MAX_PER_INCIDENT", 100),
 		FleetCorrelationPageSize:          getint("SYNAPSE_FLEET_CORRELATION_PAGE_SIZE", 100),
 		FleetCorrelationMaxActiveSessions: getint("SYNAPSE_FLEET_CORRELATION_MAX_ACTIVE_SESSIONS", 500),
-		FleetCorrelationMaxTimelineRefsPerDetection: getint("SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_DETECTION", 32),
-		FleetCorrelationMaxTimelineRefsPerPage:      getint("SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_PAGE", 500),
+		FleetCorrelationMaxTimelineRefsPerDetection: timelineRefsPerDetection,
+		FleetCorrelationMaxTimelineRefsPerPage:      timelineRefsPerPage,
 		JSReachabilityEnabled:                       getbool("SYNAPSE_JSREACH_ENABLED", true),
 		JSSymbolReachabilityEnabled:                 getbool("SYNAPSE_JSREACH_TIER2_ENABLED", false),
 		JSInterprocSuppressionEnabled:               getbool("SYNAPSE_JSREACH_INTERPROC_TIER2_ENABLED", false),

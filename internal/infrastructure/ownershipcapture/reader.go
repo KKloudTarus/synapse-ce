@@ -17,6 +17,7 @@ import (
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/ownership"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/gitrepo"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
@@ -130,11 +131,10 @@ func readWorkspace(ctx context.Context, directory string) (out ports.OwnershipFi
 	return out, nil
 }
 
-func (r *Reader) gitRead(ctx context.Context, root string, limit int, args ...string) ([]byte, error) {
+func (r *Reader) gitRead(ctx context.Context, repo *gitrepo.Repository, limit int, args ...string) ([]byte, error) {
 	// No credentials, shell, hooks, filters or network. The supplied runner is the
 	// same sandbox/exec runner selected by the scan composition root.
-	argv := append([]string{"-C", root, "--no-replace-objects", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "credential.helper="}, args...)
-	result, err := r.git.Run(ctx, ports.ToolSpec{Name: "git", Args: argv, Workdir: root, Env: []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS="}, Timeout: 15 * time.Second, MaxOutputBytes: limit})
+	result, err := r.git.Run(ctx, ports.ToolSpec{Name: "git", Args: repo.Args(args...), ReadOnlyPaths: repo.ReadOnlyPaths(), Env: repo.Env(), Timeout: 15 * time.Second, MaxOutputBytes: limit})
 	if err != nil {
 		return nil, err
 	}
@@ -145,8 +145,13 @@ func (r *Reader) gitRead(ctx context.Context, root string, limit int, args ...st
 }
 
 func (r *Reader) readGit(ctx context.Context, root, commit string) (out ports.OwnershipFile, err error) {
+	repo, err := gitrepo.Open(ctx, root)
+	if err != nil {
+		return out, fmt.Errorf("ownership git source: %w", err)
+	}
+	defer func() { _ = repo.Close() }()
 	for _, path := range selectionPaths {
-		entry, err := r.gitRead(ctx, root, 4096, "ls-tree", "-z", commit, "--", path)
+		entry, err := r.gitRead(ctx, repo, 4096, "ls-tree", "-z", commit, "--", path)
 		if err != nil {
 			return out, err
 		}
@@ -158,7 +163,7 @@ func (r *Reader) readGit(ctx context.Context, root, commit string) (out ports.Ow
 		if !ok || name != path || len(fields) != 3 || fields[1] != "blob" || fields[0] != "100644" && fields[0] != "100755" || !ownership.PinnedRevision("git:"+fields[2]) {
 			return out, fmt.Errorf("%w: CODEOWNERS must be a regular git blob", shared.ErrValidation)
 		}
-		sizeText, err := r.gitRead(ctx, root, 128, "cat-file", "-s", fields[2])
+		sizeText, err := r.gitRead(ctx, repo, 128, "cat-file", "-s", fields[2])
 		if err != nil {
 			return out, err
 		}
@@ -166,7 +171,7 @@ func (r *Reader) readGit(ctx context.Context, root, commit string) (out ports.Ow
 		if err != nil || size < 0 || size > maxContent {
 			return out, fmt.Errorf("%w: CODEOWNERS exceeds capture limit", shared.ErrValidation)
 		}
-		data, err := r.gitRead(ctx, root, maxContent+1, "cat-file", "blob", fields[2])
+		data, err := r.gitRead(ctx, repo, maxContent+1, "cat-file", "blob", fields[2])
 		if err != nil {
 			return out, err
 		}

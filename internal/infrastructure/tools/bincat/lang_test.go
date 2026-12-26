@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/advisory"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 )
 
@@ -175,6 +176,8 @@ func TestGemComponent(t *testing.T) {
 	noko := write("usr/lib/ruby/gems/3.1.0/specifications/nokogiri-1.15.0-x86_64-linux.gemspec", nokoSpec)
 	if c, ok, _ := gemComponent(noko); !ok || c.PURL != "pkg:gem/nokogiri@1.15.0" {
 		t.Errorf("gemComponent(platform gem) = %+v, ok=%v; want clean version", c, ok)
+	} else if !advisory.AffectedVersionList("RubyGems", c.Version, []string{"1.15.0-x86_64-linux"}) {
+		t.Error("the catalog drops the platform, so an advisory that lists only this build must still match")
 	}
 
 	// The older Gem::Version.new(...) version form is also read.

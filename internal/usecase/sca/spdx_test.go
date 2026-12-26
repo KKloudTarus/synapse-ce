@@ -4,12 +4,96 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/memory"
 )
+
+func TestBuildSPDXRetainsPackageDependencies(t *testing.T) {
+	doc := &sbom.SBOM{
+		Components: []sbom.Component{
+			{Name: "app", PURL: "pkg:npm/app@1.0.0"},
+			{Name: "peer", Version: "1.0.0", PURL: "pkg:npm/peer@1.0.0", DependencyRef: "peer-left", Supplier: "left"},
+			{Name: "peer", Version: "1.0.0", PURL: "pkg:npm/peer@1.0.0", DependencyRef: "peer-right", Supplier: "right"},
+			{Name: "leaf"},
+			{Name: "ambiguous-a", DependencyRef: "ambiguous"},
+			{Name: "ambiguous-b", DependencyRef: "ambiguous"},
+		},
+		Dependencies: []sbom.Dependency{
+			{Ref: "pkg:npm/app@1.0.0", DependsOn: []string{"peer-left", "ambiguous", "missing"}},
+			{Ref: "pkg:npm/app@1.0.0", DependsOn: []string{"peer-left"}},
+			{Ref: "peer-left", DependsOn: []string{"leaf"}},
+			{Ref: "peer-right", DependsOn: []string{"leaf"}, Optional: true},
+			{Ref: "pkg:npm/app@1.0.0", DependsOn: []string{"leaf"}, Scope: sbom.ScopeDevelopment},
+			{Ref: "peer-right", DependsOn: []string{"peer-left"}, Scope: sbom.ScopeTest},
+			{Ref: "peer-left", DependsOn: []string{"pkg:npm/app@1.0.0"}, Scope: "provided"},
+			{Ref: "leaf", DependsOn: []string{"pkg:npm/app@1.0.0"}, Scope: sbom.ScopeDevelopment, Optional: true},
+			{Ref: "leaf", DependsOn: []string{"leaf"}},
+			{Ref: "synthetic-root", DependsOn: []string{"leaf"}, ProjectRoot: true},
+			{Ref: "ambiguous", DependsOn: []string{"leaf"}},
+			{Ref: "missing", DependsOn: []string{"leaf"}},
+		},
+	}
+	created := time.Unix(0, 0).UTC()
+	export := func() []byte {
+		t.Helper()
+		stored, err := json.Marshal(ScanResult{SBOM: doc, Target: "test", VulnDBSnapshot: "fixture@" + created.Format(time.RFC3339)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		store := memory.NewScanResultStore()
+		if err := store.SaveResult(t.Context(), "assessment", stored); err != nil {
+			t.Fatal(err)
+		}
+		service := Service{results: store}
+		result, err := service.SPDX(t.Context(), "assessment")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	before := export()
+	var actual spdxDoc
+	if err := json.Unmarshal(before, &actual); err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]string{spdxDescribed(actual): "project"}
+	for _, pkg := range spdxInventoryPackages(actual) {
+		names[pkg.SPDXID] = pkg.Name
+		if pkg.Name == "peer" {
+			names[pkg.SPDXID] = strings.TrimPrefix(pkg.Supplier, "Organization: ")
+		}
+	}
+	var got []string
+	for _, rel := range actual.Relationships {
+		if rel.RelationshipType != "DESCRIBES" && rel.RelationshipType != "CONTAINS" {
+			got = append(got, strings.Join([]string{names[rel.SPDXElementID], rel.RelationshipType, names[rel.RelatedSPDXElement]}, " "))
+		}
+	}
+	slices.Sort(got)
+	want := []string{
+		"app DEPENDS_ON left",
+		"app DEV_DEPENDENCY_OF leaf",
+		"app OPTIONAL_DEPENDENCY_OF leaf",
+		"app PROVIDED_DEPENDENCY_OF left",
+		"leaf DEV_DEPENDENCY_OF app",
+		"leaf OPTIONAL_DEPENDENCY_OF right",
+		"left DEPENDS_ON leaf",
+		"left TEST_DEPENDENCY_OF right",
+		"project DEPENDS_ON leaf",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("package relationships = %v, want %v", got, want)
+	}
+	slices.Reverse(doc.Dependencies)
+	if !slices.Equal(before, export()) {
+		t.Fatal("dependency ordering changed the exported document")
+	}
+}
 
 func TestBuildSPDXDeterministicAndValid(t *testing.T) {
 	doc := &sbom.SBOM{
@@ -31,23 +115,24 @@ func TestBuildSPDXDeterministicAndValid(t *testing.T) {
 	if a.SPDXVersion != "SPDX-2.3" || a.DataLicense != "CC0-1.0" || a.SPDXID != "SPDXRef-DOCUMENT" {
 		t.Errorf("spdx header wrong: %+v", a)
 	}
-	if len(a.Packages) != 2 {
-		t.Fatalf("want 2 packages, got %d", len(a.Packages))
+	pkgs := spdxInventoryPackages(a)
+	if len(a.Packages) != 3 || len(pkgs) != 2 {
+		t.Fatalf("want the project plus 2 packages, got %d packages", len(a.Packages))
 	}
 	// sorted by name: express before lodash
-	if a.Packages[0].Name != "express" || a.Packages[1].Name != "lodash" {
-		t.Errorf("packages not sorted: %s, %s", a.Packages[0].Name, a.Packages[1].Name)
+	if pkgs[0].Name != "express" || pkgs[1].Name != "lodash" {
+		t.Errorf("packages not sorted: %s, %s", pkgs[0].Name, pkgs[1].Name)
 	}
-	if a.Packages[1].LicenseDeclared != "MIT" {
-		t.Errorf("lodash license = %q, want MIT", a.Packages[1].LicenseDeclared)
+	if pkgs[1].LicenseDeclared != "MIT" {
+		t.Errorf("lodash license = %q, want MIT", pkgs[1].LicenseDeclared)
 	}
-	if a.Packages[0].LicenseDeclared != "NOASSERTION" {
-		t.Errorf("express license = %q, want NOASSERTION", a.Packages[0].LicenseDeclared)
+	if pkgs[0].LicenseDeclared != "NOASSERTION" {
+		t.Errorf("express license = %q, want NOASSERTION", pkgs[0].LicenseDeclared)
 	}
-	if len(a.Packages[1].ExternalRefs) != 1 || a.Packages[1].ExternalRefs[0].ReferenceLocator != "pkg:npm/lodash@4.17.21" {
-		t.Errorf("purl externalRef missing: %+v", a.Packages[1].ExternalRefs)
+	if len(pkgs[1].ExternalRefs) != 1 || pkgs[1].ExternalRefs[0].ReferenceLocator != "pkg:npm/lodash@4.17.21" {
+		t.Errorf("purl externalRef missing: %+v", pkgs[1].ExternalRefs)
 	}
-	if len(a.Relationships) != 2 || a.Relationships[0].RelationshipType != "DESCRIBES" {
+	if len(a.Relationships) != 3 || a.Relationships[0].RelationshipType != "DESCRIBES" || a.Relationships[1].RelationshipType != "CONTAINS" {
 		t.Errorf("relationships wrong: %+v", a.Relationships)
 	}
 }
@@ -62,7 +147,7 @@ func TestBuildSPDXEmitsSupplier(t *testing.T) {
 	}
 	a := buildSPDX(doc, doc.TargetRef, time.Date(2026, 7, 7, 0, 0, 0, 0, time.UTC))
 	byName := map[string]spdxPackage{}
-	for _, p := range a.Packages {
+	for _, p := range spdxInventoryPackages(a) {
 		byName[p.Name] = p
 	}
 	if got := byName["commons-lang3"].Supplier; got != "Organization: org.apache.commons" {
@@ -92,7 +177,7 @@ func TestBuildSPDXEmitsChecksums(t *testing.T) {
 			Checksums: []sbom.Checksum{{Algorithm: "SHA512", Value: b64}},
 		}},
 	}
-	pkg := buildSPDX(doc, doc.TargetRef, time.Date(2026, 7, 7, 0, 0, 0, 0, time.UTC)).Packages[0]
+	pkg := spdxInventoryPackages(buildSPDX(doc, doc.TargetRef, time.Date(2026, 7, 7, 0, 0, 0, 0, time.UTC)))[0]
 	got := map[string]string{}
 	for _, c := range pkg.Checksums {
 		got[c.Algorithm] = c.ChecksumValue
@@ -120,14 +205,14 @@ func TestBuildSPDXEmitsChecksums(t *testing.T) {
 		{Algorithm: "SHA256", Value: string(long)},                                  // oversized value
 	} {
 		docBad := &sbom.SBOM{Components: []sbom.Component{{Name: "b", Version: "1.0", PURL: "pkg:maven/g/b@1.0", Checksums: []sbom.Checksum{bad}}}}
-		if cks := buildSPDX(docBad, "t", time.Date(2026, 7, 7, 0, 0, 0, 0, time.UTC)).Packages[0].Checksums; len(cks) != 0 {
+		if cks := spdxInventoryPackages(buildSPDX(docBad, "t", time.Date(2026, 7, 7, 0, 0, 0, 0, time.UTC)))[0].Checksums; len(cks) != 0 {
 			t.Errorf("bad checksum %+v must be dropped, got %+v", bad, cks)
 		}
 	}
 	// A hyphen-stripped Syft algorithm ("SHA3256") still normalizes to the canonical SPDX name "SHA3-256".
 	raw32 := make([]byte, 32)
 	docSha3 := &sbom.SBOM{Components: []sbom.Component{{Name: "c", Version: "1.0", PURL: "pkg:maven/g/c@1.0", Checksums: []sbom.Checksum{{Algorithm: "SHA3256", Value: hex.EncodeToString(raw32)}}}}}
-	if cks := buildSPDX(docSha3, "t", time.Date(2026, 7, 7, 0, 0, 0, 0, time.UTC)).Packages[0].Checksums; len(cks) != 1 || cks[0].Algorithm != "SHA3-256" {
+	if cks := spdxInventoryPackages(buildSPDX(docSha3, "t", time.Date(2026, 7, 7, 0, 0, 0, 0, time.UTC)))[0].Checksums; len(cks) != 1 || cks[0].Algorithm != "SHA3-256" {
 		t.Errorf("SHA3256 must canonicalize to the SPDX name SHA3-256, got %+v", cks)
 	}
 }

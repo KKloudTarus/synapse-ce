@@ -49,6 +49,13 @@ func TestReadinessNeverConfirmsWhatWasNotObserved(t *testing.T) {
 			wantState: ReadinessUnknown, wantSource: SourceNone},
 		{name: "document routes do not confirm the publication worker", flags: Flags{DocumentPublishing: true}, key: "docpublish",
 			wantState: ReadinessUnknown, wantSource: SourceNone},
+		{name: "a helper on a worker host is unknown", flags: Flags{ASTHelper: true}, key: "synapse_ast",
+			wantState: ReadinessUnknown, wantSource: SourceNone},
+		{name: "a renderer on a worker host is unknown", flags: Flags{Misconfig: true, Sandbox: true}, key: "helm",
+			wantState: ReadinessUnknown, wantSource: SourceNone},
+		{name: "a helper that failed its check is unavailable", flags: Flags{ASTHelper: true, Observations: map[string]Observation{
+			"synapse_ast": {State: ReadinessUnavailable, Reason: "The helper failed.", ObservedAt: startup},
+		}}, key: "synapse_ast", wantState: ReadinessUnavailable, wantSource: SourceThisProcess, wantTime: true},
 		{name: "ticketing without a runner observation is unknown", flags: Flags{Ticketing: true}, key: "ticketing",
 			wantState: ReadinessUnknown, wantSource: SourceNone},
 		{name: "ticketing with a local runner is available", flags: Flags{Ticketing: true, Observations: map[string]Observation{
@@ -127,7 +134,7 @@ func TestEveryCapabilityHasABoundedReadiness(t *testing.T) {
 	all := Flags{Fleet: true, FleetAssets: true, FleetHostIngest: true, FleetClusterIngest: true, FleetTelemetryIngest: true,
 		FleetDetectionIngest: true, CSPM: true, Agent: true, FPTriage: true, SLA: true, Judgments: true, Sandbox: true,
 		WriteupDrafts: true, Taint: true, JSReachability: true, SingleTenant: true, OIDC: true, Ownership: true,
-		InboundWebhooks: true, Notifications: true, Ticketing: true, DocumentPublishing: true,
+		InboundWebhooks: true, Notifications: true, Ticketing: true, DocumentPublishing: true, Misconfig: true, ASTHelper: true,
 		NotificationChannelTypes: []string{"webhook"}}
 	for _, flags := range []Flags{{}, all} {
 		svc, err := NewService(flags)

@@ -1,0 +1,7 @@
+"rep","case","expected","actual","equal"
+"1","only-helm","3","3","True"
+"1","only-kustomize","23","23","True"
+"2","only-helm","3","3","True"
+"2","only-kustomize","23","23","True"
+"3","only-helm","3","3","True"
+"3","only-kustomize","23","23","True"

@@ -19,6 +19,16 @@ type producerNotes struct {
 	list     []string
 	dropped  int
 	bunPeers sbom.BunPeerCoverage
+	// missingRequiredSelection is a sticky per-generation fact: one required external selection
+	// whose snapshot the lock does not hold, or that names a remote tarball or git source, was seen.
+	// Unlike the notes it is independent of deduplication and of the maxProducerNotes bound, so the
+	// resolution decision can read it even when the note text itself was clipped away.
+	missingRequiredSelection bool
+	// bunArchiveOmissions counts the required bun.lock dependency requests that name a direct
+	// HTTP(S) archive, summed across every bun.lock of one generation. The archive counter stays
+	// outside add's dedup and note bound: a lock with more omissions than the bound must still
+	// disclose a count, though never the locators.
+	bunArchiveOmissions int
 }
 
 // maxProducerNotes bounds the notes of one scan. A pathological tree must not turn the report into a list.
@@ -99,6 +109,63 @@ func (n *producerNotes) lines() []string {
 	return out
 }
 
+// markMissingRequiredSelection records the sticky per-generation fact that one required external
+// selection has no snapshot in the lock or no registry identity. A nil collector discards it, like add.
+func (n *producerNotes) markMissingRequiredSelection() {
+	if n == nil {
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.missingRequiredSelection = true
+}
+
+// missingPackage records a package that a lock requires from a source outside the package registry.
+func (n *producerNotes) missingPackage(lock, name, source string) {
+	n.markMissingRequiredSelection()
+	n.add(lock + " requires " + name + " from " + source + ", which the inventory does not list")
+}
+
+// hasMissingRequiredSelection reports whether this generation saw a required selection its lock
+// cannot supply. It is independent of the note list and its bound.
+func (n *producerNotes) hasMissingRequiredSelection() bool {
+	if n == nil {
+		return false
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.missingRequiredSelection
+}
+
+// maxBunArchiveOmissions saturates the archive-omission counter. Beyond it the
+// disclosure says "1000+": the exact size of a hostile lock is not the point,
+// only that required coverage is missing.
+const maxBunArchiveOmissions = 1000
+
+// addBunArchiveOmissions adds count required-archive omissions to one
+// generation's counter. A nil collector discards it, like add.
+func addBunArchiveOmissions(n *producerNotes, count int) {
+	if n == nil || count <= 0 {
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.bunArchiveOmissions += count
+	if n.bunArchiveOmissions > maxBunArchiveOmissions {
+		n.bunArchiveOmissions = maxBunArchiveOmissions
+	}
+}
+
+// bunArchiveOmissionsOf returns the generation's saturated omission count.
+func bunArchiveOmissionsOf(n *producerNotes) int {
+	if n == nil {
+		return 0
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.bunArchiveOmissions
+}
+
 type scanPOMFetcherKey struct{}
 
 // withScanPOMFetcher carries the fetcher of one generation to the Maven parser.
@@ -119,6 +186,16 @@ func fetcherFor(ctx context.Context, own POMFetcher) POMFetcher {
 // generationWarnings joins the notes of one generation with what its scan-scoped fetcher could not do.
 func generationWarnings(notes *producerNotes, scanFetcher, shared POMFetcher) []string {
 	out := notes.lines()
+	// Required bun.lock archive omissions are disclosed before anything else and outside add's dedup and
+	// note bound: a lock with more omissions than the bound must still say so. The line names the lock
+	// section and a count and nothing else — a locator can carry credentials.
+	if count := bunArchiveOmissionsOf(notes); count > 0 {
+		display := fmt.Sprintf("count %d", count)
+		if count >= maxBunArchiveOmissions {
+			display = "count 1000+"
+		}
+		out = append(out, "bun.lock workspaces omitted required remote archive declarations ("+display+")")
+	}
 	if scanFetcher == nil {
 		return out
 	}

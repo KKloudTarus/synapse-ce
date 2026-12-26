@@ -7,6 +7,25 @@ describe('Projects API', () => {
 
   beforeEach(() => { fetchSpy = vi.spyOn(globalThis, 'fetch') })
 
+  it.each([
+    { name: 'server flag false', body: { duplication_available: false, measures: { duplication_density: 0 } }, want: false },
+    { name: 'server flag true for a measured zero', body: { duplication_available: true, measures: { duplication_density: 0 } }, want: true },
+    { name: 'older server with the gate measure', body: { measures: { duplication_density: 0 } }, want: true },
+    { name: 'older server without the gate measure', body: { measures: {} }, want: false },
+  ])('maps duplication availability: $name', async ({ body, want }) => {
+    fetchSpy.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ items: [{ id: 'a1', duplication: { duplicated_lines: 0, total_lines: 0, files: 0 }, ...body }], next: null }) } as Response)
+    const page = await api.projectAnalyses('synapse')
+    expect(page.items[0].duplicationAvailable).toBe(want)
+  })
+
+  it('keeps the Code page closed when an older API lacks the source policy', async () => {
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ error: 'validation: unsupported query parameter: include_withheld' }), {
+      status: 400, headers: { 'Content-Type': 'application/json' },
+    }))
+    await expect(api.listProjectCodeFiles('a', 'b')).rejects.toThrow('requires an API upgrade')
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+  })
+
   it('maps project fields and portfolio summaries', async () => {
     fetchSpy.mockResolvedValueOnce({ ok: true, status: 200, json: async () => [{ id: 'p1', name: 'Synapse', key: 'synapse', source_binding: { kind: 'git', value: 'https://example.com/repo.git', ref: 'main' }, default_profile_by_lang: { go: 'default' }, gate_id: 'gate', created_at: '2026-07-15T00:00:00Z', latest_analysis: { id: 'a1', gate: { passed: false, results: [] }, gate_info: { key: 'release', name: 'Release', source: 'managed' } }, latest_job: { id: 'j1', status: 'succeeded' } }] } as Response)
     const projects = await api.listProjects()
@@ -109,6 +128,21 @@ describe('Projects API', () => {
       }],
       summary: { components: 2, transitive: 1, vulnerable: 1 },
     })
+  })
+
+  it('maps what an analysis is missing, and reads an older server as complete', async () => {
+    const gaps = [{ dimension: 'security', missing: [{ check: 'static_analysis', status: 'failed', reason: 'truncated' }] }]
+    const wire = overviewAnalyzedWire()
+    expect(mapProjectOverviewResponse(wire).latestAnalysis).toMatchObject({ gaps: [], newCode: { addedChecks: [], droppedChecks: [] } })
+    const partial = { ...wire, latest_analysis: { ...wire.latest_analysis, gaps, new_code: { ...wire.latest_analysis.new_code, added_checks: ['bugs'], dropped_checks: ['structural'] } } }
+    expect(mapProjectOverviewResponse(partial).latestAnalysis).toMatchObject({ gaps, newCode: { addedChecks: ['bugs'], droppedChecks: ['structural'] } })
+
+    fetchSpy.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ items: [
+      { id: 'partial', changed_lines_only: true, new_code: { added_checks: ['bugs'], dropped_checks: ['structural'] } }, { id: 'full' },
+    ] }) } as Response)
+    const { items } = await api.projectAnalyses('app')
+    expect(items[0]).toMatchObject({ changedLinesOnly: true, newCode: { addedChecks: ['bugs'], droppedChecks: ['structural'] } })
+    expect(items[1]).toMatchObject({ changedLinesOnly: false, newCode: { addedChecks: [], droppedChecks: [] } })
   })
 
   it('preserves not-analyzed overview nulls', () => {
@@ -245,7 +279,7 @@ describe('Projects API', () => {
     }) } as Response)
     const index = await api.listProjectCodeFiles('a b', 'a1')
     expect(index).toMatchObject({ analysisId: 'a1', head: { artifactDigest: 'sha256:head' }, capabilities: { unifiedDiff: true }, files: [{ path: 'src/main.go', sourceReason: null }] })
-    expect(fetchSpy).toHaveBeenLastCalledWith('/api/v1/projects/a%20b/analyses/a1/code/files', expect.any(Object))
+    expect(fetchSpy).toHaveBeenLastCalledWith('/api/v1/projects/a%20b/analyses/a1/code/files?include_withheld=true', expect.any(Object))
 
     fetchSpy.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({
       analysis_id: 'a1', head: {}, file: { path: 'src/main.go', status: 'modified', lines: 2, finding_count: 1, changed_line_count: 1, binary: false, generated: false, source_available: true }, from_line: 1, to_line: 2, total_lines: 2,

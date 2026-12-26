@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	ownershipuc "github.com/KKloudTarus/synapse-ce/internal/usecase/ownership"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
@@ -125,5 +126,37 @@ func TestLegacyAssigneePickerIDPublishesPersonalInbox(t *testing.T) {
 	// current team must fail instead of succeeding as an unbound legacy label.
 	if _, err := svc.SetLegacyAssignee(f.ctx, "own-a-eng", "own-a-legacy", "alice", "alice", current.FindingVersion+1); err == nil {
 		t.Fatal("out-of-team picker selection was accepted without routing")
+	}
+}
+
+// The inbox reads what the DAST proof review needs, also for rows stored without a key.
+func TestOwnershipInboxReadsFindingIdentity(t *testing.T) {
+	f := newOwnershipFixture(t)
+	scan, err := finding.NewDAST("own-a-dast", "own-a-eng", finding.DASTInput{CWE: "CWE-79", Location: "https://app.test/", Rule: "xss", Source: "first_party", Fingerprint: "fp"}, f.at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := NewFindingRepository(f.pool).Upsert(f.ctx, []finding.Finding{scan}); err != nil {
+		t.Fatal(err)
+	}
+	if err := WithTenant(f.ctx, f.pool, "own-a", func(tx pgx.Tx) error {
+		_, err := tx.Exec(f.ctx, `UPDATE findings SET dedup_key=NULL WHERE id='own-a-legacy'`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	page, err := f.repo.OwnershipInbox(f.ctx, ports.OwnershipInboxFilter{EngagementID: "own-a-eng", Limit: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[shared.ID]ports.OwnershipInboxItem{}
+	for _, item := range page.Items {
+		got[item.ID] = item
+	}
+	if item := got[scan.ID]; item.DedupKey != scan.DedupKey || item.CWE != scan.CWE || item.Title != scan.Title {
+		t.Errorf("DAST row = %+v", item)
+	}
+	if item, ok := got["own-a-legacy"]; !ok || item.DedupKey != "" {
+		t.Errorf("row without a key = %+v, %v", item, ok)
 	}
 }

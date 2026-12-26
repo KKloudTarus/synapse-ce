@@ -42,14 +42,21 @@ func TestGoExecutableProvenance(t *testing.T) {
 				}
 			}
 			result := catalogAcceptanceScanWithLayers(t, root, tc.layers)
-			if len(result.ComponentLicenses) != 1 || result.ComponentLicenses[0].Location != "/bin/api" || !slices.Equal(result.ComponentLicenses[0].Locations, paths) {
+			// Both binaries record go1.27, so the standard library is one more component on the same two paths.
+			lic := slices.IndexFunc(result.ComponentLicenses, func(l sca.ComponentLicenseAudit) bool { return l.PURL == purl })
+			if len(result.ComponentLicenses) != 2 || lic < 0 || result.ComponentLicenses[lic].Location != "/bin/api" || !slices.Equal(result.ComponentLicenses[lic].Locations, paths) {
 				t.Errorf("license audit paths = %+v, want %q", result.ComponentLicenses, paths)
 			}
 			doc := result.SBOM
-			if doc == nil || len(doc.Components) != 1 {
+			if doc == nil || len(doc.Components) != 2 {
 				t.Fatalf("inventory = %+v", doc)
 			}
-			c := doc.Components[0]
+			index := slices.IndexFunc(doc.Components, func(c sbom.Component) bool { return c.PURL == purl })
+			stdlib := slices.IndexFunc(doc.Components, func(c sbom.Component) bool { return c.PURL == "pkg:golang/stdlib@1.27.0" })
+			if index < 0 || stdlib < 0 || !slices.Equal(doc.Components[stdlib].Locations, paths) {
+				t.Fatalf("inventory = %+v", doc.Components)
+			}
+			c := doc.Components[index]
 			if c.PURL != purl || !slices.Equal(c.Locations, paths) || c.Location != "/bin/api" || c.LayerID != tc.layers["bin/api"] || sbom.HasChecksum(c) {
 				t.Errorf("unexpected primary location, paths or package digest: %+v", c)
 			}
@@ -71,7 +78,7 @@ func TestGoExecutableProvenance(t *testing.T) {
 			if err = json.Unmarshal(native, &stored); err != nil {
 				t.Fatal(err)
 			}
-			if got := stored.Components[0].GoBinaryOccurrences; !reflect.DeepEqual(got, want) {
+			if got := stored.Components[index].GoBinaryOccurrences; !reflect.DeepEqual(got, want) {
 				t.Errorf("native occurrences = %v, want %v", got, want)
 			}
 			var restored sbom.SBOM
@@ -96,10 +103,24 @@ func TestGoExecutableProvenance(t *testing.T) {
 			if err = json.Unmarshal(out, &bom); err != nil {
 				t.Fatal(err)
 			}
-			if len(bom.Components) != 1 {
+			if len(bom.Components) != 2 {
 				t.Fatalf("exported %d components", len(bom.Components))
 			}
-			cc := bom.Components[0]
+			exported := slices.IndexFunc(bom.Components, func(c struct {
+				Ref      string `json:"bom-ref"`
+				Hashes   []json.RawMessage
+				Evidence struct {
+					Occurrences []struct{ Location string }
+					Identity    json.RawMessage
+				}
+				Properties []struct{ Name, Value string }
+			}) bool {
+				return c.Ref == purl
+			})
+			if exported < 0 {
+				t.Fatalf("module %s not exported", purl)
+			}
+			cc := bom.Components[exported]
 			if cc.Ref != purl || len(cc.Hashes) != 0 || cc.Evidence.Identity != nil {
 				t.Errorf("unexpected reference, module hash or inferred manifest evidence: %+v", cc)
 			}

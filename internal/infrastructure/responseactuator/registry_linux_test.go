@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -360,6 +361,79 @@ func requireRoot(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skipf("descriptor-pinned restart needs root; uid=%d", os.Geteuid())
 	}
+}
+
+// whileInterrupted keeps signalling the calling thread and calls check in turn with a poll of its own, until
+// that poll was interrupted twenty times. A check that gives up on an interrupted poll then fails almost surely.
+// On a single CPU the signals rarely meet a poll, so the test is skipped there.
+func whileInterrupted(t *testing.T, check func()) {
+	t.Helper()
+	control, err := unix.PidfdOpen(os.Getpid(), 0)
+	if err != nil {
+		t.Fatalf("open pidfd: %v", err)
+	}
+	defer func() { _ = unix.Close(control) }()
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	pid, thread := os.Getpid(), unix.Gettid()
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				_ = unix.Tgkill(pid, thread, unix.SIGURG)
+				time.Sleep(time.Microsecond) // lets the thread reach its next poll
+			}
+		}
+	}()
+	defer func() { close(stop); <-stopped }()
+	calls, deadline := 0, time.Now().Add(time.Minute)
+	for interrupted := 0; interrupted < 20; calls++ {
+		if time.Now().After(deadline) {
+			t.Skipf("only %d of %d polls were interrupted in a minute, too few to test the retry", interrupted, calls)
+		}
+		check()
+		if _, err := unix.Poll([]unix.PollFd{{Fd: int32(control), Events: unix.POLLIN}}, 0); errors.Is(err, unix.EINTR) {
+			interrupted++
+		}
+	}
+	t.Logf("20 of %d control polls were interrupted", calls)
+}
+
+// An interrupted poll must not stop a response action, or lose the only event that names a restarted process.
+func TestProcessChecksIgnoreInterruptedPolls(t *testing.T) {
+	child := exec.Command("/bin/sleep", "300")
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = child.Process.Kill(); _ = child.Wait() }()
+	tick, err := readProcessStartTick(child.Process.Pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fd, err := unix.PidfdOpen(child.Process.Pid, 0)
+	if err != nil {
+		t.Fatalf("open pidfd: %v", err)
+	}
+	defer func() { _ = unix.Close(fd) }()
+	process := &trackedProcess{pidfd: fd, replacementPID: child.Process.Pid, replacementPIDFD: fd, replacementStartTick: tick}
+	t.Run("exit check", func(t *testing.T) {
+		whileInterrupted(t, func() {
+			if exited, err := processExited(process); exited || err != nil {
+				t.Fatalf("live process: exited = %t, error = %v", exited, err)
+			}
+		})
+	})
+	t.Run("replacement check", func(t *testing.T) {
+		whileInterrupted(t, func() {
+			if !replacementStillPinned(process, tick*linuxUserTickNanos) {
+				t.Fatal("the restarted process was not recognised")
+			}
+		})
+	})
 }
 
 func TestReplacementCorrelationUsesExactPIDBootAndBirth(t *testing.T) {

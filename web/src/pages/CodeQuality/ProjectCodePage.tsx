@@ -13,7 +13,6 @@ const windowStart = (line: number | null) => line ? Math.floor((line - 1) / PROJ
 
 export function ProjectCodePage() {
   const { projectKey, branch, analysisRevision, isRunning } = useProjectRouteContext()
-  const demoBranch = import.meta.env.VITE_PLAYGROUND === '1' ? branch : ''
   const [params, setParams] = useSearchParams()
   const selection = normalizeProjectCodeSearch(params)
   const [latestAnalysisId, setLatestAnalysisId] = useState<string | null>(null)
@@ -24,6 +23,7 @@ export function ProjectCodePage() {
   const [error, setError] = useState<string | null>(null)
   const [sourceError, setSourceError] = useState<string | null>(null)
   const [diffError, setDiffError] = useState<string | null>(null)
+  const [diffGone, setDiffGone] = useState(false)
   const [refresh, setRefresh] = useState(0)
   const contentAbort = useRef<AbortController | null>(null)
   const selectedFile = index?.files.find((file) => file.path === selection.path) ?? null
@@ -34,9 +34,10 @@ export function ProjectCodePage() {
     if (selection.changed) setParams(selection.params, { replace: true })
   }, [selection.changed, selection.params, setParams])
 
-  const { data: latestAnalysisPage } = useFetch(
-    () => demoBranch ? api.projectAnalyses(projectKey, null, demoBranch) : api.projectAnalyses(projectKey),
-    { enabled: !selection.analysisId, deps: [analysisRevision, projectKey, demoBranch] },
+  // The overview names the latest full analysis. The history can start with any number of changed-lines results.
+  const { data: overview } = useFetch(
+    () => api.projectOverview(projectKey, branch),
+    { enabled: !selection.analysisId, deps: [analysisRevision, projectKey, branch] },
   )
 
   useEffect(() => {
@@ -44,10 +45,8 @@ export function ProjectCodePage() {
       setLatestAnalysisId(null)
       return
     }
-    if (latestAnalysisPage) {
-      setLatestAnalysisId(latestAnalysisPage.items[0]?.id ?? null)
-    }
-  }, [selection.analysisId, latestAnalysisPage])
+    if (overview) setLatestAnalysisId(overview.latestAnalysis?.id ?? null)
+  }, [selection.analysisId, overview])
 
   const { data: fetchedIndex, loading, error: indexError } = useFetch(
     (signal) => api.listProjectCodeFiles(projectKey, analysisId!, signal),
@@ -88,16 +87,18 @@ export function ProjectCodePage() {
     setDiff(null)
     setSourceError(null)
     setDiffError(null)
+    setDiffGone(false)
+    if (selectedFile?.sourceReason === 'withheld') return () => abort.abort()
     api.projectCodeFile(projectKey, analysisId, selection.path, windowStart(selection.line), abort.signal)
       .then((next) => { if (!abort.signal.aborted) setSource(next) })
       .catch((err) => { if (!abort.signal.aborted) setSourceError(message(err)) })
     if (view !== 'source') {
       api.projectCodeDiff(projectKey, analysisId, selection.path, view, abort.signal)
         .then((next) => { if (!abort.signal.aborted) setDiff(next) })
-        .catch((err) => { if (!abort.signal.aborted) setDiffError(message(err)) })
+        .catch((err) => { if (!abort.signal.aborted) { setDiffError(message(err)); setDiffGone(err instanceof ApiError && err.status === 410) } })
     }
     return () => abort.abort()
-  }, [analysisId, index, projectKey, refresh, selection.line, selection.path, view])
+  }, [analysisId, index, projectKey, refresh, selection.line, selection.path, selectedFile?.sourceReason, view])
 
   function patch(values: Partial<{ path: string | null; line: number | null; finding: string | null; view: ProjectCodeView }>, replace = false) {
     const next = new URLSearchParams(params)
@@ -118,11 +119,11 @@ export function ProjectCodePage() {
   if (error && !index) return <div className="space-y-3"><ErrorState message={error} /><Button variant="secondary" onClick={() => setRefresh((value) => value + 1)}>Retry</Button></div>
   if (!analysisId) return loading ? <div className="h-20" /> : <ProjectRouteEmpty running={isRunning} />
   if (loading || !index) return <div className="h-20" />
-  if (!index.files.length) return <EmptyState icon={FileCode01} title="No captured files" hint="This immutable analysis has no source files available for Code review." />
+  if (!index.files.length && !selection.path) return <EmptyState icon={FileCode01} title="No captured files" hint="This immutable analysis has no source files available for Code review." />
 
   return <div className="space-y-3">
     {isRunning && <div className="rounded-lg border border-brand/30 bg-brand/10 px-4 py-3 text-sm text-tertiary">A new analysis is running. This workspace remains {selection.analysisId ? 'pinned to immutable analysis ' : 'on the latest completed analysis '}<span className="font-mono">{analysisId}</span>.</div>}
-    <ProjectCodeWorkspace index={index} source={source} diff={diff} selectedPath={selection.path} selectedFindingId={selection.findingId} view={view} onSelectFile={selectFile} onSelectFinding={selectFinding} onView={(nextView) => { if (nextView === 'source' || (selectedFile?.status !== 'unchanged' && diffCapability(index, nextView))) patch({ view: nextView }) }} onNavigateLine={(line) => patch({ line, finding: null })} onRetrySource={() => setRefresh((value) => value + 1)} sourceError={sourceError} diffError={diffError} />
+    <ProjectCodeWorkspace index={index} source={source} diff={diff} selectedPath={selection.path} selectedFindingId={selection.findingId} selectedLine={selection.line} view={view} onSelectFile={selectFile} onSelectFinding={selectFinding} onView={(nextView) => { if (nextView === 'source' || (selectedFile?.status !== 'unchanged' && diffCapability(index, nextView))) patch({ view: nextView }) }} onNavigateLine={(line) => patch({ line, finding: null })} onRetrySource={() => setRefresh((value) => value + 1)} sourceError={sourceError} diffError={diffError} diffGone={diffGone} />
   </div>
 }
 

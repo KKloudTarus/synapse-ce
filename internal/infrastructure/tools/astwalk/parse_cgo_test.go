@@ -92,8 +92,8 @@ func TestMetricsForCGO(t *testing.T) {
 		lang     string
 	}{
 		{"f", 6, 7, "Python"},
-		{"g", 7, 10, "JavaScript"},
-		{"m", 6, 7, "Java"},
+		{"g", 7, 7, "JavaScript"}, // `else if` scores 1 flat, as Python elif does
+		{"m", 6, 6, "Java"},
 		{"swiftMetric", 9, 8, "Swift"},
 	} {
 		f, ok := get(tc.name)
@@ -115,7 +115,7 @@ func TestMetricsForCGO(t *testing.T) {
 	}
 }
 
-func TestSwiftMetricsForMalformedSiblingIsTruncated(t *testing.T) {
+func TestSwiftMetricsForMalformedSiblingNamesTheFile(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, root, "mixed.swift", `func valid(_ enabled: Bool) {
 	if enabled { work() }
@@ -127,8 +127,8 @@ let malformed = (
 	if err != nil {
 		t.Fatalf("MetricsFor: %v", err)
 	}
-	if !metrics.Truncated {
-		t.Fatal("MetricsFor must mark parser recovery as truncated")
+	if metrics.Truncated || len(metrics.Files) != 1 || !metrics.Files[0].ParseError {
+		t.Fatalf("a parse error belongs to its file and does not stop the walk: truncated=%v files=%+v", metrics.Truncated, metrics.Files)
 	}
 	for _, metric := range metrics.Functions {
 		if metric.Language == "Swift" && metric.Name == "valid" {

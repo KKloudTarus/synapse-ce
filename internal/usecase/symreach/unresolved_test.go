@@ -18,8 +18,12 @@ func (f fakeUnresolvedScanner) ScanSymbolRefs(context.Context, string) ([]string
 	return f.refs, nil
 }
 
-func (f fakeUnresolvedScanner) ScanUnresolvedSymbolRefs(context.Context, string) ([]string, []UnresolvedReference, error) {
-	return f.refs, f.unresolved, nil
+func (f fakeUnresolvedScanner) ScanUnresolvedSymbolRefs(context.Context, string) ([]SymbolReference, []UnresolvedReference, error) {
+	var refs []SymbolReference
+	for i, symbol := range f.refs {
+		refs = append(refs, SymbolReference{Symbol: symbol, ModulePath: "a.cpp", Line: i + 1})
+	}
+	return refs, f.unresolved, nil
 }
 
 func analyzeCpp(t *testing.T, scanner SymbolReferenceScanner, subjects ...string) map[string]reachability.Result {
@@ -81,14 +85,37 @@ func TestUnresolvedReferenceMarksTheSubjectUnknown(t *testing.T) {
 		}
 	}
 
-	if r := got["curl::easy::Session::setopt"]; !r.Reachable || len(r.BlindConstructs) != 0 {
-		t.Fatalf("proven reference = %+v, want reachable with no blind construct", r)
+	if r := got["curl::easy::Session::setopt"]; !r.Reachable || len(r.BlindConstructs) != 0 ||
+		r.Provenance == nil || *r.Provenance != (reachability.SourceProvenance{ModulePath: "a.cpp", Line: 1}) {
+		t.Fatalf("proven reference = %+v, want reachable at a.cpp:1 with no blind construct", r)
 	}
 	if _, ok := got["boost::asio::perform"]; ok {
 		t.Fatal("a using-namespace call was tied to a subject in another namespace")
 	}
 	if _, ok := got["curl::easy::Session::cleanup"]; ok {
 		t.Fatal("a subject no call names got a result; it must stay absent")
+	}
+}
+
+// A subject without an owner is a global function: an unqualified call, or one under a using-directive, may
+// reach it. Neither makes it reachable, and an unqualified call says nothing about a subject with an owner.
+func TestUnqualifiedCallMarksOnlyAGlobalFunctionUnknown(t *testing.T) {
+	scanner := fakeUnresolvedScanner{unresolved: []UnresolvedReference{
+		{Member: "deflateEnd", Reason: UnresolvedUnqualifiedCall, ModulePath: "a.c", Line: 3},
+		{Member: "inflateEnd", Namespaces: []string{"std"}, Reason: UnresolvedUsingNamespace, ModulePath: "a.cpp", Line: 4},
+		{Member: "crc32", Reason: UnresolvedUnknownReceiver, ModulePath: "a.cpp", Line: 5},
+		{Member: "deflateInit", Reason: UnresolvedUnqualifiedCall, ModulePath: "a.c", Line: 6},
+	}}
+	got := analyzeCpp(t, scanner, "deflateEnd", "inflateEnd", "crc32", "adler32", "zlib::Stream::deflateEnd",
+		"deflateInit_", "deflateInit2_", "deflateInit__", "crc32_", "zlib::Stream::deflateInit_")
+	want := map[string]reachability.Result{
+		"deflateEnd": {Symbol: "deflateEnd", BlindConstructs: []string{"cpp:unresolved_reference:unqualified_call"}},
+		"inflateEnd": {Symbol: "inflateEnd", BlindConstructs: []string{"cpp:unresolved_reference:using_namespace_only"}},
+		// The macro a header puts before `deflateInit_` is named `deflateInit`.
+		"deflateInit_": {Symbol: "deflateInit_", BlindConstructs: []string{"cpp:unresolved_reference:unqualified_call"}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("results = %+v, want %+v", got, want)
 	}
 }
 
@@ -133,5 +160,32 @@ func TestScannerWithoutUnresolvedSlotIsUnchanged(t *testing.T) {
 	}
 	if _, ok := got["curl::easy::cleanup"]; ok {
 		t.Fatal("an unreferenced subject got a result without any unresolved reference")
+	}
+}
+
+type fakeCoverageScanner struct {
+	fakeUnresolvedScanner
+	complete bool
+}
+
+func (f fakeCoverageScanner) ScanSymbolRefsWithCoverage(ctx context.Context, dir string) ([]SymbolReference, []UnresolvedReference, bool, error) {
+	refs, unresolved, err := f.ScanUnresolvedSymbolRefs(ctx, dir)
+	return refs, unresolved, f.complete, err
+}
+
+// Only a scanner that says so has read every file.
+func TestAnalysisSaysWhetherTheSourceWasComplete(t *testing.T) {
+	for _, tc := range []struct {
+		scanner SymbolReferenceScanner
+		want    bool
+	}{{fakeCoverageScanner{complete: true}, true}, {fakeCoverageScanner{}, false}, {fakeUnresolvedScanner{}, false}} {
+		a, err := New("conan", symbolcanon.Cpp, tc.scanner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := a.Analyze(context.Background(), "/src", []string{"a::b"})
+		if err != nil || got.SourceComplete != tc.want {
+			t.Fatalf("%+v: complete = %+v, want %v (err %v)", tc.scanner, got, tc.want, err)
+		}
 	}
 }

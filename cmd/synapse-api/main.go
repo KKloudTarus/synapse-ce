@@ -38,6 +38,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/adapter/observability"
 	"github.com/KKloudTarus/synapse-ce/internal/composition/detectioncompose"
 	"github.com/KKloudTarus/synapse-ce/internal/composition/identitycompose"
+	"github.com/KKloudTarus/synapse-ce/internal/composition/packagenames"
 	"github.com/KKloudTarus/synapse-ce/internal/composition/projectcompose"
 	"github.com/KKloudTarus/synapse-ce/internal/composition/promotioncompose"
 	"github.com/KKloudTarus/synapse-ce/internal/composition/responsecompose"
@@ -83,6 +84,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/file"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/memory"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/postgres"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/projectarchive"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/reachcache"
 	recontools "github.com/KKloudTarus/synapse-ce/internal/infrastructure/recon"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/report"
@@ -114,7 +116,9 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/jsresolve"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/license"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/licensemeta"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/lockdeps"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/ownsbom"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/pkgmentions"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/pyimports"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/risk"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/srcimports"
@@ -598,6 +602,7 @@ func main() {
 	var vulnerabilityActions ports.VulnerabilityActionStore
 	var vulnerabilityReconcileRuns ports.VulnerabilityReconcileRunStore
 	var vulnerabilityTransactions ports.TenantTransactionRunner
+	var correlationTransactions ports.TenantTransactionRunner
 	var integrationStore ports.IntegrationStore
 	var integrationMatcher ports.IntegrationAnalysisMatcher
 	var assessmentCycleStore interface {
@@ -846,6 +851,7 @@ func main() {
 		vulnerabilityActions = postgres.NewVulnerabilityActionStore(pool)
 		vulnerabilityReconcileRuns = postgres.NewVulnerabilityReconcileRunStore(pool, ids)
 		vulnerabilityTransactions = postgres.NewTenantTransactionRunner(pool)
+		correlationTransactions = vulnerabilityTransactions
 		scanRunTransactions = vulnerabilityTransactions
 		slaStore = postgres.NewSLAStore(pool)
 		// Shared by recon AND the in-process SCA worker, so the base lease TTL must cover the
@@ -922,6 +928,7 @@ func main() {
 		memoryCorrelation := memory.NewCorrelationStateStore()
 		incidentEventStore = memoryIncidents
 		correlationStateStore = memoryCorrelation
+		correlationTransactions = memory.NewCorrelationTransactionRunner(memoryCorrelation, memoryIncidents)
 
 		memoryFindings, ok := findingRepo.(*memory.FindingRepository)
 		if !ok {
@@ -1062,7 +1069,6 @@ func main() {
 	if cfg.DBDSN == "" {
 		integrationService.SetRunLock(memory.NewRunLock())
 	}
-	projectService.SetArchiveStore(file.NewProjectArchiveStore(cfg.ProjectUploadDir, cfg.MaxWorkspaceBytes))
 	qualityGateService := qualitygatesuc.NewService(qualityGateStore, auditLog, clock)
 	qualityGateService.SetMutator(qualityGateMutator)
 	ruleCatalog, catalogErr := rulecatalog.Default()
@@ -1159,6 +1165,15 @@ func main() {
 	}
 	uploadedSources := sourceupload.NewStoreWithRepository(sourceObjects, engagementSourceRepo, 0)
 	engService.SetSourceStore(uploadedSources)
+	// Uploaded Project archives are copied to object storage when it is configured, so a worker on
+	// another host can read them without mounting SYNAPSE_PROJECT_UPLOAD_DIR.
+	projectArchiveObjects := scacompose.ProjectArchiveObjects(cfg, objectStore)
+	projectArchives, err := projectarchive.NewStore(file.NewProjectArchiveStore(cfg.ProjectUploadDir, cfg.MaxWorkspaceBytes), projectArchiveObjects)
+	if err != nil {
+		log.Error("project archive store init failed", "err", err)
+		os.Exit(1)
+	}
+	projectService.SetArchiveStore(projectArchives)
 	// Evidence vault: the one tamper-evident chain + verify-on-read path per engagement.
 	evidenceService, err := evidenceuc.NewService(evidenceStore, blobStore, auditLog, clock, ids)
 	if err != nil {
@@ -1229,7 +1244,7 @@ func main() {
 		detectionSources = []ports.DetectionSource{dispatchOnly}
 		log.Info("SCA execution adapters omitted from dispatch-only API")
 	} else {
-		execution, eerr := scacompose.BuildExecution(cfg, log, advisoryStore, scmConnectorStore)
+		execution, eerr := scacompose.BuildExecution(context.Background(), cfg, log, advisoryStore, scmConnectorStore)
 		if eerr != nil {
 			log.Error(eerr.Error())
 			os.Exit(1)
@@ -1247,7 +1262,11 @@ func main() {
 		log.Error(err.Error())
 		os.Exit(1)
 	}
-	acquirer = acquire.GuardPaths(sourceupload.NewAcquirer(acquirer, uploadedSources), targetFloor)
+	acquirer, err = projectarchive.NewAcquirer(acquire.GuardPaths(sourceupload.NewAcquirer(acquirer, uploadedSources), targetFloor), projectArchiveObjects, cfg.ProjectUploadDir, cfg.MaxWorkspaceBytes)
+	if err != nil {
+		log.Error("project archive acquirer init failed", "err", err)
+		os.Exit(1)
+	}
 	scaService := scauc.NewService(repo, findingRepo, scanRepo, scanResultStore, scanJobStore, scanRunStore, evidenceService, ids, prov, clock, auditLog, shared.Severity(cfg.FindingMinSeverity), cfg.ScanTimeout, acquirer,
 		enry.New(), sbomGen,
 		detectionSources,
@@ -1321,6 +1340,21 @@ func main() {
 	}
 	reportRenderer := report.NewRenderer()
 	reportService := reportuc.NewService(repo, findingRepo, retestRepo, evidenceService, reportRenderer, scaService, clock, buildinfo.App())
+	// Findings, reports and SARIF hold stored DAST confirmations to the current proof checks, also
+	// when the judgment routes are off.
+	dastProofReviewer, err := dastworkflowuc.NewProofReviewer(evidenceService, dastchecks.NewEvaluator(), dastactive.Verifier{})
+	if err != nil {
+		log.Error("dast proof reviewer init failed", "err", err)
+		os.Exit(1)
+	}
+	dastFindings, err := dastworkflowuc.NewFindingPresenter(judgmentStore, dastProofReviewer)
+	if err != nil {
+		log.Error("dast finding presenter init failed", "err", err)
+		os.Exit(1)
+	}
+	reportService.SetDASTProofs(dastFindings)
+	exportService.SetDASTProofs(dastFindings)
+	shownFindings := dastFindings.Reviewed(findingRepo)
 
 	// Report builder formats: deterministic HTML/DOCX renderers consume the
 	// same assembled document; PDF keeps its own typed maroto path.
@@ -1505,6 +1539,10 @@ func main() {
 		log.Error("recon service init failed", "err", err)
 		os.Exit(1)
 	}
+	// A refusal names the settings that fix it. This API only refuses a capability-sensitive
+	// tool when it would run the tool itself; dispatch-only and queued runs are checked by the
+	// worker that executes them.
+	reconService.SetCapabilityRemediation("run recon on synapse-worker with SYNAPSE_TOOL_EXECUTION_MODE=dispatch-only (or SYNAPSE_RECON_VIA_WORKER=true), or give this API SYNAPSE_SANDBOX_ENABLED=true with CAP_NET_ADMIN and CAP_SYS_ADMIN so its sandbox can enforce scoped egress")
 	if egressLive {
 		// with kernel egress enforcement available, recon runs sandboxed-live –
 		// capability-sensitive tools are permitted (contained) and each run carries a
@@ -1606,6 +1644,7 @@ func main() {
 		os.Exit(1)
 	}
 	router := httpapi.NewRouter(log, auth, engService, scaService, aupService, findingsService, exportService, reportService, evidenceService, reconService, logBroker, transferService, auditService, vexService, usersService, credentialsService)
+	router.SetDASTProofs(dastFindings)
 	if cfg.InboundWebhooksEnabled {
 		if databasePool == nil || reconQueue == nil || cfg.VaultMasterKey == "" {
 			log.Error("inbound webhooks require PostgreSQL and SYNAPSE_VAULT_MASTER_KEY")
@@ -1679,6 +1718,7 @@ func main() {
 			os.Exit(1)
 		}
 		ownershipService.SetRunStarter(ownershipWorker)
+		ownershipService.SetDASTProofs(dastFindings)
 		var ownershipReader ports.ToolRunner
 		if scaSandbox != nil {
 			ownershipReader = scaSandbox
@@ -1732,6 +1772,7 @@ func main() {
 		}
 		workflow.SetPublicBaseURL(cfg.EffectivePublicBaseURL())
 		workflow.SetProjects(projectRepo)
+		workflow.SetDASTProofs(dastFindings)
 		workflow.SetAutoPushSourceAvailable(databasePool != nil && cfg.NotificationEnabled)
 		workflow.SetSLAStore(slaStore)
 		router.SetTicketing(workflow)
@@ -1891,6 +1932,11 @@ func main() {
 		router.SetFindingSummaries(summaries)
 	}
 	router.SetScanJobs(scanJobStore)
+	if toolExecution == config.ToolExecutionDispatchOnly || scaWorker != nil {
+		if reader, ok := scanJobStore.(ports.HostScanReader); ok {
+			router.SetQueuedScans(reader)
+		}
+	}
 	observerAwareBindings, err := responseobserverinfra.NewBindingResolver(telemetryTransportStore, responseObserverBindingStore, clock)
 	if err != nil {
 		log.Error("response-observer telemetry binding resolver init failed", "err", err)
@@ -2524,7 +2570,7 @@ func main() {
 		log.Error("asset repository does not support business Asset Management")
 		os.Exit(1)
 	}
-	businessAssetService, err := businessassetuc.NewService(businessAssetStore, findingRepo, importedFindingStore, judgmentStore, retestRepo, auditLog, clock, ids)
+	businessAssetService, err := businessassetuc.NewService(businessAssetStore, shownFindings, importedFindingStore, judgmentStore, retestRepo, auditLog, clock, ids)
 	if err != nil {
 		log.Error("business asset service init failed", "err", err)
 		os.Exit(1)
@@ -2616,9 +2662,14 @@ func main() {
 			log.Error("promotion reconciliation scope reader is not configured")
 			os.Exit(1)
 		}
+		probeApprovals, ok := approvalStore.(ports.DASTProbeApprovalReader)
+		if !ok && cfg.DBDSN != "" {
+			log.Error("DAST finding recovery requires persisted probe approvals")
+			os.Exit(1)
+		}
 		// The control worker composes the same graph when it owns the periodic reconciliation (#1559).
 		promotionGraph, perr := promotioncompose.New(promotioncompose.Deps{
-			Judgments: judgmentStore, Evidence: evidenceService, Findings: findingsService, Promotions: promotionStore,
+			Judgments: judgmentStore, Evidence: evidenceService, DASTProofs: dastProofReviewer, ProbeApprovals: probeApprovals, Findings: findingsService, Promotions: promotionStore,
 			FindingRepo: findingRepo, Engagements: repo, Scopes: promotionScopes, AttackPaths: attackPathStore,
 			Assets: assetStore, Detections: detectionRecordStore, Audit: auditLog, Clock: clock, IDs: ids, Log: log,
 		})
@@ -2627,14 +2678,6 @@ func main() {
 			os.Exit(1)
 		}
 		judgmentSvc, promotionRunner = promotionGraph.Judgments, promotionGraph.Runner
-		// The judgment list re-verifies the sealed passive proof behind each confirmed DAST judgment,
-		// so a confirmation stored before a verifier check existed is presented against that check.
-		dastProofReviewer, rerr := dastworkflowuc.NewProofReviewer(evidenceService, dastchecks.NewEvaluator())
-		if rerr != nil {
-			log.Error("dast proof reviewer init failed", "err", rerr)
-			os.Exit(1)
-		}
-		judgmentSvc.SetProofReviewer(dastProofReviewer)
 		router.SetJudgments(judgmentSvc)
 		// Automated LLM judgment-verifier: when SYNAPSE_VERIFIER_MODEL names a model DIFFERENT from the
 		// agent's model, a distinct verifier independently scores each proposed gated judgment and seals a
@@ -2825,7 +2868,7 @@ func main() {
 			log.Error("judgment store does not support attack-path reads")
 			os.Exit(1)
 		}
-		attackPathSvc, aerr := attackpathuc.NewService(assetStore, attackPathStore, findingRepo, importedFindingStore, judgments, repo, ap.Limits{
+		attackPathSvc, aerr := attackpathuc.NewService(assetStore, attackPathStore, shownFindings, importedFindingStore, judgments, repo, ap.Limits{
 			MaxLength: cfg.AttackPathMaxLen, MaxPaths: cfg.AttackPathMaxPaths, MaxDuration: cfg.AttackPathWallClock,
 		})
 		if aerr != nil {
@@ -2969,7 +3012,7 @@ func main() {
 		if accuracyRunStore != nil {
 			router.SetAccuracyReader(accuracyRunStore)
 		}
-		if riskStorySvc, rserr := riskstoryuc.NewService(assetStore, findingRepo, attackPathStore, judgmentStore, detectionRecordStore, cfg.FleetCoverageFreshnessTarget, clock.Now); rserr != nil {
+		if riskStorySvc, rserr := riskstoryuc.NewService(assetStore, shownFindings, attackPathStore, judgmentStore, detectionRecordStore, cfg.FleetCoverageFreshnessTarget, clock.Now); rserr != nil {
 			log.Error("risk story assembler init failed", "err", rserr)
 			os.Exit(1)
 		} else {
@@ -3137,7 +3180,7 @@ func main() {
 			corr, cerr := detectioncompose.NewCorrelator(cfg, detectioncompose.CorrelatorDeps{
 				Detections: detectionRecordStore, Provenance: detectionProvenanceStore, Timeline: endpointTimelineStore,
 				State: correlationStateStore, Incidents: incidentSvc, Reassessor: triScore,
-				Transactions: vulnerabilityTransactions, Audit: auditLog, Clock: clock,
+				Transactions: correlationTransactions, Audit: auditLog, Clock: clock, Log: log,
 			})
 			if cerr != nil {
 				log.Error("correlation service init failed", "err", cerr)
@@ -3440,6 +3483,10 @@ func main() {
 			}
 		}
 	}
+	reachabilityLock := reconRunLock
+	if reachabilityLock == nil {
+		reachabilityLock = memory.NewRunLock()
+	}
 	// deterministic Tier-2 reachability proof in the scan pipeline (opt-in). It mints reachability
 	// judgments, so it requires the judgment lifecycle. The govulncheck builder shares the SCA sandbox when
 	// enabled (so it never runs unsandboxed in production); a no-coverage/un-buildable target is best-effort
@@ -3491,7 +3538,12 @@ func main() {
 		// per-subject verdicts from the cached graph), so it is always safe to enable.
 		coord = coord.WithCache(reachproof.NewInMemoryCache(), reachcache.NewTreeFingerprinter(),
 			"callgraph/"+cfg.ReachabilityBuilder+"/v1", "reach-coverage/v1")
-		scaService.SetReachability(coord)
+		goRecorder, gerr := reachproof.NewGoRecorder(coord.WithObservationLock(reachabilityLock))
+		if gerr != nil {
+			log.Error("go reachability recorder init failed", "err", gerr)
+			os.Exit(1)
+		}
+		scaService.SetReachability(goRecorder)
 		log.Info("Tier-2 reachability proof ENABLED (deterministic overrides LLM Tier-1.5)", "builder", cfg.ReachabilityBuilder)
 	}
 
@@ -3508,6 +3560,12 @@ func main() {
 		scaService.SetJVMReachabilityRecorder(jvmCoord)
 		log.Info("JVM class-reachability judgments ENABLED (Tier-1.5, deprioritize-only)")
 	}
+
+	// The import provers below see only first-party source. A package that another package depends on can run without
+	// an import there, so they give no not-reachable verdict for it.
+	scaService.SetPackageDependents(lockdeps.Reader{})
+	// Nor does a package that a container command, a script or a setting names.
+	scaService.SetPackageMentions(pkgmentions.New(), packagenames.Other)
 
 	// Deterministic Tier-1 Python import-reachability, opt-in. A SOURCE-ONLY scanner (no compile/execute, so
 	// in-process like the lockfile parsers) determines which declared PyPI packages first-party code imports;
@@ -3526,7 +3584,7 @@ func main() {
 			log.Error("python reachability coordinator init failed", "err", cerr)
 			os.Exit(1)
 		}
-		scaService.SetPyReachability(pyCoord)
+		scaService.SetPyReachability(pyCoord.WithObservationLock(reachabilityLock))
 		log.Info("Tier-1 Python import-reachability ENABLED (source-only dead-dependency detection → OpenVEX not_affected; best-effort)")
 
 		// Tier-2 rides on Tier-1: incomplete parsing/resolution mints nothing and leaves the package-level
@@ -3544,7 +3602,7 @@ func main() {
 				log.Error("python tier-2 reachability init failed", "err", terr)
 				os.Exit(1)
 			}
-			scaService.SetPySymbolReachability(pyTier2)
+			scaService.SetPySymbolReachability(pyTier2.WithObservationLock(reachabilityLock))
 			log.Info("Python TIER-2 semantic reachability ENABLED (affected-symbol call paths; incomplete negatives leave Tier-1 standing)")
 		}
 	} else if cfg.PySemanticReachabilityEnabled {
@@ -3563,13 +3621,13 @@ func main() {
 	if cfg.JSReachabilityEnabled && requireJudgmentsOrSkip(log, judgmentSvc != nil, "SYNAPSE_JSREACH_ENABLED", "javascript reachability") {
 		// One scanner and one resolver serve both tiers: they are stateless, and a second pair would
 		// mean a second full lex of the source tree per scan.
-		jsScanner, jsResolver := jsimports.New(), jsresolve.NewResolver()
+		jsScanner, jsResolver := jsimports.NewWithPackageMentions(), jsresolve.NewResolver()
 		jsRecorder, jerr := jsreach.NewRecorder(jsScanner, jsResolver, judgmentSvc, auditLog, clock)
 		if jerr != nil {
 			log.Error("javascript reachability recorder init failed", "err", jerr)
 			os.Exit(1)
 		}
-		scaService.SetJSReachability(jsRecorder)
+		scaService.SetJSReachability(jsRecorder.WithObservationLock(reachabilityLock))
 		log.Info("Tier-1 JavaScript import-reachability ENABLED (source-only, direct dependencies only → OpenVEX not_affected; best-effort)")
 
 		// Tier-2 rides on Tier-1. It runs by default in RAISE-ONLY mode: it mints only reachable
@@ -3583,6 +3641,7 @@ func main() {
 			log.Error("javascript tier-2 reachability init failed", "err", serr)
 			os.Exit(1)
 		}
+		jsSymbolRecorder.WithObservationLock(reachabilityLock)
 		if cfg.JSSymbolReachabilityEnabled {
 			scaService.SetJSSymbolReachability(jsSymbolRecorder)
 			log.Info("javascript TIER-2 affected-export reachability ENABLED (suppressing: a binding that escapes observation yields no conclusion, never not-reachable)")
@@ -3597,7 +3656,7 @@ func main() {
 		// (JS default per #1058): it only ADDS a reached-export judgment and never a not-reachable one, so a
 		// proven call path is sound without the resolver's Complete flag, and it can never suppress a finding.
 		// It reads the same synapse-ast facts the JS taint engine uses (sandboxed when configured) and
-		// composes alongside the lexical recorders through the multi-recorder pass.
+		// runs alongside the lexical recorders in the scan pipeline.
 		jsFactsProvider := asttool.New(cfg.ASTBin)
 		if scaSandbox != nil {
 			jsFactsProvider = jsFactsProvider.WithRunner(scaSandbox)
@@ -3609,8 +3668,9 @@ func main() {
 			log.Error("javascript interprocedural reachability init failed", "err", ierr)
 			os.Exit(1)
 		}
+		jsInterproc.WithObservationLock(reachabilityLock)
 		jsInterproc.WithSuppression(cfg.JSInterprocSuppressionEnabled)
-		scaService.AddReachabilityRecorder(jsInterproc)
+		scaService.SetJSCallgraphReachability(jsInterproc)
 		if cfg.JSInterprocSuppressionEnabled {
 			log.Info("javascript INTERPROCEDURAL tier-2 reachability ENABLED with SUPPRESSION (a proven-unreached affected export on a COMPLETE call graph becomes not_affected; positives still raise-only-safe)")
 		} else {
@@ -3655,7 +3715,7 @@ func main() {
 			log.Error(lang.label+" coordinator init failed", "err", cerr)
 			os.Exit(1)
 		}
-		scaService.SetSourceReachability(lang.purlType, coord)
+		scaService.SetSourceReachability(lang.purlType, coord.WithObservationLock(reachabilityLock))
 		log.Info("Tier-1 " + lang.label + " ENABLED (source-only dead-dependency detection → OpenVEX not_affected; best-effort)")
 	}
 
@@ -3711,6 +3771,7 @@ func main() {
 			log.Error("symbol reachability coordinator init failed", "purl", lang.purlType, "err", cerr)
 			os.Exit(1)
 		}
+		coord.WithObservationLock(reachabilityLock)
 		scaService.SetSourceSymbolReachability(lang.purlType, coord.WithRaiseOnly())
 		log.Info("Tier-2 affected-symbol reachability ENABLED (raise-only)", "ecosystem", lang.purlType)
 	}
@@ -3746,7 +3807,7 @@ func main() {
 			log.Error("dotnet reachability coordinator init failed", "err", cerr)
 			os.Exit(1)
 		}
-		scaService.SetSourceReachability("nuget", coord.WithSkipUnresolvedSubjects())
+		scaService.SetSourceReachability("nuget", coord.WithObservationLock(reachabilityLock))
 		log.Info("Tier-1 build-aware dotnet reachability ENABLED (assembly-metadata dead-dependency detection → OpenVEX not_affected; fails closed to unknown)")
 	}
 
@@ -3971,7 +4032,7 @@ func main() {
 		for _, t := range recontools.Registry() {
 			reconToolList = append(reconToolList, t)
 		}
-		agentCatalog, cerr := agenttools.New(findingRepo, evidenceStore, reconToolList, auditLog, clock, ids)
+		agentCatalog, cerr := agenttools.New(shownFindings, evidenceStore, reconToolList, auditLog, clock, ids)
 		if cerr != nil {
 			log.Error("agent catalog init failed", "err", cerr)
 			os.Exit(1)
@@ -4174,6 +4235,14 @@ func main() {
 		)
 	}
 
+	// One bounded check per analysis helper at startup, never per request. A dispatch-only API runs no helper,
+	// so it leaves them unknown.
+	if toolExecution != config.ToolExecutionDispatchOnly {
+		for _, helper := range scacompose.CheckHelpers(ctx, cfg, scaSandbox) {
+			observeCapability(helper.Key, helper.State, helper.Reason)
+		}
+	}
+
 	// Optional-subsystem catalog for GET /api/v1/capabilities: every field is one resolved
 	// SYNAPSE_* switch, so a client can tell a disabled subsystem from a broken one.
 	capabilitySvc, err := capabilitiesuc.NewService(capabilitiesuc.Flags{
@@ -4198,6 +4267,8 @@ func main() {
 		InboundWebhooks:      cfg.InboundWebhooksEnabled,
 		Notifications:        cfg.NotificationEnabled,
 		Ticketing:            cfg.TicketingEnabled,
+		Misconfig:            cfg.MisconfigEnabled,
+		ASTHelper:            scacompose.UsesASTHelper(cfg),
 		// Document publishing has no feature switch. Its routes are wired above only after a
 		// durable PostgreSQL pool exists and all constructors succeed, so advertise the same
 		// composition condition rather than telling operators to set a nonexistent boolean.

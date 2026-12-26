@@ -166,7 +166,7 @@ func TestBunPeerCoverageSkipsThePreviousCacheEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if id == previousBunProducer || id != ownsbomVersion || !cacheable {
+	if identityProducer(id) == previousBunProducer || identityProducer(id) != ownsbomVersion || !cacheable {
 		t.Fatalf("identity %q cacheable=%v, want %q, which differs from %q", id, cacheable, ownsbomVersion, previousBunProducer)
 	}
 }

@@ -3,6 +3,7 @@ package config
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestResolveWorkerLaunchGate(t *testing.T) {
@@ -75,5 +76,21 @@ func TestValidateWorkerLaunchGateInputs(t *testing.T) {
 func TestSandboxCheckBinDefault(t *testing.T) {
 	if got := Load().SandboxCheckBin; got != DefaultSandboxCheckBin {
 		t.Fatalf("SandboxCheckBin = %q, want %q", got, DefaultSandboxCheckBin)
+	}
+}
+
+func TestSandboxLimitsWaitFollowsTheLaunchGate(t *testing.T) {
+	for _, tt := range []struct {
+		env, gate string
+		want      time.Duration
+	}{
+		{"production", "", 60 * time.Second},
+		{"development", "enforce", 60 * time.Second},
+		{"development", "", 5 * time.Second},
+		{"production", "report", 60 * time.Second},
+	} {
+		if got := (Config{Environment: tt.env, WorkerLaunchGate: tt.gate}).SandboxLimitsWait(); got != tt.want {
+			t.Errorf("env=%s gate=%q: wait = %s, want %s", tt.env, tt.gate, got, tt.want)
+		}
 	}
 }

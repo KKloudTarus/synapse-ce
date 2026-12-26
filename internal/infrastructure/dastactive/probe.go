@@ -41,7 +41,32 @@ const (
 	ReasonRequestFailed = "request_failed"
 	ReasonWallClock     = "wall_clock"
 	ReasonCancelled     = "context_cancelled"
+
+	ReasonCertificateExpired     = "certificate_expired"
+	ReasonCertificateNotYetValid = "certificate_not_yet_valid"
+	ReasonCertificateMismatched  = "certificate_mismatched"
+	ReasonCertificateUntrusted   = "certificate_untrusted"
 )
+
+// certificateFailure is implemented by a sender error that carries a fixed certificate code.
+type certificateFailure interface {
+	CertificateFailureReason() string
+}
+
+// certificateReason extracts a closed certificate code from err, or returns "" for any other
+// error or a code outside the closed set, so arbitrary text never becomes a stored reason.
+func certificateReason(err error) string {
+	var failure certificateFailure
+	if !errors.As(err, &failure) {
+		return ""
+	}
+	switch reason := failure.CertificateFailureReason(); reason {
+	case ReasonCertificateExpired, ReasonCertificateNotYetValid, ReasonCertificateMismatched, ReasonCertificateUntrusted:
+		return reason
+	default:
+		return ""
+	}
+}
 
 // maxConsecutiveFailures stops a phase against a target that stopped answering.
 const maxConsecutiveFailures = 5
@@ -231,7 +256,11 @@ func Run(ctx context.Context, plan ports.DASTActivePlan, discovery Discovery, se
 		case errors.Is(p.stop, context.Canceled):
 			outcome.Reason = ReasonCancelled
 		default:
-			outcome.Reason = ReasonRequestFailed
+			if reason := certificateReason(p.stop); reason != "" {
+				outcome.Reason = reason
+			} else {
+				outcome.Reason = ReasonRequestFailed
+			}
 		}
 	}
 	return outcome, nil
@@ -402,6 +431,8 @@ func (p *prober) fire(point Point, value, role string, countParam bool) (*observ
 			p.stop = ErrNotAuthorized
 		case p.ctx.Err() != nil:
 			p.stop = p.ctx.Err()
+		case certificateReason(err) != "":
+			p.stop = err
 		case errors.Is(err, ErrOutOfScope):
 		default:
 			p.failures++
@@ -434,13 +465,13 @@ func (p *prober) exchange(o *observed, excerpt, normalized string) ports.DASTAct
 	}
 	values.Set(o.point.Param, o.recorded)
 	ex := ports.DASTActiveExchange{
-		Role: o.role, Payload: o.recorded, Method: o.point.Method, URL: o.point.Endpoint,
+		Role: o.role, Payload: o.recorded, Method: o.point.Method, URL: dastcheck.EvidenceURL(o.point.Endpoint),
 		Status: o.resp.Status, BodySHA256: sha256Hex(o.resp.Body), BodyBytes: len(o.resp.Body), NormalizedSHA256: normalized,
 	}
 	if o.point.Location == LocationForm {
 		ex.Body = values.Encode()
 	} else {
-		ex.URL = o.point.Endpoint + "?" + values.Encode()
+		ex.URL += "?" + values.Encode()
 	}
 	if o.resp.Header != nil {
 		if ct := o.resp.Header.Get("Content-Type"); ct != "" {
@@ -449,7 +480,7 @@ func (p *prober) exchange(o *observed, excerpt, normalized string) ports.DASTAct
 			}
 		}
 		if loc := o.resp.Header.Get("Location"); loc != "" {
-			ex.Location = truncate(scrubCrawled(p.opts.Redact(loc), o.point.Values), ports.MaxDASTActiveExcerptBytes)
+			ex.Location = truncate(p.evidenceLocation(o, loc), ports.MaxDASTActiveExcerptBytes)
 		}
 	}
 	if excerpt != "" {
@@ -458,8 +489,36 @@ func (p *prober) exchange(o *observed, excerpt, normalized string) ports.DASTAct
 	return ex
 }
 
+// evidenceLocation reduces a redirect target to what may be sealed. A credential or crawled value can stand
+// in it raw or escaped, and replacing it in one form can leave a part of it in another. So when any form
+// holds one, only the scheme and host stay.
+func (p *prober) evidenceLocation(o *observed, raw string) string {
+	scrub := func(s string) string { return scrubCrawled(p.opts.Redact(s), o.point.Values) }
+	raw = strings.TrimSpace(raw)
+	loc, beforeQuery := dastcheck.EvidenceURL(raw), raw
+	if i := strings.IndexAny(beforeQuery, "?#"); i >= 0 {
+		beforeQuery = beforeQuery[:i]
+	}
+	// The placeholder is unescaped here, so that Redact does not take it for a secret.
+	kept := strings.ReplaceAll(loc, url.QueryEscape("[REDACTED]"), "[REDACTED]")
+	path, _ := url.PathUnescape(kept)
+	query, _ := url.QueryUnescape(kept)
+	for _, form := range []string{beforeQuery, kept, path, query} {
+		if scrub(form) == form {
+			continue
+		}
+		u, err := url.Parse(raw)
+		if err != nil {
+			return ""
+		}
+		host := url.URL{Scheme: u.Scheme, Host: u.Host, Path: "/[REDACTED]", RawPath: "/[REDACTED]"}
+		return scrub(host.String())
+	}
+	return loc
+}
+
 func (p *prober) proof(check string, point Point, marker, signature string, exchanges ...ports.DASTActiveExchange) *ports.DASTActiveProof {
-	return &ports.DASTActiveProof{CheckID: check, Version: ProofVersion, Method: point.Method, Endpoint: point.Endpoint,
+	return &ports.DASTActiveProof{CheckID: check, Version: ProofVersion, Method: point.Method, Endpoint: dastcheck.EvidenceURL(point.Endpoint),
 		Location: point.Location, Parameter: point.Param, Marker: marker, Signature: signature, Exchanges: exchanges}
 }
 
@@ -475,15 +534,13 @@ func sha256Hex(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// excerpt redacts the whole response first and then cuts a window around needle, so a secret that
-// straddles the window edge is removed before the cut can split it.
+// excerpt returns only the matched text. The rest of a page can hold a private value under any name.
 func (p *prober) excerpt(o *observed, needle string) string {
-	redacted := []byte(scrubCrawled(p.opts.Redact(string(o.resp.Body)), o.point.Values))
-	idx := indexFoldASCII(redacted, needle)
+	idx := indexFoldASCII(o.resp.Body, needle)
 	if idx < 0 {
 		return ""
 	}
-	return window(redacted, idx, len(needle))
+	return string(o.resp.Body[idx : idx+len(needle)])
 }
 
 // minScrubbedValue is the shortest crawled value removed from excerpts. Shorter values carry too
@@ -506,17 +563,6 @@ func scrubCrawled(text string, values url.Values) string {
 		text = strings.ReplaceAll(text, form, OriginalValue)
 	}
 	return text
-}
-
-// window returns body around [start, start+length), at most MaxDASTActiveExcerptBytes long.
-func window(body []byte, start, length int) string {
-	half := (ports.MaxDASTActiveExcerptBytes - length) / 2
-	if half < 0 {
-		half = 0
-	}
-	from := max(start-half, 0)
-	to := min(start+length+half, len(body))
-	return string(body[from:to])
 }
 
 // truncate makes s valid UTF-8 and cuts it to at most n bytes on a rune boundary. Invalid bytes

@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"sync"
 
@@ -23,7 +24,7 @@ func NewAttackPathStore() *AttackPathStore {
 
 var _ ports.AttackPathStore = (*AttackPathStore)(nil)
 
-func (s *AttackPathStore) ReplaceBindings(_ context.Context, tenantID, engagementID, producer shared.ID, bindings []attackpath.Binding) error {
+func (s *AttackPathStore) ReplaceBindings(_ context.Context, tenantID, engagementID, producer shared.ID, bindings []attackpath.Binding, keep ...shared.ID) error {
 	bindings, err := validBindings(tenantID, engagementID, producer, bindings)
 	if err != nil {
 		return err
@@ -36,7 +37,7 @@ func (s *AttackPathStore) ReplaceBindings(_ context.Context, tenantID, engagemen
 	current := s.data[tenantID][engagementID]
 	out := current[:0]
 	for _, binding := range current {
-		if binding.Producer != producer {
+		if binding.Producer != producer || slices.Contains(keep, binding.FindingID) {
 			out = append(out, binding)
 		}
 	}

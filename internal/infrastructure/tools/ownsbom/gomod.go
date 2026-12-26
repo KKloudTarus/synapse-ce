@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -84,21 +85,130 @@ func appendModule(modules []sbom.Component, line, location, scope string) []sbom
 	})
 }
 
+// Cache each go.work once per walk, even when many modules share it.
+type goWorkspaces map[string]goWorkspace
+
+type goWorkspace struct {
+	members  map[string]gosum.Replacements
+	unknown  bool
+	absolute bool
+}
+
+func (in ParseInput) workspaceReplacements() (gosum.Replacements, bool) {
+	dir, root := filepath.Clean(in.Dir), filepath.Clean(in.Root)
+	for {
+		work, seen := in.goWork[dir]
+		if !seen {
+			path := filepath.Join(dir, "go.work")
+			if _, err := os.Lstat(path); err == nil {
+				if data, ok := readManifestFile(path); ok {
+					work.members, work.absolute, err = gosum.ParseWorkspace(data, dir)
+					work.unknown = err != nil
+				} else {
+					work.unknown = true
+				}
+			} else if !os.IsNotExist(err) {
+				work.unknown = true
+			}
+			if in.goWork != nil {
+				in.goWork[dir] = work
+			}
+		}
+		if work.absolute && in.inputs != nil {
+			in.inputs.unkeyed = true
+		}
+		if work.unknown {
+			if in.inputs != nil {
+				in.inputs.unkeyed = true
+			}
+			return nil, true
+		}
+		if work.members != nil {
+			rel, _ := filepath.Rel(dir, in.Dir)
+			return work.members[rel], false
+		}
+		if in.Root == "" || dir == root || !withinDir(root, dir) {
+			return nil, false
+		}
+		dir = filepath.Dir(dir)
+	}
+}
+
 // assignContentSums copies the module content checksum the companion go.sum records for each requirement's
-// exact path and version. The match is exact on purpose: the go.mod minimum is what this manifest declares,
-// and the graph resolver reassigns the checksum for the version the build actually selects. A replaced
-// module, a missing or unreadable go.sum, and a version with only a "/go.mod" line leave it empty.
+// exact path and version, plus the effective module coordinate when a versioned replace directive supplied
+// a different path or version. The match is exact on purpose: the go.mod minimum is what this manifest
+// declares, and the graph resolver reassigns both facts for the version the build actually selects. A local
+// or unresolved replacement, a missing or unreadable go.sum, and a version with only a "/go.mod" line leave
+// them empty. Component identity stays the declared requirement. in.goContents collects the same facts for the
+// registry, which reconciles them when several modules require the same version.
 func assignContentSums(modules []sbom.Component, in ParseInput) {
 	if len(modules) == 0 || in.Dir == "" {
 		return
 	}
-	data, ok := readManifestFile(filepath.Join(in.Dir, "go.sum"))
-	if !ok {
+	var sums map[string]string
+	if data, ok := readManifestFile(filepath.Join(in.Dir, "go.sum")); ok {
+		sums = gosum.ContentSums(data)
+	}
+	module := gosum.ParseReplacements(in.Content)
+	work, unknown := in.workspaceReplacements()
+	root := in.Path == filepath.Join(in.Root, "go.mod")
+	for i := range modules {
+		m := &modules[i]
+		replaced := module
+		if _, ok := work.Match(m.Name, m.Version); ok {
+			replaced = work
+		}
+		var source string
+		if !unknown {
+			m.GoModule.ContentH1, m.GoModule.ContentModule = gosum.Lookup(sums, replaced, m.Name, m.Version)
+			source = replaced.Effective(m.Name, m.Version)
+		}
+		if sum, listed := sums[source]; listed && sum == "" {
+			source = "" // go.sum contradicts itself
+		}
+		in.goContents.add(m.PURL, goContent{source: source, h1: m.GoModule.ContentH1, root: root})
+	}
+}
+
+// goContent is the content that the go.mod files read so far record for one required module version.
+type goContent struct {
+	source  string // effective "<path>@<version>", empty when it is not known
+	h1      string // recorded checksum of source, empty when no go.sum records it
+	root    bool   // the root go.mod requires the version, so it alone decides
+	unknown bool   // two modules disagree about the source or its checksum
+}
+
+// goContents maps the package URL of a required module version to its content. Nil records nothing.
+type goContents map[string]goContent
+
+// add reconciles what one go.mod records with the others. A module without a checksum does not contradict one
+// that records it, but a module that takes the version from another source does, with or without a checksum.
+func (g goContents) add(purl string, c goContent) {
+	if g == nil {
 		return
 	}
-	sums := gosum.ContentSums(data)
-	replaced := gosum.ParseReplacements(in.Content)
-	for i := range modules {
-		modules[i].GoModule.ContentH1 = gosum.Lookup(sums, replaced, modules[i].Name, modules[i].Version)
+	have, seen := g[purl]
+	switch {
+	case !seen || c.root:
+		have = c
+	case have.root:
+	case have.source != c.source || have.h1 != "" && c.h1 != "" && have.h1 != c.h1:
+		have.unknown = true
+	case have.h1 == "":
+		have.h1 = c.h1
+	}
+	g[purl] = have
+}
+
+// apply sets the reconciled content on c, a component of a go.mod requirement.
+func (g goContents) apply(c *sbom.Component) {
+	content := g[c.PURL]
+	c.GoModule.ContentH1, c.GoModule.ContentModule = "", ""
+	if content.unknown || content.h1 == "" {
+		return
+	}
+	c.GoModule.ContentH1 = content.h1
+	if content.source != c.Name+"@"+c.Version {
+		c.GoModule.ContentModule = content.source
 	}
 }

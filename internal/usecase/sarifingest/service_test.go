@@ -458,7 +458,7 @@ func (a *recordingAttributor) Record(_ context.Context, _ shared.ID, assetID, _,
 	return a.err
 }
 
-func (a *recordingAttributor) RecordTargets(_ context.Context, _ shared.ID, assetID, _, provenance shared.ID, confidence asset.EdgeConfidence, targets []attackpath.FindingTarget) error {
+func (a *recordingAttributor) RecordTargets(_ context.Context, _ shared.ID, assetID, _, provenance shared.ID, confidence asset.EdgeConfidence, targets []attackpath.FindingTarget, _ ...shared.ID) error {
 	if confidence != asset.EdgeObserved {
 		return errors.New("unexpected confidence")
 	}

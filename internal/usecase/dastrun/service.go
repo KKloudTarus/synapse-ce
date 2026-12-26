@@ -11,10 +11,12 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/dastprobe"
 	ddast "github.com/KKloudTarus/synapse-ce/internal/domain/dastrun"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/dastrunner"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/safety"
 )
 
 // JobKind is the durable job kind for a DAST verification run.
@@ -81,7 +83,7 @@ func (s *Service) Submit(ctx context.Context, engagementID, actionID shared.ID, 
 	}
 	// Reject a malformed or credential-bearing target at the edge, before the probe is persisted on the
 	// durable job, so an invalid URL fails in-request and never sits at rest in the jobs payload.
-	if err := dastrunner.ValidateURL(probe.URL); err != nil {
+	if err := dastprobe.RequireVerifierHostName(probe.URL); err != nil {
 		return ddast.Run{}, err
 	}
 	run, err := ddast.NewRun(s.ids.NewID(), tenant, engagementID, actionID, actor, s.clock.Now())
@@ -372,6 +374,15 @@ func (s *Service) FailStrandedJob(ctx context.Context, payload []byte, cause err
 
 func errorCode(err error) string {
 	switch {
+	case errors.Is(err, safety.ErrPendingApproval):
+		// Submit does not re-check the approval, so a run for an undecided action reaches the worker and
+		// the gate refuses it there. Name that cause rather than a generic failure: the approval is not
+		// consumed, and the run can be submitted again once someone decides it.
+		return "approval_pending"
+	case errors.Is(err, ports.ErrEgressRefused):
+		// The broker did not open the network for this run, so the probe never started. Its approval is
+		// already consumed; the broker's log names the check that failed.
+		return "egress_refused"
 	case errors.Is(err, shared.ErrForbidden):
 		return "forbidden"
 	case errors.Is(err, shared.ErrValidation):

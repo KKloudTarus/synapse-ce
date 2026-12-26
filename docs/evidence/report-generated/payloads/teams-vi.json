@@ -6,15 +6,40 @@
           "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
           "body": [
             {
-              "inlines": [
+              "items": [
                 {
-                  "size": "Medium",
-                  "text": "🟠 Báo cáo đã được tạo",
-                  "type": "TextRun",
-                  "weight": "Bolder"
+                  "inlines": [
+                    {
+                      "size": "Large",
+                      "text": "Báo cáo đã được tạo",
+                      "type": "TextRun",
+                      "weight": "Bolder"
+                    }
+                  ],
+                  "type": "RichTextBlock"
+                },
+                {
+                  "inlines": [
+                    {
+                      "color": "Accent",
+                      "size": "Small",
+                      "text": "Synapse",
+                      "type": "TextRun",
+                      "weight": "Bolder"
+                    },
+                    {
+                      "color": "Warning",
+                      "size": "Small",
+                      "text": " · High severity",
+                      "type": "TextRun",
+                      "weight": "Bolder"
+                    }
+                  ],
+                  "spacing": "Small",
+                  "type": "RichTextBlock"
                 }
               ],
-              "type": "RichTextBlock"
+              "type": "Container"
             },
             {
               "inlines": [

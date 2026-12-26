@@ -3,6 +3,7 @@ package acquire
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
@@ -303,6 +304,62 @@ func validateImagePin(pin ports.ImagePin) error {
 // must match; without one any variant of the architecture does.
 func platformSatisfies(p, want v1.Platform) bool {
 	return p.OS == want.OS && p.Architecture == want.Architecture && (want.Variant == "" || p.Variant == want.Variant)
+}
+
+// normalArchitecture maps the kernel's name of an architecture to the OCI name. Some build tools write the
+// kernel's name into the image config.
+func normalArchitecture(arch string) string {
+	switch arch {
+	case "aarch64":
+		return "arm64"
+	case "x86_64":
+		return "amd64"
+	}
+	return arch
+}
+
+// mislabeledPlatform returns the platform the index gives an entry when the image config names another one, and
+// "" when they agree. Publishers do ship such images, so the entry is scanned and the difference is reported.
+// listed holds the platforms the index lists for the digest. Each field the config states (OS, architecture,
+// variant) is compared; a field it leaves out does not disagree, and neither does a variant that only one side
+// names, because many configs leave it out.
+func mislabeledPlatform(img v1.Image, listed []v1.Platform) string {
+	cfg, err := img.ConfigFile()
+	if err != nil || cfg == nil || len(listed) == 0 {
+		return ""
+	}
+	osName := strings.TrimSpace(cfg.OS)
+	arch := strings.TrimSpace(cfg.Architecture)
+	variant := strings.TrimSpace(cfg.Variant)
+	for _, p := range listed {
+		if (osName == "" || osName == p.OS) &&
+			(arch == "" || normalArchitecture(arch) == normalArchitecture(p.Architecture)) &&
+			(variant == "" || p.Variant == "" || variant == p.Variant) {
+			return ""
+		}
+	}
+	return platformString(listed[0])
+}
+
+// declaredPlatforms returns each platform for digest, using the index default when it is omitted.
+func declaredPlatforms(manifests []v1.Descriptor, digest v1.Hash) []v1.Platform {
+	var out []v1.Platform
+	for _, d := range manifests {
+		if d.Digest != digest {
+			continue
+		}
+		if d.Platform == nil {
+			out = append(out, defaultImagePlatform)
+		} else {
+			out = append(out, *d.Platform)
+		}
+	}
+	return out
+}
+
+// requestedPlatforms returns the platforms under which the runnable entries list digest and that satisfy want.
+func requestedPlatforms(entries []v1.Descriptor, digest v1.Hash, want v1.Platform) []v1.Platform {
+	return slices.DeleteFunc(declaredPlatforms(entries, digest), func(p v1.Platform) bool { return !platformSatisfies(p, want) })
 }
 
 // configMatchesPlatform reports whether an image config's platform satisfies want. A requested

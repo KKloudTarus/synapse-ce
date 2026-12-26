@@ -194,7 +194,7 @@ func TestSourceWalkerBoundsAggregateSourceBytes(t *testing.T) {
 		maxFileBytes:   int64(len(body)),
 		maxSourceBytes: int64(len(body) * 2),
 		maxEntries:     10,
-	}, []string{".php"}, nil)
+	}, []string{".php"}, skipRules{})
 	var visited []string
 	out, err := walker.walk(context.Background(), dir, func(path string, _ []byte, _ *scanAccumulator) {
 		visited = append(visited, path)
@@ -221,7 +221,7 @@ func TestSourceWalkerHonorsCancellationDuringFirstPass(t *testing.T) {
 		maxFileBytes:   int64(len(body)),
 		maxSourceBytes: int64(len(body)),
 		maxEntries:     2,
-	}, []string{".php"}, nil)
+	}, []string{".php"}, skipRules{})
 	ctx, cancel := context.WithCancel(context.Background())
 	visited := false
 	_, err := walker.walk(ctx, dir, func(string, []byte, *scanAccumulator) {
@@ -264,7 +264,7 @@ func TestSourceWalkerHonorsCancellationDuringSecondPass(t *testing.T) {
 		maxFileBytes:   int64(len(body)),
 		maxSourceBytes: int64(len(body)),
 		maxEntries:     2,
-	}, []string{".php"}, nil)
+	}, []string{".php"}, skipRules{})
 	ctx, cancel := context.WithCancel(context.Background())
 	visited := false
 	err := walker.rescan(ctx, dir, []sourceFile{{path: "main.php", bytes: int64(len(body))}}, func(string, []byte) error {

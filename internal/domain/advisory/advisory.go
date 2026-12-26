@@ -93,6 +93,10 @@ type AffectedPackage struct {
 	// Values are lowercased and sorted on normalization so the block's content hash is stable.
 	// omitempty keeps it out of stored blobs that carry none.
 	Architectures []string `json:"Architectures,omitempty"`
+	// Records names the source records that published this block. Canonical.Project sets it on the scan-facing
+	// copy only: it is not part of a canonical advisory, its content hash or its revisions. omitempty keeps it
+	// out of blobs that carry none.
+	Records []string `json:"Records,omitempty"`
 }
 
 // Domain-enforced caps on a curated record, so the last guard before seeding (Validate/seedSymbols) is

@@ -63,6 +63,7 @@ function mapEngagement(r: EngagementWire): Engagement {
     lastScanDate: r.last_scan_date ?? undefined,
     lastScanStatus: r.last_scan_status ?? undefined,
     lastScanStage: r.last_scan_stage ?? undefined,
+    lastScanQueueState: r.last_scan_queue_state ?? undefined,
   }
 }
 

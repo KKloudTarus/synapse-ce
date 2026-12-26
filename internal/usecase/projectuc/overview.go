@@ -110,6 +110,9 @@ type OverviewNewCodePeriod struct {
 	FirstAnalysis      bool
 	HasBaseline        bool
 	BaselineAnalysisID *string
+	// AddedChecks and DroppedChecks are the checks only this analysis or only the baseline completed.
+	AddedChecks   []string
+	DroppedChecks []string
 }
 
 type OverviewAnalysis struct {
@@ -118,6 +121,9 @@ type OverviewAnalysis struct {
 	SourceRef    string
 	SourceCommit string
 	NewCode      OverviewNewCodePeriod
+	// Gaps lists the grades that rest on checks which did not run or stopped early. With an unavailable or
+	// failed check among them, the counts and grades are a lower bound whatever the gate decided.
+	Gaps []rating.Gap
 }
 
 type OverviewGateCondition struct {
@@ -328,11 +334,11 @@ func overviewAnalysis(analysis projectanalysis.Analysis) (OverviewAnalysis, erro
 		if previous == "" {
 			return OverviewAnalysis{}, fmt.Errorf("baseline analysis id is required")
 		}
-		period = OverviewNewCodePeriod{HasBaseline: true, BaselineAnalysisID: &previous}
+		period = OverviewNewCodePeriod{HasBaseline: true, BaselineAnalysisID: &previous, AddedChecks: analysis.NewCode.AddedChecks, DroppedChecks: analysis.NewCode.DroppedChecks}
 	}
 	return OverviewAnalysis{
 		ID: id, CreatedAt: analysis.CreatedAt, SourceRef: analysis.SourceRef,
-		SourceCommit: analysis.SourceCommit, NewCode: period,
+		SourceCommit: analysis.SourceCommit, NewCode: period, Gaps: analysis.Rating.Gaps,
 	}, nil
 }
 
@@ -368,7 +374,7 @@ func noAnalysisLens() OverviewLens {
 }
 
 func overallLens(analysis projectanalysis.Analysis) (OverviewLens, error) {
-	security, err := ratingMetric(analysis.Rating.Security)
+	security, err := supportedRatingMetric(analysis.Rating, rating.Security, analysis.Rating.Security)
 	if err != nil {
 		return OverviewLens{}, fmt.Errorf("invalid overall security rating: %w", err)
 	}
@@ -384,7 +390,7 @@ func overallLens(analysis projectanalysis.Analysis) (OverviewLens, error) {
 	if err != nil {
 		return OverviewLens{}, err
 	}
-	duplication, err := duplicationMetric(analysis.Duplication)
+	duplication, err := duplicationMetric(analysis)
 	if err != nil {
 		return OverviewLens{}, err
 	}
@@ -405,7 +411,7 @@ func overallLens(analysis projectanalysis.Analysis) (OverviewLens, error) {
 }
 
 func newCodeLens(analysis projectanalysis.Analysis) (OverviewLens, error) {
-	security, err := ratingMetric(analysis.NewCode.Rating.Security)
+	security, err := supportedRatingMetric(analysis.Rating, rating.Security, analysis.NewCode.Rating.Security)
 	if err != nil {
 		return OverviewLens{}, fmt.Errorf("invalid new-code security rating: %w", err)
 	}
@@ -429,12 +435,32 @@ func newCodeLens(analysis projectanalysis.Analysis) (OverviewLens, error) {
 			return OverviewLens{}, err
 		}
 	}
+	newCoverage, err := changedLineMeasure(analysis.Measures, qualitygate.MetricNewCoverage)
+	if err != nil {
+		return OverviewLens{}, fmt.Errorf("invalid new-code coverage: %w", err)
+	}
+	newDuplication, err := changedLineMeasure(analysis.Measures, qualitygate.MetricNewDuplication)
+	if err != nil {
+		return OverviewLens{}, fmt.Errorf("invalid new-code duplication: %w", err)
+	}
 	return OverviewLens{
 		Security: security, Reliability: reliability, Maintainability: maintainability,
 		SecurityHotspotsReviewed: newHotspotsReviewed,
-		Coverage:                 unavailablePercentage(ReasonChangedLineMetricsNotAvailable),
-		Duplications:             unavailablePercentage(ReasonChangedLineMetricsNotAvailable),
+		Coverage:                 newCoverage,
+		Duplications:             newDuplication,
 	}, nil
+}
+
+// changedLineMeasure reads a new-code percentage from the stored gate snapshot. The snapshot holds the key
+// only when the analysis measured it (line coverage or a duplication report plus added line ranges), so a
+// present key, including 0, is a measured value and an absent key keeps the changed-line reason. Reading the
+// same snapshot the gate evaluates keeps the tile and the gate card from disagreeing.
+func changedLineMeasure(measures qualitygate.Snapshot, metric string) (PercentageMetric, error) {
+	value, ok := measures[metric]
+	if !ok {
+		return unavailablePercentage(ReasonChangedLineMetricsNotAvailable), nil
+	}
+	return availablePercentage(value, nil)
 }
 
 func ratingMetric(grade rating.Grade) (RatingMetric, error) {
@@ -459,10 +485,19 @@ func ratingMetric(grade rating.Grade) (RatingMetric, error) {
 // supportedRatingMetric reports grade as unavailable when a check it requires was meant to run and did
 // not, because the grade would otherwise read as a pass the analysis cannot support.
 func supportedRatingMetric(rep rating.Report, dim rating.Dimension, grade rating.Grade) (RatingMetric, error) {
-	if rep.Unsupported(dim) {
+	if rep.Undecided(dim, grade) {
 		return unavailableRating(ReasonRatingNotAvailable), nil
 	}
 	return ratingMetric(grade)
+}
+
+// SupportedRatingGrade gives compact portfolio responses the same withheld grades as the Overview.
+func SupportedRatingGrade(rep rating.Report, dim rating.Dimension, grade rating.Grade) rating.Grade {
+	metric, err := supportedRatingMetric(rep, dim, grade)
+	if err != nil || metric.Grade == nil {
+		return rating.Grade("?")
+	}
+	return grade
 }
 
 func availableRating(grade OverviewGrade) RatingMetric {
@@ -535,14 +570,17 @@ func coverageMetric(report *measure.CoverageReport) (PercentageMetric, error) {
 	return availablePercentage(value, nil)
 }
 
-func duplicationMetric(report measure.DuplicationReport) (PercentageMetric, error) {
+// duplicationMetric shows overall duplication the way the gate and Measures do: an analysis without a
+// duplication report is unavailable, and a report with no eligible code lines is a measured 0.
+func duplicationMetric(analysis projectanalysis.Analysis) (PercentageMetric, error) {
+	report := analysis.Duplication
 	if report.TotalLines < 0 || report.DuplicatedLines < 0 || report.DuplicatedLines > report.TotalLines {
 		return PercentageMetric{}, fmt.Errorf("invalid duplication counts")
 	}
-	if report.TotalLines == 0 {
-		return notApplicablePercentage(ReasonDuplicationNotAvailable), nil
+	value, measured := analysis.OverallDuplication()
+	if !measured {
+		return unavailablePercentage(ReasonDuplicationNotAvailable), nil
 	}
-	value := report.Density()
 	if !finitePercent(value) {
 		return PercentageMetric{}, fmt.Errorf("invalid duplication density %v", value)
 	}
@@ -553,13 +591,19 @@ func finitePercent(value float64) bool {
 	return !math.IsNaN(value) && !math.IsInf(value, 0) && value >= 0 && value <= 100
 }
 
-func overviewGate(gate qualitygate.Result, info projectanalysis.GateInfo) (OverviewGate, error) {
+// OverviewGateStatusFor is shared by the Overview and compact portfolio decisions.
+func OverviewGateStatusFor(gate qualitygate.Result) OverviewGateStatus {
 	status := OverviewGateFailed
 	if gate.Incomplete {
 		status = OverviewGateIncomplete
 	} else if gate.Passed {
 		status = OverviewGatePassed
 	}
+	return status
+}
+
+func overviewGate(gate qualitygate.Result, info projectanalysis.GateInfo) (OverviewGate, error) {
+	status := OverviewGateStatusFor(gate)
 	source, err := overviewGateSource(info.Source)
 	if err != nil {
 		return OverviewGate{}, err

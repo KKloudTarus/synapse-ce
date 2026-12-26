@@ -282,8 +282,8 @@ print("diagnostic")
 	if err != nil {
 		t.Fatalf("QualityFor: %v", err)
 	}
-	if !quality.Truncated {
-		t.Fatal("QualityFor must mark parser recovery as truncated")
+	if quality.Truncated {
+		t.Fatal("a file with a parse error does not stop the walk")
 	}
 	for _, finding := range quality.Findings {
 		if finding.Rule == "swift:force-unwrap" && finding.File == "mixed.swift" {
@@ -531,5 +531,22 @@ func TestSwiftDictionaryLookupDedupeAndRepositoryCap(t *testing.T) {
 	}
 	if count != maxSwiftPerRule || !quality.Truncated {
 		t.Fatalf("repository dictionary lookup findings=%d truncated=%t, want %d and true", count, quality.Truncated, maxSwiftPerRule)
+	}
+}
+
+func TestSwiftRegexLiteralAcceptsRawStringPatterns(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  bool
+	}{
+		{`#"^[A-Z]+$"#`, true},
+		{` #"\d+"# `, true},
+		{`"^[A-Z]+$"`, true},
+		{`userPattern`, false},
+		{`#"^[A-Z]+$"`, false},
+	} {
+		if got := swiftRegexLiteral(tc.value); got != tc.want {
+			t.Errorf("swiftRegexLiteral(%q) = %t, want %t", tc.value, got, tc.want)
+		}
 	}
 }

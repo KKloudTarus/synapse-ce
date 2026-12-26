@@ -118,7 +118,7 @@ func TestWriteCSAFDeliverySummary(t *testing.T) {
 		id      string
 		skipped bool
 	}
-	const head = "synapse-cli: CSAF input delivered %d advisory records for %d distinct advisory ids; the writer persisted %d records and skipped %d as conflicting; for an id with several revisions, the last revision the writer accepted is current\n"
+	const head = "synapse-cli: CSAF input delivered %d advisory records for %d distinct advisory ids; the writer persisted %d records and skipped %d as conflicting; for an id with several revisions, the last revision the writer accepted is current unless it was later displaced\n"
 	for _, tc := range []struct {
 		name       string
 		deliveries []delivery
@@ -136,14 +136,14 @@ func TestWriteCSAFDeliverySummary(t *testing.T) {
 			deliveries: []delivery{{"RHSA-1", false}, {"RHSA-1", true}, {"RHSA-2", false}},
 			distinct:   2,
 			want: fmt.Sprintf(head, 3, 2, 2, 1) +
-				"synapse-cli: the last delivered revision of 1 advisory ids was skipped: 1 keep an earlier revision accepted in this run, 0 had no revision accepted in this run\n",
+				"synapse-cli: the last delivered revision of 1 advisory ids was skipped: 1 keep an earlier revision accepted in this run, 0 have no earlier revision remaining current from this run\n",
 		},
 		{
 			name:       "only revision skipped",
 			deliveries: []delivery{{"RHSA-1", true}, {"RHSA-2", false}},
 			distinct:   2,
 			want: fmt.Sprintf(head, 2, 2, 1, 1) +
-				"synapse-cli: the last delivered revision of 1 advisory ids was skipped: 0 keep an earlier revision accepted in this run, 1 had no revision accepted in this run\n",
+				"synapse-cli: the last delivered revision of 1 advisory ids was skipped: 0 keep an earlier revision accepted in this run, 1 have no earlier revision remaining current from this run\n",
 		},
 		{
 			name:       "skipped revision followed by an accepted one",

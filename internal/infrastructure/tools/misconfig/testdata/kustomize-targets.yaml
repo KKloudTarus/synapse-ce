@@ -1,0 +1,3577 @@
+a component that declares one of the resources it reaches: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      labels: {}
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a container that a followed merge patch and one of two resources have: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: s
+      - image: c:1.0
+        livenessProbe:
+          tcpSocket:
+            port: 80
+        name: c
+      hostPID: false
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: s
+      - image: c:1.0
+        livenessProbe:
+          tcpSocket:
+            port: 80
+        name: c
+      hostPID: false
+a container that a followed patch deletes: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      - image: s:1.0
+        livenessProbe:
+          tcpSocket:
+            port: 80
+        name: s
+      hostPID: false
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+a container that a merge patch replaces in a renamed resource: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+a container that a null removes: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+a container that an op adds one beside: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      - image: s:1.0
+        livenessProbe:
+          tcpSocket:
+            port: 80
+        name: s
+      hostPID: false
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      - image: s:1.0
+        livenessProbe:
+          tcpSocket:
+            port: 80
+        name: s
+      hostPID: false
+a container that an op changes the image of: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+a container that an op moves: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      - image: s:1.0
+        livenessProbe:
+          tcpSocket:
+            port: 80
+        name: s
+      hostPID: false
+      initContainers:
+      - image: c:1.0
+        name: c
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      - image: s:1.0
+        livenessProbe:
+          tcpSocket:
+            port: 80
+        name: s
+      hostPID: false
+      initContainers:
+      - image: c:1.0
+        name: c
+a container that an op removes: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      - image: s:1.0
+        livenessProbe:
+          tcpSocket:
+            port: 80
+        name: s
+      hostPID: false
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      - image: s:1.0
+        livenessProbe:
+          tcpSocket:
+            port: 80
+        name: s
+      hostPID: false
+a container that an op renames: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      - image: c:1.0
+        livenessProbe:
+          tcpSocket:
+            port: 80
+        name: s
+      hostPID: false
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      - image: c:1.0
+        livenessProbe:
+          tcpSocket:
+            port: 80
+        name: s
+      hostPID: false
+a container that an op replaces: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      - image: s:1.0
+        livenessProbe:
+          tcpSocket:
+            port: 80
+        name: s
+      hostPID: false
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      - image: s:1.0
+        livenessProbe:
+          tcpSocket:
+            port: 80
+        name: s
+      hostPID: false
+a container that an op replaces the list of: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      - image: s:1.0
+        livenessProbe:
+          tcpSocket:
+            port: 80
+        name: s
+      hostPID: false
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      - image: s:1.0
+        livenessProbe:
+          tcpSocket:
+            port: 80
+        name: s
+      hostPID: false
+a container that an op writes a block of: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+        securityContext:
+          privileged: false
+      hostPID: false
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+        securityContext:
+          privileged: false
+      hostPID: false
+a container that an op writes a null in: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        livenessProbe: null
+        name: c
+      hostPID: false
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        livenessProbe: null
+        name: c
+      hostPID: false
+a container that only a merge patch of two resources has: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: s
+      - image: c:1.0
+        livenessProbe:
+          tcpSocket:
+            port: 80
+        name: c
+      hostPID: false
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: s
+      - image: c:1.0
+        livenessProbe:
+          tcpSocket:
+            port: 80
+        name: c
+      hostPID: false
+a container that the patch removes a missing key of: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: false
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: false
+a container whose name the base has twice: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.5
+        name: c
+      hostPID: false
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+a default namespace set by the kustomization: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      labels:
+        tier: front
+      name: api
+      namespace: default
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: false
+a host path that a merge patch of two resources changes: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: false
+      volumes:
+      - hostPath:
+          path: /b
+        name: v
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: false
+      volumes:
+      - hostPath:
+          path: /b
+        name: v
+a key of a container that a merge patch of two resources removes: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: false
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: false
+a kind pattern reaching two: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a kind that no generator makes: |
+    apiVersion: v1
+    data:
+      LOG: debug
+    kind: ConfigMap
+    metadata:
+      name: settings-ttchg99576
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a label a component changed: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: web
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a label an earlier patch changed: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: web
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a label an inner level changed: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: web
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a label and an annotation that an inner transformer sets: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a label that a patch sets to a boolean of YAML 1.1: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: true
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a label that a patch sets to a quoted text: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: "y"
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a list holding both resources: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      labels: {}
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      labels: {}
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a merge patch by a name that a replacement gave: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: core
+      name: core
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a merge patch by the prefixed name that an inner patch tests: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: dev-api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a merge patch of a cluster role that a replacement renamed: |
+    apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRole
+    metadata:
+      name: reader
+      namespace: prod
+    rules:
+    - apiGroups:
+      - ""
+      resources:
+      - pods
+      verbs:
+      - '*'
+a merge patch of a resource whose kind a replacement set: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      labels: {}
+      name: api
+      namespace: dev
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a merge patch of a resource whose kind changed by a replacement of a dotted path: |
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: api
+      namespace: dev
+    spec:
+      template:
+        spec:
+          hostPID: true
+    ---
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: api
+      namespace: prod
+    spec:
+      template:
+        spec:
+          hostPID: true
+a merge patch of a resource whose kind changed by a transformer: |
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: api
+      namespace: dev
+    spec:
+      template:
+        spec:
+          hostPID: true
+    ---
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: api
+      namespace: prod
+    spec:
+      template:
+        spec:
+          hostPID: true
+a merge patch of a resource whose namespace a replacement set again: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: prod
+      labels:
+        app: prod
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a merge patch of one of two cluster roles that a replacement renamed: |
+    apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRole
+    metadata:
+      name: reader
+    rules:
+    - apiGroups:
+      - ""
+      resources:
+      - pods
+      verbs:
+      - '*'
+    ---
+    apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRole
+    metadata:
+      name: writer
+    rules:
+    - apiGroups:
+      - ""
+      resources:
+      - pods
+      verbs:
+      - get
+a merge patch that replaces the wildcard of a cluster role that a replacement renamed: |
+    apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRole
+    metadata:
+      name: reader
+    rules:
+    - apiGroups:
+      - ""
+      resources:
+      - pods
+      verbs:
+      - '*'
+a merge patch that uses an earlier name: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      labels: {}
+      name: api
+      namespace: dev
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: false
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: dev-api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a merge patch with a directive of a renamed resource: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      hostPID: true
+a merge patch without the namespace that a cluster role states: |
+    apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRole
+    metadata:
+      name: reader
+      namespace: prod
+    rules:
+    - apiGroups:
+      - ""
+      resources:
+      - pods
+      verbs:
+      - '*'
+a missing key of a container beside a merge patch and a directive in another document: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        tier: front
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: false
+a missing key of a container beside a merge patch and a directive with a binary key: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+a missing key of a container beside a merge patch and a directive with an aliased key: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+        x: $patch
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+        x: $patch
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+a missing key of a container beside a merge patch and a marker in a comment behind a value: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+a missing key of a container beside a merge patch and a schema in a comment above a list: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+a missing key of a container beside a merge patch and a schema in a comment behind a list: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+a missing key of a container beside a merge patch and a schema in a comment of the base: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+a missing key of a container beside a merge patch and a schema in a comment of the patch: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+a missing key of a container beside a merge patch and a version that does not have the kind: |
+    apiVersion: apps/v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+    ---
+    apiVersion: apps/v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+a missing key of a container beside a merge patch and another version by a configuration: |
+    apiVersion: example.com
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: example.com
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+    ---
+    apiVersion: example.com
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: example.com
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+a missing key of a container beside a merge patch and another version by a replacement: |
+    apiVersion: v1
+    data:
+      v: example.com/v1
+    kind: ConfigMap
+    metadata:
+      name: v
+      namespace: prod
+    ---
+    apiVersion: example.com/v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+    ---
+    apiVersion: example.com/v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+a missing key of a container beside a merge patch and another version by a transformer: |
+    apiVersion: example.com/v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+    ---
+    apiVersion: example.com/v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+a missing key of a container beside a merge patch of two resources: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+a missing key of a container beside a merge patch of two resources of kind CronJob: |
+    apiVersion: batch/v1
+    kind: CronJob
+    metadata:
+      name: api
+    spec:
+      jobTemplate:
+        spec:
+          template:
+            spec:
+              containers:
+              - image: c:2.0
+                name: c
+    ---
+    apiVersion: batch/v1
+    kind: CronJob
+    metadata:
+      name: web
+    spec:
+      jobTemplate:
+        spec:
+          template:
+            spec:
+              containers:
+              - image: c:2.0
+                name: c
+a missing key of a container beside a merge patch of two resources of kind Deployment: |
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: api
+    spec:
+      template:
+        spec:
+          containers:
+          - image: c:2.0
+            name: c
+    ---
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: web
+    spec:
+      template:
+        spec:
+          containers:
+          - image: c:2.0
+            name: c
+a missing key of a container beside a schema that does not merge containers by name: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+a missing key of a container of a kind without a schema beside a merge patch of two resources: |
+    apiVersion: example.com/v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+    ---
+    apiVersion: example.com/v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+a missing key of a container that a merge patch of two resources replaces: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+a missing key of a container that an escaped directive of two resources replaces: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: false
+a missing namespace behind a prefix: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      labels:
+        tier: front
+      name: dev-api
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: false
+a missing namespace behind a suffix and a named target: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      labels:
+        tier: front
+      name: api-dev
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: false
+a missing namespace behind an op that writes all metadata of two resources: |
+    apiVersion: v1
+    kind: Service
+    metadata:
+      name: api
+    spec:
+      ports:
+      - port: 80
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      name: api
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: false
+a missing namespace beside a merge patch of two resources: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      labels:
+        tier: front
+      name: api
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: false
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      labels:
+        tier: front
+      name: web
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: false
+a missing namespace of a resource whose key a change of a kind gives to another one: |
+    apiVersion: batch/v1
+    kind: Pod
+    metadata:
+      labels:
+        tier: front
+      name: api
+    spec: {}
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      labels:
+        tier: front
+      name: api
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: false
+a name pattern reaching one of two: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: false
+a name that a component changes to the name of another resource: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: dev-api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      labels: {}
+      name: dev-dev-api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a name that a patch copies from an annotation: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a name that a patch sets again: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a name that another resource had before a replacement: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: old
+      labels:
+        app: old
+      name: old
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: false
+a name that merge patches changed and changed back: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a name that replacements changed and changed back: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: web
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a namespace that a patch changed: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a namespace that an inner replacement changed: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a namespace that an inner replacement took from one of two: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: false
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a namespace that an inner transformer changed: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a namespace that an inner transformer takes a resource out of: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: stage
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a patch file with operations before a merge patch: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostIPC: true
+      hostPID: true
+a patch of one item of a list in a base: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a patch of one resource after a patch of both: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a patch of one resource before a patch of both: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a patch that reaches nothing: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a patch that reaches two others: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      labels: {}
+      name: cache
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a patch transformer: |
+    apiVersion: v1
+    kind: Service
+    metadata:
+      labels:
+        app: back
+      name: front
+      namespace: prod
+    spec:
+      ports:
+      - port: 80
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a prefix transformer that gives a resource the name of another: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: dev-api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      labels: {}
+      name: dev-dev-api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a replacement of a name in a file: |
+    apiVersion: v1
+    kind: Service
+    metadata:
+      labels:
+        app: back
+      name: back
+      namespace: prod
+    spec:
+      ports:
+      - port: 80
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a replacement of the name of another kind: |
+    apiVersion: v1
+    kind: Service
+    metadata:
+      labels:
+        app: back
+      name: back
+      namespace: prod
+    spec:
+      ports:
+      - port: 80
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a replacement that leaves the name alone: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a replacement that rejects the other resources: |
+    apiVersion: v1
+    kind: Service
+    metadata:
+      labels:
+        app: back
+      name: back
+      namespace: prod
+    spec:
+      ports:
+      - port: 80
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a replacement transformer for the name of another kind: |
+    apiVersion: v1
+    kind: Service
+    metadata:
+      labels:
+        app: back
+      name: back
+      namespace: prod
+    spec:
+      ports:
+      - port: 80
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a selector that no longer matches after a copied label: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: prod
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a selector that no longer matches after a directive: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a selector that no longer matches after a label: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: web
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a selector that no longer matches after a label moved by a merged operation: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+        b: api
+        q: "y"
+      labels: {}
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a selector that no longer matches after a label moved by an aliased verb: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        b: api
+        q: api
+        z: "y"
+      labels: {}
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a selector that no longer matches after a label moved from an aliased path: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+        b: api
+        z: "y"
+      labels: {}
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a selector that no longer matches after a label removed by an aliased path: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+        z: "y"
+      labels: {}
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a selector that no longer matches after a merged annotation: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a selector that no longer matches after a merged label: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: web
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a selector that no longer matches after a moved label: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+        old: api
+      labels: {}
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a selector that no longer matches after a removal that has a value: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels: {}
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a selector that no longer matches after a removed annotation: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: "null"
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a selector that no longer matches after a removed label: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: "null"
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a selector that no longer matches after an annotation: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a selector that no longer matches after no labels: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a selector that no longer matches after replaced labels: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        tier: front
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a selector that no longer matches after the metadata of a directive: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a target that selects the label an inner level replaced: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: web
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a target without a kind beside a generated resource: |
+    apiVersion: v1
+    data:
+      LOG: debug
+    kind: ConfigMap
+    metadata:
+      name: settings-ttchg99576
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a transformer in a file after one written in the kustomization: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: stage
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a transformer that may change anything: |
+    apiVersion: v1
+    kind: Service
+    metadata:
+      labels:
+        app: back
+      name: front
+      namespace: prod
+    spec:
+      ports:
+      - port: 80
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a transformer that prefixes another kind: |
+    apiVersion: v1
+    kind: Service
+    metadata:
+      labels:
+        app: back
+      name: dev-front
+      namespace: prod
+    spec:
+      ports:
+      - port: 80
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a transformer that sets only a missing namespace: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a transformer that sets the namespace the resources have: |
+    apiVersion: v1
+    kind: Service
+    metadata:
+      labels:
+        app: back
+      name: front
+      namespace: prod
+    spec:
+      ports:
+      - port: 80
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+a transformer written in the kustomization: |
+    apiVersion: v1
+    kind: Service
+    metadata:
+      annotations:
+        team: core
+      labels:
+        app: back
+      name: front
+      namespace: prod
+    spec:
+      ports:
+      - port: 80
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+        team: core
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+        team: core
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+an empty patch file: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+an inline patch that holds only a comment: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+an inline patch whose later document is broken: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+an inline patch with a merge patch before operations: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+an inline patch with an empty list before a merge patch: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+an inline patch with operations before a merge patch: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostIPC: true
+      hostPID: true
+an inline patch with two merge patches: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+annotation selector: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: false
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+group: |
+    apiVersion: example.com/v2
+    kind: Pod
+    metadata:
+      labels: {}
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: false
+kind alone: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+kind alone beside another kind: |
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: api
+      namespace: prod
+    spec:
+      template:
+        spec:
+          containers:
+          - image: c:1.0
+            name: c
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+kind alone reaching two resources: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+kind and name: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+label selector: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: false
+labels and annotations that an inner transformer sets for some versions: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+labels that an inner transformer sets where there are some: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+names that a patch and a prefix change: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: dev-api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: dev-core
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+names that a patch copies to a label: |
+    apiVersion: v1
+    kind: Service
+    metadata:
+      labels:
+        app: back
+      name: front
+      namespace: prod
+    spec:
+      ports:
+      - port: 80
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+names that patches test: |
+    apiVersion: v1
+    kind: Service
+    metadata:
+      labels:
+        app: back
+      name: front
+      namespace: prod
+    spec:
+      ports:
+      - port: 80
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+namespace: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      labels: {}
+      name: web
+      namespace: dev
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: false
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+one name in two namespaces: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      labels: {}
+      name: api
+      namespace: dev
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+operations that are not in the first document: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+patches after a patch that gives two resources one namespace, label and annotation: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: x
+      labels:
+        app: api
+        tier: front
+      name: api
+      namespace: stage
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: x
+      labels:
+        app: web
+        tier: front
+      name: web
+      namespace: stage
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+patchesJson6902 sees the names of its own level: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: dev-api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+      name: dev-web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: false
+patterns are anchored: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      labels: {}
+      name: api-web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: false
+the name before an inner prefix: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: dev-api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true
+transformers that change no name: |
+    apiVersion: v1
+    kind: Service
+    metadata:
+      labels:
+        app: back
+        team: core
+      name: front
+      namespace: prod
+    spec:
+      ports:
+      - port: 80
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+        team: core
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: true
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: web
+      labels:
+        app: web
+        team: core
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:2.0
+        name: c
+      hostPID: true
+version: |
+    apiVersion: example.com/v2
+    kind: Pod
+    metadata:
+      labels: {}
+      name: web
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: false
+    ---
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      annotations:
+        app: api
+      labels:
+        app: api
+      name: api
+      namespace: prod
+    spec:
+      containers:
+      - image: c:1.0
+        name: c
+      hostPID: true

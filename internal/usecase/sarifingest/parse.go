@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/importedfinding"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 )
 
@@ -128,7 +129,35 @@ type sarifResult struct {
 	RelatedLocations    []sarifLocation    `json:"relatedLocations"`
 	PartialFingerprints map[string]string  `json:"partialFingerprints"`
 	Suppressions        []sarifSuppression `json:"suppressions"`
-	Properties          sarifProperties    `json:"properties"`
+	Properties          resultProperties   `json:"properties"`
+}
+
+// resultProperties adds the scanned image, which the Synapse export names on each result. The values stay raw, so
+// that a nested one is not expanded.
+type resultProperties struct {
+	sarifProperties
+	ImagePlatform      json.RawMessage `json:"synapse.imagePlatform"`
+	ImageDigest        json.RawMessage `json:"synapse.imageDigest"`
+	ImageIndexDigest   json.RawMessage `json:"synapse.imageIndexDigest"`
+	ImageIndexPlatform json.RawMessage `json:"synapse.imageIndexPlatform"`
+}
+
+// image returns the valid values, and whether it left any out.
+func (p resultProperties) image() (image sbom.DeclaredImage, dropped bool) {
+	text := func(raw json.RawMessage) string {
+		if len(raw) == 0 {
+			return ""
+		}
+		var value string
+		dropped = json.Unmarshal(raw, &value) != nil || dropped
+		return value
+	}
+	stated := sbom.DeclaredImage{
+		Platform: text(p.ImagePlatform), Digest: text(p.ImageDigest),
+		IndexDigest: text(p.ImageIndexDigest), IndexPlatform: text(p.ImageIndexPlatform),
+	}
+	image = stated.Valid()
+	return image, dropped || image != stated
 }
 
 type sarifSuppression struct {
@@ -207,6 +236,7 @@ type candidate struct {
 	location    importedfinding.Location
 	suppressed  bool
 	fingerprint string
+	image       sbom.DeclaredImage
 }
 
 // ingestStats accumulates what the ingest could NOT fully represent, so the caller can report it instead
@@ -217,6 +247,7 @@ type ingestStats struct {
 	suppressed      int
 	truncated       int
 	unresolvedIndex int
+	invalidImage    int
 	droppedRefusals int
 }
 
@@ -236,6 +267,7 @@ func (s ingestStats) coverage() []importedfinding.CoverageIssue {
 	add("%d results were marked suppressed by the source tool; the flag is recorded but NOT obeyed", s.suppressed)
 	add("%d stored text fields were longer than the stored bound and were truncated", s.truncated)
 	add("%d results addressed a rule by index that the document does not declare", s.unresolvedIndex)
+	add("%d results named a container image with an invalid digest or platform; the invalid value was not stored", s.invalidImage)
 	add("%d further refusals were not listed: the refusal list is capped, so this ingest refused MORE than it reports", s.droppedRefusals)
 	return out
 }
@@ -621,6 +653,10 @@ func interpretResult(runIndex, resultIndex int, result sarifResult, rules ruleTa
 			stats.truncated++
 		}
 	}
+	image, dropped := result.Properties.image()
+	if dropped {
+		stats.invalidImage++
+	}
 
 	return &candidate{
 		runIndex:    runIndex,
@@ -634,6 +670,7 @@ func interpretResult(runIndex, resultIndex int, result sarifResult, rules ruleTa
 		location:    location,
 		suppressed:  suppressed,
 		fingerprint: fingerprint,
+		image:       image,
 	}, nil
 }
 

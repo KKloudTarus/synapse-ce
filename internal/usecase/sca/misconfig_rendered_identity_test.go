@@ -222,3 +222,22 @@ func TestMisconfigDescriptionNamesRenderAndNamespace(t *testing.T) {
 		})
 	}
 }
+
+// Two objects of one List can share File:Line, rule and resource label. The item keeps their rows and their
+// expanded records apart, and an object in its own document keeps the historical key.
+func TestMisconfigListItemsKeepTheirOwnRows(t *testing.T) {
+	raw := ports.MisconfigRawFinding{File: "all.json", Line: 1, RuleID: "kubernetes-privileged", Title: "t", Severity: shared.SeverityHigh, Resource: "Pod/web container=app"}
+	a, b := raw, raw
+	a.ListItem, b.ListItem = "a/web", "b/web"
+	got := buildMisconfigFindings("eng-1", []ports.MisconfigRawFinding{raw, a, b}, time.Unix(1700000000, 0).UTC(), shared.SeverityLow)
+	ids, descriptions := map[shared.ID]bool{}, map[string]bool{}
+	for _, f := range got {
+		ids[f.ID], descriptions[f.Description] = true, true
+	}
+	if len(ids) != 3 || len(descriptions) != 3 {
+		t.Errorf("List items collapsed: ids %v, descriptions %v", ids, descriptions)
+	}
+	if want := "misconfig:kubernetes-privileged:all.json:1"; got[0].DedupKey != want {
+		t.Errorf("an object in its own document must keep its key: got %q, want %q", got[0].DedupKey, want)
+	}
+}

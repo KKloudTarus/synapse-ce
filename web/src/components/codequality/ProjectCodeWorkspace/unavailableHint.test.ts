@@ -32,6 +32,7 @@ describe('unavailableHint', () => {
     expect(unavailableHint(file('capture_failed'), 'a1')).toContain('failed while the analysis ran')
     expect(unavailableHint(file('limit_exceeded'), 'a1')).toContain('larger than the source limit')
     expect(unavailableHint(file('binary'), 'a1')).toContain('not UTF-8 text')
+    expect(unavailableHint(file('withheld'), 'a1')).toContain('source code only')
   })
 
   it('keeps an unknown reason readable rather than dropping it', () => {

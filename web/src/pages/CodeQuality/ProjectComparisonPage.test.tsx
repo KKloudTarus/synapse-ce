@@ -3,7 +3,7 @@ import { createMemoryRouter, Outlet, RouterProvider } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ProjectComparisonPage } from './ProjectComparisonPage'
 import type { ProjectRouteContext } from './CodeQualityProject'
-import { availablePercentage, availableRating, buildAnalyzedOverview, buildFailedGate, buildPassedGate } from '../../test/projectOverviewFixtures'
+import { availablePercentage, availableRating, buildAnalyzedOverview, buildFailedGate, buildPassedGate, unavailablePercentage, unavailableRating } from '../../test/projectOverviewFixtures'
 import { api } from '../../lib/api'
 
 vi.mock('../../lib/api', () => ({
@@ -95,6 +95,27 @@ describe('ProjectComparisonPage', () => {
     await waitFor(() => expect(screen.getByText('Overall code metrics')).toBeInTheDocument())
     // The PR option appears in both the base and compare pickers.
     expect(screen.getAllByText('PR #7 → main').length).toBeGreaterThan(0)
+  })
+
+  it.each(['main', 'feature/x'])('distinguishes unavailable comparison values from genuine ties when %s lacks a measurement', async (missingBranch) => {
+    vi.mocked(api.projectOverview).mockImplementation(async (_key: string, branch = '') => {
+      const overview = buildAnalyzedOverview({ gate: buildPassedGate() })
+      overview.lenses.overall.coverage = branch === missingBranch ? unavailablePercentage('coverage_not_supplied') : availablePercentage(0)
+      overview.lenses.overall.security = branch === missingBranch ? unavailableRating() : availableRating('A')
+      overview.lenses.overall.duplications = availablePercentage(0)
+      return overview
+    })
+    renderAt('/c?base=main&head=feature/x')
+
+    const table = within(await screen.findByRole('table'))
+    for (const name of ['Security', 'Coverage']) {
+      const row = within(table.getByRole('rowheader', { name }).closest('tr')!)
+      expect(row.getByText('Unavailable')).toBeInTheDocument()
+      expect(row.queryByText('No change')).not.toBeInTheDocument()
+    }
+    const duplication = within(table.getByRole('rowheader', { name: 'Duplications' }).closest('tr')!)
+    expect(duplication.getAllByText('0%')).toHaveLength(2)
+    expect(duplication.getByText('No change')).toBeInTheDocument()
   })
 
   it('asks for two different targets when base equals head', async () => {

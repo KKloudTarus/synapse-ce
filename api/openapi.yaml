@@ -1711,6 +1711,9 @@ paths:
         or age. A development API that starts its own ticket runner can report `available` with
         source `this_process`, an observation time and an age. Disabled capabilities report
         `unavailable` with source `configuration`.
+        The analysis helpers `synapse_ast`, `helm` and `kustomize` are checked once, when an API that
+        runs scans itself starts. Their readiness covers that API process only. An API that sends scans to
+        synapse-worker checks no helper and reports an enabled one as `unknown`.
         Any authenticated role can read this catalog. It names configuration variables without
         exposing their values, host paths or worker identities.
       responses:
@@ -2236,6 +2239,22 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
 
+  /api/v1/engagements/{id}/imported-findings:
+    parameters:
+    - $ref: "#/components/parameters/EngagementId"
+    get:
+      tags: [findings]
+      operationId: listImportedFindings
+      summary: List the findings that uploaded documents contain
+      description: View permission. All values come from the uploaded documents and are not verified.
+      responses:
+        "200":
+          description: Imported findings of the engagement
+          content: {application/json: {schema: {type: array, items: {$ref: "#/components/schemas/ImportedFinding"}}}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+
   /api/v1/engagements/{id}/imported-findings/{observationId}/binding:
     parameters:
     - $ref: "#/components/parameters/EngagementId"
@@ -2681,11 +2700,27 @@ paths:
                       results: {type: array, items: {type: object}}
                   gate_info: {type: object}
                   issues: {type: object}
-                  new_code: {type: object}
+                  new_code:
+                    type: object
+                    properties:
+                      added_checks:
+                        type: array
+                        items: {type: string}
+                        description: Checks this analysis completed and its baseline did not, so existing problems they find count as new. Omitted when empty.
+                      dropped_checks:
+                        type: array
+                        items: {type: string}
+                        description: Checks only the baseline completed, so their issues are missing without being fixed. Omitted when empty.
                   delta: {type: object, nullable: true}
                   measures: {type: object, additionalProperties: {type: number}}
                   coverage: {type: object, nullable: true}
                   duplication: {type: object}
+                  duplication_available:
+                    type: boolean
+                    description: 'True when the analysis measured overall duplication, including a report with no eligible code lines (a measured 0). False when no duplication report was supplied; `duplication` is the zero report in both cases, so read this field to tell them apart.'
+                  changed_lines_only:
+                    type: boolean
+                    description: 'True when the pipeline kept only the findings on changed lines (`--base`). Such an analysis stays in the history but is never a baseline or the Project state. Omitted otherwise.'
                   rating: {type: object}
         "400": {$ref: "#/components/responses/BadRequest"}
         "401": {$ref: "#/components/responses/Unauthorized"}
@@ -2768,6 +2803,10 @@ paths:
       - name: include_generated
         in: query
         schema: {type: boolean, default: false}
+      - name: include_withheld
+        in: query
+        description: Also list the changed files that the project does not show, with the reason `withheld`
+        schema: {type: boolean, default: false}
       - name: changed
         in: query
         schema: {type: boolean}
@@ -2832,7 +2871,7 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
         "409": {description: Source artifact integrity mismatch}
-        "410": {description: Comparison data was not retained or is unavailable}
+        "410": {description: Comparison data was not retained or the file is not source code}
         "413": {description: Diff content exceeds retained limits}
         "415": {description: Binary or unsupported diff content}
         "503": {description: Source artifact storage is temporarily unavailable}
@@ -2950,8 +2989,8 @@ paths:
                           unavailable_reason: changed_line_metrics_not_available}
                         security_hotspots_reviewed: {availability: unavailable, value: null,
                           unavailable_reason: security_hotspots_not_available}
-                        coverage: {availability: unavailable, value: null, unavailable_reason: changed_line_metrics_not_available}
-                        duplications: {availability: unavailable, value: null, unavailable_reason: changed_line_metrics_not_available}
+                        coverage: {availability: available, value: 100, unavailable_reason: null}
+                        duplications: {availability: available, value: 50, unavailable_reason: null}
                 notAnalyzed:
                   value:
                     state: not_analyzed
@@ -3230,6 +3269,13 @@ paths:
         in: query
         description: Target path in the snapshot. Empty returns the project root.
         schema: {type: string, default: ""}
+      - name: branch
+        in: query
+        description: >
+          Read the latest analysis of this branch. Omitted or empty reads the latest analysis of any
+          branch. A branch without an analysis returns state not_analyzed. A cursor is valid only for
+          the branch it was issued for.
+        schema: {type: string}
       - name: limit
         in: query
         description: Number of children to return.
@@ -8712,6 +8758,41 @@ components:
           schema: {$ref: "#/components/schemas/Error"}
 
   schemas:
+    ImportedFinding:
+      type: object
+      required: [id, severity, title, message, suppressed_by_tool, external, can_self_promote, tool, tool_version, rule, source_digest, ingested_by, ingested_at, binding]
+      properties:
+        id: {type: string}
+        finding_id: {type: string, description: The linked canonical finding. Read binding for what the link means.}
+        severity: {type: string}
+        title: {type: string}
+        message: {type: string}
+        path: {type: string}
+        start_line: {type: integer}
+        start_column: {type: integer}
+        logical_name: {type: string}
+        suppressed_by_tool: {type: boolean}
+        fingerprint: {type: string}
+        external: {type: boolean}
+        can_self_promote: {type: boolean}
+        tool: {type: string}
+        tool_version: {type: string}
+        rule: {type: string}
+        source_digest: {type: string, description: SHA-256 digest of the uploaded document}
+        ingested_by: {type: string}
+        ingested_at: {type: string, format: date-time}
+        binding: {type: string, enum: [approved, candidate, none], description: "A recorded decision of a person, a location match, or no link"}
+        approved_finding_id: {type: string}
+        binding_version: {type: integer}
+        approved_observation_id: {type: string, description: The imported finding that the decision was made on}
+        image:
+          type: object
+          description: The container image that the document names for this result. Absent when it names none.
+          properties:
+            platform: {type: string, examples: [linux/arm64/v8]}
+            digest: {type: string, description: SHA-256 digest of the image manifest}
+            index_digest: {type: string, description: SHA-256 digest of the multi-platform index}
+            index_platform: {type: string, description: The platform as the index names it}
     IdentityConnection:
       type: object
       additionalProperties: false
@@ -10182,16 +10263,19 @@ components:
       properties:
         dispositions:
           type: object
-          description: Closed-set source field categories mapped to allow, redact, hash, or drop. Omitted categories use the server-defined allow behavior subject to the non-relaxable source-privacy floor.
+          description: Closed-set source field categories mapped to allow, redact, hash, or drop. An omitted category is allowed, except process.env, which must be present and dropped.
+          required: [process.env]
           propertyNames:
-            enum: [process_arg, process_path, process_comm, process_env, file_path, file_comm, network_comm, privilege_comm]
+            enum: [process.arg, process.path, process.comm, process.env, file.path, file.comm, network.comm, privilege.comm]
+          properties:
+            process.env: {type: string, enum: [drop], description: Process environments are never collected}
           additionalProperties:
             type: string
             enum: [allow, redact, hash, drop]
-        redact_secrets: {type: boolean, description: Scrub recognized secret patterns before telemetry WAL serialization}
-        max_arg_len: {type: integer, minimum: 0, description: Maximum retained argument length; zero means unbounded subject to the source-privacy floor}
-        max_arg_count: {type: integer, minimum: 0, description: Maximum retained argument count; zero means unbounded subject to the source-privacy floor}
-        max_path_len: {type: integer, minimum: 0, description: Maximum retained path length; zero means unbounded subject to the source-privacy floor}
+        redact_secrets: {type: boolean, enum: [true], description: Scrub recognized secret patterns before telemetry WAL serialization. A policy cannot turn this off}
+        max_arg_len: {type: integer, minimum: 1, maximum: 4096, description: Maximum retained argument length}
+        max_arg_count: {type: integer, minimum: 1, maximum: 512, description: Maximum retained argument count}
+        max_path_len: {type: integer, minimum: 1, maximum: 4096, description: Maximum retained path length}
         hash_salt: {type: string, description: Sensitive. Salt for hash-disposition pseudonymization; required on admission when any category uses hash. Returned ONLY on the agent-authenticated policy route, because agents hash at the source. The human read routes (active pointer, history, admission echo) always omit it, since a principal who can read hashed telemetry and also learn the salt could de-anonymize it offline. Identify a policy by its digest instead.}
         version: {type: string, minLength: 1, description: Immutable policy-version alias; not part of the redaction behavior digest}
 
@@ -10212,6 +10296,14 @@ components:
       required: [policy]
       properties:
         policy: {$ref: '#/components/schemas/PrivacyPolicy'}
+      example:
+        policy:
+          dispositions: {process.env: drop, process.arg: redact}
+          redact_secrets: true
+          max_arg_len: 4096
+          max_arg_count: 512
+          max_path_len: 4096
+          version: 'workstations:v1'
 
     PrivacyPolicyAdmissionResponse:
       type: object
@@ -10969,7 +11061,7 @@ components:
         reassessed: {type: integer, minimum: 0, description: How many of the created or updated incidents were tri-scored.}
         reassess_failed: {type: integer, minimum: 0, description: How many scoring attempts failed; the incidents are still recorded.}
         evicted: {type: integer, minimum: 0, description: Active correlation sessions removed by the deterministic state bound; each eviction remains visible on its incident.}
-        phase: {type: string, enum: ["", source, consume], description: Current bounded correlation phase; empty means idle.}
+        phase: {type: string, enum: ["", source, consume], description: Current bounded correlation phase; empty means that no snapshot is open. has_more is then still true while detections stored after that snapshot began wait.}
         has_more: {type: boolean, description: Whether another bounded correlate invocation is required.}
 
     EngagementTransitionRequest:
@@ -11057,7 +11149,8 @@ components:
           type: string
           description: >
             Stable subsystem identifier a client keys its navigation off. Includes `notifications`,
-            `notifications.channel_types`, `ticketing` and `docpublish`.
+            `notifications.channel_types`, `ticketing`, `docpublish`, `synapse_ast`, `helm` and
+            `kustomize`.
           example: fleet
         name:
           type: string
@@ -11762,8 +11855,8 @@ components:
         available: {type: boolean, description: True when the sealed tool output was read and parsed}
         reason:
           type: string
-          enum: [no_sealed_output, evidence_missing, unexpected_kind, tool_unavailable]
-          description: Why no sealed output could be read; absent when available is true
+          enum: [no_sealed_output, evidence_missing, unexpected_kind, tool_unavailable, not_observed]
+          description: Why no sealed output could be read; absent when available is true. not_observed marks a run whose tool asks third-party sources (subfinder) and none of them answered, so the run failed at stage no-source-answered instead of reporting an empty result.
         results:
           type: array
           items: {$ref: '#/components/schemas/ReconResult'}
@@ -12451,8 +12544,8 @@ components:
       required: [judgment_id, state, tier, confidence, status, observed_at]
       properties:
         judgment_id: {type: string}
-        state: {type: string, enum: [reachable, not_reachable, unknown]}
-        tier: {type: string, enum: [tier-0, tier-1, tier-1.5, tier-2]}
+        state: {type: string, enum: [reachable, conditionally_reachable, not_reachable, unknown]}
+        tier: {type: string, enum: [tier-0, tier-1, tier-1.5, tier-2, tier-runtime]}
         confidence: {type: integer, minimum: 0, maximum: 100}
         path: {type: array, items: {type: string}}
         status: {type: string}
@@ -12461,12 +12554,16 @@ components:
       type: object
       required: [state, tier, confidence, source, history]
       properties:
-        state: {type: string, enum: [reachable, not_reachable, unknown]}
-        tier: {type: string, enum: [tier-0, tier-1, tier-1.5, tier-2]}
+        state: {type: string, enum: [reachable, conditionally_reachable, not_reachable, unknown]}
+        tier: {type: string, enum: [tier-0, tier-1, tier-1.5, tier-2, tier-runtime]}
         confidence: {type: integer, minimum: 0, maximum: 100}
         path: {type: array, items: {type: string}}
         status: {type: string}
         source: {type: string, enum: [none, finding_metadata, judgment, external]}
+        reasons:
+          type: array
+          items: {type: string, enum: [chained_member, unknown_receiver_type, unqualified_call, using_namespace_only]}
+          description: Why the state is unknown, when source holds a call that could not be resolved. Absent otherwise.
         history: {type: array, items: {$ref: '#/components/schemas/BusinessAssetReachabilityEvidence'}}
     BusinessAssetFindingProvenance:
       type: object
@@ -12526,7 +12623,7 @@ components:
         available: {type: boolean}
         reason:
           type: string
-          enum: [not_retained, capture_failed, first_analysis, no_comparable_base, unsupported_target, limit_exceeded, binary, non_utf8]
+          enum: [not_retained, capture_failed, first_analysis, no_comparable_base, unsupported_target, limit_exceeded, binary, non_utf8, withheld]
 
     ProjectCodeCapabilities:
       type: object
@@ -12811,6 +12908,13 @@ components:
             Recorded stage of the latest scan job. A running job whose stage is still queued has been
             admitted but not claimed by a worker. Present with last_scan_date when the job records a stage.
           type: string
+        last_scan_queue_state:
+          description: >-
+            Delivery state of a running scan on a queued deployment. Retry means the job waits for a worker
+            after an earlier attempt, and its stage belongs to that attempt. Absent for finished scans and
+            inline execution.
+          type: string
+          enum: [queued, retry, claimed, reclaimed, unavailable]
         project_id:
           type: string
           description: Present when the engagement is the analysis context of a code-quality Project.
@@ -13082,11 +13186,13 @@ components:
         source: {type: string, enum: [reachability]}
         label:
           type: string
-          enum: [reachable, conditionally_reachable, present_unreached, no_analysis]
+          enum: [reachable, conditionally_reachable, present_unreached, no_analysis, undecided]
           description: >
             reachable = the vulnerable code is reached (call path in `path`); conditionally_reachable =
             reachable only under a precondition (reserved for the conditional engine); present_unreached =
-            proven present but not reached; no_analysis = no conclusive reachability analysis.
+            proven present but not reached; no_analysis = no conclusive reachability analysis; undecided = the
+            source holds a call that can be the vulnerable code, but it could not be resolved (see `reasons`).
+            `undecided` never means "not reached".
         tier:
           type: string
           enum: [tier-0, tier-1, tier-1.5, tier-2]
@@ -13095,6 +13201,10 @@ components:
           type: array
           items: {type: string}
           description: The call/exploit path (importPath.Symbol frames) for a reachable label.
+        reasons:
+          type: array
+          items: {type: string, enum: [chained_member, unknown_receiver_type, unqualified_call, using_namespace_only]}
+          description: Why the reachability is undecided. Present only for that label.
     Finding:
       allOf:
       - $ref: "#/components/schemas/AttackPathScoreComponents"
@@ -13238,6 +13348,13 @@ components:
           type: string
           enum: [running, succeeded, failed]
         stage: {type: string}
+        queue_state:
+          description: >-
+            Delivery state of a running scan on a queued deployment. Retry means the job waits for a worker
+            after an earlier attempt, and its stage belongs to that attempt. Absent for finished scans and
+            inline execution. Also absent when a newer scan exists.
+          type: string
+          enum: [queued, retry, claimed, reclaimed, unavailable]
         progress: {type: integer, minimum: 0, maximum: 100}
         error: {type: string}
         started_at: {type: string, format: date-time}
@@ -13315,7 +13432,7 @@ components:
         engine: {type: string, minLength: 1, maxLength: 64, pattern: "^[a-z][a-z0-9_-]*$"}
         execution: {type: string, enum: [completed, failed, timed_out, cancelled, not_run]}
         coverage: {type: string, enum: [complete, partial, unknown, not_applicable]}
-        reason: {type: string, enum: ["", not_selected, disabled, not_applicable, unavailable, legacy_reporter, deadline_exceeded, budget_exhausted, cancelled, engine_error, upstream_failure, truncated, source_budget, unrendered_charts, dependency_unresolved, analysis_incomplete]}
+        reason: {type: string, enum: ["", not_selected, disabled, not_applicable, unavailable, legacy_reporter, deadline_exceeded, budget_exhausted, cancelled, engine_error, upstream_failure, truncated, source_budget, unrendered_charts, dependency_unresolved, analysis_incomplete, advisory_withheld]}
         required: {type: boolean}
         counts:
           type: object
@@ -13555,6 +13672,31 @@ components:
         source_ref: {type: string}
         source_commit: {type: string}
         new_code: {$ref: "#/components/schemas/ProjectOverviewNewCodePeriod"}
+        gaps:
+          type: array
+          description: >
+            Grades whose checks did not all complete, and which checks are missing. When present, the
+            counts and grades are a lower bound. Omitted when every check completed.
+          items: {$ref: "#/components/schemas/ProjectRatingGap"}
+
+    ProjectRatingGap:
+      type: object
+      required: [dimension, missing]
+      properties:
+        dimension:
+          type: string
+          enum: [security, reliability, maintainability]
+        missing:
+          type: array
+          items:
+            type: object
+            required: [check, status]
+            properties:
+              check: {type: string}
+              status:
+                type: string
+                enum: [unavailable, failed, not_requested]
+              reason: {type: string}
 
     ProjectOverviewNewCodePeriod:
       oneOf:
@@ -13581,6 +13723,14 @@ components:
           baseline_analysis_id:
             type: string
             minLength: 1
+          added_checks:
+            type: array
+            items: {type: string}
+            description: Checks this analysis completed and its baseline did not. Omitted when empty.
+          dropped_checks:
+            type: array
+            items: {type: string}
+            description: Checks only the baseline completed. Omitted when empty.
 
     ProjectOverviewGate:
       type: object
@@ -13630,7 +13780,14 @@ components:
       required: [overall, new_code]
       properties:
         overall: {$ref: "#/components/schemas/ProjectOverviewLens"}
-        new_code: {$ref: "#/components/schemas/ProjectOverviewLens"}
+        new_code:
+          description: >-
+            The new-code lens. Its coverage and duplications are the analysis's stored new_coverage and
+            new_duplication measures, the same values the quality gate evaluates, so a measured 0 is
+            available. They are unavailable with changed_line_metrics_not_available when the analysis did
+            not measure them (no added line ranges, or no line coverage or duplication report).
+          allOf:
+          - $ref: "#/components/schemas/ProjectOverviewLens"
 
     ProjectOverviewLens:
       type: object

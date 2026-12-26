@@ -30,6 +30,11 @@ Every execution path checks the active engagement, the authorization window, the
 the rules of engagement before running anything. The same chokepoint serves human-initiated runs and
 agent-initiated proposals, so an agent cannot route around it.
 
+The authorization window has a tolerance of 2 minutes at each end to allow for clock differences
+between hosts. A run is accepted from 2 minutes before the start until 2 minutes after the end, so
+traffic can continue for up to 2 minutes after the time you set as the end. Set the end at least
+2 minutes before the moment testing must stop. A bound left empty is open-ended.
+
 Synapse validates scope data but cannot verify legal authorization. Keep written permission for every
 target.
 
@@ -84,6 +89,13 @@ would accept or refuse and persists nothing. Each import is recorded under a dur
 response carries its id in the `X-Synapse-Import-Run-Id` header; a re-post of the same document resolves
 to the same run.
 
+When a result names a container image, as `synapse-cli scan --image` reports do, its row in
+`GET /api/v1/engagements/{id}/imported-findings` has an `image` object with `platform`, `digest`, `index_digest` and
+`index_platform`, each only when the report states it. The server does not verify these values. It leaves out one that
+is not a SHA-256 digest or a platform name, and says so in the `coverage` list of the import response. Findings that an
+API from before migration 0300 stored have no `image`, also when the report named one, and importing the same report
+again does not add it. During an upgrade, start such scans after the old API processes have stopped.
+
 ### A match is not a decision
 
 The deduplicator links an imported result to a first-party finding when the two land on the same file and
@@ -124,7 +136,11 @@ location match rather than an approved binding. Filtering that by approval is a 
 data and is tracked separately.
 
 To compute vulnerabilities against an imported SBOM, start a scan with an empty target: Synapse reuses the
-imported inventory and runs the detection half of the pipeline.
+imported inventory and runs the detection half of the pipeline. Such a scan, or a license-only scan, against the import
+that is still queued when the server is upgraded from a build that did not record the admitted document
+digest is refused after the upgrade; see
+[Upgrading with pending imported SBOM license jobs](deployment.md#upgrading-with-pending-imported-sbom-license-jobs)
+before upgrading.
 
 ## Threat models
 
@@ -206,13 +222,26 @@ only on a distinct verifier's sealed verdict above the evidence threshold: the v
 proposer, and the acceptor may not be the proposer. A machine identity can never confirm its own claim.
 
 `GET /judgments` returns each stored judgment unchanged plus `presented_state`, the state a reader
-should show. For a confirmed passive DAST judgment the server re-reads the sealed proof on every list
-and re-runs the proof verifier. When that proof is missing from the chain, does not decode, fails the
+should show. For a confirmed DAST judgment, passive or active, the server re-reads the sealed proof on every
+list and re-runs its verifier. When that proof is missing from the chain, does not decode, fails the
 verifier or no longer matches the claim fingerprint, `presented_state` is `unsupported` and
 `presentation_reason` names why (`proof_unavailable`, `proof_unreadable`, `proof_inconsistent`). The
 stored `State` stays `confirmed` and the sealed proof is never rewritten, so a confirmation recorded
 before a verifier check existed is held to that check on read. A field an older proof version does
 not record, such as header capture on a version 1 proof, stays unknown and does not fail the review.
+
+Findings created from a DAST scan get the same review wherever the server shows them: the findings list,
+asset findings, the ownership inbox, attack paths, risk stories, the agent and MCP tools, new tickets,
+PDF, HTML, DOCX and SARIF. When no confirmed judgment behind a finding has a valid proof, its title no
+longer starts with `Runtime-confirmed:`:
+
+- `Proof not valid:` means that the stored proof contradicts itself or the claim it was used for.
+- `Proof not available:` means that the proof is missing or cannot be read, so nothing could be checked.
+
+The finding keeps its severity and status and still counts in the report. Nothing stored changes. Scan
+the target again, or close the finding. An imported engagement has no judgments, so its findings are
+checked against the proofs that came with it. Notifications keep the original title, and so does an
+existing ticket until its next status update.
 
 Runtime verification can confirm a SAST hypothesis with a safe probe, but only inside scope and window,
 only with kernel-enforced egress confinement, and only after explicit human approval.

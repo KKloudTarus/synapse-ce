@@ -93,6 +93,26 @@ func TestBuildFindingsSetsCanonicalAdvisoryID(t *testing.T) {
 	}
 }
 
+// A published fix whose order cannot be decided is named in the finding; "No fix available." stays for a
+// vulnerability without one.
+func TestBuildFindingsDescribesUnresolvedFix(t *testing.T) {
+	for _, tc := range []struct {
+		unresolved []string
+		want       string
+	}{
+		{[]string{"1.0+abc.10"}, "Demo flaw.\nA fix is published (1.0+abc.10), but it cannot be confirmed for the installed build."},
+		{nil, "Demo flaw.\nNo fix available."},
+	} {
+		got := buildFindings("eng1", &ScanResult{Vulnerabilities: []vulnerability.Vulnerability{{
+			ID: "CVE-2099-1001", Component: "demo", Version: "1.0", Severity: shared.SeverityHigh, Description: "Demo flaw.",
+			UnresolvedFixedVersions: tc.unresolved,
+		}}}, time.Unix(0, 0).UTC(), shared.SeverityInfo, false, nil)
+		if len(got) != 1 || got[0].Description != tc.want {
+			t.Errorf("unresolved %v: findings = %+v, want description %q", tc.unresolved, got, tc.want)
+		}
+	}
+}
+
 func TestBuildFindingsIgnoreUnfixed(t *testing.T) {
 	res := &ScanResult{
 		Vulnerabilities: []vulnerability.Vulnerability{

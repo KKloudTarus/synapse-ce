@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { createMemoryRouter, Outlet, RouterProvider, useParams } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -114,6 +114,17 @@ describe('Project Overview routes', () => {
     expect(router.state.location.search).toContain('branch=develop')
   })
 
+  it.each(['main', 'feature/branch'])('keeps the chosen branch %s across result tabs', async (branch) => {
+    const query = new URLSearchParams({ branch }).toString()
+    const router = renderProjectRoute(`/code-quality/projects/synapse?${query}`)
+    await screen.findByLabelText('Branch')
+    expect(screen.getByRole('link', { name: /^Code$/ })).toHaveAttribute('href', `/code-quality/projects/synapse/code?${query}`)
+    expect(await screen.findByRole('link', { name: 'View Security details' })).toHaveAttribute('href', expect.stringContaining(query))
+    fireEvent.click(screen.getByRole('link', { name: /^Analysis details$/ }))
+    await waitFor(() => expect(api.latestProjectAnalysis).toHaveBeenCalledWith('synapse', branch))
+    expect(router.state.location.search).toBe(`?${query}`)
+  })
+
   it('keeps the selected playground branch when navigating project result tabs', async () => {
     vi.stubEnv('VITE_PLAYGROUND', '1')
     try {
@@ -192,7 +203,7 @@ describe('Project Overview routes', () => {
   it('scopes Analysis and Activity requests to their routes', async () => {
     renderProjectRoute('/code-quality/projects/synapse/analysis')
     expect(await screen.findByText('No completed analysis yet')).toBeInTheDocument()
-    expect(api.latestProjectAnalysis).toHaveBeenCalledWith('synapse')
+    expect(api.latestProjectAnalysis).toHaveBeenCalledWith('synapse', 'main')
     expect(api.projectOverview).not.toHaveBeenCalled()
     expect(api.projectAnalyses).not.toHaveBeenCalled()
 
@@ -241,8 +252,16 @@ describe('Project Overview drill-down routes', () => {
     expect(screen.queryByRole('button', { name: /Maintainability finding/i })).not.toBeInTheDocument()
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Analysis findings' })).toHaveFocus())
     expect(api.latestProjectAnalysis).toHaveBeenCalledTimes(1)
-    expect(api.latestProjectAnalysis).toHaveBeenCalledWith('synapse')
+    expect(api.latestProjectAnalysis).toHaveBeenCalledWith('synapse', 'main')
     expect(api.projectAnalyses).not.toHaveBeenCalled()
+  })
+
+  it('names the checks that differ from the baseline on the Analysis page', async () => {
+    const latest = buildLatestProjectAnalysis()
+    latest.analysis.newCode.droppedChecks = ['structural']
+    vi.mocked(api.latestProjectAnalysis).mockResolvedValue(latest)
+    renderProjectRoute('/code-quality/projects/synapse/analysis')
+    expect(await screen.findByText(/did not complete the same checks/)).toHaveTextContent('Only in the baseline: structural check (issues found this way are missing, not fixed).')
   })
 
   it('changes focus and browser history without refetching the loaded analysis', async () => {
@@ -279,6 +298,47 @@ describe('Project Overview drill-down routes', () => {
     expect(router.state.location.pathname).toBe('/code-quality/projects/synapse')
     expect(await screen.findByText('Quality Gate Failed')).toBeInTheDocument()
     expect(screen.getByRole('combobox', { name: 'Project view' })).toHaveDisplayValue('Overview')
+  })
+
+  it.each<{ name: string; measures: ProjectAnalysis['measures']; coverage: string; duplication: string }>([
+    { name: 'measured', measures: { new_coverage: 100, new_duplication: 50 }, coverage: '100%', duplication: '50%' },
+    { name: 'zero', measures: { new_coverage: 0, new_duplication: 0 }, coverage: '0%', duplication: '0%' },
+    { name: 'missing', measures: {}, coverage: 'Unavailable', duplication: 'Unavailable' },
+  ])('shows $name changed-line metrics in New Code analysis and retains overall metrics', async ({ measures, coverage, duplication }) => {
+    const latest = buildLatestProjectAnalysis()
+    latest.analysis.measures = { ...latest.analysis.measures, ...measures }
+    vi.mocked(api.latestProjectAnalysis).mockResolvedValue(latest)
+    const router = renderProjectRoute('/code-quality/projects/synapse?lens=new-code')
+    fireEvent.click(await screen.findByRole('link', { name: 'View Security details' }))
+
+    async function expectSummary(heading: string, metrics: [string, string][]) {
+      const title = await screen.findByRole('heading', { name: heading })
+      const summary = title.closest('section')!
+      for (const [label, value] of metrics) {
+        const cell = within(summary).getByText(label).parentElement!.parentElement!
+        expect(within(cell).getByText(value)).toBeInTheDocument()
+      }
+    }
+
+    await expectSummary('New Code period', [['New Code Coverage', coverage], ['New Code Duplication', duplication]])
+    await act(async () => { await router.navigate('/code-quality/projects/synapse/analysis?lens=overall') })
+    await expectSummary('Analysis summary', [['Line Coverage', '72.3%'], ['Duplication', '2%']])
+  })
+
+  it.each<{ name: string; duplicationAvailable: boolean; totalLines: number; duplicatedLines: number; measures: ProjectAnalysis['measures']; shown: string }>([
+    { name: 'no duplication report', duplicationAvailable: false, totalLines: 0, duplicatedLines: 0, measures: {}, shown: 'Unavailable' },
+    { name: 'a report with no eligible lines', duplicationAvailable: true, totalLines: 0, duplicatedLines: 0, measures: { duplication_density: 0 }, shown: '0%' },
+    { name: 'a measured density', duplicationAvailable: true, totalLines: 1000, duplicatedLines: 20, measures: { duplication_density: 2 }, shown: '2%' },
+  ])('shows overall duplication for $name the way the gate and Overview do', async ({ duplicationAvailable, totalLines, duplicatedLines, measures, shown }) => {
+    const latest = buildLatestProjectAnalysis()
+    latest.analysis.duplicationAvailable = duplicationAvailable
+    latest.analysis.duplication = { blocks: [], duplicatedLines, totalLines, files: totalLines > 0 ? 1 : 0 }
+    latest.analysis.measures = { ...latest.analysis.measures, ...measures }
+    vi.mocked(api.latestProjectAnalysis).mockResolvedValue(latest)
+    renderProjectRoute('/code-quality/projects/synapse/analysis?lens=overall')
+    const title = await screen.findByRole('heading', { name: 'Analysis summary' })
+    const cell = within(title.closest('section')!).getByText('Duplication').parentElement!.parentElement!
+    expect(within(cell).getByText(shown)).toBeInTheDocument()
   })
 
   it('normalizes invalid Analysis query values with replace and no extra fetch', async () => {
@@ -360,7 +420,7 @@ describe('Project Overview drill-down routes', () => {
     vi.mocked(api.getProject).mockImplementation((key) => Promise.resolve(buildProject(key, key === 'alpha' ? 'Alpha' : 'Beta')))
     vi.mocked(api.latestProjectAnalysis).mockImplementation((key) => key === 'alpha' ? alphaLatest.promise : Promise.resolve(betaLatest))
     const router = renderProjectRoute('/code-quality/projects/alpha/analysis?focus=security&lens=overall')
-    await waitFor(() => expect(api.latestProjectAnalysis).toHaveBeenCalledWith('alpha'))
+    await waitFor(() => expect(api.latestProjectAnalysis).toHaveBeenCalledWith('alpha', 'main'))
 
     await act(async () => {
       await router.navigate('/code-quality/projects/beta/analysis?focus=reliability&lens=overall')

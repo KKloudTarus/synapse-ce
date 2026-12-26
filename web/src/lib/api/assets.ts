@@ -112,7 +112,7 @@ export const assetsApi = {
       canSelfPromote: r.can_self_promote,
       suppressedByTool: r.suppressed_by_tool ?? false,
       provenance: r.provenance ? { toolName: r.provenance.ToolName ?? '', toolVersion: r.provenance.ToolVersion ?? '', ruleId: r.provenance.RuleID ?? '', sourceDigest: r.provenance.SourceDigest ?? '', ingestedBy: r.provenance.IngestedBy ?? '', ingestedAt: r.provenance.IngestedAt ?? null } : undefined,
-      reachability: { state: r.reachability?.state ?? 'unknown', tier: r.reachability?.tier ?? 'tier-0', confidence: r.reachability?.confidence ?? 0, path: r.reachability?.path ?? [], status: r.reachability?.status ?? '', source: r.reachability?.source ?? 'none', history: (r.reachability?.history ?? []).map((h: any) => ({ judgmentId: h.judgment_id ?? '', state: h.state ?? 'unknown', tier: h.tier ?? 'tier-0', confidence: h.confidence ?? 0, path: h.path ?? [], status: h.status ?? '', observedAt: h.observed_at ?? null })) },
+      reachability: { state: r.reachability?.state ?? 'unknown', tier: r.reachability?.tier ?? 'tier-0', confidence: r.reachability?.confidence ?? 0, path: r.reachability?.path ?? [], status: r.reachability?.status ?? '', source: r.reachability?.source ?? 'none', ...(r.reachability?.reasons?.length ? { reasons: r.reachability.reasons } : {}), history: (r.reachability?.history ?? []).map((h: any) => ({ judgmentId: h.judgment_id ?? '', state: h.state ?? 'unknown', tier: h.tier ?? 'tier-0', confidence: h.confidence ?? 0, path: h.path ?? [], status: h.status ?? '', observedAt: h.observed_at ?? null })) },
       engagementId: r.engagement_id ?? '',
       engagementName: r.engagement_name ?? '',
     })),

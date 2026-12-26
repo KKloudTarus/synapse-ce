@@ -209,6 +209,15 @@ func awsEmulator(t *testing.T, deny, unreachable bool) (*httptest.Server, *emula
 		if action == "" && r.URL.Query().Has("encryption") {
 			action = "GetBucketEncryption"
 		}
+		if action == "" && r.URL.Query().Has("publicAccessBlock") {
+			action = "GetPublicAccessBlock"
+		}
+		if action == "" && r.URL.Query().Has("acl") {
+			action = "GetBucketAcl"
+		}
+		if action == "" && r.URL.Path == accountBlockPath {
+			action = "GetAccountPublicAccessBlock"
+		}
 		if action == "" {
 			action = r.Header.Get("X-Amz-Target")
 			if i := strings.LastIndex(action, "."); i >= 0 {
@@ -263,6 +272,14 @@ func awsEmulator(t *testing.T, deny, unreachable bool) (*httptest.Server, *emula
 		case "GetBucketPolicyStatus":
 			w.Header().Set("Content-Type", "application/xml")
 			fmt.Fprint(w, `<PolicyStatus xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><IsPublic>true</IsPublic></PolicyStatus>`)
+		case "GetPublicAccessBlock":
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `<Error><Code>NoSuchPublicAccessBlockConfiguration</Code><Message>absent</Message></Error>`)
+		case "GetBucketAcl":
+			fmt.Fprint(w, `<AccessControlPolicy><Owner><ID>owner</ID></Owner><AccessControlList/></AccessControlPolicy>`)
+		case "GetAccountPublicAccessBlock":
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `<ErrorResponse><Error><Code>NoSuchPublicAccessBlockConfiguration</Code><Message>absent</Message></Error></ErrorResponse>`)
 		case "GetBucketEncryption":
 			w.Header().Set("Content-Type", "application/xml")
 			fmt.Fprint(w, `<ServerSideEncryptionConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Rule><ApplyServerSideEncryptionByDefault><SSEAlgorithm>AES256</SSEAlgorithm></ApplyServerSideEncryptionByDefault></Rule></ServerSideEncryptionConfiguration>`)
@@ -384,6 +401,14 @@ func TestAbsentBucketConfigIsAnObservedNegative(t *testing.T) {
 		case strings.Contains(r.URL.RawQuery, "policyStatus"):
 			w.WriteHeader(http.StatusNotFound)
 			fmt.Fprint(w, `<Error><Code>NoSuchBucketPolicy</Code><Message>The bucket policy does not exist</Message></Error>`)
+		case strings.Contains(r.URL.RawQuery, "publicAccessBlock"):
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `<Error><Code>NoSuchPublicAccessBlockConfiguration</Code><Message>absent</Message></Error>`)
+		case r.URL.Path == accountBlockPath:
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `<ErrorResponse><Error><Code>NoSuchPublicAccessBlockConfiguration</Code><Message>absent</Message></Error></ErrorResponse>`)
+		case r.URL.Query().Has("acl"):
+			fmt.Fprint(w, `<AccessControlPolicy><Owner><ID>owner</ID></Owner><AccessControlList/></AccessControlPolicy>`)
 		case strings.Contains(r.URL.RawQuery, "encryption"):
 			w.WriteHeader(http.StatusNotFound)
 			fmt.Fprint(w, `<Error><Code>ServerSideEncryptionConfigurationNotFoundError</Code><Message>absent</Message></Error>`)
@@ -422,7 +447,7 @@ func TestAbsentBucketConfigIsAnObservedNegative(t *testing.T) {
 		t.Errorf("Encrypted = %q, want %q (absent configuration means NOT encrypted)", bucket.Encrypted, cloudposture.StateDisabled)
 	}
 	if bucket.Public != cloudposture.StateDisabled {
-		t.Errorf("Public = %q, want %q (no bucket policy means not public by policy)", bucket.Public, cloudposture.StateDisabled)
+		t.Errorf("Public = %q, want %q (no bucket policy, no public access block and a private ACL mean not public)", bucket.Public, cloudposture.StateDisabled)
 	}
 }
 
@@ -533,7 +558,7 @@ func TestCoverageGapClassification(t *testing.T) {
 		"cancelled":       {err: context.Canceled, want: "unreachable_account"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got := coverageGap("scope", "account", tc.err)
+			got := coverageGap(context.Background(), "scope", "account", tc.err)
 			if got.Code != tc.want {
 				t.Fatalf("code = %q, want %q", got.Code, tc.want)
 			}

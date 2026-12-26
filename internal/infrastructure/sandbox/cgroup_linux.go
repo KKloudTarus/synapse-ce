@@ -61,6 +61,10 @@ func prepareDelegatedCgroupRoot(root string, pid int) (string, error) {
 }
 
 func prepareDelegatedCgroupUnitRoot(unitRoot string, pid int, moveService bool) (string, error) {
+	return prepareDelegatedCgroupUnitRootWithWriter(unitRoot, pid, moveService, os.WriteFile)
+}
+
+func prepareDelegatedCgroupUnitRootWithWriter(unitRoot string, pid int, moveService bool, writeFile func(string, []byte, os.FileMode) error) (string, error) {
 	controllers, err := os.ReadFile(filepath.Join(unitRoot, "cgroup.controllers"))
 	if err != nil {
 		return "", fmt.Errorf("read delegated controllers: %w", err)
@@ -79,11 +83,11 @@ func prepareDelegatedCgroupUnitRoot(unitRoot string, pid int, moveService bool) 
 		return "", fmt.Errorf("create cgroup manager child: %w", err)
 	}
 	if moveService {
-		if err := os.WriteFile(filepath.Join(manager, "cgroup.procs"), []byte(strconv.Itoa(pid)), 0o644); err != nil {
+		if err := writeFile(filepath.Join(manager, "cgroup.procs"), []byte(strconv.Itoa(pid)), 0o644); err != nil {
 			return "", fmt.Errorf("move service into cgroup manager child: %w", err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(unitRoot, "cgroup.subtree_control"), []byte("+memory +pids"), 0o644); err != nil {
+	if err := writeFile(filepath.Join(unitRoot, "cgroup.subtree_control"), []byte("+memory +pids"), 0o644); err != nil {
 		return "", fmt.Errorf("enable delegated cgroup controllers: %w", err)
 	}
 	return unitRoot, nil

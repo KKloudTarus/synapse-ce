@@ -20,6 +20,35 @@ type ReconciliationRunner struct {
 	log        *slog.Logger
 	sweep      chan struct{} // one sweep owns the continuation map at a time
 	cursors    map[shared.ID]ports.PendingCursor
+
+	// Set together by SetCorrelationResume, or both nil without correlation.
+	backlog func(context.Context) ([]shared.ID, error)
+	resume  func(context.Context, shared.ID)
+}
+
+// SetCorrelationResume makes every pass continue the correlation that no run is advancing: backlog lists the
+// ctx tenant's engagements that wait, and resume starts a run for one of them without waiting for it.
+func (r *ReconciliationRunner) SetCorrelationResume(backlog func(context.Context) ([]shared.ID, error), resume func(context.Context, shared.ID)) {
+	r.backlog, r.resume = backlog, resume
+}
+
+func (r *ReconciliationRunner) resumeCorrelation(ctx context.Context) {
+	if r.backlog == nil {
+		return
+	}
+	listCtx, cancel := context.WithTimeout(ctx, tenantReconciliationTimeout)
+	engagements, err := r.backlog(listCtx)
+	cancel()
+	if err != nil {
+		if ctx.Err() == nil {
+			tenantID, _ := shared.TenantFrom(ctx)
+			r.log.Error("correlation backlog discovery failed", "tenant", tenantID, "err", err)
+		}
+		return
+	}
+	for _, engagementID := range engagements {
+		r.resume(ctx, engagementID) // not listCtx: the run outlives this visit and ends with the pass owner
+	}
 }
 
 func NewReconciliationRunner(
@@ -67,6 +96,7 @@ func (r *ReconciliationRunner) RunOnce(ctx context.Context) error {
 			r.log.Debug("detection reconciliation skipped a zero tenant")
 			continue
 		}
+		r.resumeCorrelation(shared.WithTenant(ctx, tenantID))
 		tenantCtx, cancel := context.WithTimeout(shared.WithTenant(ctx, tenantID), tenantReconciliationTimeout)
 		completed, next, err := r.reconciler.ResumePendingDetections(tenantCtx, r.cursors[tenantID])
 		cancel()

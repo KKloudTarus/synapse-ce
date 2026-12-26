@@ -802,8 +802,20 @@ func builtinRules() []rule {
 			// A value passed through shlex.quote, shlex.join or pipes.quote is one shell token the
 			// shell cannot split or expand, so a command built only from literals and quoted
 			// operands is not injection. skipShellQuotedCommand removes the quoted operands and
-			// re-checks the shape, so an unquoted operand on the same line is still reported.
+			// re-checks the shape, so an unquoted operand on the same line is still reported. A
+			// non-constant executable= or env= keeps the line reported.
 			skipFn: skipShellQuotedCommand,
+		},
+		{
+			id: "python-quoted-option-injection", cwe: "CWE-88", severity: shared.SeverityMedium, title: "Shell-quoted value can still be read as an option",
+			desc: "A non-constant value passed through shlex.quote, shlex.join or pipes.quote reaches a command argument that the program still parses as an option. Quoting stops the shell from splitting the value, but `--upload-pack=...` still reaches git as one option. Put `--` before the operand or give it a fixed `./` prefix, and validate it against an allowlist.",
+			re:   quotedOptionSinkRe,
+			// The command-injection skip above treats a quoted operand as safe from the shell. It is
+			// not safe from the program: after the shell removes the quotes, a value starting with a
+			// dash is parsed as an option. quotedOptionInjection reports only that position, and
+			// leaves any line generic-command-injection-sink reports to that rule.
+			skipFn: skipUnlessQuotedOption,
+			exts:   pyExts,
 		},
 		{
 			id: "go-command-dynamic", cwe: "CWE-78", severity: shared.SeverityHigh, title: "Go command execution receives dynamic input",

@@ -106,7 +106,7 @@ func TestKustomizeFieldAttribution(t *testing.T) {
 // the same resources, as many times, as a scan of the render with no attribution at all.
 func assertAttributionPreservesFindings(t *testing.T, got []ports.MisconfigRawFinding, rendered []byte) {
 	t.Helper()
-	result := scanKubernetesFrom("kustomization.yaml", rendered, nil)
+	result := scanKubernetesFrom(t.Context(), "kustomization.yaml", rendered, nil)
 	plain := append(append(result.findings, networkPolicyFindings(result)...), secretReaderFindings(result)...)
 	key := func(fs []ports.MisconfigRawFinding) []string {
 		out := make([]string, 0, len(fs))
@@ -204,11 +204,12 @@ func TestKustomizeAttributionEdgeCases(t *testing.T) {
 		location string
 	}{
 		{
-			name: "a label-selected patch over the field is ambiguous even when the base agrees",
+			name: "a patch that selects two resources by label is ambiguous even when the base agrees",
 			files: map[string]string{
-				"pod.yaml":           strings.Replace(base, "hostPID: false", "hostPID: true", 1),
+				"pod.yaml":           strings.NewReplacer("hostPID: false", "hostPID: true", "name: p\n", "name: p\n  labels: {app: p}\n").Replace(base),
+				"other.yaml":         strings.Replace(base, "name: p\n", "name: q\n  labels: {app: p}\n", 1),
 				"pid.yaml":           "- op: replace\n  path: /spec/hostPID\n  value: true\n",
-				"kustomization.yaml": "resources:\n  - pod.yaml\npatches:\n  - path: pid.yaml\n    target:\n      labelSelector: app=p\n",
+				"kustomization.yaml": "resources:\n  - pod.yaml\n  - other.yaml\npatches:\n  - path: pid.yaml\n    target:\n      labelSelector: app=p\n",
 			},
 			file: "pod.yaml", line: 2, location: ports.MisconfigLocationResource,
 		},
@@ -223,14 +224,14 @@ func TestKustomizeAttributionEdgeCases(t *testing.T) {
 			file: "pod.yaml", line: 9, location: ports.MisconfigLocationField,
 		},
 		{
-			name: "a component's patch targets resources it does not declare, so it is ambiguous",
+			name: "a component's patch reaches the resources of the kustomization that includes it",
 			files: map[string]string{
 				"pod.yaml":                strings.Replace(base, "hostPID: false", "hostPID: true", 1),
 				"comp/kustomization.yaml": "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\npatches:\n  - path: pid.yaml\n",
 				"comp/pid.yaml":           "apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n  hostPID: true\n",
 				"kustomization.yaml":      "resources:\n  - pod.yaml\ncomponents:\n  - comp\n",
 			},
-			file: "pod.yaml", line: 2, location: ports.MisconfigLocationResource,
+			file: "comp/pid.yaml", line: 6, location: ports.MisconfigLocationField,
 		},
 		{
 			name: "folded inline patch keeps the patch entry and labels it",
@@ -441,20 +442,20 @@ func TestKustomizeBlockReRunsAreSharedAndBounded(t *testing.T) {
 			"ports.yaml":         patch,
 			"kustomization.yaml": "resources:\n  - pod.yaml\npatches:\n  - path: ports.yaml\n",
 		})
-		attr := buildKustomizeAttribution(root, root)
+		attr := buildKustomizeAttribution(t.Context(), root, root)
 		if attr == nil {
 			t.Fatal("attribution index not built")
 		}
-		got := scanKubernetesAttributed("kustomization.yaml", []byte(render), attr.origin(), attr.resolveField("kustomization.yaml")).findings
+		got := scanKubernetesAttributed(t.Context(), "kustomization.yaml", []byte(render), attr.origin(), attr.resolveField(t.Context(), "kustomization.yaml")).findings
 		return attr, got
 	}
 	const rule = "kubernetes-no-read-only-root-fs"
 
 	t.Run("one re-run per block", func(t *testing.T) {
 		attr, got := scan(t, 3)
-		// One per container entry, shared by its dozen missing-key rules, and one for metadata.
-		if attr.reRuns != 4 {
-			t.Errorf("re-runs = %d, want 4", attr.reRuns)
+		// One per container entry, shared by its dozen missing-key rules.
+		if attr.reRuns != 3 {
+			t.Errorf("re-runs = %d, want 3", attr.reRuns)
 		}
 		f, ok := findAttributed(got, rule, "Pod/p container=c2")
 		if !ok || f.File != "pod.yaml" || f.Line != 11 || f.Location != ports.MisconfigLocationField {
@@ -598,7 +599,7 @@ func TestPathAtLineSplitsAListEntryFromItsFirstKey(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			path, _, ok := pathAtLine(root, tc.line, tc.itemKey)
+			path, _, ok := pathAtLine(testSteps(), root, tc.line, tc.itemKey)
 			if !ok {
 				t.Fatalf("line %d resolved to nothing", tc.line)
 			}

@@ -449,7 +449,7 @@ ephemeralContainers:
 			if err := yaml.Unmarshal([]byte(tc.doc), &root); err != nil {
 				t.Fatalf("parse fixture: %v", err)
 			}
-			items := ephemeralContainerNodes(&root, tc.legacy)
+			items := ephemeralContainerNodes(testSteps(), &root, tc.legacy)
 			if tc.wantLine == 0 {
 				if items != nil {
 					t.Fatalf("expected no list, got %d items", len(items))
@@ -534,17 +534,17 @@ ephemeralContainers:
 			if len(containers) != 2 || containers[1].Name != "app2" {
 				t.Fatalf("decoded containers = %+v, want app1 and app2 with the null dropped", containers)
 			}
-			locs := ephemeralContainerLocs(&root, tc.legacy, len(containers), 1)
+			locs := ephemeralContainerLocs(testSteps(), &root, tc.legacy, len(containers), 1)
 			wantImage := lineAfter(t, tc.doc, "name: app2", "image: busybox:2")
 			wantEntry := lineAfter(t, tc.doc, "ephemeralContainers:", "- name: app2")
-			image := mappingValue(locs[1].node, "image")
+			image := mappingValue(testSteps(), locs[1].node, "image")
 			if image == nil || image.Line != wantImage {
 				t.Errorf("app2 image located at %+v, want line %d", image, wantImage)
 			}
 			if locs[1].fallback != wantEntry {
 				t.Errorf("app2 fallback line = %d, want %d (its own entry, for absent keys)", locs[1].fallback, wantEntry)
 			}
-			if first := mappingValue(locs[0].node, "image"); first == nil || first.Line != lineAfter(t, tc.doc, "name: app1", "image: busybox:1") {
+			if first := mappingValue(testSteps(), locs[0].node, "image"); first == nil || first.Line != lineAfter(t, tc.doc, "name: app1", "image: busybox:1") {
 				t.Errorf("app1 image located at %+v", first)
 			}
 		})
@@ -569,7 +569,7 @@ list:
 	if err := yaml.Unmarshal([]byte(doc), &root); err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	items := decodedItems(sequenceItems(mappingValue(root.Content[0], "list")))
+	items := decodedItems(sequenceItems(mappingValue(testSteps(), root.Content[0], "list")))
 	if len(items) != 3 {
 		t.Fatalf("kept %d items, want 3 (mapping, quoted string, alias to mapping)", len(items))
 	}
@@ -702,15 +702,15 @@ spec:
 			if len(containers) != len(tc.want) {
 				t.Fatalf("decoded %d ephemeral containers, want %d", len(containers), len(tc.want))
 			}
-			locs := ephemeralContainerLocs(&root, false, len(containers), 1)
+			locs := ephemeralContainerLocs(testSteps(), &root, false, len(containers), 1)
 			for i, want := range tc.want {
 				if containers[i].Name != want.name {
 					t.Fatalf("decoded container %d = %q, want %q", i, containers[i].Name, want.name)
 				}
-				if name := mappingValue(locs[i].node, "name"); name == nil || name.Value != want.name {
+				if name := mappingValue(testSteps(), locs[i].node, "name"); name == nil || name.Value != want.name {
 					t.Errorf("container %q paired with entry %+v", want.name, name)
 				}
-				line := firstKeyLine(locs[i].node, "image")
+				line := firstKeyLine(testSteps(), locs[i].node, "image")
 				if line != want.imageLine {
 					t.Errorf("container %q image at line %d, want %d", want.name, line, want.imageLine)
 				}
@@ -735,9 +735,9 @@ spec:
 	if err := yaml.Unmarshal([]byte(doc), &root); err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	list := mappingValue(podSpecNode(&root), "ephemeralContainers")
-	locs := pairContainerLocs(list, 2, 1)
-	if locs[0].node == nil || firstKeyLine(locs[0].node, "image") != 5 {
+	list := mappingValue(testSteps(), podSpecNode(testSteps(), &root), "ephemeralContainers")
+	locs := pairContainerLocs(testSteps(), list, 2, 1)
+	if locs[0].node == nil || firstKeyLine(testSteps(), locs[0].node, "image") != 5 {
 		t.Fatalf("first container not paired with its entry: %+v", locs[0])
 	}
 	if locs[1].node != nil {
@@ -747,7 +747,7 @@ spec:
 		t.Errorf("unpaired container fallback = %d, want the list line 4", locs[1].fallback)
 	}
 
-	none := pairContainerLocs(nil, 1, 7)
+	none := pairContainerLocs(testSteps(), nil, 1, 7)
 	if none[0].node != nil || none[0].fallback != 7 {
 		t.Errorf("container without a list = %+v, want no node and the document line 7", none[0])
 	}
@@ -769,13 +769,13 @@ quoted:
 		t.Fatalf("parse: %v", err)
 	}
 	top := root.Content[0]
-	if v := mappingValue(mappingValue(top, "literal"), "key"); v == nil || v.Value != "own" {
+	if v := mappingValue(testSteps(), mappingValue(testSteps(), top, "literal"), "key"); v == nil || v.Value != "own" {
 		t.Errorf("literal key = %+v, want own", v)
 	}
-	if v := mappingValue(mappingValue(top, "ordered"), "key"); v == nil || v.Value != "first" {
+	if v := mappingValue(testSteps(), mappingValue(testSteps(), top, "ordered"), "key"); v == nil || v.Value != "first" {
 		t.Errorf("ordered merge key = %+v, want first", v)
 	}
-	if v := mappingValue(mappingValue(top, "quoted"), "key"); v != nil {
+	if v := mappingValue(testSteps(), mappingValue(testSteps(), top, "quoted"), "key"); v != nil {
 		t.Errorf("quoted << resolved %+v, want no merge", v)
 	}
 }
@@ -855,7 +855,7 @@ func TestFirstKeyLinePrefersAnOverrideAfterAnInlineMerge(t *testing.T) {
 			}
 			entry := sequenceItems(root.Content[0])[0]
 			want := lineAfter(t, "\n"+tc.doc, "", tc.marker) - 1
-			if got := firstKeyLine(entry, tc.key); got != want {
+			if got := firstKeyLine(testSteps(), entry, tc.key); got != want {
 				t.Errorf("firstKeyLine(%q) = %d, want %d (the line of %q)", tc.key, got, want, tc.marker)
 			}
 		})

@@ -18,6 +18,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/compliance"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/judgment"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/scanrun"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
@@ -149,11 +150,21 @@ type Service struct {
 	evidence     ports.ReportEvidenceProvider // optional; nil disables the image-exhibits section
 	renderer     ports.ReportRenderer
 	insight      ports.ReportInsightProvider
-	judgments    judgmentReader // optional; ACCEPTED risk-narrative + correlation judgments → insight tokens
+	judgments    judgmentReader     // optional; ACCEPTED risk-narrative + correlation judgments → insight tokens
+	proofs       dastProofPresenter // optional; DAST findings are shown against their sealed proof
 	clock        ports.Clock
 	version      string
 	docRenderers map[string]ports.DocRenderer
 }
+
+// dastProofPresenter relabels DAST findings whose sealed proof does not support them.
+// *dastworkflow.FindingPresenter satisfies it.
+type dastProofPresenter interface {
+	PresentFindings(ctx context.Context, engagementID shared.ID, findings []finding.Finding) ([]finding.Finding, error)
+}
+
+// SetDASTProofs wires the review of stored DAST proofs. nil shows DAST findings as stored.
+func (s *Service) SetDASTProofs(p dastProofPresenter) { s.proofs = p }
 
 // NewService wires the report service. insight/retests/evidence may each be nil – the
 // report then omits the corresponding sections (scan-level executive sections, the
@@ -181,6 +192,7 @@ type loaded struct {
 	exhibits    exhibitSelection
 	artifacts   ports.ReportEvidenceProvider
 	generatedAt time.Time
+	unresolved  map[string][]string // reasons of the findings whose reachability is undecided
 }
 
 // load reads the engagement + findings + scan insight, enforces the chain-of-custody
@@ -190,13 +202,25 @@ func (s *Service) load(ctx context.Context, tenantID, engagementID shared.ID) (l
 	if err != nil {
 		return loaded{}, fmt.Errorf("load engagement: %w", err)
 	}
-	// Publishability gate: read through the single repository path
-	// (ListPublishableByEngagement) that SARIF, OpenVEX, and the engagement bundle also
-	// use, so EVERY report format (PDF via Generate, HTML/DOCX via Render) shares one
-	// enforced gate and no surface can leak an unproven exploitation finding.
-	findings, err := s.findings.ListPublishableByEngagement(ctx, engagementID)
+	// Publishability gate: read through the narrower report read when the repository
+	// offers it (the adapter applies the same single domain gate and skips the columns
+	// no renderer consumes), falling back to the shared ListPublishableByEngagement that
+	// SARIF, OpenVEX, and the engagement bundle also use, so EVERY report format (PDF via
+	// Generate, HTML/DOCX via Render) shares one enforced gate and no surface can leak an
+	// unproven exploitation finding.
+	var findings []finding.Finding
+	if reader, ok := s.findings.(ports.ReportFindingReader); ok {
+		findings, err = reader.ListPublishableForReport(ctx, engagementID)
+	} else {
+		findings, err = s.findings.ListPublishableByEngagement(ctx, engagementID)
+	}
 	if err != nil {
 		return loaded{}, fmt.Errorf("load findings: %w", err)
+	}
+	if s.proofs != nil {
+		if findings, err = s.proofs.PresentFindings(ctx, engagementID, findings); err != nil {
+			return loaded{}, fmt.Errorf("review DAST proofs: %w", err)
+		}
 	}
 	var insight ports.ReportInsight
 	if s.insight != nil {
@@ -216,8 +240,9 @@ func (s *Service) load(ctx context.Context, tenantID, engagementID shared.ID) (l
 	// Project ACCEPTED (human-confirmed) risk-narrative + correlation judgments into the insight as
 	// closed tokens (LLM-free — the report path never sees model prose). Best-effort: a judgment-store
 	// error leaves the report unchanged rather than blocking it.
+	var unresolved map[string][]string
 	if s.judgments != nil {
-		projectAcceptedJudgments(ctx, s.judgments, engagementID, &insight)
+		unresolved = projectAcceptedJudgments(ctx, s.judgments, engagementID, &insight)
 	}
 	// Pin the report timestamp to stored source state (not generation time) so output
 	// is byte-identical + SHA-256-stable across repeated generations. Engagements
@@ -238,7 +263,7 @@ func (s *Service) load(ctx context.Context, tenantID, engagementID shared.ID) (l
 	if artifacts == nil {
 		artifacts = s.evidence
 	}
-	return loaded{eng: eng, findings: findings, insight: insight, artifacts: artifacts, generatedAt: generatedAt.UTC()}, nil
+	return loaded{eng: eng, findings: findings, insight: insight, artifacts: artifacts, generatedAt: generatedAt.UTC(), unresolved: unresolved}, nil
 }
 
 // Generate renders the engagement's PDF report from stored data and returns the
@@ -260,6 +285,12 @@ func (s *Service) BuildEngagementPublication(ctx context.Context, tenantID, enga
 	l, err := s.load(ctx, tenantID, engagementID)
 	if err != nil {
 		return ports.EngagementReportPublication{}, err
+	}
+	if len(l.unresolved) > 0 {
+		l.insight.UndecidedReachability = make(map[string]string, len(l.unresolved))
+		for id, reasons := range l.unresolved {
+			l.insight.UndecidedReachability[id] = judgment.UndecidedReachabilityText(reasons)
+		}
 	}
 	pdf, err := s.renderer.Render(ctx, l.eng, l.findings, l.insight, l.generatedAt, s.version)
 	if err != nil {
@@ -384,7 +415,7 @@ func (s *Service) buildDocument(l loaded, opts Options) ports.ReportDocument {
 		case SectionFindings:
 			sec, ok = findingsSection(current)
 		case SectionDetails:
-			sec, ok = detailsSection(current)
+			sec, ok = detailsSection(current, l.unresolved)
 		case SectionCompliance:
 			sec, ok = complianceSection(current), true
 		case SectionScan:
@@ -792,7 +823,7 @@ func findingsSection(findings []finding.Finding) (ports.ReportSection, bool) {
 	return ports.ReportSection{Heading: "Findings Overview", Table: tbl}, true
 }
 
-func detailsSection(findings []finding.Finding) (ports.ReportSection, bool) {
+func detailsSection(findings []finding.Finding, unresolved map[string][]string) (ports.ReportSection, bool) {
 	if len(findings) == 0 {
 		return ports.ReportSection{}, false
 	}
@@ -837,6 +868,9 @@ func detailsSection(findings []finding.Finding) (ports.ReportSection, bool) {
 		// suppressed) so a reviewer sees the dep the app never statically references.
 		if f.ClassReachability == sbom.ReachabilityUnreferenced {
 			meta = append(meta, "Reachability: unreferenced (no static reference from app code)")
+		}
+		if reasons := unresolved[f.ID.String()]; len(reasons) > 0 {
+			meta = append(meta, judgment.UndecidedReachabilityText(reasons))
 		}
 		sec.Paragraphs = append(sec.Paragraphs, strings.Join(meta, "  ·  "))
 	}

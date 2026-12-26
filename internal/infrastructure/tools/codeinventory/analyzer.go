@@ -37,6 +37,31 @@ var skipDirs = map[string]bool{
 	".vscode": true, ".tox": true, ".hg": true, ".svn": true,
 }
 
+// IsCodeFile applies the inventory's per-file eligibility rules to source bytes.
+func IsCodeFile(path string, content []byte) bool {
+	return codeLanguage(path, content) != ""
+}
+
+func codeLanguage(path string, content []byte) string {
+	if content == nil || len(content) > maxFileBytes || enry.IsVendor(path) || enry.IsDotFile(path) {
+		return ""
+	}
+	segments := strings.Split(filepath.ToSlash(path), "/")
+	for i, segment := range segments[:len(segments)-1] {
+		if skipDirs[segment] || enry.IsVendor(strings.Join(segments[:i+1], "/")+"/") {
+			return ""
+		}
+	}
+	if enry.IsGenerated(path, content) || enry.IsBinary(content) {
+		return ""
+	}
+	lang := enry.GetLanguage(filepath.Base(path), content)
+	if t := enry.GetLanguageType(lang); lang == "" || (t != enry.Programming && t != enry.Markup) {
+		return ""
+	}
+	return lang
+}
+
 // Analyzer is the pure-Go code-inventory adapter. An optional ASTProvider (the synapse-ast sidecar)
 // supplies accurate function counts for the non-Go languages it supports; without it, only Go function
 // counts are known.
@@ -117,17 +142,9 @@ func (a *Analyzer) Inventory(ctx context.Context, root string) (measure.Inventor
 			}
 			return nil
 		}
-		if content == nil || enry.IsGenerated(path, content) || enry.IsBinary(content) {
-			return nil
-		}
-		lang := enry.GetLanguage(base, content)
+		lang := codeLanguage(relPath, content)
 		if lang == "" {
 			return nil
-		}
-		switch enry.GetLanguageType(lang) {
-		case enry.Programming, enry.Markup:
-		default:
-			return nil // skip data/prose/config-only languages for a code inventory
 		}
 
 		code, comment, blank := classifyLines(lang, content)

@@ -224,3 +224,25 @@ func TestSplitLocal(t *testing.T) {
 		}
 	}
 }
+
+func TestFixListed(t *testing.T) {
+	for _, test := range []struct {
+		name, ecosystem, candidate string
+		versions                   []string
+		listed, supported          bool
+	}{
+		{"older builds of the lineage do not list a later one", "PyPI", "1.0+abc.10", []string{"1.0+abc.1", "1.0+abc.2"}, false, false},
+		{"the same build after normalization", "PyPI", "1.0+abc.10", []string{"1.0+abc.2", "1.0+ABC-10"}, true, true},
+		{"a listed release covers every build", "PyPI", "1.0+abc.10", []string{"1.0"}, true, true},
+		{"another lineage is undecided", "PyPI", "1.0+abc.10", []string{"1.0+xyz.1"}, true, false},
+		{"another release", "PyPI", "1.0+abc.10", []string{"0.9"}, false, false},
+		{"other ecosystems use the plain list", "npm", "1.0.0", []string{"1.0.0"}, true, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			listed, supported := FixListed(test.ecosystem, test.candidate, test.versions)
+			if listed != test.listed || supported != test.supported {
+				t.Fatalf("FixListed = %v, %v, want %v, %v", listed, supported, test.listed, test.supported)
+			}
+		})
+	}
+}

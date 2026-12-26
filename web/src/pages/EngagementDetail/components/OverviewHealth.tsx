@@ -35,7 +35,7 @@ export function HealthStat({
         <Icon className="size-3.5 text-fg-tertiary" />
         <span>{label}</span>
       </div>
-      <div className={cn('mt-1 truncate font-mono text-xl font-bold tabular-nums', toneText)}>{value}</div>
+      <div className={cn('mt-1 break-words font-mono text-xl font-bold tabular-nums', toneText)}>{value}</div>
     </div>
   )
 }
@@ -43,10 +43,10 @@ export function HealthStat({
 export function ScanHealth({ scan, job }: { scan: ScanResult; job: ScanJob | null }) {
   const status = job?.status ?? 'succeeded'
   // A running job no worker has picked up must not read as executing beside the scan panel's waiting state.
-  const execution = scanExecutionOf(job?.status, job?.stage)
-  const statusLabelText = execution === 'queued' ? 'Queued' : execution === 'unknown' ? 'Submitted' : status === 'running' ? 'Running' : status === 'failed' ? 'Failed' : 'Finished'
+  const execution = scanExecutionOf(job?.status, job?.stage, job?.queueState)
+  const statusLabelText = execution === 'queued' ? 'Queued' : execution === 'retry' ? 'Retry queued' : execution === 'unknown' ? 'Submitted' : status === 'running' ? 'Running' : status === 'failed' ? 'Failed' : 'Finished'
   const statusTone = execution === 'executing' ? 'brand' : execution ? undefined : status === 'failed' ? 'critical' : 'accent'
-  const durationText = execution === 'executing' ? 'in progress' : execution === 'queued' ? 'not started' : execution ? 'not reported' : fmtDuration(job?.startedAt ?? null, job?.finishedAt ?? null)
+  const durationText = execution === 'executing' ? 'in progress' : execution === 'queued' ? 'not started' : execution === 'retry' ? 'waiting' : execution ? 'not reported' : fmtDuration(job?.startedAt ?? null, job?.finishedAt ?? null)
   // A current job owns its coverage. A cached result cannot describe a newer job.
   const coverage = (job ? job.engineCoverage : scan.engineCoverage) ?? { status: 'unknown' as const, required: 0, completed: 0 }
   const coverageTone = coverage.status === 'complete' ? 'accent' : coverage.status === 'partial' ? 'medium' : 'critical'

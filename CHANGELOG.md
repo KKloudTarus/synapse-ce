@@ -9,6 +9,49 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Added
 
+- **The location of an issue or a security hotspot opens the scanned source at that line.** The inspector links
+  to the file in the analysis that last saw it, and shows plain text when that source cannot be opened. Before,
+  **View Code** opened the Code page without the file or the line. The Code page now also shows a linked file
+  that its list leaves out because it is generated.
+
+- **Releases ship the `synapse-ast` helper with `synapse-cli`.** The Linux and Windows archives, the CLI image
+  and the GitHub Action now contain it, and the CLI uses it without any setting. Until now it had to be built
+  with a C compiler, so the complexity, bug and structural checks were skipped where nobody had done that.
+  **Action needed:** `synapse-cli quality`, `gate`, `rating`, `metrics` and `inventory` now use the helper. They
+  can report problems they skipped before, so a threshold can fail on existing code. On very large source trees
+  the first four can also stop with exit code 3, because the output of the helper is limited to 32 MiB. The CLI
+  runs the helper without a sandbox; the CLI guide shows how to switch it off, and how to build it for macOS,
+  whose archives do not contain it. The API and worker binaries in the full archive find the helper too, and run
+  it in the sandbox only with `SYNAPSE_SANDBOX_ENABLED=true`, which production requires.
+
+- **Running the native worker on Ubuntu 24.04 is documented.** Ubuntu 24.04 restricts unprivileged
+  user namespaces through AppArmor, and the worker refused to start with
+  `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted` and advice to install bubblewrap.
+  The troubleshooting guide now names the cause, gives an AppArmor profile that grants user
+  namespaces to `bwrap` alone, and states what that profile opens. The deployment prerequisites
+  table lists the profile.
+
+- **A finding says why its reachability could not be decided.** When C or C++ source holds a call that can be the
+  affected function, but the source alone does not tell which function it is, the finding now shows the
+  reachability `undecided` with the reason. Before, it looked the same as a finding without any analysis. The
+  reason appears in the console, in `reachability_evidence` of the API, in the report, and in the SARIF, OpenVEX
+  and CSAF exports. It never lowers a priority and never suppresses a finding. Findings from earlier scans show it
+  after the next scan.
+
+- **`scan` discloses findings without a severity that `--fail-on` leaves out.** A finding whose
+  advisory carries no severity ranks below every threshold, `info` included, so a scan with such
+  findings used to exit 0 with no word that they were not judged. Stderr now prints how many were
+  reported but not judged, the `--json` document carries a `gate` object with the same count
+  (`unrated_not_judged`) next to the rest of the `--fail-on` decision, and a SARIF run carries it as
+  `synapse.gate`. The new `--fail-on-unknown` flag makes those findings fail the run.
+
+- **Paired delivery trials run against live ingress.** `test/livedelivery` starts real `synapse-api`
+  processes in front of one PostgreSQL database, one per peer for the dedicated arm and one for the
+  shared arm, and independently enrolled peer processes that each run `DriveClient` and ship signed
+  telemetry batches. The coordinator reads stored rows after each drain deadline and summarizes the
+  record under the frozen criteria. `deliverybench.TrialSkeleton`, `ClientEvents` and `OwnStored`
+  let a study whose peers run in their own processes build exactly the trials `Summarize` checks.
+
 - **The offline AI triage evaluation reports native decisions by class.** The report counted only
   verified false-positive consensus, so a run whose eight sound verdicts and one missing reply matched
   three of nine labels looked no different from always answering sound. A new `decisions` block replays
@@ -82,6 +125,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   names render alike or whose platforms are identical are both scanned. A repeated descriptor is scanned once. Each platform's pull keeps the registry allow-list, layer cap and
   workspace byte cap, and platform names read from a registry are sanitized and listed at most 32 at a
   time.
+
+- **Findings that an image scan stores on the server name the image (#1987).** `synapse-cli scan --image --engagement`
+  already sent the platform, the image digest and the index digest, but the server dropped them, so the same
+  finding on two platforms gave two rows that looked alike. The **Imported** tab now shows the platform and the
+  digest, and the API returns them in `image`. Findings imported earlier stay without them.
 
 - **Swift has a security rule pack in pattern SAST (#2095).** A Swift tree was admitted, reported
   complete, and produced only language-agnostic findings, because no SAST rule targeted Swift. Fourteen
@@ -197,6 +245,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   instead of 107,600); on the 4,096-call returned-function document it allocates 20.2 MB instead of 23.0 MB.
   The call graph, ordered calls, coverage gaps and completeness are unchanged.
 
+- **Sealing evidence no longer slows down with the length of the chain.** Every new link looks up the last one, and
+  that lookup read and sorted all links of the engagement. Migration 0297 adds an index with that order, so it reads
+  one row, and removes the older index that the new one covers. Both steps run while evidence accepts new links.
+
 - **Fleet desired-state reconciliation allocates per request, not per asset.** For 10,000 agents with
   four desired capabilities each, a full reconciliation fell from 60,202 to 171 allocations and from
   16.1 MB to 10.2 MB, and a healthy fleet's gap query from 60,201 allocations and 10.0 MB to 169 and
@@ -229,6 +281,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   results instead of running every regular expression again. On 120 files that each repeat one export line
   30 times, a scan took 772 to 940 ms instead of 2,625 to 2,684 ms. Reports, truncation flags, file counts and
   limits are unchanged, and a file retains at most 4,096 remembered lines.
+- **Ruby and PHP symbol provenance scans skip regex work on masked text that cannot match (#2160).** The
+  provenance passes ran their declaration, assignment, qualified-call and bare-call regexes over every
+  masked byte of every file, including comment and blank padding. They now skip a regex when the masked
+  text lacks a literal it needs (`function`, `def`, `=`, a namespace or member separator, or an opening
+  parenthesis), skip trailing blank space and blank Ruby lines in the second pass, and copy the names they
+  keep, so the results no longer hold a scanned file in memory. References, declaration paths and lines are
+  unchanged. On 64 comment-padded files a scan used about 61% less CPU for PHP and 75% less for Ruby; on
+  files without padding CPU was unchanged within noise, with 20% to 29% more allocations from the copies.
 - **`synapse-cli gate --format markdown` distinguishes an undecided quality gate from a failed one (#2155).**
   When static analysis stops at a safety cap with no settled failure and at least one unresolved condition,
   the Markdown summary now renders `❌ **Quality gate has no verdict**` alongside the incomplete notice,
@@ -271,11 +331,1112 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Engagement lists refresh while scans are waiting or executing.** Queued and retried scans now move
+  to their recorded execution and final status without reloading the list. A failed refresh keeps the
+  last recorded state and the existing warning until a later read succeeds. The detail page reports a
+  failed scan-status lookup and blocks submission until the operator retries it successfully.
+
+- **Kustomize patch findings keep authored patch and base lines across list and namespace patches (#2365).**
+  Strategic-merge patches that only touch an existing prefix of a built-in workload list no longer invalidate
+  JSON 6902 list indices, and indexed JSON 6902 edits keep their item names across later list reorders while
+  ancestor writes that omit a reported child fall back to the resource instead of pointing at an unrelated
+  line. Removing `/metadata/namespace` now updates the resource's tracked namespace to `default`, JSON 6902
+  patches that set or remove `/metadata/namespace` own `kubernetes-default-namespace` findings, and unpinned
+  merge patches into container `resources` keep base `resources:` lines when the base already lacked the key.
+- **Terraform open-network attribution checks port bounds and keeps rule blocks separate (#2004).**
+  Rules missing one of `from_port`/`to_port` (or setting `null`), inverted or out-of-range ports, mixed literal
+  and unresolved port lists such as `["22", var.extra]`, and Azure `protocol = "*"` rules with a concrete port now
+  stay unclassified with the specific reason instead of claiming a service or falling back to `tcp port 0`, while
+  GCP `allow` blocks omitting `ports` report all ports (`0-65535`) as generic exposure. Nested `tags` maps, quoted
+  braces and inline comments no longer mix fields between rule blocks. Reports omit raw `for_each` keys.
+  Multiple instances of the same rule on one source line can still share a finding.
+
+- **Project and branch issue lists stay fast with many issues (#2554).** The project list reads a compact
+  analysis summary and maintained issue-type totals instead of every issue row, and a branch issue page
+  filters, counts and pages in PostgreSQL from an indexed per-analysis projection instead of loading the whole
+  analysis into memory. The first read of an older branch analysis builds its index. Stores without
+  these indexes keep the previous read path.
+- **Kubernetes scanning evaluates ephemeral containers on pod-bearing manifests (#2005).**
+  Ephemeral containers keep their class, name and field line on Pods,
+  workload controllers, CronJobs, core `v1` `PodTemplate`s and legacy `EphemeralContainers` objects,
+  while app, init and Job findings keep their identity. Legacy `EphemeralContainers` updates with
+  `runAsNonRoot: false` and no `runAsUser` are reported as unevaluated instead of root, Kustomize JSON
+  6902 `remove` patches name the patch that removed a hardening field. Existing finding keys are
+  preserved. Findings sharing a rule and source line can still share a stored row when no rendered
+  or list-item identity is available.
+- **When two advisory records claim the same alias for different CVEs, the catalog keeps a stable winner (#2358).**
+  The record that sorts first by source id and then record id stays current, whatever order the records are
+  imported in, and the other record is withheld and disclosed on scans of the packages it names. Re-importing
+  the withheld record after the conflict is removed lets it merge and clears its notice. The bulk import, the
+  scheduled vulnerability sync and the in-memory store all keep the same winner and withheld record.
+
+- **A Go module replaced in `go.work` no longer keeps the checksum of the original module (#2175).** The SBOM
+  took the content checksum of a Go dependency from `go.sum` by the replace directives of `go.mod` only, so a
+  replacement declared in the workspace file left the checksum of the module it replaces. A `go.work` above a
+  module now applies its replacements to the modules it uses, also for the version that the build selects. A
+  `go.work` that does not parse leaves the checksum of each module it names unknown. `go.work` is part of the
+  cache identity, and the producer version is now `ownsbom/0.41.0`, so cached SBOMs are built again.
+
+- **Scan output names unscanned image platforms in SARIF and marks imported image digests as declared (#2551).**
+  An image index with platforms that were not scanned now adds a `toolExecutionNotifications` warning to SARIF.
+  An image configuration that states only its OS, architecture or variant is compared on those fields against
+  the index platform, and its warning names the fields it stated. A CycloneDX export of an imported SBOM marks
+  `synapse:image:digest` and `synapse:image:index_digest` with a `:source` property saying they are
+  `imported SBOM (declared, not verified)`.
+
+- **A Kubernetes object that gives its `kind` or `apiVersion` twice is reported as unassessed (#2550).** When a
+  manifest repeated one of those keys, the object was judged by its first value and a Pod hidden behind a
+  ConfigMap was skipped without a word. Any repeated value that names a built-in kind the rules cover, on an
+  object or an item of a `List`, now counts as an unassessed input and makes IaC coverage partial. A manifest
+  without a repeated identity key is unchanged.
+
+- **A pushed scan with secret or configuration scanning off reports an incomplete gate when a condition reads that scanner (#2553).**
+  A runner with `SYNAPSE_SECRET_SCAN_ENABLED=false` or `SYNAPSE_MISCONFIG_ENABLED=false` used to push an
+  analysis that passed managed gate conditions counting secret or misconfiguration findings. The analysis now
+  names `secret_scan` or `misconfig_scan` as unavailable, keeps those conditions incomplete, names the scanner
+  in the CLI output, and leaves conditions that do not read that scanner
+  settled. A server scan with a scanner switched off is unchanged.
+
+- **Ruby `return(foo rescue 1)` now counts the rescue modifier (#2449).** The tree-sitter Ruby grammar
+  reads this form as a call to `foo` with a bare `rescue` argument, so the cognitive and cyclomatic scores
+  missed the handler and disagreed with the block form and other languages. The metrics walk now recognizes
+  that parse shape, including nesting inside its fallback, while a real `foo.rescue` method call and every
+  other language stays unchanged. The code quality guide also records that `return(foo() rescue 1)` still
+  fails to parse cleanly and leaves its method unmeasured.
+
+- **`gate` and `rating` report the files static analysis skipped (#2560).** A vendored, minified or generated
+  file is left out by pattern SAST, and `scan` already warned how many were skipped. `gate` and `rating` now
+  print the same warning on stderr, including for an oversized generated file or a file under `deps`. The exit
+  code does not change, stdout stays untouched, and a tree without such files prints nothing new.
+
+- **The Python import scan reads what follows a `#` in a string.** `if line[0] != "#": exec(line)` was cut at the `#`,
+  and a comment that ends in a backslash swallowed the next line. Imports there were lost without a notice, and their
+  package could become `not_reachable`. A file with a byte order mark or with lone carriage returns is read too. A
+  source encoding such as cp932, in which half of a character can look like a quote, makes the scan incomplete.
+
+- **One finding on a transitive package no longer removes every import verdict of its ecosystem.** The import
+  analysis for Python, Rust, PHP and Ruby gave up when a package with a finding was not a declared dependency. Most
+  projects have such a finding, so they got no verdict at all. Now only that package has none, unless first-party
+  source imports it. Declared packages keep theirs, and some become `reachable` or `not_reachable` on the next scan.
+
+- **Container images that carry `synapse-ast` now ship `LICENSE` and `NOTICE` (#2555).** The `full` and
+  `production` targets of `deploy/Dockerfile` copied `synapse-ast` and the Liberation Sans font license but
+  left out `LICENSE` and `NOTICE`, and `Dockerfile.cli` copied `NOTICE` without `LICENSE`. Both `deploy/Dockerfile`
+  stages and `Dockerfile.cli` now install `LICENSE` and `NOTICE` in `/usr/share/licenses/synapse-ce/` next to
+  `LiberationSans-LICENSE.txt`, and `NOTICE` names all seventeen tree-sitter grammars linked into `synapse-ast`,
+  including `TSX` alongside `TypeScript`. The `api` and `control` targets do not carry `synapse-ast` and are
+  unchanged.
+- **The Detections tab says that correlation runs by itself.** It said that correlation never runs without a
+  click, although every batch that seals new detections starts it when `SYNAPSE_FLEET_CORRELATION_ENABLED` is
+  set. The note now says when correlation runs and what the button adds. The audit entry of a run that failed
+  or stopped at its step limit now counts the detections of every batch that joined the run (`sealed`), and
+  every detection that a repair pass completed. Until now it was the count of the last batch, or 1 after a
+  repair pass.
+
+- **Correlation picks up late writes even when an engagement goes quiet (#2521).** A detection stored
+  after a newer one could wait indefinitely for another batch. Correlation now checks for unassigned
+  detections that are still within retention. PostgreSQL reconciliation can resume the engagement
+  without waiting for a new detection.
+- **C/C++ references keep their line numbers after a continued string or character literal (#2524).**
+  A backslash at the end of a string or character literal joins it to the next line, and the scanner
+  blanked the newline with the backslash, moving every later reference, resolved or unresolved, one line up
+  per continuation. It now keeps the newline and a CRLF pair in place while still hiding the literal's
+  contents, so reported locations match the source.
+- **Kustomize findings no longer name a patch that did not set the value (#2522).** A JSON 6902 operation
+  names a list item by its index when it runs, and the finding compared that index with the rendered one. When
+  another patch added, removed or moved items, for example a merge patch that adds a container, which kustomize
+  puts first, the finding named an operation that never touched the item. An operation now names a container,
+  volume or other named item by the name of the declared item it went into, or by its index while no other patch
+  changed the list there. Items without a name, such as RBAC rules, are read at an index only while no patch moved
+  them. Otherwise the finding keeps the resource declaration. A finding whose line changes is stored as a new
+  finding on the next scan.
+- **A URL in a block comment no longer hides the code after it (#2523).** C/C++, Rust and .NET
+  source stripped line comments before block comments, so `//` inside a `/* ... */` header cut the
+  line and lost the closing `*/` and the code that followed. Comment stripping now runs in one pass
+  that knows string, character and raw literals, nesting Rust block comments, blanks comments while
+  keeping every line, and is used by the C/C++, Rust and .NET symbol and import scanners. The .NET
+  build-aware scanner could therefore miss a namespace and conclude a package is not referenced,
+  producing a `not_affected` result.
+- **A source file that is too large for static analysis no longer passes as analyzed.** Static analysis does not
+  read a source file over 1 MiB or a notebook over 16 MiB, and used to skip it without a notice. `gate` and
+  `rating --fail-below` now exit `3` when such a file leaves the result open, also when the file was there
+  before. `scan --require-complete` exits `1`. Vendored, minified and recognized generated files do not count.
+  **Action needed:** if a pipeline starts to exit `3`, stderr names the files. Split the file, or let its
+  generator write `Code generated ... DO NOT EDIT` in the first three lines; for a notebook, clear its output or
+  split it. In a pull-request pipeline, `gate --new-code-only` counts only changed files.
+
+- **Swift rules no longer miss code after a regex literal (#2540).** A `/*` or a quote inside some regex
+  literals hid the findings in the rest of the file. This happened when `#/ … /#` stood directly behind an
+  operator, ran over several lines with another slash before it on its first line, or held an escaped `\/#`. Code
+  between two plain regexes such as `/a #/` was missed too, and so was code behind a plain regex with a quote.
+  A `#/` that is never closed no longer hides the lines below it, and text inside a plain `/…/` regex is not
+  reported as an API call.
+
+- **A pushed Project scan runs the structural and bug checks, or its gate says they are missing.**
+  `synapse-cli scan --project` never ran them and recorded a pass where a server scan of the same source
+  failed. It now runs them through `synapse-ast`. When the helper is missing or fails, and for every push from
+  an older CLI, the analysis is incomplete and the managed gate no longer passes on a condition that depends
+  on them. **Action needed:** upgrade the server first, then `synapse-cli` in every pipeline that pushes to a
+  Project: a v0.5.0 server rejects a push from a newer CLI. Until its CLI is upgraded, a pipeline still pushes,
+  but its gate reads incomplete. Take `synapse-ast` from the release of the CLI. The Linux and Windows archives, the CLI
+  image and the GitHub Action bring it; on macOS build it (see the CLI guide). The first push with these checks
+  can report existing problems as new issues, and `--fail-on` reads them too. An analysis whose baseline completed
+  different checks now says so, also on the Overview, Analysis and Activity pages. On a server too, a count
+  condition such as `new_high` no longer passes when one of these checks is missing. The structural check also
+  reports security problems, so without it the security grade reads as unavailable, and conditions on it, on
+  new vulnerabilities or on reviewed hotspots do not pass either. A push from a runner with
+  `SYNAPSE_SAST_ENABLED=false` is incomplete too.
+
+- **A scan limited to changed lines no longer replaces the Project baseline.** `synapse-cli scan --base`
+  with `--project` recorded only the findings on changed lines as a full analysis, so the overview showed them
+  as the Project total and the next full push reported the whole backlog as new. The server now keeps such a
+  result in the history as partial. Activity marks it and leaves it out of the trend. It is never a baseline,
+  does not change the overview, measures, issue or hotspot lists, and its gate fails on what it proves or
+  reports incomplete. In a pull-request pipeline without
+  `--base`, the CLI now sends the full result with the changed lines and scopes only its local report, so
+  whole-Project gate conditions apply to pull requests as well. Changed lines in files whose names contain
+  spaces or non-ASCII characters are found too. While the target branch has no analysis, only
+  findings on the changed lines and findings without a line count as new. The server cannot recognize a
+  changed-lines result from an older CLI, so upgrade the CLI in pipelines that use `--base`.
+
+- **The Rust import scan notices source in `vendor` and `target` that the project itself names.** A workspace member,
+  a build script in a list, `#[path = "../vendor/x.rs"]` or `mod vendor;` can lead into a directory that the scan
+  leaves out. Crates used only there could become `not_reachable`. The scan is now partial in these cases.
+
+- **A capped static analysis no longer passes the Project gate.** When static analysis stopped at a file,
+  source-byte or finding limit, the Project analysis recorded the shortened findings as complete, so the
+  managed gate could pass and the overview could show an A for security. The analysis now names static
+  analysis as incomplete, the gate reports incomplete instead of passed, and the overview says the counts are
+  a lower bound. A condition the findings already fail still fails the gate. Server scans, worker scans and
+  CLI pushes behave the same, and the CLI prints `INCOMPLETE` with the check that stopped. The default finding
+  limits are 500 for a Project and 50 for a file; raise `SYNAPSE_SAST_MAX_FINDINGS` and
+  `SYNAPSE_SAST_MAX_FINDINGS_PER_FILE`, up to 2000, when a Project reaches them. A source file that does not parse
+  completely, such as a test fixture with a syntax error, no longer makes the analysis incomplete.
+
+- **A correlation step no longer commits without its audit entry.** When the API stopped during a step, or the
+  audit write failed, the step stayed and its `fleet.correlate_engagement` entry was missing. With PostgreSQL
+  both are now stored together, or the next run repeats the step.
+
+- **The JavaScript import scan finishes on a comparison that looks like an element.** In `x = <a>b < 3` the scan stopped
+  advancing at the second `<` and never returned. Minified files can hold such text. It now goes on and calls the graph
+  partial. The check for a generic arrow function also no longer copies the rest of the file at each `<`.
+
+- **A worker no longer claims scans with a sandbox that has no resource limits.** The worker's own sandbox
+  runners tried once to enable the delegated cgroup controllers. When the self-check process was still
+  exiting, the kernel refused, every analyzer was then refused too, and a Project analysis ended as
+  succeeded with its checks recorded as failed. The worker now retries as the launch gate does. If a runner
+  still has no limits, the worker logs the reason and does not claim the jobs that need it; an enforcing
+  worker stops with status 3. See `docs/guide/deployment.md`.
+
+- **Project cards show the right counts, and an incomplete gate reads as incomplete.** The card filed findings
+  by severity, so a high severity bug counted as a security problem. Security, Reliability and Maintainability
+  now count the vulnerabilities, bugs and code smells of the latest analysis, and a missing count shows a
+  dash. An incomplete gate has its own state on the card, in the summary and in the filter, and a grade that
+  the Overview withholds is withheld on the card too.
+
+- **Project pages show the branch chosen in the header.** Analysis details, Code, Measures and Issues
+  ignored the branch selector and showed the latest scan of any branch, and changing tab dropped the
+  choice. They now follow it, and the choice stays in the address across tabs and reloads.
+  `GET /api/v1/projects/{key}/measures` and `GET /api/v1/projects/{key}/issues` accept `branch`; an
+  issue listed for a branch shows the file, line and severity from that branch's own analysis even when
+  another branch was scanned later. Security Hotspots, Dependencies and Source findings cannot be
+  limited to a branch and now say what they show. (#2476)
+
+- **A NuGet package that only a binary, XAML or a newly added package uses is no longer reported as `not_reachable`.**
+  The .NET scan now follows each project through the MSBuild files that it imports, and compares the packages with the
+  restore graph. It gives no negative verdict when the graph lacks one, or when a project uses a `.dll` or a file from
+  outside the scan. In `.xaml` and `.axaml` files it matches CLR namespaces, assemblies and XML namespaces with the
+  restored packages.
+
+- **A Rust module in a file that is not scanned no longer hides the use of a crate.** The import scan reads only
+  `.rs` files below the scanned directory. With `#[path = "tls.rs.in"] mod tls;`, or a path that leads out of the
+  directory, a crate that only this file uses could become `not_reachable`. Such a module now makes the scan partial,
+  and the scan gives no negative verdict.
+
+- **A Python command call is reported when its arguments start on the next line (#2482).**
+  `generic-command-injection-sink` read only the line of the call, so `subprocess.run(` with every argument
+  on the lines below, the way Black writes a long call, was not reported. A Python command call is now read
+  up to the line that closes it, at most 24 lines below and without comments, and is reported on the line of
+  the call with the data flow and confidence of the same call on one line. `python-quoted-option-injection`
+  reads it the same way. An `executable=` or `env=` on a later line is now judged too, so a fully quoted
+  command with constant values there is no longer reported. A project formatted with Black can get many more
+  findings, the same ones that its calls would give on one line. A constant command without a shell, such as
+  `["git", "diff", "--cached"]`, is no longer reported in any form; the rule took the end of `"diff"` for an
+  f-string. It can still be reported when `executable=`, `env=` or unpacked arguments are not constant. In other
+  languages the rule still reads one line.
+
+- **License files in the test and fixture folders of a vendored Go module are listed only (#2483).** A
+  license file in a `test`, `tests`, `fixture` or `fixtures` folder of a module was added to the
+  module's licenses, so a GPL-3.0 text in the tests of an MIT module created a "Denied license"
+  finding. These folders are now treated like `testdata`, also deeper in the module: the notice stays in
+  the SBOM export with its path and folder, does not change the module's licenses or coverage, and is read
+  after the notices of shipped code. When `vendor/modules.txt` lists a package in such a folder or below
+  it, its code is needed to build or test the application and its license counts; this now also holds for `testdata`, example, sample
+  and demo folders. A notice in a folder of shipped code, such as `internal/bundled`, `testing` or `spec`,
+  is still added to the module's licenses as a folder-scoped grant.
+
+- **Correlation continues when a page cites more timeline references than one step may fetch (#2494).** A page
+  of up to 100 detections that cited more than 500 causal timeline references, or one detection that cited
+  more than 32, failed as saturated, and every later step read the same page again, so new detections got
+  no incident. Such a page is now staged over several steps. A detection over its own limit is correlated
+  without its timeline; the API or worker logs it, and the audit entry counts it in `timeline_skipped`. The
+  per-detection default rises from 32 to 64, the most a stock agent sends, and a snapshot that an earlier
+  release left on such a page continues with the next run after the upgrade. A background run that ends
+  before its snapshot is finished logs `detection correlation is behind` with the reason. With
+  PostgreSQL, each detection reconciliation pass resumes the engagements that are behind, so a backlog drains
+  without new detections, also after the upgrade; a completed or archived engagement is resumed only once its
+  correlation has started, for example by one call of the correlate route. This can create many incidents
+  and notifications at once.
+
+- **The Go call graph no longer judges packages of other ecosystems.** In a repository with a Go module, a finding on a
+  crate or another non-Go package whose advisory names functions could become `not_reachable`, and OpenVEX said
+  `not_affected`. The next scan withdraws such verdicts.
+
+- **A NuGet package that another package uses is no longer reported as `not_reachable`.** The .NET analysis looked only
+  for references in first-party source, so a declared package whose code runs through another restored package looked
+  unused. Such a package now gets no verdict. No package counts as unused while a project with references is not
+  restored, or while a referenced project lies outside the scan.
+
+- **A detection with an unusable timeline event no longer blocks correlation for its engagement (#2520).** When a
+  detection cited an event that the endpoint timeline did not hold, cited one event twice, or cited an event of
+  another agent, every step refused the page, and no later detection of the engagement got an incident. One agent
+  could hold back the incidents of the others this way. Such a detection is now correlated without its timeline; the
+  API or worker logs it with the reason, and the audit entry counts it in `timeline_skipped`. A missing event is
+  awaited for one minute after the detection was received, and an event that is stored after its detection was
+  correlated is not added later. Engagements that are already blocked continue after the upgrade, which can create
+  many incidents and notifications at once. A skipped timeline is no longer reported again by every later
+  snapshot, also for a detection over its reference limit.
+
+- **A package that a command or a setting names is no longer reported as `not_reachable`.** The import analysis reads
+  only imports, so `gunicorn` in a container command, `next` in an npm script or `corsheaders` in the Django settings
+  looked unused. A scan now searches the tree outside the dependency manifests for the names and programs of each
+  Python, npm, Composer and gem package with a finding, and gives no verdict for those it finds.
+
+- **Asset findings show only a confirmed reachability.** The findings of a Business Asset took the reachability from
+  the strongest claim, even when nobody had confirmed it or a reviewer had refuted it, so a proposal could replace
+  a proven result. The API still lists unconfirmed claims in the history with their status.
+
+- **A NuGet version that changed after the restore no longer hides the use of a package.** The .NET scan compares the
+  packages and versions that a project asks for with what its restore graph recorded, for each target framework. When
+  they differ, or a version or framework is not certain, no package gets a `not_reachable` verdict. The same holds when central
+  transitive pinning is on.
+
+- **A checksum that lockfiles disagree on stays out of the inventory for every lockfile type (#2481).**
+  When two folders pinned one package version with different digests, the owned producer dropped the digest,
+  and the step that fills in missing digests then took it from the first `package-lock.json`,
+  `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `Cargo.lock`, `composer.lock`, `poetry.lock` or `Pipfile.lock`
+  it read. That step now keeps only equal digests and a digest that one lockfile alone records, also for a
+  Syft inventory. Two Python lockfiles that list different files of one release keep the smallest digest they
+  share, where a file that only one of them lists could remove it before. The producer version is now
+  `ownsbom/0.39.0`, so SBOMs cached under an earlier version are regenerated.
+
+- **A declared package that another package uses is no longer reported as not reachable.** The import analysis for
+  PyPI, npm, Cargo, Composer and RubyGems looked only at first-party source. A pinned `urllib3` beside `requests` could
+  become `not_reachable`, and OpenVEX `not_affected`. A negative verdict now requires SBOM dependency edges for the
+  ecosystem and lock files covering all installed packages. A dependent in either source prevents a negative
+  verdict. This also means Ruby projects with only the built-in Gemfile.lock inventory lose negative verdicts.
+  Projects with only a `requirements.txt` lose their negative verdicts,
+  and so do those with a lock file of Yarn 1 or npm 6, which leaves out peer dependencies. A `not_reachable` verdict
+  from an earlier scan stays in its engagement.
+
+- **A PHP package or a crate with another name in source is no longer reported as `not_reachable`.** `use Dotenv\Dotenv`
+  comes from `vlucas/phpdotenv`, and `use md5::Md5` from `md-5`. The scan now reads the namespaces of PHP packages from
+  each `composer.lock`. A package gets no negative verdict when source, a setting or a script names its namespace, or
+  when it has none in the lock file, as with a class map. In Rust, an
+  import that no dependency explains by its name rules out negative verdicts for all dependencies of that crate.
+
+- **A signal at the wrong moment no longer fails a sandbox run or a response action.** Very rarely, the
+  egress broker refused an approved, in-scope run although its sandbox was fine, and the host agent recorded
+  a process stop or restart as unknown. Both read an interrupted `poll` call as a failed check of the process.
+  They now repeat the call, and still refuse on every other error.
+
+- **An unconfirmed reachability claim no longer blocks a proven result.** A scan skipped a finding when any claim of
+  the same or a higher tier existed for it, also one that an AI agent had only proposed, that a reviewer had
+  refuted, or that an earlier scan could not confirm. The finding then stayed without a confirmed reachability.
+  Only confirmed claims count now, so the next scan records its proof. A scan can therefore also confirm a result
+  that a reviewer refuted when an agent proposed it.
+- **A changed reachability result is recorded once.** When a function became reachable in the code, every later scan
+  recorded the same result again. One finding whose confirmation failed also kept the findings after it from
+  being recorded.
+
+- **A Python package whose import name differs from its own is no longer reported as `not_reachable`.** `import attr`
+  comes from `attrs`, and the scan knew only 18 such pairs. It knows 108 now. When first-party source imports a module
+  that no declared package explains, the scan gives no negative verdict, because any declared package can
+  provide it. The scan also reads `lazy import` and `pytest.importorskip`.
+
+- **A directory that cannot be read no longer counts as one without source.** The Ruby, PHP, Rust and .NET import
+  scans leave out hidden directories and build output. When such a directory could not be read, the scan still
+  counted as complete, and a package that only its files import became `not_reachable`. The scan is now partial and
+  gives no verdict. The JavaScript and C/C++ scans report the same limit. A C/C++ scan also records an unqualified
+  call that follows the nesting bound.
+
+- **Registry logins in Docker configuration files are reported.** The new `docker-registry-auth` rule reads the
+  `auth` values in `config.json`, `.dockercfg` and Kubernetes pull secrets, at any length and without
+  showing any part of them. Before, a short value was only a `generic-high-entropy` finding, which does not
+  fail a scan, and a long one was not reported. Empty and placeholder logins stay unreported. A login
+  gives one finding of this rule. A token of a known provider or a private key inside it is still reported
+  by its own rule. The new findings have high severity, so they can fail a `--fail-on` gate, and a
+  suppression of `generic-high-entropy` no longer covers these values.
+
+- **A README, a page or a style sheet no longer removes the reachability of npm packages.** One `.md` or `.html` file
+  anywhere in a project, or one import such as `import './app.css'`, left every npm finding without a Tier-1 or Tier-2
+  verdict. Now only the packages that such a file names have none. Some findings can become `not_reachable` on the
+  next scan.
+
+- **A `not_reachable` verdict no longer outlives the scan that gave it.** When a later scan could not support the
+  verdict any more, for example after a dynamic import was added, the old one still made OpenVEX say `not_affected`.
+  The analysis now withdraws its own earlier verdict with a new judgment, and the audit log names both.
+  The finding panel hides the withdrawn verdict. The JavaScript call-graph analysis has its own identity,
+  `system:jscallgraph-scan`, in the judgments and the audit log. A repeated proof lowers the priority of a finding only
+  once. Pause scans and upgrade all judgment readers together before resuming writes. See the
+  [upgrade instructions](docs/guide/deployment.md#upgrading-reachability-judgments) for rollback limits.
+
+- **Assigned keys that contain symbols are detected.** `generic-secret` accepted only letters, digits and
+  base64 punctuation, so it missed a Django `SECRET_KEY`, the WordPress keys and salts, and generated
+  passwords with symbols. It now reports such a value when it looks generated, in quotes or, in
+  configuration and shell files, without them. The default value of a lookup, such as
+  `os.environ.get('SECRET_KEY', '...')`, and a `salt` with symbols are read too. Templates, environment
+  lookups, URLs, regular expressions, format strings, password hashes and sentences stay unreported,
+  and so do hexadecimal and base64 salts under a plain `salt` name. The finding shows no
+  character of a value with symbols. `commented-credential` follows the same rule. A scan can report
+  credentials that were missed before, which can fail a `--fail-on` gate.
+
+- **High-entropy values on adjacent lines are all reported, and a PuTTY key is reported once.** The
+  `generic-high-entropy` rule skipped every second token when tokens stood on consecutive lines, and
+  a token that followed another candidate after a single separator. A `.ppk` file also produced a
+  finding for most lines of its public and private halves next to the `putty-private-key` finding.
+  Lists of tokens and wrapped base64 data can show more findings that need verification than before.
+
+- **The console serves its own fonts.** It asked Google Fonts for Inter and JetBrains Mono on every page
+  load, its own security policy refused the request, and the browser logged an error and used fallback
+  fonts. Both fonts now ship with the console, so a page load makes no request to another host. (#2479)
+
+- **The OpenAPI specification describes a privacy policy that the server accepts.** It named the field categories
+  `process_env` and `file_path` where the server knows `process.env` and `file.path`, said that zero turns a limit off,
+  and did not say that `process.env` must be dropped, so every policy written from it was rejected with 400. Without
+  an active policy an agent starts no detection sensor. The specification now has the server's names and limits and a
+  working example.
+
+- **The project Activity page shows whole gate values and readable chart labels.** Between 1280 and
+  1440 px the gate cards cut off the threshold, so `100.0% (>= 80.0%)` read as `100.0% (>= 8`. The cards
+  now take their columns from the space they have and wrap a long value. The labels of the trend chart
+  were black in the dark theme too, and now use the text colours of the theme. (#2478)
+
+- **A DAST verifier probe with an IP address target is refused when it is proposed.** With the egress broker,
+  such a probe could be approved but never ran. The proposal now answers `400` and stores no approval, and
+  a probe approved before this change is refused before it runs. This also refuses address probes that
+  worked without the broker: add a DNS name for the host to the engagement scope and probe that name.
+- **Findings on a Kustomize patch point at the patch when its target names no resource.** A patch whose target
+  gives only a kind, a pattern or a selector left its findings on the resource declaration, even when it could
+  reach one resource only. They now point at the patch line, also when the patch belongs to a component. A target
+  that can reach several resources, or whose match is uncertain, keeps the declaration as before. Findings that
+  move to the patch line are stored as new findings on the next scan. In an engagement, the ones on the old line
+  stay as they are until someone closes them.
+
+- **Fewer findings on a Kustomize overlay fall back to the resource.** A missing namespace or container setting
+  lost its line when a merge patch could reach several resources, although such a patch does not cause it. A
+  finding also stayed on the resource when a merge patch named one whose name or namespace a replacement had
+  set, even if no other resource could be meant. These findings point at the line again.
+
+- **Kubernetes objects inside a `List` are checked.** A manifest of `kind: List`, which `kubectl get -o yaml`
+  writes for several objects, gave no findings and still counted as fully assessed. Each item of a `List`, a
+  typed list such as `DeploymentList` or a nested list now gives the findings it gives in its own document, on
+  its own line. An item that cannot be read makes the `iac` coverage partial, and the warning names the file.
+  Exported manifests can show new findings on the next scan.
+
+- **Asset findings no longer show an unproven `not_reachable` as a verdict.** A claim that hit reflection, left a
+  symbol unanswered or had no recorded entry points proves no absence. It now reads as `unknown`, as in the
+  exports, and a finding recorded as `reachable` stays so. The API schema of the asset findings also lists
+  `conditionally_reachable` and `tier-runtime`.
+
+- **A Kubernetes manifest that repeats itself through YAML aliases no longer holds up a scan.** The work on
+  objects that use aliases is limited in proportion to the size of the file. An object that passes the limit is
+  not checked, makes the `iac` coverage partial, and its file is named in the warning. All other objects keep their
+  findings.
+
+- **License evidence from many lockfiles merges in linear time (#2474).** Each lockfile that lists a package
+  adds one evidence entry, and every merge searched all entries collected so far, so N lockfiles cost about
+  N²/2 comparisons. Merges now keep an index of the evidence a component already carries. With 4,000
+  generated `composer.lock` files of 100 packages each, an offline license scan went from about 11.2 s to
+  3.6 s, with the same output.
+- **Git reads scanned repositories with settings made by Synapse.** `--base`, secret history, git history metrics,
+  project comparison and ownership files no longer use the git configuration of the scanned repository. Missing
+  objects of a partial clone are not downloaded: `--base` asks you to fetch them first, and secret history reports
+  itself as incomplete. Clean filters such as Git LFS do not run, so a file that one rewrites can show as changed, and
+  with `--base` all lines of such a text file count as new. A link in place of a file such as `.git/index` is an error.
+- **Grype starts in an empty folder.** It no longer reads `.grype.yaml` from the current folder and never checks for a
+  new version, and with `--offline` it does not download a vulnerability database. Name your own file in
+  `GRYPE_CONFIG` or keep it in your home folder; a file inside the scanned folder is ignored.
+- **Syft follows the same configuration rules as Grype,** and works with a relative `TMPDIR`.
+
+- **Grade badges and finding counts can be read in both themes.** The letter of grade B had the colour of its
+  background in the dark theme, and grade D was faint in both. In the code view, the number of findings on a
+  line disappeared in the light theme when the line was selected or under the pointer.
+
+- **Source in a directory that is only named like build output counts for reachability.** The import scans skipped
+  `src/target` (Rust), `lib/log` (Ruby), `src/cache` (PHP), `bin` and `packages` (.NET) or `env` and `build` (Python)
+  wherever they were, without saying so, and a package that only this source imports became `not_reachable`. These
+  directories are now left out only beside a manifest or project file, and `packages` only where a NuGet package is
+  unpacked. In a Python virtual environment only the installed packages and the standard library are left out, hidden
+  directories, scripts without an extension, CGI scripts and `.wsgi` files are read, `try: import x` on one line counts,
+  and a symlink that can lead to unread source makes the scan
+  partial. So does source that no scan reads: notebooks, Cython modules and F# projects. The JavaScript scan checks an
+  excluded directory for components, MDX, HTML and scripts without an extension too. Some
+  findings can lose a `not_reachable` on the next scan.
+
+- **The kill switch works on PostgreSQL.** `POST /api/v1/redteam/halt` answered 500 and left offensive work
+  orders in flight. The signed halt command ends between two microseconds, PostgreSQL stores whole ones, and
+  the check on every later read then refused the order. Orders stored by earlier releases are readable again
+  after the upgrade. The kill switch also no longer cancels the halt orders it has just sent to the agents, nor
+  the observation orders that verify commands dispatched before the halt. A halt stays in force: there is no
+  way yet to allow new response actions after it.
+
+- **Fleet agents behind one address no longer share a budget of 60 requests per minute.** That limit is meant for
+  enrolment and failed authentication, and it also counted every request of an authenticated agent. One busy agent,
+  or a few agents behind one proxy, got 429 and sent telemetry up to half a minute late. A request that
+  authenticates now counts only against the limit of its agent, 120 per minute. Certificate renewals have a separate
+  limit of the same size.
+
+- **A C/C++ scan has a limit on the calls it remembers.** Every distinct call that the scan could not tie to a library
+  was kept in memory, so a repository of generated names could exhaust the server. A long alias had the same
+  effect, because its text went into every name that used it. A scan now keeps 250,000 such calls, 250,000 qualified
+  references and names of up to 256 bytes. Beyond that it counts as partial, and rules out no symbol.
+
+- **A judgment that a separate worker confirms now has its DAST finding.** `synapse-worker` confirmed
+  judgments through runtime probes but recorded no finding, so the findings list and every report left
+  out the confirmed endpoint. The worker now records it. The promotion reconciliation, which runs when
+  the API starts and every `SYNAPSE_PROMOTION_RECONCILE_INTERVAL`, records the finding when the worker
+  stopped before it could, and for judgments confirmed before this release. It accepts a code judgment
+  only when the sealed probe result named by its verdict confirms that judgment, and writes no second
+  finding. A finding that cannot be recorded, also because no recorder is configured, leaves one
+  `dast_finding.emit_failed` audit entry with the reason. A probe that refutes an already confirmed
+  judgment no longer creates a finding, and a proven endpoint without a known fleet asset now gets one.
+  Upgrade note: the first pass can add findings of severity `unknown` to existing engagements, archived
+  ones included, and, with notifications on, sends one finding created event for each, without a limit.
+  An older confirmation whose probe was approved by its own proposer gets no finding when the records
+  show it.
+
+- **Plain init containers are not asked for health probes (#2386).** Kubernetes rejects a liveness or
+  readiness probe on an init container that is not a sidecar, so `kubernetes-no-liveness-probe` and
+  `kubernetes-no-readiness-probe` no longer report one. Sidecar init containers (`restartPolicy: Always`)
+  and app containers are still checked, and every other container rule still applies to init containers.
+
+- **A scanned folder can no longer steer Syft.** This concerns scans that use Syft. With `go` on `PATH`, Syft ran
+  `go` in the scanned folder, which could contact a host named in an untrusted `go.mod`, even with `--offline`, and
+  could rewrite `go.mod` and `go.sum`. Syft also loaded `.syft.yaml` from the current folder, so
+  `cd repo && synapse-cli scan .` used the repository's own file, which could contact a host, write a file elsewhere
+  or hide packages. Synapse now turns the Go tooling off, also when `SYFT_GOLANG_USE_PACKAGES_LIB=true` is set, and
+  starts Syft in an empty folder. If you keep a `.syft.yaml` in the current folder, name it in `SYFT_CONFIG` or move
+  it to your home folder; a file inside the scanned folder is ignored. On machines with `go`, the Syft inventory no
+  longer lists the scanned Go module itself or licenses read from the local module cache, and a few packages change
+  scope from `production` to `unknown`. The production image has no `go`, so its inventory does not change.
+- **An offline Syft scan no longer checks for a new Syft version.** Each scan asked `toolbox-data.anchore.io`, also
+  with `--offline`.
+
+- **A subfinder search that finds nothing no longer fails as not observed.** Subfinder ran with `-silent`,
+  which suppresses the source table of `-stats`, so every search without names ended `failed` at stage
+  `no-source-answered`. Subfinder now runs without `-silent`, and Synapse reads the table from standard
+  error. When at least one source answered, the run ends `succeeded` with an observed count of 0. When none
+  did, the error names the failing sources. Sources that print an empty row without an answer do not count.
+  Standard error of a recon tool is now sealed without URLs and without credentials in the usual forms, such
+  as `api_key=` or a bearer token, and subfinder no longer checks for updates.
+
+- **A short shortage on the host no longer keeps the worker down.** The sandbox self-check treated every
+  failure except a timeout as a refusal, so one `Resource temporarily unavailable` stopped
+  `synapse-sandbox-check` after a single attempt, and the check unit does not restart. A lack of processes,
+  memory, file descriptors or disk space, and a killed probe, are now retried within the same readiness
+  window. A refusal is still reported at once.
+
+- **Security hotspots can be reviewed on a phone or in a narrow window.** Below 1024 px, the inspector takes the
+  place of the list when a hotspot is selected, and closing it returns to the same row. Before, selecting a
+  hotspot showed nothing.
+
+- **The project Activity page is readable in both themes and on a phone.** Gate values had a contrast of 3.1:1
+  in the light theme, and a card under the pointer went down to 1.1:1 in the dark theme. Success and error text
+  is now one step darker in the light theme on every page, as warning text already was. The trend chart is
+  drawn at the width of its card, so its text keeps its size on a narrow screen, and labels that would overlap
+  are left out. The history table has one row per analysis with its commit, and no longer makes the page
+  scroll sideways.
+
+- **A refused agent recon run names the settings that fix it.** The worker's refusal of a
+  capability-sensitive tool such as `naabu` named them only for recon runs that a person started.
+
+- **The SPDX exports show which dependencies are direct and say when they cannot.** The SPDX 3.0.1 export
+  dropped every edge from the project, so no dependency was marked as direct; it now describes the project
+  and carries the same edges as SPDX 2.3. In SPDX 2.3, one npm lockfile used to hide the note for the whole
+  document, so a gem declared in a `Gemfile.lock` beside it read as transitive. The comment in both formats
+  now names each package type whose direct dependencies the inventory does not record. An imported generator with a scoped name keeps it (`@cyclonedx/cyclonedx-npm-1.19.3`),
+  and the SPDX exports show only the last element of a scanned folder's path, also for an imported
+  document. When an imported document names its subject or a component by a URL with credentials, the
+  CycloneDX and SPDX exports redact them.
+
+- **Missing duplication is also told apart from zero in older analyses, Activity and pull request comments.**
+  An older analysis imported without a duplication report recorded a density of 0, and Overview and the
+  analysis detail card showed it as a measured 0%; they now show it as unavailable, as Measures does. The
+  stored gate decision does not change. Activity shows 0% instead of unavailable when a duplication report
+  had no eligible lines, and the pull request comment shows "Duplication n/a" instead of 0.0% when there
+  was no report.
+
+- **More gem platform builds get the advisories of their gem version.** Builds for `armv6l`, `armv7l` and
+  `universal.x86_64`, such as `libv8 3.16.14.19-armv7l-linux`, were still compared as pre-releases. A
+  platform is now read the way RubyGems reads it: any CPU name followed by a known operating system, or a
+  known operating system alone. A `-` suffix that starts with a pre-release marker (`1.0.0-rc1`) or names
+  no operating system is still not a platform. An advisory that lists a version for one platform, such as
+  `1.16.4-java`, no longer matches builds for other platforms. It still matches the plain version, because
+  an installed gem in an image is listed without its platform. With the local advisory store, a listed
+  platform build is no longer suggested as the fix for that platform.
+
+- **A Java query built from a lambda parameter is reported again when a string constant has the same
+  name.** `(table, id) -> stmt.executeQuery("SELECT name FROM " + table)` beside
+  `private static final String table = "users"` was read as the constant and dropped, because only a
+  last or single lambda parameter counted as shadowing it. Every parameter in the list now counts,
+  typed or untyped, on one line or across several. So does a name declared by an `instanceof` or `case`
+  pattern. Queries built only from literals and constant fields stay unreported, including beside a
+  switch rule whose label or guard names the constant (`case TABLE -> 1`,
+  `case Name n when eq(table, n) -> 1`). A file that writes ASCII characters as unicode escapes, such as
+  `\u002a`, is not checked for constants, so its queries built from a constant are reported.
+
+- **The egress broker accepts every held sandbox child.** Approved, in-scope recon and DAST runs failed at
+  random with `unauthorized sandbox process`, more often on a loaded host. The broker also looked at
+  bubblewrap's status descriptor, which the child closes early and whose number it then reuses for sockets
+  and directories. The broker no longer looks at it. It still requires the open block pipe, which shows that
+  the tool has not started, and every other check of the process. A DAST verification run that the broker
+  refuses now fails with `egress_refused` instead of `run_failed`.
+
+- **License notices in Go module subfolders no longer hide gaps.** A shipped notice whose text matches no
+  known license, or that is larger than 1 MiB, used to disappear while the module counted as covered. It
+  is now listed as `LicenseRef-unrecognized` with its path; the module needs review, has reason
+  `license_file_unrecognized` and does not count toward coverage. The same reason replaces
+  `license_only_in_subfolder` when the module's root license file is the unrecognized one. A scan reads at
+  most 16 MiB of subfolder notices and stops when it is cancelled or times out, and notices it did not
+  read are listed the same way, so a denied license in one of them creates no finding. A subfolder notice that repeats the module's own license no longer sends
+  the module to review. As before, a denied license such as GPL-3.0 in a shipped subfolder creates a
+  "Denied license" finding.
+
+- **License exports hold only valid SPDX identifiers and expressions.** A Composer choice such as
+  `["proprietary","MIT"]` was exported as the CycloneDX expression `proprietary OR MIT`, which is not
+  valid. It is now `LicenseRef-proprietary OR MIT`, in SPDX 2.3 and 3.0.1 too, and SPDX 2.3 documents
+  define each `LicenseRef-` they use. All three formats now decide what is an SPDX identifier from the SPDX
+  License List 3.29.0: `SSPL-1.0` and other listed licenses keep their identifier, and `BSD` or a custom
+  name never gets one. Two different names never share a `LicenseRef-`; `acme` and `LicenseRef-acme` are
+  the same name. License policy now judges every part of `MIT/GPL-3.0-only`, in any ecosystem, instead of
+  allowing it because of the first one, so `--fail-on medium` or lower can fail on it. The exports keep
+  that value as recorded.
+
+- **Each Gemfile.lock platform build keeps its own dependencies.** The edge parser kept one version per
+  gem name, so the last build listed received the dependencies of every build: on the public RubyGems
+  Guides lockfile, 48 of 105 declared edges were missing from the export and 3 were invented, such as
+  `nokogiri` for `x86_64-linux-musl` depending on `mini_portile2`. Builds are now separate nodes, and a
+  dependency on a gem with several builds links to the build for the same platform, then the generic
+  build, then the only build, then every build when the gem has at most 64 builds, and otherwise the
+  first build in version order. The bound keeps the graph linear in the lockfile size: without it, a
+  444 KB lockfile with 6,000 builds of a gem depending on a gem with 6,000 builds made 36 million edges.
+  All 105 edges of the Guides lockfile are exported and none is invented, the result no longer depends on
+  entry order, and lockfiles without platform builds keep their edges. When a dependency links to the
+  first of several builds, the scan warns and reports partial inventory coverage. One scan adds at most
+  100,000 edges by linking to every build. The rule is in the scan coverage guide.
+- **The packaged worker runs tools on Ubuntu 24.04.** `ProtectKernelTunables=true` in
+  `synapse-worker.service` and `synapse-worker-sandbox-check.service` made the kernel refuse the
+  `/proc` that bubblewrap mounts for every tool run, so the strict sandbox suite failed and the worker
+  never started. Both units drop that setting and keep the rest of their hardening; the worker user
+  still gets `Permission denied` writing `/proc/sys` and `/sys`. The sandbox startup probe now mounts
+  `/proc` and `/dev` the way a run does, so a host that refuses the mount fails when the runner is built
+  instead of on each run.
+- **The sandbox reports a refused isolation probe at once.** A refused bubblewrap probe, a missing
+  bwrap or an unbuildable seccomp filter cannot clear by waiting, yet the worker and
+  `synapse-sandbox-check` retried them until the readiness window closed and then failed with
+  `cgroup limits are required but unavailable`. They now fail on the first attempt under their own
+  name, for example `bubblewrap isolation self-check failed: ... Can't mount proc on /newroot/proc`.
+  A probe that times out, and a runner that cannot yet enforce resource limits, are still retried.
+- **Equal code gets the same cognitive complexity in every language.** An `else if` chain scored 6 in
+  JavaScript, TypeScript, and Rust, 5 in Swift, and 3 in Python, and a plain `else` added nothing in
+  Java, Go, C, C++, C#, Scala, and Kotlin. Every grammar now adds 1 for each `else if` and for the final
+  `else`, and keeps the branch bodies at the nesting depth of the leading `if`. Python `elif` bodies no
+  longer nest one level too deep. Python `match` counts once rather than once per `case`. Ruby `if`,
+  `while`, `when`, `rescue`, and similar keywords are no longer counted twice, in cognitive and in
+  cyclomatic complexity. C# `foreach` loops and `switch` expressions, Scala `&&` / `||`, Ruby and PHP `and` / `or`, and Ruby statement modifiers now
+  count. Remaining language differences are listed in the code quality guide. The first analysis after
+  upgrading shows the change as a cognitive delta on unchanged code; that delta is the correction.
+- **A subfinder search that reached no source no longer reads as an empty result.** Subfinder asks
+  public passive sources and never contacts the target, so under a scope-derived egress policy or a
+  network-isolated sandbox every source fails and the tool still exits 0 with no names. The run used
+  to end `succeeded` with `resultCount` 0. Subfinder now runs with `-stats`, and a run with no names
+  in which no source finished without an error ends `failed` at stage `no-source-answered`, with the
+  failing sources in its error and no observed count. Its results read as `available: false` with
+  reason `not_observed`. A run whose sources answered with no names still reads as an empty result.
+  The troubleshooting guide states the egress subfinder needs.
+- **A worker on another host can analyse an uploaded Project archive.** The archive stayed in the API's
+  `SYNAPSE_PROJECT_UPLOAD_DIR` and only its path reached the worker, so a worker with its own
+  `/var/lib/synapse` failed with `archive target is not readable` every time. With `SYNAPSE_BLOB_ENDPOINT`
+  set, the API now copies each upload to the object store under a tenant-scoped key, and a worker that lacks
+  the file fetches the copy for the job's tenant, analyses it, and deletes it. Without an object store, the
+  error names `SYNAPSE_PROJECT_UPLOAD_DIR` and `SYNAPSE_BLOB_ENDPOINT`, and the deployment guide and
+  `packaging/worker.env.example` say the directory must be shared. Deleting a Project now also deletes its
+  uploaded archive.
+- **A verifier probe now needs someone other than its proposer to approve it.** The DAST decide route
+  refused a proposer's own approval only for an active scan, so one account holding both the operate
+  and review rights could propose, approve and run a runtime verification probe and end up as the
+  judgment's verifier. A probe proposal now records its proposer. The decide route answers `403` to
+  the proposer's approval, on every retry, and records nothing; the proposer may still deny. The run
+  refuses an approval its proposer decided, or one without a recorded proposer, before the probe is
+  admitted, so no packet leaves. The DAST guide and the console walkthrough describe the same rule.
+  Upgrade note: a probe proposed before this release names no proposer and must be proposed again.
+- **A dispatch-only API accepts `naabu` and leaves the sandbox decision to the worker.** The API refused
+  every `naabu` run with 403 unless its own process had a sandbox, which a dispatch-only API never
+  builds, so a deployment with a confined worker could only run `naabu` through the development override
+  `SYNAPSE_RECON_ALLOW_CAPABILITY_SENSITIVE`. When runs go to the durable queue, the API now checks scope
+  and live recon and queues the run; the worker refuses it at the authorize stage when its own sandbox
+  cannot enforce scoped egress. An API that runs tools itself without that sandbox still refuses. Each
+  refusal names the settings that fix it for that process: `SYNAPSE_TOOL_EXECUTION_MODE=dispatch-only`
+  or a sandbox with `CAP_NET_ADMIN` and `CAP_SYS_ADMIN` on the API, and `SYNAPSE_EGRESS_BROKER_SOCKET`
+  with the egress grant authority on the worker.
+- **The engagement guide and the console now state the authorization window's two-minute tolerance.** The
+  execution guard accepts a run from 2 minutes before the start until 2 minutes after the end to allow for clock
+  differences, but nothing said so, and the Settings note only read "±2 min skew". The Governed assessments guide,
+  the create form and the Settings window editor now say when traffic really stops, and a docs test keeps the
+  stated number equal to `engagement.AuthorizationClockSkew`.
+- **The C rule `c:null-pointer-dereference` no longer reports writing zero through a pointer.** It
+  searched the function text for `p = 0`, which also matched `*p = 0`, `s->p = 0` and `gap = 0` when the
+  dereferenced pointer was `p`, so `void reset(int *flag) { *flag = 0; }` was a high-severity finding that
+  failed the managed gate. The rule now reads the syntax tree and counts only an assignment or
+  declaration that sets that exact variable to `0`, `NULL`, `nullptr` or a cast of one. `int *p = 0;
+  return *p;` and the `NULL` form are still reported.
+
+- **Joining the lockfiles that pin one package version no longer slows down with their number, and the kept
+  checksum no longer depends on folder order.** Each further lockfile copied and sorted the whole list of
+  paths: 4,000 `Gemfile.lock` files with the same 100 gems took over two minutes and now take seconds. When
+  two lockfiles record different digests for one version, a third one that repeats either digest no longer
+  brings it back. Two Python lockfiles (`Pipfile.lock`, `poetry.lock`) that list the same hashes in another
+  order keep a checksum: the smallest of the recorded hashes. A pnpm workspace member that two lockfiles cover
+  lists its `package.json` once. The producer version is now `ownsbom/0.38.0`, so SBOMs cached under an earlier
+  version are regenerated.
+
+- **PDF reports state when they cannot draw Chinese, Japanese or Korean text.** The embedded
+  Liberation Sans fonts have no glyphs for these scripts, so such characters appear as empty boxes
+  while the text layer still extracts correctly. The security report and the document artifact PDF
+  now check every text they draw against the fonts' cmap tables and, when a character is missing,
+  add a rendering note under the title. The note names the scripts and up to ten findings with an
+  affected title. In the security report it also points to the HTML and DOCX exports. A character
+  above U+FFFF, such as an emoji, no longer stops the PDF: it is written as a code such as
+  `\U0001f600` and disclosed. Tabs, line breaks and the ideographic space are drawn as plain spaces.
+  A report whose text the fonts draw keeps the same bytes; no font was added.
+
+- **`scan` discloses test-scope findings without a severity.** They stay exempt from `--fail-on`, but
+  they left no trace: no notice, and zero in every `gate` count. They are now counted in
+  `gate.background_exempt` and in the test-scope notice, like a rated finding. Exit codes are unchanged.
+
+- **Image scans no longer match a vendor Go toolchain as the upstream release.** Text after the Go
+  version was ignored, so `go1.21.3 (Red Hat 1.21.3-4.el9_4)` was matched as upstream 1.21.3 with
+  complete coverage. Only an experiment suffix is accepted now, including the `go1.27.3-X:arenas` form;
+  any other suffix is listed as not assessed. A Go binary that records no Go version is now also listed
+  as not assessed, and its modules count as not read, where it used to read as clean.
+
+- **A scan discloses advisory records the catalog withheld.** An import that could not merge a record,
+  such as one joining two CVE identities, printed it once on stderr and dropped it. A later offline scan
+  of a package that record covers reported complete coverage with the finding missing. The import now
+  keeps the record by source and record id. A scan of a package version it names lists it in
+  `withheld_advisories` with a source warning. When the record's ranges include the version or cannot
+  be evaluated for it, the `sca` engine is partial with `advisory_withheld` and `--require-complete`
+  exits 1. Scans of other packages are unchanged, and a later import that merges the record clears the
+  notice. Migration `0294` adds the `advisory_withheld_records` and `advisory_withheld_packages` tables.
+
+- **Private Python builds get the fix their lineage publishes.** A PyPI fix such as `1.0+abc.10` is now
+  ordered against the installed build with the same local-version rules that match the range, so
+  `1.0+abc.2` reports `FIX_AVAILABLE` instead of `ADVISORY_DATA_INVALID`. When the order cannot be decided,
+  as for `1.0` or `1.0+abd` against that fix, the finding reports `FIX_ORDER_UNRESOLVED`, lists the fix in
+  `UnresolvedFixedVersions`, and sets `MatchUnresolved` with a sentence in the description. A fix that is
+  really older is still rejected. Both the stored advisory source and the live OSV path apply the rule.
+- **A SAST guard on one member of a request container no longer covers another member.**
+  `if (!validate(q.debug))` used to mark `fetch(q.url)` as `guarded`. A guard now counts for a sink
+  that reads members of a container only when it checks one of those members or the whole container
+  (`validate(q.url)`, `validate(q)`). Three related cases no longer produce `guarded` evidence: a
+  check on `req.query.url` before `url = req.query.other`, a check on `debug` when the sink reads
+  `config.debug`, and Python `validate(target=debug)`, whose keyword argument used to be tracked as an
+  assignment to `target`.
+- **SAST guard evidence counts only the checked expression.** A check on an unrelated variable used to
+  mark a finding `guarded` when its line also named the sink variable in a trailing comment, a block
+  comment or the statement it runs when it rejects the request (`if (!validate(debug)) return
+  log(target)`). Only the condition of the guard now decides which variable it checks, so such a
+  finding stays `propagated` and `needs-runtime-proof`. A guard whose condition names the sink
+  variable, or a value derived from it, still counts.
+- **A long engagement name no longer prints over the PDF subtitle.** The name row in the PDF
+  title block grows when the name wraps, keeping 1 mm before the "Generated" line. A one-line
+  name keeps the original 8 mm row, so short names render where they did.
+- **PDF findings rows are separated when a title wraps.** Each finding row now keeps 1.5 mm
+  below it, so a wrapped title's last line no longer sits one line pitch from the next finding.
+  Before, every baseline in the table was 8 pt apart, inside a row and between rows alike.
+- **The SBOM scan cache covers workspace members that the scan does not walk.** A `pnpm-lock.yaml` or
+  `bun.lock` can name a member in a skipped folder such as `vendor/lib`, or behind a symlink. The cache key did
+  not cover that `package.json`, so a second tree with another version of the member got the first tree's
+  inventory. Such a scan is no longer cached, and entries that the owned producer stored before this change are
+  not used. An inventory is also not stored when one of its inputs changes during the scan.
+  `docs/guide/configuration.md` describes the key and its cost, also for the optional Syft producer.
+- **The SBOM scan cache no longer reports one source tree's packages for another.** The cache key was file
+  metadata (relative path, size, modification time) plus the producer version, so two trees whose files
+  shared that metadata, as reproducible archives make them, got whichever inventory was stored first: a
+  `go.mod` requiring `golang.org/x/crypto` v0.52.0 was reported at v0.36.0 after scanning a tree that required
+  v0.36.0. The producer identity in the key now carries input content. The owned producer hashes every
+  manifest it reads and each companion file it reads beside one (`go.sum`, `package.json`, `Cargo.toml`,
+  `Gemfile`, `pubspec.yaml`); the optional Syft producer hashes every regular file and does not cache a tree
+  over 1 GiB. The same tree checked out in another directory is still a hit. A manifest replaced in place by
+  one of the same size and time is a miss too. `docs/guide/configuration.md` describes what the key holds.
+- **Every lockfile that pins a package version is listed on its component.** When two services each
+  locked the same version (for example `svc-a/package-lock.json` and `svc-b/package-lock.json` both
+  pinning `minimist` 1.2.5), the owned producer kept only the lockfile it walked first, so the owners
+  of the other service were never told. The component now lists every such lockfile in a sorted
+  `Locations`, the CycloneDX export carries each one as an occurrence, and ownership routing uses all
+  of them; a project root that introduces the package no longer marks the routing incomplete, because
+  its lockfile is one of those locations. The package and its vulnerabilities are still counted once.
+  npm, pnpm, Yarn and Bun are covered. A checksum one lockfile records is kept whichever lockfile is
+  read first, and dropped when two locks record different digests. The producer version is now
+  `ownsbom/0.37.0`, so SBOMs cached under an earlier version are regenerated.
+- **A gem platform build gets the advisories of its gem version.** `Gemfile.lock` records a platform
+  build as `nokogiri (1.16.5-x86_64-linux)`, and the RubyGems comparator read the platform as a
+  pre-release, so the build sorted below 1.16.5: an advisory fixed in 1.16.5 was reported on it, one
+  introduced in 1.16.5 was missed, and a version listed by name (1.16.4) did not match its builds.
+  The comparator now orders a Bundler platform build (Linux, musl, macOS, Windows and Java names) as
+  its release, so ranges, listed versions and suggested fixes match the plain version, and the OSV
+  source is queried with the release version. A `-` suffix that is not a platform, such as
+  `1.0.0-rc1`, stays a pre-release, and each platform build stays its own component in the inventory.
+- **SPDX 3.0.1 exports carry dependency relationships and declared licenses.** The default SPDX export
+  (`GET /api/v1/engagements/{id}/export/spdx`) now has the same package edges as the SPDX 2.3 export of
+  the same scan: runtime edges as `dependsOn`, optional and provided edges as `hasOptionalDependency` and
+  `hasProvidedDependency`, and development and test edges as `LifecycleScopedRelationship`. Each package
+  with a recorded license gets a `hasDeclaredLicense` relationship to a `simplelicensing_LicenseExpression`;
+  a proprietary or unresolved value is written as a `LicenseRef-`, and a package with no recorded license
+  gets no license relationship. The document comment states what is left out. Every export shape now
+  validates against the official SPDX 3.0.1 JSON schema.
+- **Licenses in Go module subfolders are reported.** A license file below a vendored module's root
+  (for example `internal/bundled/LICENSE` or `third_party/zlib/LICENSE`) was ignored, so coverage could
+  read 100% while part of the shipped code had a different license. Each such notice is now listed with
+  its path and the folder it covers (`notices` in `--json` license rows, `synapse:license:evidence` in
+  CycloneDX). A notice for shipped code is added to the module's licenses as a folder-scoped grant
+  marked for review; it never replaces the root license. A module whose only notice is in a subfolder
+  stays unknown with reason `license_only_in_subfolder`, so it does not count toward coverage. Notices
+  in `testdata`, test, fixture, example, sample and demo folders, and in folders the Go tool ignores
+  (`_x`, `.x`), are kept as evidence only. A nested module listed in `vendor/modules.txt` keeps its own
+  notices.
+- **EC2 instances are recorded as public when any network interface has a public address.** Cloud posture
+  runs read only the main public IPv4 address, so an address on a second interface or a secondary private
+  address, and global IPv6 addresses, were missed. The value still does not say whether the instance can be
+  reached.
+
+- **S3 buckets with a public ACL are no longer recorded as private.** Cloud posture runs now combine the
+  bucket policy, ACL, object ownership and the bucket and account public access block settings. A bucket
+  whose public policy is restricted by those settings is no longer reported as public. If a setting that
+  could change the answer cannot be read, public access is unknown and a coverage gap names the bucket. The
+  AWS inventory role needs four more read permissions, and the egress allowlist needs one more host per
+  account. Runs send more requests per bucket, and a run that reaches its time limit now keeps what it
+  read and reports a gap instead of failing. A finding whose cause could not be read again keeps its
+  attack-path link. See `docs/guide/cloud-posture.md`.
+
+- **Every Project page now shows missing and zero duplication the same way.** Without a duplication report,
+  the analysis detail card showed "Duplication 0%" while its gate card read "no data", and a report with no
+  eligible code lines showed as unavailable on Overview although the gate recorded a measured 0. Overview
+  and the detail card now read the same measured-or-unavailable answer as the gate and Measures: no report
+  is unavailable, a report with no eligible lines is 0%, and nonzero values are unchanged. Analysis
+  responses add `duplication_available` so clients can tell the two cases apart.
+- **Running an undecided DAST proposal answers 409, not a retryable 500.** The scan run route and the
+  runtime verification run route now reply "action awaiting human approval: decide the approval before
+  running it" with code `conflict` and `retryable: false`, through the shared error mapping, so any
+  route that hands it a pending approval answers the same way. The approval gate is unchanged: the
+  target receives no request, nothing is stored, and the refusal is no longer logged at ERROR. A durable
+  verification run submitted for an undecided action now fails with `approval_pending` instead of
+  `run_failed`.
+- **A global audit append links to the global chain, not to a newer tenant row.** On a connection
+  that bypasses row-level security, `Record` and `RecordOnce` read the chain head as the newest hashed
+  `audit_log` row of any chain. When that row belonged to a tenant chain (`hash_version = 2`), the new
+  global row linked to it, and `synapse-verify-restore` then reported the global chain broken. Both
+  paths now read the newest `hash_version = 1` row, and a database with only tenant rows starts the
+  global chain with an empty previous hash. Existing rows are not rewritten.
+- **A PHP license scan uses the licenses `composer.lock` records.** Each package now carries the license
+  its lock entry lists, with the lock as the source, in the JSON report and the CycloneDX export. Before,
+  every Composer package read as having no license, so an offline scan warned `No license metadata
+  resolved` even with the data in the scanned file. Several licenses on one package stay a choice
+  (`Apache-2.0 OR MIT`), as Composer defines them. A missing value, or one that is not a string or an
+  array of non-empty strings, still leaves the package without a license. A `proprietary` value keeps
+  that text, policy files it as proprietary, and the CycloneDX export writes it as a license name, not as
+  an SPDX id. The same applies to any value policy cannot resolve. SBOMs cached by an earlier version are
+  regenerated.
+- **Image scans check the Go standard library compiled into each binary.** The installed-package
+  catalog read a binary's main module and dependencies but not the Go version in the same build
+  information, so standard library advisories never matched: etcd v3.5.7 missed 116 affected records
+  while coverage read complete. Each Go binary now adds a `pkg:golang/stdlib` component at its Go
+  release (`go1.20` is 1.20.0, `go1.21rc2` is 1.21.0-rc.2), so binaries built with different Go
+  versions keep their own findings and binaries sharing a version share one component with every path.
+  A development, custom or missing Go version is listed in a source warning as not assessed and marks
+  the vulnerability engine partial with `analysis_incomplete`. Module matching is unchanged.
+- **The SPDX 2.3 export is valid for an empty inventory, marks direct dependencies, and names only the
+  tools that produced the inventory.** An empty inventory exported `packages` and `relationships` as
+  `null`, which the official schema rejects; they are now arrays. The document now describes a package
+  for the scanned project, which `CONTAINS` every inventoried package and `DEPENDS_ON` the packages its
+  manifests declare, so a direct dependency differs from a transitive one; on the Immich Dart lockfile the
+  export marks the same 72 direct dependencies as CycloneDX. A graph without project-level rows says so in
+  `creationInfo.comment`. `creationInfo.creators` no longer names Syft for scans the owned producer ran:
+  it names Synapse, plus Syft when the scan used it or the generator an imported document declares.
+- **A DAST scan with an IP address target is refused when it is proposed.** Before, an in-scope
+  target such as `http://203.0.113.50:8000/` was stored as a pending approval, approved, and then
+  failed at run time with `invalid egress domain ... must not be an IP literal`, because the helper's
+  egress policy pins a DNS name. The proposal now answers `400` with "DAST scan target must use a
+  host name, not an IP address" and stores nothing. IPv4, IPv6 (including zoned and IPv4-mapped
+  forms) and numeric IPv4 spellings are refused the same way, and a run body with an address target
+  is refused before the helper starts. Host name targets and scope checks are unchanged. The DAST
+  guide states the rule.
+- **One agent's empty sensor health report no longer blocks another agent's.** An empty coverage
+  observation names no agent, so two agents of one tenant that recorded one at the same instant derived
+  the same report ID; the control plane refused the second with 409 and that agent's P0 health queue
+  stopped while its heartbeats still succeeded. Sensor-state reports now go out under an ID scoped to
+  the sending agent (`sensorstateship.AgentReportID`), deterministic per agent and WAL record so a retry
+  is still stored once and a reused ID with different content is still refused. A report an older agent
+  saved under the bare WAL ID is re-issued under the scoped ID only when the control plane answers that
+  the bare ID holds other content, so an agent stuck on this conflict drains its queue after upgrading.
+- **A quoted shell command no longer hides a request-chosen `executable=` or `env=`.**
+  `subprocess.run("ls -- " + shlex.quote(d), shell=True, executable=a)` and the same call with
+  `env={"LD_PRELOAD": a}` are reported again as command injection, since the caller still picks the
+  program or a library loaded into it. Constant values (a string literal, `None`, the process's own
+  environment, or a dict of string literals) add no finding, and a call that continues on the next line is
+  reported because its other arguments cannot be seen. The skip also accepts three more fully quoted forms:
+  a `%` tuple of quoted operands (`"cp -- %s %s" % (shlex.quote(a), shlex.quote(b))`), adjacent string
+  literals (`"ls " "-l -- " + shlex.quote(d)`) and a parenthesized command text. A tuple that mixes a raw
+  value with quoted ones is still reported.
+- **The Engagements page no longer reports zero engagements when the list fails to load.** After a
+  failed first load it shows the error and a Retry button, with no zero totals, no "0 engagements
+  found" and no "No engagements yet". When a later refresh fails, the page keeps the list that last
+  loaded and says it may be out of date, with a Retry button. An account with no engagements still
+  sees the empty state.
+- **PDF finding titles keep a 2 mm gap before the status column.** A title line that filled its
+  column used to end 0.27 pt from the status, so a row read as `ssti-arithmeticopen`. Titles now wrap
+  inside the column minus the gap, and an unbroken identifier is split to the same narrower width,
+  so no characters are lost and the first row still stays with the table header.
+
+- **`Gemfile.lock` and `Pipfile.lock` packages from git, a URL or a local path are disclosed.** They were
+  missing without a warning while coverage read complete, and a `Pipfile.lock` entry with both a source and a
+  version was listed as the PyPI package with that name. A warning now names each package without its URL or
+  path, dependency resolution is partial, and `--require-complete` exits 1. The project's own entry, such as
+  `PATH remote: .`, does not count. A package from another folder of the scanned project is named without
+  changing coverage.
+
+- **A required pnpm package that is missing from its lock makes dependency coverage partial at any depth.** Only
+  a direct dependency of the lock's own project did. A package that another package or another workspace
+  member requires now counts too, and `--require-complete` exits 1. Missing optional packages do not count.
+  `scan --sbom` now prints the source warnings of a complete scan on stderr, as `--json` does. Before, it
+  dropped the warnings of every parser.
+
+- **Every document of a `pnpm-lock.yaml` is read.** pnpm 11 and 12 can write a first YAML document for pnpm
+  itself and for `configDependencies`. Only that document was read, so the project's own dependencies were
+  missing while coverage read complete. The project's packages are now listed as in a lock with one document,
+  and the packages of the first document are listed as development dependencies. A lock with an unknown
+  layout or `lockfileVersion` reports partial dependency coverage.
+
+- **A DAST finding whose stored proof fails review is no longer shown as runtime-confirmed.** The
+  console lists, new tickets, PDF, HTML, DOCX, SARIF and the agent tools now title it `Proof not valid:`
+  or `Proof not available:` and say why. The stored finding, judgment and proof are unchanged.
+- **`packaging/scripts/build-worker-package.sh` stops before it deletes earlier output when `nfpm` is
+  missing.** The message names the tool. The packaging and AWS staging checks no longer pipe into
+  `grep -q`, which could fail at random or hide a forbidden setting.
+
+- **A pnpm lock that requires a remote tarball or git package reports partial dependency coverage.** The
+  package was missing from the inventory while coverage read complete, or was listed with its URL as the
+  package name, credentials included. A warning now names the dependency without its URL, dependency
+  resolution is partial with `dependency_unresolved`, and `--require-complete` exits 1. Optional
+  packages, `link:`, `workspace:` and `file:` references do not count.
+
+- **Judgments backed by a self-contradictory active DAST proof no longer read as confirmed.** The verifier now
+  refuses a proof whose response size and body hash disagree on whether the body was empty, or whose
+  excerpt cannot come from the recorded body. `GET /judgments` shows an earlier confirmation of such a
+  proof as `unsupported`, and a new one is refused. Stored judgments and sealed proofs are unchanged.
+  Findings already created from them stay open and still read as runtime-confirmed in reports.
+
+- **Project measures count each code-quality issue once.** After a full scan, issues from the
+  code-quality report were counted twice in the issue counts and remediation effort, while the issue list
+  and the gate were correct. Stored analyses keep the inflated numbers, so the first analysis after the
+  upgrade can show a drop that is a correction, not an improvement.
+
+- **SARIF findings and sealed scan evidence name the image platform they were found on (#1987).**
+  Image-scan SARIF sets `synapse.imagePlatform`, `synapse.imageDigest` and `synapse.imageIndexDigest` on the
+  run and each result, suffixes result messages with `" [<platform>]"`, and scopes the
+  `synapseFindingKey/v1` fingerprint with the platform so platforms of one image stay distinct on ingest.
+  The manifest digest stays out of the fingerprint and the message, so a rebuilt image keeps its
+  fingerprints and approvals. Sealed scan evidence carries an `image` block with reference, platform and
+  digests. Scans without image metadata keep byte-identical output, and an image scan whose platform is
+  unknown keeps the legacy fingerprint. **Action needed:** the first image scan pushed after the upgrade gets
+  new fingerprints, once. Decisions recorded on earlier image findings, such as approvals, do not apply to
+  the new ones, so record them again. An old decision is not marked as orphaned while the old finding is stored.
+
+- **Swift raw strings now parse consistently on musl.** Intermittent parse failures
+  could cause diagnostics to change between runs on the same file.
+
+- **Bundler inventories retain recorded artifact checksums.** SBOM exports carry the SHA-256
+  checksum recorded for the exact gem version and platform in `Gemfile.lock`.
+
+- **The Project Overview New Code tiles show measured coverage and duplication.** The New Code lens
+  always reported Coverage and Duplications as "Changed-line metrics are not available", even when the
+  analysis measured `new_coverage` and `new_duplication`, so the same screen showed a measured 50% in the
+  failed gate card and "not available" in the tile below it. The lens now reads the stored measures the gate
+  evaluates: a measured value, including 0, is shown, and the changed-line reason is kept only when the
+  analysis did not measure it (no added line ranges, or no line coverage or duplication report).
+
+- **The Project Analysis New Code summary shows changed-line measurements.** Coverage and
+  duplication use the stored New Code values and distinguish a measured zero from missing data.
+
+- **SPDX 2.3 exports retain recorded package dependency relationships.** Required, optional,
+  development, test, and provided edges between unambiguously identified packages keep their
+  recorded endpoints and relationship types.
+
+- **Confirming a DAST judgment reviews its sealed proof first (#2022).** A proposed DAST judgment whose
+  sealed passive proof contradicts itself, cannot be read or is missing is refused with an explicit
+  reason instead of being confirmed and emitted as a finding. The worker applies the same review and
+  records the refused verification run as failed. Re-verifying an already-confirmed judgment is also
+  reviewed. Refuting verdicts, consistent passive proofs and active proofs are unchanged, and the
+  stored judgment and sealed proof bytes stay untouched.
+
+- **C/C++ aliases and typedefs resolve only in the scope that declares them.** The C/C++ reference scanner
+  applied every namespace alias, using-declaration, alias declaration and typedef file-wide, so two classes
+  that declared `using T = A;` and `using T = B;` borrowed each other's type, and a namespace alias declared
+  inside a namespace applied outside it. A binding now applies in its own class, namespace or block from
+  its declaration on; a reopened namespace and an out-of-line member definition see the scope's own
+  aliases, an anonymous or inline namespace adds no scope, and an alias a class declares after a use stops
+  the lookup rather than falling back to an outer one. An out-of-line definition with nested qualifiers
+  (`void A::B::f()`) searches each qualifier, innermost first, and a class with a base clause, or an
+  out-of-line member of one, leaves a type or using-declared name it does not declare itself unresolved,
+  since a base may declare it. Four other shapes no longer produce a wrong reference: an operand in a
+  constructor's member initializer or a call's arguments (`rate_(ns::kRate *s)`) is no longer read as a
+  declaration, an out-of-line operator body withholds outer using-declarations as other member bodies
+  do, an array of smart pointers reaches the pointee only through an element (`a[0]->go()`, while
+  `a->reset()` is recorded as unresolved), and an out-of-line definition such as `Foo::Foo() : a_(1) {}`
+  is no longer reported as a call to itself.
+
+- **A replayed keyed audit record no longer appends a second row on a connection that bypasses
+  `audit_log` row-level security (#2077).** `postgres.AuditLog.RecordOnce` fell through to the plain
+  append path when `row_security_active('audit_log')` was false, so a matching replay of a keyed entry
+  such as `evidence.captured` wrote another row. Tenant-bound entries carrying a metadata
+  `idempotency_key` now take the idempotent global-chain path, keeping one row per key and the exact
+  timestamp comparison that reports `shared.ErrConflict` on a changed time. `RecordFirstObservation`
+  and unkeyed `Record` are unchanged.
+
+- **`synapse-cli --push-sbom` sends CycloneDX and image SBOMs name their platform and digests (#1987).**
+  `--push-sbom` posted Synapse's internal SBOM JSON, which the engagement import rejects because it is not
+  CycloneDX, so every push failed. It now sends the same CycloneDX 1.6 document as `--sbom`, and an image
+  scan's `metadata.component` is a `container` with the manifest SHA-256 and `synapse:image:platform`,
+  `synapse:image:digest` and `synapse:image:index_digest` properties. An imported SBOM with a `container` root
+  now marks what that root lists as direct, as it does for an `application`. `--platform all` with `--push-sbom` is
+  refused with exit 2 because an engagement holds one active imported SBOM, and the report under `--platform all`
+  no longer tells the operator to pass `--platform`.
+
+- **SARIF export keeps two redacted secret observations at one path and line distinct (#1995).** A
+  secret finding now records its introducing revision in `properties["synapse.historyRevision"]`, and
+  findings stored before structured source locations recover `file:line` from their `:history` dedup key
+  instead of losing their location. A secret finding's own description no longer fills the shared rule's
+  full description, so redacted match text and author metadata stay out of the rule definition.
+
+- **SAST result accounting honors the configured finding budget and scope (#1994).** A custom finding
+  cap was still reported as 500, so an exact-limit scan read as within the limit and a larger budget read
+  as reached; the report now carries the configured limit. Out-of-scope context files are no longer
+  counted as retained-but-unevaluated inputs, so a complete scoped scan stays complete. A license-only
+  rescan that merges a stored full scan now keeps its `result_accounting` rows and any matching
+  incomplete-scan warning.
+
+- **An active DAST phase stopped by a rejected certificate records the certificate category.** A
+  connection whose TLS certificate the client rejected was counted like a transport failure, so a
+  phase with fewer than five rejected probes completed with no reason and a stopped phase stored
+  `request_failed`. The active phase now stops on the first rejected certificate and records
+  `certificate_expired`, `certificate_not_yet_valid`, `certificate_mismatched` or
+  `certificate_untrusted`, and reports keep those codes after reload instead of printing
+  `unrecognized`. No certificate field, host name or verifier text is stored, and verification
+  policy is unchanged.
+
+- **A version-3 DAST source-map proof recording a `HEAD` response no longer verifies as a published
+  artifact.** `VerifyProof` checked only for a 2xx status and a non-empty body digest, so a hash-valid
+  `sensitive-public-artifact` proof claiming a body that its recorded `HEAD` response cannot carry
+  passed verification while `Evaluate` withheld it. The version-3 check now uses the same
+  `bodyCarried` rule, rejecting the contradiction with `shared.ErrValidation`; the stored record is
+  unchanged, and the legacy v2 path-only-empty and v1 proofs still verify.
+
+- **Packages pinned in custom Pipenv categories appear in the inventory.** Packages found only
+  in a custom `Pipfile.lock` category carry unknown deployment scope.
+
+- **A license-only scan no longer warns about vulnerability feeds it did not use (#1969).** A stale or
+  unreadable vulnerability-DB marker from a detection source no longer produces a freshness warning in
+  `--mode licenses` or after a failed SBOM producer, while full and vulnerability scans keep the warning.
+  The CLI also omits the semantic-taint "selected but NOT run here" and image-mode SAST-skipped notices
+  in license mode, where those stages are recorded as `not_selected` rather than attempted.
+
+- **The Swift `regex-from-input` compliant example uses a plain string literal.** The rule catalog
+  showed `#"^[A-Z]+$"#`, a raw string. The bundled Swift grammar parses raw strings unreliably in some
+  CGO builds, so the example intermittently failed the catalog's own syntax check. The example is now
+  `"^[A-Z]+$"`, which does not depend on raw-string parsing and still passes a literal pattern.
+
+- **HTML and DOCX report builders expose the compliance control mapping.** The SCA, External
+  assessment, and Internal assessment profiles select it by default. Retest can opt in.
+
+- **The pinned linter runs on Go 1.27 again (#2290).** CI pinned golangci-lint v2.13.2, which cannot
+  read Go 1.27 export data and stopped at the first package with a typecheck error, so no lint result was
+  possible after the move to Go 1.27. CI and `make lint` now name v2.16.0, and main is clean under it. The
+  nine findings it reported are fixed in code: the source-history scan now fails when `git cat-file`
+  exits cleanly after reading only part of the object id list, instead of leaving the unsent blobs
+  unscanned without an error, and three index and selector findings are rewritten so the bound is
+  explicit.
+
+- **A shell-quoted value that a program still reads as an option is reported as argument injection.**
+  `shlex.quote`, `pipes.quote` and `shlex.join` stop the shell from splitting a value, but the program
+  still receives it as one argument, so `os.system("git clone " + shlex.quote(url))` with
+  `url="--upload-pack=..."` makes git run the named command. The new Python rule
+  `python-quoted-option-injection` (CWE-88, medium) reports, in a file that handles requests, a
+  non-constant quoted value that stands alone as an argument before any `--` and is not the value of the
+  option before it, including each non-constant element of `shlex.join([...])`. An argument of `echo` is
+  not reported. `"git clone -- " + shlex.quote(url)`, a fixed `./` or
+  absolute prefix (also inside the quoting call, as in `shlex.quote("./" + name)`), an attached `--opt=` value and `"tar -f " + shlex.quote(p)` stay unreported. The
+  command-injection skip now reads a `shlex.join` list element by element, so a joined command for a plain
+  program is left to the new rule instead of being reported as CWE-78, and a joined command that starts a
+  shell, interpreter or runner is still reported. Any option without an attached value is read as taking
+  the next word, so `git clone -q <quoted>` is not reported.
+- Offline Go metadata no longer fails or changes with the caller's Go settings. The `go list` and `go mod graph` calls behind dependency edges now pin `GOEXPERIMENT` and `GO111MODULE` and clear `GOFIPS140` and the architecture levels, so an ambient `GOEXPERIMENT=bogus` or `GOFIPS140=bogus` (exit 2) or `GO111MODULE=off` (exit 1) no longer drops the graph to manifest-only. The full-scope cost runner strips the same settings, plus `GOFLAGS`, `GOWORK`, `GOTOOLCHAIN` and `GOENV`, from the measured child. Each session records `GOROOT`, `GOPATH` and `GOMODCACHE` as set and as the `go` executable resolves them, plus that executable's path and digest.
+
+- **Engagement exports offer both supported SPDX versions.** The dashboard lists SPDX 3.0.1
+  and legacy SPDX 2.3 separately and identifies CycloneDX as a JSON export.
+
+- **SPDX 3.0.1 exports define the Synapse creator agent.** Readers can resolve the document's
+  `createdBy` reference to a software agent in the same export. An export without packages
+  names that agent as its `rootElement` instead of writing `null`.
+
+- **The imported SBOM upgrade note keeps submitters paused for the whole reconciliation.** Step 1 said
+  to stop submitters before the upgrade but nothing said to keep them stopped. A CI job that pushes an
+  SBOM with `--push-sbom` between the digest check and the resubmission replaces the active import, so
+  the resubmitted job is admitted against a different document and no interface shows it afterwards.
+  The note now keeps every submitter, CI SBOM pushes included, paused until each recorded job is
+  reconciled, and a new "Resume submitters" step says when to restart them. A docs test checks both.
+
+- **Project Activity leaves unmeasured coverage and duplication out of trend charts.**
+  Measured zero still appears, and the chart explains when no measurements exist.
+
+- **SAST data-flow evidence is the same on every run.** When a sink, assignment or guard line used two
+  or more tainted variables, the analyzer picked whichever one Go's randomized map order visited first,
+  so the reported variable, source line, propagation steps and guard text could change between two scans
+  of the same file. The variable that occurs first on the line is now reported, ties broken by name, and
+  the guard closest to the sink wins. Taint semantics and confidence thresholds are unchanged.
+
+- **Project Comparison labels a change unavailable when either branch lacks a measurement.**
+  Two measured zero values still compare as equal.
+
 - **Ownership follows every installed copy of a split package.** When a Bun package version is installed
   as copies that reach different packages, each copy is its own graph node. A vulnerability in such a
   package was routed only to the lockfile's owners, because the ownership lookup asked the graph for the
   package identity rather than its copies. It now reads the introducers of every copy, including split
   introducers, and routes to their manifests. Packages with a single node resolve as before.
+
+- **A Bun workspace that requires a remote archive reports partial dependency coverage instead of complete (#2173).**
+  A `bun.lock` workspace declaring a direct HTTP(S) archive in required `dependencies` or
+  `devDependencies` now counts as omitted required coverage: the archive has no package version, so it
+  is never a component or edge, while pinned registry siblings keep their versions, digests, edges and
+  licenses. The warning names only the lock section and a bounded count (`1000+` at most), never the
+  locator. Dependency resolution is partial with `dependency_unresolved` and `--require-complete` exits
+  1; `--sbom` prints the stderr coverage summary. Optional, peer, workspace, git and registry requests
+  do not count, nor does an archive that a root `overrides` or `resolutions` entry replaces with a
+  registry version. The producer is now `ownsbom/0.30.0`, so an SBOM cached under 0.29.0 is regenerated.
+
+- **Project Activity shows incomplete quality gates as incomplete.** The timeline row and its
+  expanded gate evidence now show the same status.
+
 - **C/C++ reachability keeps member calls and aliased names it can tie to a declared type.** The source
   scanner reported only `ns::f(` and `new ns::T`, so `ns::T obj; obj.method()`, `ptr->method()` after
   `auto ptr = new ns::T`, a `std::unique_ptr<ns::T>` receiver, `namespace a = ns; a::f()`, `using ns::f; f()`
@@ -289,13 +1450,24 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   unknown type, names only `using namespace` could resolve, fields reached through another member and bare
   declarations stay unresolved. Matching remains raise-only. Unresolved calls are no longer silent: a member call on a
   receiver of unknown type, a member reached through another member, and a bare call only `using namespace` could
-  resolve are recorded with file and line, and a curated symbol such a call could reach now reads as unknown
-  (`cpp:unresolved_reference:<reason>`) instead of unreferenced. A proven reference still wins, and an unresolved call
-  never raises a finding on its own. Literal blanking is one forward pass, so a file of repeated digit
+  resolve are recorded with file and line, and a curated symbol such a call could reach carries
+  `cpp:unresolved_reference:<reason>` in the analyzer result and the reachability benchmark instead of reading as
+  unreferenced. The raise-only coordinator mints no claim from it, so the finding shows no verdict. A proven reference
+  still wins, and an unresolved call never raises a finding on its own. Literal blanking is one forward pass, so a file of repeated digit
   separators or unterminated raw-string openers is scanned in linear time (a 2 MiB adversarial file took
   minutes before), and an unterminated raw string runs to the end of the file as a compiler lexes it. A local
   whose type does not resolve (`Local s;`, a parameter, `auto s = make()`, `std::unique_ptr<Local> s`) now
-  shadows an outer `ns::A s`, so `s.close()` is recorded as unresolved instead of `ns::A::close`.
+  shadows an outer `ns::A s`, so `s.close()` is recorded as unresolved instead of `ns::A::close`. The same holds
+  for a structured binding, a lambda init-capture, a further declarator (`Other s, t;`), a `decltype` or
+  function-pointer declarator, and an operand spaced like an expression (`ns::kRate * s`). A declaration in a
+  condition, init-statement or brace-less control body is bound only in its own statement, a smart pointer
+  resolves its pointee only through `->`, and a bare (unqualified) call resolves through a using-declaration,
+  alias or typedef only within that declaration's braces, and not inside a class body or out-of-line member
+  function, where the name may be a member. An alias or typedef used as a declared type, a qualified call and a
+  namespace alias still resolve file-wide, so two classes that declare the same alias name for different types
+  can still borrow each other's. A template list in a declaration is bounded, so a crafted file can no longer
+  make the scan quadratic (128 KiB of `T<x y,` took 3 to 5 minutes), and a 2 MiB brace or semicolon flood peaks
+  at about 12 MiB instead of about 600 MiB.
 
 - **A container that inherits a root user from its pod is reported as running as root.**
   `kubernetes-run-as-root` read only the container securityContext, so a pod-level `runAsUser: 0` or
@@ -318,23 +1490,41 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `generic-command-injection-sink` rule (CWE-78) treated `os.system("ls " + shlex.quote(d))` the same
   as an unquoted concatenation. A command whose every dynamic operand goes through `shlex.quote`,
   `shlex.join` or `pipes.quote` is now skipped, for concatenation, `%` formatting, f-strings and
-  `shell=True`. A quoted operand never hides an unquoted one on the same line, and constant
-  `shell=True` commands and the `python-os-system` review hotspot are unchanged.
+  `shell=True`. The quoted value must be an argument of a plain command. It is still reported when it
+  is the command word (also after `VAR=value`, a redirection such as `2>&1`, or `!`, `{`, `if`, `while`,
+  `until`, `then`, `do`, `else`, `time` or `coproc`), the value of a `VAR=` prefix, or wrapped in further
+  quotes or a substitution, and when it goes to `.`/`source`, a shell, an interpreter or a program that
+  runs its input (`sh`, `bash`, `python`, `perl`, `node`, `awk`, `gdb`, `crontab`, `at`, ...), also
+  through a pipe or a process substitution and through a runner such as `env sh` or `sudo bash`, to a
+  code-running option (`find -exec`, `rsync -e` or `-avze`, `tar -I`, `--checkpoint-action`,
+  `tcpdump -z`, `--to-command=`, `--use-compress-program=`, `--rsh=`), to a runner such as `eval`,
+  `ssh`, `sudo`, `xargs`, `flock`, `strace` or `systemd-run`, or to a shell builtin that stores or
+  evaluates a value (`export`, `readonly`, `declare`, `typeset`, `local`, `trap`, `let`, `alias`,
+  `mapfile`, `readarray`, `enable`, `[[`). A quoted
+  operand never hides an unquoted one on the same line, and constant `shell=True` commands and the
+  `python-os-system` review hotspot are unchanged.
 - **Python digests declared non-security are no longer reported as weak cryptography.** A
   `hashlib.md5`, `hashlib.sha1` or `hashlib.new("md5"|"sha1", ...)` call that passes
   `usedforsecurity=False` (Python 3.9+) states the digest is a checksum or cache key, not a
   security control, and FIPS-restricted interpreters require that keyword for MD5 and SHA-1. The
   CWE-327 rules `weak-hash-md5`, `weak-hash-sha1`, `python-hashlib-md5`, `python-hashlib-sha1`,
-  `python-hashlib-new-md5` and `python-hashlib-new-sha1` now skip such a call. The same calls with
-  `usedforsecurity=True` or no keyword are still reported, a line that also holds an unflagged weak
-  digest is still reported, and password hashing (`password-md5-hash`, CWE-916) is unchanged.
+  `python-hashlib-new-md5` and `python-hashlib-new-sha1` now skip such a call. The keyword counts only
+  as the call's own argument with the bare value `False` closed by `,` or `)` on the same line: a
+  conditional value (also one continued on the next line), a nested call's keyword, or the text in a
+  string or comment does not exempt it. The same calls with `usedforsecurity=True` or no keyword are
+  still reported, a weak digest nested in the exempt call's arguments or elsewhere on the line is still
+  reported, and password hashing (`password-md5-hash`, CWE-916) is unchanged.
 - **Java queries built from string constants are no longer reported as SQL injection.**
   `java-sql-string-concat` and `generic-sql-dynamic-execute` matched any `"..." +` inside a JDBC call, so
   `stmt.executeQuery("SELECT name FROM " + TABLE)` with `private static final String TABLE = "users"` was
   reported twice as CWE-89. A Java file's query is now dropped only when every concatenated operand is a
-  literal or a `static final String` field initialised from literals, directly or through a local assigned
-  such an expression in the same method. A parameter, request value, non-final field, method call, a
-  constant initialised from a call, a parameter that shadows the constant, or a later `+=` still reports.
+  literal without `\u` escapes or a `static final String` field initialised from literals, directly or
+  through a local declared as `String` or `var` with such an expression in a block that encloses the call
+  and assigned nowhere else in that block, the query line included, with no `\u` escape in that range.
+  Every SQL execution call on the line, with or without a receiver, must be decided this way, and a call
+  whose own parenthesis does not close on the line keeps its finding. A parameter, request value,
+  non-final field, method call, a constant initialised from a call, a parameter or lambda parameter of
+  any type that shadows the constant, or any later assignment of the local still reports.
 
 - **Project grades say which required checks ran.** The API and worker Project analysis now runs the
   structural and bug checks through the confined `synapse-ast` runner, as the quality CLI does. Each
@@ -361,6 +1551,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   dependency resolution partial. Text and JSON output list the three counts, and a CycloneDX export prints
   them once on stderr. An incompatible installed version keeps its edge. The owned producer is now
   `ownsbom/0.27.0`, so an SBOM cached under 0.26.0 is regenerated.
+
+- **Report exports read fewer finding columns on PostgreSQL (#2158).** Generating a PDF, HTML or DOCX
+  report read every stored finding column and discarded the ones no report section, table or exhibit
+  uses. Reports now read a projection covering rendering plus the eligibility (evidence score,
+  proposer) and trace-validation fields the publication rule evaluates, through the same tenant,
+  cloud-observation filter, ordering and evidence gate, so the findings, ordering, rendered bytes and
+  refusal on failed evidence verification are unchanged. The returned rows are about a third smaller
+  on 500 and 1,001-row benchmarks, query counts are equal, and a corrupt stored source location is
+  refused exactly like on the full read. Other exports and transfers keep the full read.
 
 - **A Bun package installed twice with different peers is two graph nodes, so a path reaches only its own
   copy's peers (#2145).** The parser keyed every edge by the package URL, which merged the copies: two copies of
@@ -410,6 +1609,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   packages "are scanned on the same sync", but the scan is a separate job that may wait for a worker.
   The guidance now says the host appears after its first inventory and that package results follow
   from that scan, so a new host can show a queued scan first.
+
+- **The offline CVSS database builder reports output failures (#2338).** It prints success only after
+  writing, finalizing optional gzip compression, and closing the output file.
 
 - **`synapse-cli scan --sbom` names a failed required step on stderr.** A truncated lockfile and an empty
   project exported the same metadata-only CycloneDX document with nothing on stderr, so a CI job saving the
@@ -479,6 +1681,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   wrapped title, so neighbouring items and the next section no longer overlap. A token wider than its column,
   such as a long package reference, breaks at the column edge in the priority list and the findings table
   instead of running past the page edge. Every character stays in the PDF; only line breaks are added.
+
+- **Code-health CLI gates reject nonfinite thresholds (#2349).** Coverage and duplication commands exit `2`
+  for `NaN` or infinite percentages.
 
 - **A Project gate no longer passes an overall duplication limit without a duplication report (#2169).**
   An analysis imported with no duplication report now leaves `duplication_density` out of the gate
@@ -896,6 +2101,15 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   crawl stopped by a cancelled request still records its partial outcome: that one write runs on a
   context detached from the cancellation and bounded to 10 seconds. Complete crawls are unchanged.
 
+- **SBOM cache lookups fingerprint the workspace in one streaming pass (#2156).** The cache key now
+  hashes each regular file's relative path, size and modification time in walk order without
+  building, sorting and joining a full record list, cutting lookup allocations; lookups are also
+  slightly faster. Workspace walk or metadata errors and cancellation after the walk now abort the
+  key instead of risking a partial fingerprint, a cache hit is rechecked against cancellation, and
+  entries from the previous digest format miss until a fresh result is stored under the new key.
+  The key is still workspace metadata plus producer version, never file contents; an empty or
+  over-300,000-file tree still skips caching.
+
 - **Interrupted license scans of imported SBOMs can now resume after sealing (#1981).**
   The worker verifies the sealed run against the original job, SBOM, inventory generation,
   component details and license verdicts. It preserves finding statuses, assignees and newer
@@ -1188,6 +2402,19 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   mode now builds no detection source and opens no advisory database. `full` and `vulnerabilities` still stop
   with `no detection sources resolved` when none is available.
 
+- **`python-duplicate-dict-key` recognizes grouped, signed and escaped dictionary keys (#2107).**
+  The rule read key source text, so `{(0x20): a, 32: b}`, `{- 32: a, -32: b}` and
+  `{'\x61': a, 'a': b}` went unreported. It now evaluates the parsed key expression, unwrapping
+  grouping and nested unary numeric signs, folding signs into booleans, and decoding common, octal,
+  fixed-width hex and Unicode escapes in plain and Unicode-prefixed text literals, including
+  triple-quoted keys, while raw strings keep backslashes verbatim. Adjacent text literals are
+  joined after each part is decoded, and line breaks inside a key read as `\n` whatever the file's
+  line endings. Unsupported expressions and bare bytes or f-string literals stay unclassified. A
+  text key whose escapes cannot be decoded, or adjacent literals with such a part or a bytes or
+  f-string part, still matches only its identical source spelling, kept apart from decoded text;
+  only an interpolated part keeps such a key unclassified. In a file whose PEP 263 declaration names
+  an encoding other than UTF-8, text keys match only an identical spelling.
+
 - **The `full` image runs from a directory its user can write (#2061).** The target dropped to the
   `synapse` user without a `WORKDIR`, so the API ran from `/`. In in-memory mode the default
   `SYNAPSE_AUP_FILE` and `SYNAPSE_AUDIT_FILE` are relative (`data/...`), resolved under `/data`, and
@@ -1242,6 +2469,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   its audit delivery failed, even when that failure wraps a conflict or validation error. Startup refuses a pool with fewer than
   two connections, because the single-instance lock holds one. Evidence stays metadata only, and the server
   still only reads and proposes.
+
+- **A missing required pnpm selection scores dependency resolution partial (#2166).** When a pnpm
+  lock's own project declares a direct, nonoptional external package whose selected snapshot the lock
+  cannot supply, `dependency_resolution` now reports `partial` with `dependency_unresolved` and
+  `--require-complete` exits 1, while the packages the lock could read stay in the inventory with their
+  pinned confidence and license decisions. The per-generation flag is independent of warning text and
+  is never cached; optional-only, workspace-link and other-importer declarations remain complete.
 
 - **Queued agent detections keep the identity of the telemetry they came from (#1914).** The agent's
   detection queue stored a detection without any reference to the raw observations behind it, so a
@@ -1308,6 +2542,16 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
   A target that cannot be read at all still fails.
 
+- **The deployment guide explains how to account for pending imported SBOM license jobs during an
+  upgrade (#1980).** A scan of an imported SBOM (license-only, and also `full` or `vulnerabilities` with
+  an empty target) queued by a build without #1889 (commit 8daa08d7, in no release tag) carries no
+  admitted document digest and fails after the upgrade with
+  `admitted SBOM is no longer available for this scan`. The new "Upgrading with pending imported SBOM
+  license jobs" section of the deployment guide says how to pause, record the intended digest from the
+  artifact, reconcile each job, compare `GET /api/v1/engagements/{id}/sbom` before resubmitting, tell
+  a sealed run from a terminal job and a snapshot, and finalize explicitly with `If-Match`. The
+  imported-SBOM passages of the governed-assessment, troubleshooting and CLI guides link to it.
+
 - **Deletes that a foreign key blocks return a conflict on PostgreSQL 18.** PostgreSQL 18 reports an
   `ON DELETE RESTRICT` foreign key as SQLSTATE `23001` instead of `23503`, and the persistence layer
   mapped only `23503`. On a PostgreSQL 18 database, such as the staging RDS, deleting a project that an
@@ -1343,6 +2587,18 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   did before. A batch that commits while a pass runs waits for the rest of it and for the next one, up to
   two passes where it used to wait for one.
 
+- **Worker package builds check prerequisites before clearing staging output (#2329).** An unsupported
+  native Go target or an unusable required tool file leaves the previous staging directory intact.
+
+- **A versioned Go `replace` carries the replacement's recorded content checksum and effective source (#2175).**
+  A Go SBOM now records `GoModule.ContentModule` for a module supplied by a versioned `replace` from another
+  path or version, and a CycloneDX SBOM exports `synapse:go:module-content-h1:module` beside the recorded
+  `h1:` checksum. The `go.sum` checksum for the replacement coordinate is used only when the build selects
+  that replacement. A local or unresolved replacement keeps the checksum and source empty, and a version
+  raised beyond a version-specific replacement takes its own recorded checksum with no source. Selected
+  build lists supply effective replacements, so cached Go SBOMs regenerate after the bump to
+  `ownsbom/0.31.0`.
+
 - **A native worker host built from the package now starts its egress broker (#1559).** Nothing on
   the host set `net.ipv4.ip_forward=1`, which the broker requires, so on the staging AMI the broker hit
   its start limit 25 seconds after boot, the worker never ran its launch gate, and the health hook
@@ -1364,7 +2620,34 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   there the import is reported as ambiguous, where it used to resolve to the wrong version without any
   signal.
 
+- **`synapse-cli inventory help` inventories a directory named `help` (#2344).** The top-level `help`
+  command and explicit `-h` and `--help` flags still print usage.
+
 ### Security
+
+- **The diff of a project no longer returns text that the Code page does not show.** The Code page shows source
+  code only and never a file such as `.env`, but the diff route returned the changed lines of every file to anyone
+  who could view the project. The old version of a deleted configuration file could be opened too, and the route
+  for the latest analysis returned the stored diff. The server no longer returns this text, also for older
+  analyses, and new analyses do not store it. The Code page lists such a file as changed and says why its text is
+  missing. A file name such as `[.]env` can no longer record the lines of another file. **Action needed:** older analyses still hold the text in the
+  database and the artifact store, so replace a credential that was committed.
+
+- **DAST evidence and the audit log keep fewer private values from a target.** Evidence of verifier probes
+  and DAST scans could hold page text, cookies or tokens, and the audit log could hold path parameters such as
+  `;jsessionid=...`. New records leave these values out. A secret in a plain path segment or a parameter name
+  stays visible, and the URL submitted for approval is still recorded as it is. **Action needed:** older
+  records keep all these values. If you ran DAST scans or verifier probes with 0.5.0 or earlier, end the
+  sessions on the target, rotate the credentials and tokens that the scans could see, and restrict access to the
+  old evidence, backups and exports.
+  Do not edit or delete the records, because reports need an unbroken evidence chain. See
+  `docs/guide/dast.md`.
+
+- **`synapse-cli publish-source` keeps the project key and analysis id in one path segment (#2290).**
+  The publish and readback URLs joined both identifiers into the request path unescaped, so a `/` added a
+  segment and a `..` removed one, letting a crafted key reach another route on the Synapse API. Each
+  identifier is now escaped as a single segment, and a key or id that is exactly `.` or `..` is refused
+  before any request.
 
 - **Recon run records are bound to their engagement's tenant in storage (#2007).** `recon_runs` had no
   tenant column, and the PostgreSQL store read a run by id or by engagement on the raw pool with no
@@ -1376,16 +2659,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   id already stored for another tenant or engagement. The in-memory store matches. Forced row-level
   security on `recon_runs` follows in a later release, once no deployed binary reads it outside a
   bound tenant.
-- **The database enforces the tenant of every recon run (#2076).** Migration 0294 is the contract step
-  for 0289: `recon_runs.tenant_id` becomes NOT NULL and the table gets forced row-level security with the
-  standard tenant policy, so a query that forgets its tenant predicate reads nothing instead of every
-  tenant's run history. A run 0289 left without a tenant, because the engagement bridge had lost its row,
-  takes the tenant of its engagement. A run whose engagement still sits on the legacy empty tenant, which
-  row-level security denies, is deleted, with a notice. The composite engagement key stays NOT VALID, as
-  it does for `scan_runs`. Saving a run id that another tenant already holds is refused as a validation
-  error, the same answer a mismatched engagement gets, never as a raw database error. Upgrade order:
-  deploy the release that carries migration 0289 first, then this one. A binary from before 0289 reads
-  and writes `recon_runs` with no tenant bound, so it would see no runs and fail to record new ones.
+- **The database enforces the tenant of every recon run (#2076).** Deploy the release that
+  carries migration 0289 on every instance before upgrading to 0301. Earlier binaries cannot
+  read or write runs under forced row-level security. Migration 0301 repairs missing engagement
+  links, validates the composite foreign key and requires a tenant on every run. It aborts on
+  conflicting ownership and deletes only runs verified to belong to the legacy empty tenant.
+  A run ID already held by another tenant returns the same validation error as an engagement mismatch.
 - **synapse-mcp refuses a database role that bypasses row level security.** The API, the worker and
   the backfill tools already checked their runtime role at startup; synapse-mcp did not. Its finding and
   evidence reads filter by engagement and rely on row level security for the tenant boundary, so a

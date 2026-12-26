@@ -141,14 +141,19 @@ request of each request shape, and the repeated baseline of `sqli-boolean`, coun
 `max_requests` only. Each check stops on its first
 confirmation for a request shape, so a page with three vulnerable parameters yields one finding per
 check. The phase stops at 64 findings. A phase that stops early reports `incomplete` with a reason
-(`request_budget`, `request_not_authorized`, `request_failed`, `wall_clock`, `crawl_incomplete`) and
-keeps the proofs it already has. A crawl that stops at its page, request, or wall-clock budget is
-still probed, over the requests it reached. A crawl that lost its session or was refused is not, and
+(`request_budget`, `request_not_authorized`, `request_failed`, `wall_clock`, `crawl_incomplete`,
+`certificate_expired`, `certificate_not_yet_valid`, `certificate_mismatched`,
+`certificate_untrusted`) and keeps the proofs it already has. A crawl that stops at its page,
+request, or wall-clock budget is still probed, over the requests it reached. A crawl that lost its
+session or was refused is not, and
 the phase reports `crawl_incomplete`.
 
 Engagement reports (PDF, HTML and DOCX) list each recorded phase from the verified evidence chain:
 the sealed record id, the phase, `complete` or `incomplete`, the reason, and the active phase's
-request, insertion-point, skipped and proof counts. A complete passive phase appears with its proof
+request, insertion-point, skipped and proof counts. The preparation / check column splits the active
+phase's requests as stored. `1 / 0` means that only shared preparation was sent and no check ran.
+`unknown` means that the record has no usable split, as in records from before the split was stored.
+The stored outcome in the console shows the same split. A complete passive phase appears with its proof
 count. A passive crawl that stops early makes no claim, but the approver seals a
 `dast_passive_incomplete` record with the stop reason (`page_or_request_limit`, `wall_clock`,
 `context_cancelled`, `authentication_failed`, `login_request_failed`, `request_not_authorized`,
@@ -156,7 +161,10 @@ count. A passive crawl that stops early makes no claim, but the approver seals a
 `certificate_mismatched`, `certificate_untrusted`), the number of requests the crawl issued, and
 the number of discovered requests it did not issue. `authentication_failed` means the login response arrived and missed its
 success signal; it is the only reason that points at the credentials. A login that failed in transport
-for any other reason is `login_request_failed`. When the client rejects the target's certificate
+for any other reason is `login_request_failed`. `session_lost` means a response missed the success
+signal, or redirected out of scope, and logging in again did not restore the session. When neither the
+session check nor a new login gets a response, the reason is `request_failed`; a check that is refused
+before it is sent records `request_not_authorized`. When the client rejects the target's certificate
 during verification, the login, session check or request records the certificate category instead:
 `certificate_expired`, `certificate_not_yet_valid` (its validity period has not started),
 `certificate_mismatched` (the certificate names another host) or
@@ -204,6 +212,22 @@ The response is the pending approval. A different user decides it with
 different configuration digest and is refused. Credentials are vault references; a request carrying a
 `{{secret:...}}` placeholder or a plaintext value is rejected.
 
+The `target` host must be a DNS name. The scan helper's egress policy pins that name to the
+addresses it resolves to, so a URL whose host is an IP address cannot start. The proposal is refused
+with `400` and "DAST scan target must use a host name, not an IP address" before any approval is
+stored. The rule is the same for IPv4 (`http://203.0.113.50:8000/`), IPv6 (`http://[2001:db8::50]/`,
+with or without a zone, and IPv4-mapped forms) and the numeric IPv4 spellings a URL parser accepts
+(`2130706433`, `0x7f.0.0.1`). To scan a host you only know by address, add a DNS name that resolves
+to it to the engagement scope and scan that name; scope and authorization checks apply to the name
+as usual. A run whose body carries an address target is refused the same way before the helper is
+started.
+
+Verifier probes also require a host name. IP address proposals return `400` with
+"DAST verifier probe must use a host name, not an IP address" and store no approval.
+This also refuses address probes that previously worked without the egress broker,
+and refuses previously approved address probes before execution, with or without the broker.
+Add a DNS name for the host to the engagement scope and probe that name instead.
+
 The run response carries `active.findings`, one entry per sealed proof, with its judgment ID, its
 proof evidence ID, whether the verifier confirmed it, and `verify_error` when it did not.
 
@@ -237,6 +261,14 @@ Each guard below is enforced in code and covered by a test.
   approval argv binds the SHA-256 of the canonical configuration, and the run refuses an approval
   whose tool, action, risk, or digest differs. A passive-scan approval cannot run an active scan. The
   approval is single-use, and its consumption is sealed as `agent_approval_consumed`.
+- **Verifier probe approval.** A runtime verification probe becomes a `run_dast_verifier` /
+  `dast.safe_http_probe` action with `RiskIntrusive`, and follows the same separation-of-duties rule
+  as an active scan. The proposer is recorded in the persisted approval's session ID. The DAST decide
+  route answers `403` when the proposer approves their own probe, however often it is retried, and
+  records nothing. The proposer may still deny, which withdraws the probe. The run refuses an
+  approval its proposer decided, or one that does not name a proposer, before the probe is admitted,
+  so no packet is sent. The agent approval route does not decide DAST approvals at all. A probe
+  proposed before this rule names no proposer: propose it again.
 - **Scope and authorization window.** The safety gate authorizes the target against engagement
   scope, the authorization window, and the rules of engagement when the run is admitted. Active
   scans have their own rules-of-engagement tool class, `dast_active`, so an engagement whose
@@ -244,26 +276,42 @@ Each guard below is enforced in code and covered by a test.
   service authorizes it again immediately before the helper starts (`phase=active_preflight`). The
   helper then asks the parent to authorize every request, including each active probe, over a pipe
   separate from its input; the parent runs the same execution guard. A refusal stops the phase. Every
-  decision, allowed or denied, is written to the audit log.
+  decision, allowed or denied, is written to the audit log. There a path parameter such as
+  `;jsessionid=...` reads `;[REDACTED]`. The URL that a person submits for approval is recorded as it is,
+  so do not put a secret in it.
 - **Origin.** The helper probes only the crawl origin. It refuses any probe whose host differs, or
   whose path is denied, before the request exists. Cross-origin forms are never insertion points.
 - **Execution.** The helper runs as an argv-only tool through the sandbox runner with the
   engagement's egress policy. Credentials reach it only as `SYNAPSE_DAST_SECRET_*` placeholders that
   the sandbox vault resolves.
-- **Redaction.** Before any excerpt is cut, the helper redacts the whole response: `key=value`
-  secrets (`authorization`, `cookie`, `token`, `secret`, `password`, `session`), its own credential
-  values in raw, base64, and hex forms (`internal/platform/redact`), and URL userinfo. Any crawled
-  field value of eight bytes or more that the page echoes is replaced with `[ORIGINAL]`. In the
-  recorded request every sibling value is `[REDACTED]`, and the probed parameter's crawled value is
+- **Redaction.** A proof keeps only the text that matched the check, such as the marker element or the
+  database error phrase, and nothing else of the page. A recorded `Location` keeps its host, path and
+  query names. The helper still redacts both for `key=value` secrets (`authorization`, `cookie`, `token`,
+  `secret`, `password`, `session`), its own credential values in raw, base64, and hex forms
+  (`internal/platform/redact`), and URL userinfo. When the path or a query name of a `Location` holds one
+  of these, or a crawled field value of eight bytes or more, only its scheme and host are kept, with the
+  path `/[REDACTED]`. In the recorded request every sibling value is `[REDACTED]`, and the probed parameter's crawled value is
   `[ORIGINAL]`, so a payload built from it reads `[ORIGINAL]'`. The workflow refuses to seal a proof
   that still carries URL credentials or a malformed endpoint or parameter name. The session evidence
-  record keeps only the active phase's counts; proofs are sealed one by one after those checks.
+  record keeps only the active phase's counts; proofs are sealed one by one after those checks. Sealed
+  endpoints carry no path parameter such as `;jsessionid=`, so active findings that differ only in one, such
+  as `/orders;view=open` and `/orders;view=closed`, are one finding. A source map named `app;v=2.js.map` is
+  recorded as `app;[REDACTED].map`. The session record also redacts every query
+  value and replaces each page excerpt with `[REDACTED]`; the body hash stays. Parameter names, header
+  names and plain path segments are kept, so a secret placed there, such as `/reset/<token>` or
+  `?<token>`, stays visible in evidence.
+- **Verifier probe evidence.** The sealed result of a runtime verification probe keeps the status, the
+  body hash and whether the approved marker matched. A `GET` body is recorded only as `[REDACTED]`. A
+  `HEAD` response keeps the header names; `Strict-Transport-Security` is reduced to `valid`, `disabled`
+  or `malformed`, `Set-Cookie` to its `Secure`, `HttpOnly` and `SameSite` state, and every other value is
+  `[REDACTED]`. Records sealed earlier are not rewritten.
 - **Evidence.** Each proof is sealed as `dast_active_proof` by `system:dast-engine`, and the active
   summary as `dast_active_proofs` by the approver. Both enter the engagement's hash-chained evidence.
 - **Judgments.** Each sealed proof becomes a proposed `CapDAST` judgment from `system:dast-engine`.
   The verifier, `system:dast-verifier`, reloads the sealed record and re-derives the check's
   predicate from it: the hash, the closed payload template, the parameter the payload was sent in,
-  the redaction of sibling values, and the check-specific condition. Only a proof that passes is
+  the redaction of sibling values, that each excerpt can come from the recorded response body, and
+  the check-specific condition. Only a proof that passes is
   confirmed through `dastverifier`. A proof that fails stays a proposed judgment and never projects to
   a finding. The proposer never confirms its own claim. The verifier checks the sealed record for
   consistency; it does not replay the request, so a compromised helper could still forge a
@@ -276,6 +324,27 @@ Each guard below is enforced in code and covered by a test.
   egress grant issuer, so a native worker cannot obtain a grant for it either. With the opt-in, a
   `SYNAPSE_ENV` of `development`, `dev`, `local`, `test`, or `ci` enables the suite when the sandbox
   can enforce egress.
+
+## Evidence and audit records from older versions
+
+Version 0.5.0 and earlier, and builds of `main` whose changelog has no entry "DAST evidence and the audit log
+keep fewer private values from a target", could store private values from a target:
+
+- Evidence of verifier probes and of passive or active DAST scans could hold parts of a response, such as page
+  text, cookies or tokens, and path parameters of URLs, such as `;jsessionid=...`.
+- The audit log could hold the same path parameters.
+
+An upgrade does not change these records. Evidence and audit records are append-only and hash-chained, so do not
+edit or delete them: a report fails when its evidence chain does not verify.
+
+If you ran DAST scans or verifier probes with such a version:
+
+1. End the sessions that the scans used on the target.
+2. Rotate the test credentials, and any token or key that the scanned pages or responses could show.
+3. Restrict access to the old evidence, and to backups, reports and exports made from it.
+
+A search for secrets in old evidence is not a reliable check. The older versions removed only values under known
+names and the scan's own credentials, so a search by name misses the same values.
 
 ## Limits
 

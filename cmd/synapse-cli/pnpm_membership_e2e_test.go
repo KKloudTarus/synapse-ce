@@ -24,6 +24,9 @@ import (
 
 const membershipSubject = "pkg:npm/fixture@1.0.0"
 
+// workspaceMemberX is the graph node of the packages/x workspace member, named by its manifest path.
+const workspaceMemberX = "synapse:pnpm-workspace:packages%2Fx%2Fpackage.json"
+
 // rootGroup is the scope and optionality a direct child was declared under.
 type rootGroup struct {
 	Scope    string
@@ -149,10 +152,11 @@ snapshots:
 		},
 	},
 	{
-		name:     "scoped",
-		manifest: `{"name":"fixture","version":"1.0.0","dependencies":{"a":"1.0.0"},"devDependencies":{"c":"1.0.0"},"optionalDependencies":{"b":"1.0.0"}}`,
+		name: "scoped",
+		// Each group declares a different request, so a request attached to the wrong child is visible.
+		manifest: `{"name":"fixture","version":"1.0.0","dependencies":{"a":"^1.0.0"},"devDependencies":{"c":"1.0.x"},"optionalDependencies":{"b":"~1.0.0"}}`,
 		npmLock: `{"name":"fixture","version":"1.0.0","lockfileVersion":3,"requires":true,"packages":{
-"":{"name":"fixture","version":"1.0.0","dependencies":{"a":"1.0.0"},"devDependencies":{"c":"1.0.0"},"optionalDependencies":{"b":"1.0.0"}},
+"":{"name":"fixture","version":"1.0.0","dependencies":{"a":"^1.0.0"},"devDependencies":{"c":"1.0.x"},"optionalDependencies":{"b":"~1.0.0"}},
 "node_modules/a":{"version":"1.0.0","dependencies":{"b":"1.0.0"}},
 "node_modules/b":{"version":"1.0.0"},
 "node_modules/c":{"version":"1.0.0","dev":true,"dependencies":{"b":"1.0.0"}}}}`,
@@ -163,15 +167,15 @@ importers:
   .:
     dependencies:
       a:
-        specifier: 1.0.0
+        specifier: ^1.0.0
         version: 1.0.0
     devDependencies:
       c:
-        specifier: 1.0.0
+        specifier: 1.0.x
         version: 1.0.0
     optionalDependencies:
       b:
-        specifier: 1.0.0
+        specifier: ~1.0.0
         version: 1.0.0
 
 ` + pnpmPackagesABC + `
@@ -216,8 +220,9 @@ func writeMembershipFiles(t *testing.T, dir string, files map[string]string) {
 type membershipReport struct {
 	SBOM *struct {
 		Components []struct {
-			Version string
-			PURL    string
+			Version       string
+			PURL          string
+			DependencyRef string
 		}
 		Dependencies []struct {
 			Ref         string
@@ -225,11 +230,14 @@ type membershipReport struct {
 			ProjectRoot bool
 			Scope       string
 			Optional    bool
+			// RequestedRanges maps each child of the row to the request it was declared with.
+			RequestedRanges map[string]string
 		}
 	} `json:"sbom"`
 	EngineOutcomes []struct {
 		Engine    string `json:"engine"`
 		Execution string `json:"execution"`
+		Coverage  string `json:"coverage"`
 		Reason    string `json:"reason"`
 	} `json:"engine_outcomes"`
 	SourceWarnings []string `json:"source_warnings"`
@@ -250,7 +258,12 @@ func parseJSONMembership(out []byte) (memberGraph, membershipReport, []string) {
 	}
 	var problems []string
 	for _, c := range report.SBOM.Components {
-		g.versions[c.PURL] = c.Version
+		// A workspace member or split package copy is a graph node under its DependencyRef.
+		ref := c.DependencyRef
+		if ref == "" {
+			ref = c.PURL
+		}
+		g.versions[ref] = c.Version
 	}
 	children := map[string]map[string]bool{}
 	for _, row := range report.SBOM.Dependencies {
@@ -289,6 +302,40 @@ func parseJSONMembership(out []byte) (memberGraph, membershipReport, []string) {
 		g.pairs[parent] = slices.Sorted(maps.Keys(set))
 	}
 	return g, report, problems
+}
+
+// requestedRangeDiffs checks the metadata of each direct link in the native report: every project-root row
+// carries, for each of its children, exactly the request the manifest declared for that child.
+func requestedRangeDiffs(report membershipReport, manifest string) []string {
+	var declared struct {
+		Dependencies, DevDependencies, OptionalDependencies map[string]string
+	}
+	if err := json.Unmarshal([]byte(manifest), &declared); err != nil {
+		return []string{"decode manifest: " + err.Error()}
+	}
+	requests := map[string]string{}
+	for _, group := range []map[string]string{declared.Dependencies, declared.DevDependencies, declared.OptionalDependencies} {
+		for name, request := range group {
+			requests[pkg(name)] = request
+		}
+	}
+	if report.SBOM == nil {
+		return nil
+	}
+	var diffs []string
+	for _, row := range report.SBOM.Dependencies {
+		if !row.ProjectRoot {
+			continue
+		}
+		want := map[string]string{}
+		for _, child := range row.DependsOn {
+			want[child] = requests[child]
+		}
+		if !maps.Equal(row.RequestedRanges, want) {
+			diffs = append(diffs, fmt.Sprintf("requested ranges of the %s/optional=%t root row = %v, want %v", row.Scope, row.Optional, row.RequestedRanges, want))
+		}
+	}
+	return diffs
 }
 
 // parseCycloneDXMembership reads the exported graph. CycloneDX carries one row per parent with all its
@@ -462,6 +509,9 @@ func TestCLIPnpmAndNpmProjectMembership(t *testing.T) {
 				if diffs := diffMembership(got, c.want, true); len(diffs) > 0 {
 					t.Errorf("%s --json: %v", c.name, diffs)
 				}
+				if diffs := requestedRangeDiffs(report, c.manifest); len(diffs) > 0 {
+					t.Errorf("%s --json: %v", c.name, diffs)
+				}
 				assertMatchingUnselected(t, c.name, report)
 				native.add(got, c.want)
 
@@ -517,17 +567,69 @@ func assertMatchingUnselected(t *testing.T, label string, report membershipRepor
 
 const missingSnapshotNote = "pnpm dependency zz@9.9.9 has no matching snapshot, scope unknown"
 
+// Stderr lines the CLI prints when a required dependency could not be resolved. The CycloneDX document
+// carries no coverage field, so for the --sbom run these lines are the disclosure.
+const (
+	partialCoverageLine  = "synapse-cli: engine coverage partial: 2 of 3 required engine(s) completed"
+	unresolvedResolution = "synapse-cli:   incomplete: dependency_resolution completed (dependency_unresolved), coverage partial"
+)
+
+// missingSnapshotNotes returns the stderr lines that report a declaration without a snapshot.
+func missingSnapshotNotes(stderr string) []string {
+	var notes []string
+	for _, line := range strings.Split(stderr, "\n") {
+		if strings.Contains(line, "has no matching snapshot") {
+			notes = append(notes, line)
+		}
+	}
+	return notes
+}
+
+// checkMissingDeclarationDisclosure checks one run's stderr: the missing-snapshot fixture must name zz@9.9.9
+// once in a bounded line and report partial dependency resolution; every other control prints neither.
+func checkMissingDeclarationDisclosure(t *testing.T, format, stderr string, wantNote bool) {
+	t.Helper()
+	notes := missingSnapshotNotes(stderr)
+	switch {
+	case wantNote && len(notes) != 1:
+		t.Errorf("%s: missing-declaration notes on stderr = %d, want 1:\n%s", format, len(notes), stderr)
+	case !wantNote && len(notes) != 0:
+		t.Errorf("%s: spurious missing-declaration note on stderr:\n%s", format, stderr)
+	}
+	for _, line := range notes {
+		if !strings.HasSuffix(line, missingSnapshotNote) || len(line) > 200 {
+			t.Errorf("%s: missing-declaration note = %q, want one bounded line ending %q", format, line, missingSnapshotNote)
+		}
+	}
+	lines := strings.Split(stderr, "\n")
+	if wantNote {
+		if !slices.Contains(lines, partialCoverageLine) {
+			t.Errorf("%s: no partial coverage diagnostic %q on stderr:\n%s", format, partialCoverageLine, stderr)
+		}
+		if !slices.Contains(lines, unresolvedResolution) {
+			t.Errorf("%s: no unresolved dependency_resolution line %q on stderr:\n%s", format, unresolvedResolution, stderr)
+		}
+		return
+	}
+	// --json always prints the coverage line ("engine coverage complete: ..."); a complete control must not
+	// print the partial form or name an incomplete engine. --sbom prints the line only when incomplete.
+	if strings.Contains(stderr, "engine coverage partial") || strings.Contains(stderr, "incomplete: ") {
+		t.Errorf("%s: complete control reported incomplete coverage:\n%s", format, stderr)
+	}
+	if format == "--sbom" && strings.Contains(stderr, "engine coverage") {
+		t.Errorf("%s: complete control printed a coverage diagnostic:\n%s", format, stderr)
+	}
+}
+
 // TestCLIPnpmMembershipControls covers the pnpm conditions around project membership:
 //
 //   - a workspace member's declarations stay off the document subject;
-//   - a declaration with no snapshot is not exported as a package or a root child, and the --json run names
-//     it once, in one bounded line, both on stderr and in the report's source_warnings;
-//   - a genuinely empty importer and a legacy lock with no importer field produce no root and no
-//     missing-declaration note.
-//
-// The CycloneDX run of the missing-snapshot fixture prints no note today: the run records complete
-// coverage, and the export closes with a diagnostic only when coverage is incomplete. This test does not
-// pin that silence; it checks only that the export does not fabricate the missing package.
+//   - a declaration with no snapshot is not exported as a package or a root child; the --json document
+//     records it in source_warnings and as partial dependency resolution (dependency_unresolved), and both
+//     the --json and the --sbom run disclose it on stderr: one bounded line naming it, plus the partial
+//     engine coverage diagnostic;
+//   - a workspace control, a genuinely empty importer and a legacy lock with no importer field produce no
+//     missing-declaration note and no coverage diagnostic in either format.
 func TestCLIPnpmMembershipControls(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds the CLI")
@@ -574,10 +676,11 @@ snapshots:
   c@1.0.0: {}
 `,
 			},
+			// The member is its own node and owns its declaration; only the root's stays on the subject.
 			want: memberGraph{
-				versions: threeVersions(),
+				versions: map[string]string{pkg("a"): "1.0.0", pkg("b"): "1.0.0", pkg("c"): "1.0.0", workspaceMemberX: "2.0.0"},
 				direct:   map[string][]rootGroup{pkg("a"): {{Scope: "production"}}},
-				pairs:    map[string][]string{pkg("a"): {pkg("b")}},
+				pairs:    map[string][]string{pkg("a"): {pkg("b")}, workspaceMemberX: {pkg("c")}},
 			},
 		},
 		{
@@ -664,6 +767,9 @@ packages:
 			if diffs := diffMembership(got, c.want, true); len(diffs) > 0 {
 				t.Errorf("--json: %v", diffs)
 			}
+			if diffs := requestedRangeDiffs(report, c.files["package.json"]); len(diffs) > 0 {
+				t.Errorf("--json: %v", diffs)
+			}
 			// The note must survive into the stored report, not only the terminal: source_warnings is what
 			// a reader of the JSON document (and the server import) sees.
 			stored := 0
@@ -681,21 +787,21 @@ packages:
 			case !c.wantNote && stored != 0:
 				t.Errorf("spurious missing-declaration warning in source_warnings: %q", report.SourceWarnings)
 			}
-			notes := 0
-			for _, line := range strings.Split(stderr, "\n") {
-				if strings.Contains(line, "has no matching snapshot") {
-					notes++
-					if !strings.HasSuffix(line, missingSnapshotNote) || len(line) > 200 {
-						t.Errorf("missing-declaration note = %q, want one bounded line ending %q", line, missingSnapshotNote)
-					}
+			// The stored document scores the miss as partial dependency resolution, not only as a warning.
+			resolution, found := "", false
+			for _, o := range report.EngineOutcomes {
+				if o.Engine == "dependency_resolution" {
+					resolution, found = o.Execution+"/"+o.Coverage+"/"+o.Reason, true
 				}
 			}
-			switch {
-			case c.wantNote && notes != 1:
-				t.Errorf("missing-declaration notes on stderr = %d, want 1:\n%s", notes, stderr)
-			case !c.wantNote && notes != 0:
-				t.Errorf("spurious missing-declaration note on stderr:\n%s", stderr)
+			wantResolution := "completed/complete/"
+			if c.wantNote {
+				wantResolution = "completed/partial/dependency_unresolved"
 			}
+			if !found || resolution != wantResolution {
+				t.Errorf("--json dependency_resolution outcome = %q (recorded %v), want %q", resolution, found, wantResolution)
+			}
+			checkMissingDeclarationDisclosure(t, "--json", stderr, c.wantNote)
 
 			bom, stderr, code := runOfflineLicenseScan(t, bin, work, project, "", "--sbom")
 			if code != 0 {
@@ -705,9 +811,11 @@ packages:
 			if len(problems) > 0 {
 				t.Fatalf("--sbom graph: %v", problems)
 			}
+			// The export never fabricates zz@9.9.9 as a package or a root child (want omits it).
 			if diffs := diffMembership(gotBOM, c.want, false); len(diffs) > 0 {
 				t.Errorf("--sbom: %v", diffs)
 			}
+			checkMissingDeclarationDisclosure(t, "--sbom", stderr, c.wantNote)
 		})
 	}
 }
@@ -780,6 +888,43 @@ func TestCycloneDXMembershipParserRejectsBrokenDocuments(t *testing.T) {
 	for name, deps := range broken {
 		t.Run(name, func(t *testing.T) {
 			if _, _, problems := parseCycloneDXMembership(doc(deps)); len(problems) == 0 {
+				t.Fatal("broken document not reported")
+			}
+		})
+	}
+}
+
+// TestJSONMembershipParserRejectsBrokenDocuments checks the native report checks themselves: a dangling
+// reference, a project-root row naming another subject, and a direct link whose request was dropped or
+// attached to the wrong child must each be reported.
+func TestJSONMembershipParserRejectsBrokenDocuments(t *testing.T) {
+	const manifest = `{"name":"fixture","version":"1.0.0","dependencies":{"a":"^1.0.0"},"optionalDependencies":{"b":"~1.0.0"}}`
+	doc := func(deps string) []byte {
+		return []byte(`{"sbom":{"Components":[{"Version":"1.0.0","PURL":"pkg:npm/a@1.0.0"},{"Version":"1.0.0","PURL":"pkg:npm/b@1.0.0"}],
+"Dependencies":` + deps + `}}`)
+	}
+	check := func(deps string) []string {
+		_, report, problems := parseJSONMembership(doc(deps))
+		return append(problems, requestedRangeDiffs(report, manifest)...)
+	}
+	valid := `[{"Ref":"pkg:npm/fixture@1.0.0","ProjectRoot":true,"Scope":"production","DependsOn":["pkg:npm/a@1.0.0"],"RequestedRanges":{"pkg:npm/a@1.0.0":"^1.0.0"}},
+{"Ref":"pkg:npm/fixture@1.0.0","ProjectRoot":true,"Scope":"production","Optional":true,"DependsOn":["pkg:npm/b@1.0.0"],"RequestedRanges":{"pkg:npm/b@1.0.0":"~1.0.0"}},
+{"Ref":"pkg:npm/a@1.0.0","DependsOn":["pkg:npm/b@1.0.0"]}]`
+	if problems := check(valid); len(problems) != 0 {
+		t.Fatalf("valid document reported: %v", problems)
+	}
+	broken := map[string]string{
+		"dangling root child": `[{"Ref":"pkg:npm/fixture@1.0.0","ProjectRoot":true,"DependsOn":["pkg:npm/zz@1.0.0"],"RequestedRanges":{"pkg:npm/zz@1.0.0":""}}]`,
+		"dangling parent":     `[{"Ref":"pkg:npm/zz@1.0.0","DependsOn":["pkg:npm/a@1.0.0"]}]`,
+		"dangling child":      `[{"Ref":"pkg:npm/a@1.0.0","DependsOn":["pkg:npm/zz@1.0.0"]}]`,
+		"root row names another subject": `[{"Ref":"pkg:npm/other@1.0.0","ProjectRoot":true,"Scope":"production","DependsOn":["pkg:npm/a@1.0.0"],
+"RequestedRanges":{"pkg:npm/a@1.0.0":"^1.0.0"}}]`,
+		"request dropped":          `[{"Ref":"pkg:npm/fixture@1.0.0","ProjectRoot":true,"Scope":"production","DependsOn":["pkg:npm/a@1.0.0"]}]`,
+		"request on another child": `[{"Ref":"pkg:npm/fixture@1.0.0","ProjectRoot":true,"Scope":"production","DependsOn":["pkg:npm/a@1.0.0"],"RequestedRanges":{"pkg:npm/a@1.0.0":"~1.0.0"}}]`,
+	}
+	for name, deps := range broken {
+		t.Run(name, func(t *testing.T) {
+			if problems := check(deps); len(problems) == 0 {
 				t.Fatal("broken document not reported")
 			}
 		})

@@ -30,7 +30,12 @@ func lockAttackPathBindings(ctx context.Context, tx pgx.Tx, tenantID, engagement
 
 var _ ports.AttackPathStore = (*AttackPathStore)(nil)
 
-func (s *AttackPathStore) ReplaceBindings(ctx context.Context, tenantID, engagementID, producer shared.ID, bindings []attackpath.Binding) error {
+func (s *AttackPathStore) ReplaceBindings(ctx context.Context, tenantID, engagementID, producer shared.ID, bindings []attackpath.Binding, keep ...shared.ID) error {
+	// Never nil: SQL NULL would keep every binding.
+	kept := make([]string, 0, len(keep))
+	for _, id := range keep {
+		kept = append(kept, id.String())
+	}
 	bindings, err := validBindings(tenantID, engagementID, producer, bindings)
 	if err != nil {
 		return err
@@ -39,7 +44,7 @@ func (s *AttackPathStore) ReplaceBindings(ctx context.Context, tenantID, engagem
 		if err := lockAttackPathBindings(ctx, tx, tenantID, engagementID, producer); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `DELETE FROM attack_path_edges WHERE tenant_id=$1 AND engagement_id=$2 AND producer=$3`, tenantID.String(), engagementID.String(), producer.String()); err != nil {
+		if _, err := tx.Exec(ctx, `DELETE FROM attack_path_edges WHERE tenant_id=$1 AND engagement_id=$2 AND producer=$3 AND to_id <> ALL($4)`, tenantID.String(), engagementID.String(), producer.String(), kept); err != nil {
 			return fmt.Errorf("delete attack path bindings: %w", err)
 		}
 		for _, b := range bindings {

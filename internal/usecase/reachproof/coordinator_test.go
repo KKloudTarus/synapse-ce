@@ -3,8 +3,13 @@ package reachproof
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/judgment"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
@@ -20,6 +25,7 @@ type fakeAnalyzer struct {
 	err           error
 	noEntrypoints bool
 	blind         []string // analysis-wide blind constructs (EPIC #1042 #1065)
+	complete      bool     // the source scan read every file
 }
 
 func TestPythonTier2UsesDistinctSemanticProofActors(t *testing.T) {
@@ -44,7 +50,7 @@ func (f fakeAnalyzer) Analyze(context.Context, string, []string) (*reachability.
 	if f.noEntrypoints {
 		entry = nil
 	}
-	return &reachability.Analysis{Results: f.res, Entrypoints: entry, BlindConstructs: f.blind}, nil
+	return &reachability.Analysis{Results: f.res, Entrypoints: entry, BlindConstructs: f.blind, SourceComplete: f.complete}, nil
 }
 
 type proposeCall struct {
@@ -132,6 +138,33 @@ func TestRecordReachableMintsConfirmedTier2(t *testing.T) {
 	}
 }
 
+// A path whose text exceeds the rationale limit still gives a valid verdict, and the claim keeps every frame.
+func TestRecordBoundsTheRationaleOfALongPath(t *testing.T) {
+	path := make([]string, 128)
+	for i := range path {
+		path[i] = "app.main" + strings.Repeat("é", 40)
+	}
+	path[127] = "dep.vuln"
+	rec := &fakeRecorder{}
+	c := newCoord(t, fakeAnalyzer{res: []reachability.Result{{Symbol: "dep.vuln", Reachable: true, Path: path}}}, rec)
+	if _, err := c.Record(context.Background(), "eng-1", "/work", []ports.ReachabilitySubject{{FindingID: "f1", Symbols: []string{"dep.vuln"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.verifies) != 1 || len(rec.proposes) != 1 {
+		t.Fatalf("proposed %d, verified %d, want one each", len(rec.proposes), len(rec.verifies))
+	}
+	got := rec.verifies[0]
+	if err := (verdict.Verdict{Verifier: got.verifier, Score: got.score, Rationale: got.rationale}).Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if !utf8.ValidString(got.rationale) || !strings.HasSuffix(got.rationale, "...") || !strings.Contains(got.rationale, "reachable via app.main") {
+		t.Fatalf("rationale = %q", got.rationale)
+	}
+	if !slices.Equal(rec.proposes[0].claim.Path, path) {
+		t.Fatal("the claim lost path frames")
+	}
+}
+
 // TestRecordNotReachable: a successful build that doesn't reach the symbol mints a definitive Tier-2
 // not-reachable judgment (distinct from no-coverage).
 func TestRecordNotReachable(t *testing.T) {
@@ -152,6 +185,7 @@ func TestRecordNotReachable(t *testing.T) {
 func TestSupersedesPriorTier15(t *testing.T) {
 	audit := &fakeAudit{}
 	prior := judgment.Judgment{
+		State: judgment.StateConfirmed, EvidenceScore: verdict.DeterministicProofScore,
 		ID: "old1", Capability: judgment.CapReachability, SubjectKind: judgment.SubjectFinding, SubjectID: "f1",
 		Claim: judgment.ReachabilityClaim{Reachable: judgment.NotReachable, Tier: judgment.Tier1_5, Confidence: 60},
 	}
@@ -176,6 +210,7 @@ func TestSupersedesPriorTier15(t *testing.T) {
 // rank) – no propose/verify, no churn.
 func TestDoesNotChurnSameTier(t *testing.T) {
 	prior := judgment.Judgment{
+		State: judgment.StateConfirmed, EvidenceScore: verdict.DeterministicProofScore,
 		ID: "old1", Capability: judgment.CapReachability, SubjectKind: judgment.SubjectFinding, SubjectID: "f1",
 		Claim: judgment.ReachabilityClaim{Reachable: judgment.Reachable, Tier: judgment.Tier2, Confidence: 90},
 	}
@@ -276,6 +311,7 @@ func TestJVMNotReachableNeverPromotes(t *testing.T) {
 // for the same finding mints nothing (no churn, no downgrade of a stronger proof).
 func TestJVMVerdictDoesNotSupersedeStrongerPrior(t *testing.T) {
 	rec := &fakeRecorder{prior: []judgment.Judgment{{
+		State: judgment.StateConfirmed, EvidenceScore: verdict.DeterministicProofScore,
 		ID: "prior", Capability: judgment.CapReachability, SubjectKind: judgment.SubjectFinding, SubjectID: "f1",
 		// A genuine Tier-2 call-graph proof (recorded entry points); a JVM Tier-1.5 verdict must not
 		// supersede it. An UNPROVEN Tier-2 negative would carry no authority, so mark this one proven.
@@ -294,16 +330,15 @@ func TestJVMVerdictDoesNotSupersedeStrongerPrior(t *testing.T) {
 	}
 }
 
-// TestSkipUnresolvedSubjectsMintsNothingForUnknown: a build-aware coordinator with
-// WithSkipUnresolvedSubjects leaves the prior tier standing (mints nothing) when the analyzer returns NO
-// result for a subject, so an UNKNOWN subject can never become a false not_affected.
-func TestSkipUnresolvedSubjectsMintsNothingForUnknown(t *testing.T) {
+// TestUnresolvedSubjectMintsNothing: the prior tier stands when the analyzer returns NO result for a subject, so an
+// UNKNOWN subject can never become a false not_affected.
+func TestUnresolvedSubjectMintsNothing(t *testing.T) {
 	rec := &fakeRecorder{}
-	c := newCoord(t, fakeAnalyzer{res: []reachability.Result{{Symbol: "decided.dep", Reachable: false}}}, rec).
-		WithSkipUnresolvedSubjects()
+	c := newCoord(t, fakeAnalyzer{res: []reachability.Result{{Symbol: "decided.dep", Reachable: false}}}, rec)
 	n, err := c.Record(context.Background(), "eng-1", "/work", []ports.ReachabilitySubject{
 		{FindingID: "f-decided", Symbols: []string{"decided.dep"}}, // analyzer decided: not reachable
 		{FindingID: "f-unknown", Symbols: []string{"unknown.dep"}}, // analyzer returned no result: UNKNOWN
+		{FindingID: "f-empty"}, // nothing was asked
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -319,22 +354,6 @@ func TestSkipUnresolvedSubjectsMintsNothingForUnknown(t *testing.T) {
 	}
 }
 
-// TestUnresolvedSubjectDefaultsNotReachableWithoutFlag: without the flag the legacy behaviour holds (a
-// subject with no result is treated not-reachable), so the change does not alter the other languages.
-func TestUnresolvedSubjectDefaultsNotReachableWithoutFlag(t *testing.T) {
-	rec := &fakeRecorder{}
-	c := newCoord(t, fakeAnalyzer{res: nil}, rec) // analyzer returned no results at all
-	n, err := c.Record(context.Background(), "eng-1", "/work", []ports.ReachabilitySubject{
-		{FindingID: "f1", Symbols: []string{"dep.vuln"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n != 1 || len(rec.proposes) != 1 || rec.proposes[0].claim.Reachable != judgment.NotReachable {
-		t.Fatalf("without the flag an unresolved subject must default not-reachable; n=%d proposes=%+v", n, rec.proposes)
-	}
-}
-
 func TestDotNetTier1UsesDistinctProofActors(t *testing.T) {
 	proposer, verifier, label := actorsFor(judgment.Tier1, LanguageDotNet)
 	if proposer != judgment.ProofActorDotNetReachScan || verifier != judgment.ProofActorDotNetReachEngine {
@@ -346,12 +365,11 @@ func TestDotNetTier1UsesDistinctProofActors(t *testing.T) {
 	_ = label
 }
 
-// TestSkipModePartialSubjectMintsNothing: in skip mode a subject with one symbol proven not-reachable and
+// TestPartialSubjectMintsNothing: a subject with one symbol proven not-reachable and
 // another symbol UNKNOWN (no result) must mint nothing, because the unknown symbol could be reached.
-func TestSkipModePartialSubjectMintsNothing(t *testing.T) {
+func TestPartialSubjectMintsNothing(t *testing.T) {
 	rec := &fakeRecorder{}
-	c := newCoord(t, fakeAnalyzer{res: []reachability.Result{{Symbol: "a", Reachable: false}}}, rec).
-		WithSkipUnresolvedSubjects()
+	c := newCoord(t, fakeAnalyzer{res: []reachability.Result{{Symbol: "a", Reachable: false}}}, rec)
 	n, err := c.Record(context.Background(), "eng-1", "/work", []ports.ReachabilitySubject{
 		{FindingID: "f1", Symbols: []string{"a", "b"}}, // b has no result -> partially unknown
 	})
@@ -359,7 +377,7 @@ func TestSkipModePartialSubjectMintsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	if n != 0 || len(rec.proposes) != 0 {
-		t.Errorf("a partially-unknown subject must mint nothing in skip mode; n=%d proposes=%+v", n, rec.proposes)
+		t.Errorf("a partially-unknown subject must mint nothing; n=%d proposes=%+v", n, rec.proposes)
 	}
 }
 
@@ -462,5 +480,247 @@ func TestGoBinaryTier2ActorsAndRaiseOnly(t *testing.T) {
 	}
 	if judgment.IsDeterministicReachabilityProof(judgment.Tier2, proposer, verifier) {
 		t.Fatal("Go-binary symbol actors must NOT be a deterministic reachability proof (raise-only)")
+	}
+}
+
+// A package that another package uses can run without a first-party reference. Only the negative is withheld.
+func TestAPackageThatOthersUseGetsNoNegative(t *testing.T) {
+	for _, tier := range []judgment.ReachabilityTier{judgment.Tier1, judgment.Tier2} {
+		rec := &fakeRecorder{}
+		c, err := NewCoordinatorForTier(fakeAnalyzer{res: []reachability.Result{{Symbol: "dead"}, {Symbol: "live", Reachable: true}}}, rec, &fakeAudit{}, fakeClock{}, tier)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Record(context.Background(), "eng-1", "/work", []ports.ReachabilitySubject{
+			{FindingID: "dead", Symbols: []string{"dead"}, UsedByPackages: true},
+			{FindingID: "live", Symbols: []string{"live"}, UsedByPackages: true},
+			{FindingID: "unused", Symbols: []string{"dead"}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]judgment.ReachabilityState{}
+		for _, p := range rec.proposes {
+			got[string(p.subjectID)] = p.claim.Reachable
+		}
+		if want := map[string]judgment.ReachabilityState{"live": judgment.Reachable, "unused": judgment.NotReachable}; !maps.Equal(got, want) {
+			t.Errorf("%s: %v, want %v", tier, got, want)
+		}
+	}
+}
+
+// storedJudgments is a recorder that keeps what it is given, as the judgment store does.
+type storedJudgments struct {
+	rows       []judgment.Judgment
+	failVerify bool
+	failFor    shared.ID // the finding whose judgments cannot be confirmed
+}
+
+func (r *storedJudgments) Propose(_ context.Context, proposer string, engagementID shared.ID, capability judgment.Capability, kind judgment.SubjectKind, subjectID shared.ID, claim judgment.Claim) (judgment.Judgment, error) {
+	j, err := judgment.New(shared.ID(fmt.Sprint("j", len(r.rows))), engagementID, capability, kind, subjectID, claim, proposer, time.Unix(1_000_000, 0))
+	r.rows = append(r.rows, j)
+	return j, err
+}
+
+func (r *storedJudgments) Verify(_ context.Context, verifier string, _, id shared.ID, score int, rationale string, _ int) (judgment.Judgment, error) {
+	if r.failVerify {
+		return judgment.Judgment{}, errors.New("no verdict")
+	}
+	i := slices.IndexFunc(r.rows, func(j judgment.Judgment) bool { return j.ID == id })
+	if r.rows[i].SubjectID == r.failFor {
+		return judgment.Judgment{}, errors.New("no verdict")
+	}
+	j, err := r.rows[i].ApplyVerdict(verdict.Verdict{Verifier: verifier, Score: score, Rationale: rationale}, time.Unix(1_000_000, 0))
+	if err == nil {
+		r.rows[i] = j
+	}
+	return j, err
+}
+
+func (r *storedJudgments) List(context.Context, shared.ID) ([]judgment.Judgment, error) {
+	return slices.Clone(r.rows), nil
+}
+
+func TestAScanWithdrawsANegativeItDoesNotSupport(t *testing.T) {
+	no := fakeAnalyzer{res: []reachability.Result{{Symbol: "dep.a", Reachable: false}}}
+	subject := []ports.ReachabilitySubject{{FindingID: "f1", Symbols: []string{"dep.a"}}}
+	used := []ports.ReachabilitySubject{{FindingID: "f1", Symbols: []string{"dep.a"}, UsedByPackages: true}}
+	stopped, stop := context.WithCancel(context.Background())
+	stop()
+	for name, tc := range map[string]struct {
+		ctx       context.Context
+		analyzer  fakeAnalyzer
+		subjects  []ports.ReachabilitySubject
+		raiseOnly bool
+		want      judgment.ReachabilityState
+		rows      int // after two such scans
+	}{
+		"the same result":       {context.Background(), no, subject, false, judgment.NotReachable, 1},
+		"no result":             {context.Background(), fakeAnalyzer{}, subject, false, judgment.ReachUnknown, 2},
+		"no coverage":           {context.Background(), fakeAnalyzer{err: errors.New("dynamic import")}, subject, false, judgment.ReachUnknown, 2},
+		"stopped":               {stopped, fakeAnalyzer{err: context.Canceled}, subject, false, judgment.NotReachable, 1},
+		"used by a package":     {context.Background(), no, used, false, judgment.ReachUnknown, 2},
+		"no entry point":        {context.Background(), fakeAnalyzer{res: no.res, noEntrypoints: true}, subject, false, judgment.ReachUnknown, 2},
+		"blind construct":       {context.Background(), fakeAnalyzer{res: no.res, blind: []string{"reflection"}}, subject, false, judgment.ReachUnknown, 2},
+		"raise-only now":        {context.Background(), no, subject, true, judgment.ReachUnknown, 2},
+		"reached":               {context.Background(), fakeAnalyzer{res: []reachability.Result{{Symbol: "dep.a", Reachable: true}}}, subject, false, judgment.Reachable, 2},
+		"about another finding": {context.Background(), fakeAnalyzer{}, []ports.ReachabilitySubject{{FindingID: "f2", Symbols: []string{"dep.a"}}}, false, judgment.NotReachable, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store, audit := &storedJudgments{}, &fakeAudit{}
+			record := func(ctx context.Context, a analyzer, subjects []ports.ReachabilitySubject, raiseOnly bool) {
+				c, err := NewCoordinator(a, store, audit, fakeClock{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if raiseOnly {
+					c.WithRaiseOnly()
+				}
+				_, _ = c.Record(ctx, "eng-1", "/work", subjects)
+			}
+			record(context.Background(), no, subject, false)
+			record(tc.ctx, tc.analyzer, tc.subjects, tc.raiseOnly)
+			record(tc.ctx, tc.analyzer, tc.subjects, tc.raiseOnly)
+			if got := judgment.WinningReachabilityClaims(store.rows)["f1"].Reachable; got != tc.want || len(store.rows) != tc.rows {
+				t.Errorf("the finding is %q after %d rows, want %q after %d", got, len(store.rows), tc.want, tc.rows)
+			}
+			if superseded := slices.Contains(audit.actions, "judgment.superseded"); superseded != (tc.rows == 2) {
+				t.Errorf("audit = %v", audit.actions)
+			}
+		})
+	}
+}
+
+// The negative of the other prover holds. A withdrawal that could not be confirmed is confirmed by the next scan.
+func TestAWithdrawalIsLimitedToItsProverAndRetried(t *testing.T) {
+	store := &storedJudgments{}
+	no := fakeAnalyzer{res: []reachability.Result{{Symbol: "dep.a", Reachable: false}}}
+	subject := []ports.ReachabilitySubject{{FindingID: "f1", Symbols: []string{"dep.a"}}}
+	record := func(a analyzer, tier judgment.ReachabilityTier, answerable []ports.ReachabilitySubject) {
+		c, err := NewCoordinatorForTier(a, store, &fakeAudit{}, fakeClock{}, tier)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = c.RecordAnswerable(context.Background(), "eng-1", "/work", subject, answerable, nil)
+	}
+	record(no, judgment.Tier1, subject)
+	record(no, judgment.Tier2, subject)
+	store.failVerify = true
+	record(no, judgment.Tier2, nil)
+	record(no, judgment.Tier2, nil)
+	if winner := judgment.WinningReachabilityClaims(store.rows)["f1"]; winner.Tier != judgment.Tier2 || len(store.rows) != 3 {
+		t.Fatalf("winner = %+v after %d rows, want the tier-2 negative after 3", winner, len(store.rows))
+	}
+	store.failVerify = false
+	record(no, judgment.Tier2, nil)
+	winner := judgment.WinningReachabilityClaims(store.rows)["f1"]
+	if winner.Tier != judgment.Tier1 || !winner.SuppressesFinding() || len(store.rows) != 3 {
+		t.Fatalf("winner = %+v after %d rows, want the tier-1 negative after 3", winner, len(store.rows))
+	}
+}
+
+func TestAFailedWithdrawalHoldsNoOtherVerdictBack(t *testing.T) {
+	store := &storedJudgments{}
+	record := func(reachable bool, answerable ...ports.ReachabilitySubject) error {
+		c := newCoord(t, fakeAnalyzer{res: []reachability.Result{{Symbol: "bad", Reachable: reachable}, {Symbol: "good", Reachable: reachable}}}, store)
+		_, err := c.RecordAnswerable(context.Background(), "eng-1", "/work", []ports.ReachabilitySubject{
+			{FindingID: "bad", Symbols: []string{"bad"}}, {FindingID: "good", Symbols: []string{"good"}},
+		}, answerable, nil)
+		return err
+	}
+	if err := record(false, ports.ReachabilitySubject{FindingID: "bad", Symbols: []string{"bad"}}); err != nil {
+		t.Fatal(err)
+	}
+	store.failFor = "bad"
+	if err := record(true, ports.ReachabilitySubject{FindingID: "good", Symbols: []string{"good"}}); err == nil {
+		t.Error("the failed withdrawal is not reported")
+	}
+	if got := judgment.WinningReachabilityClaims(store.rows)["good"].Reachable; got != judgment.Reachable {
+		t.Errorf("good is %q, want reachable", got)
+	}
+}
+
+func TestEveryProverHasItsOwnIdentity(t *testing.T) {
+	seen := map[string]string{}
+	for _, tier := range []judgment.ReachabilityTier{judgment.Tier1, judgment.Tier2} {
+		for _, language := range []Language{LanguagePython, LanguageJavaScript, LanguageRust, LanguagePHP, LanguageRuby, LanguageDotNet, LanguageCPP, LanguageGoBinary, LanguageJSCalls, LanguageGo} {
+			if tier == judgment.Tier1 && (language == LanguageCPP || language == LanguageGoBinary || language == LanguageJSCalls || language == LanguageGo) {
+				continue // there is no such prover
+			}
+			proposer, verifier, _ := actorsFor(tier, language)
+			for _, actor := range []string{proposer, verifier} {
+				if other, taken := seen[actor]; taken {
+					t.Errorf("%s of %s %s is also used by %s", actor, tier, language, other)
+				}
+				seen[actor] = string(tier) + " " + string(language)
+			}
+		}
+	}
+	if !judgment.IsDeterministicReachabilityProof(judgment.Tier2, judgment.ProofActorJSCallgraphScan, judgment.ProofActorJSCallgraphEngine) {
+		t.Error("the JavaScript call graph cannot support a negative")
+	}
+}
+
+// Pause the proof between reading history and publishing its result.
+type pausedHistory struct {
+	*storedJudgments
+	read, resume chan struct{}
+}
+
+func (p pausedHistory) List(ctx context.Context, engagement shared.ID) ([]judgment.Judgment, error) {
+	rows, err := p.storedJudgments.List(ctx, engagement)
+	close(p.read)
+	select {
+	case <-p.resume:
+		return rows, err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func TestWithdrawalWaitsForConcurrentProof(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	store := &storedJudgments{}
+	paused := pausedHistory{store, make(chan struct{}), make(chan struct{})}
+	lock := observationTestLock{held: make(chan struct{}, 1), blocked: make(chan struct{}, 1)}
+	inconclusive, err := NewCoordinator(fakeAnalyzer{}, store, &fakeAudit{}, fakeClock{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof, err := NewCoordinator(fakeAnalyzer{res: []reachability.Result{{Symbol: "x"}}, complete: true}, paused, &fakeAudit{}, fakeClock{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	subjects := []ports.ReachabilitySubject{{FindingID: "f", Symbols: []string{"x"}}}
+	published, withdrawn := make(chan error, 1), make(chan error, 1)
+	go func() {
+		_, err := proof.WithObservationLock(lock).Record(ctx, "eng", "/src", subjects)
+		published <- err
+	}()
+	select {
+	case <-paused.read:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	go func() {
+		_, err := inconclusive.WithObservationLock(lock).RecordAnswerable(ctx, "eng", "/src", subjects, nil, nil)
+		withdrawn <- err
+	}()
+	select {
+	case <-lock.blocked:
+	case err := <-withdrawn:
+		t.Fatalf("withdrawal did not wait for the proof: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	close(paused.resume)
+	if err := <-published; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-withdrawn; err != nil {
+		t.Fatal(err)
+	}
+	if len(store.rows) != 2 || judgment.WinningReachabilityClaims(store.rows)["f"].SuppressesFinding() {
+		t.Fatalf("overlapping observations: %v", store.rows)
 	}
 }

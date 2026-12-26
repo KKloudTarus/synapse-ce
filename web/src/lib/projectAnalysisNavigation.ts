@@ -68,11 +68,13 @@ export function projectAnalysisPath(
   projectKey: string,
   focus: ProjectAnalysisFocus | null = null,
   lens: ProjectCodeLens | null = null,
+  branch: string | null = null,
 ): string {
   const path = `/code-quality/projects/${encodeURIComponent(projectKey)}/analysis`
   const params = new URLSearchParams()
   if (focus !== null) params.set('focus', serializeProjectAnalysisFocus(focus))
   if (lens !== null) params.set('lens', serializeCodeLens(lens))
+  if (branch) params.set('branch', branch)
   const query = params.toString()
   return query ? `${path}?${query}` : path
 }

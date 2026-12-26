@@ -26,6 +26,13 @@ describe('reconOutcome', () => {
     ['legacy results claim no drop count', { resultCount: 2 }, 'results', '2 in scope', undefined],
     ['failed with a reason', { status: 'failed', stage: 'run', error: 'binary not found' }, 'failed', 'failed', 'Failed at run: binary not found'],
     ['failed without a reason', { status: 'failed', stage: '', error: undefined }, 'failed', 'failed', 'Failed'],
+    [
+      'subfinder search no source answered',
+      { status: 'failed', stage: 'no-source-answered', error: 'search not observed: none of the 2 passive source(s) subfinder queried answered; each ended in an error (crtsh, hackertarget)', resultCount: 0 },
+      'failed',
+      'failed',
+      'Failed at no-source-answered: search not observed: none of the 2 passive source(s) subfinder queried answered; each ended in an error (crtsh, hackertarget)',
+    ],
     ['running', { status: 'running', stage: 'running subfinder', finishedAt: null }, 'pending', 'running subfinder', undefined],
   ] as const)('%s', (_name, patch, kind, label, detail) => {
     const got = reconOutcome({ ...base, ...(patch as Partial<ReconRun>) })

@@ -9,7 +9,6 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/correlation"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/memory"
-	"github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/correlationuc"
 )
 
 // soakIterations is the sustained-operation length. Bounded so the gate runs in CI, but long enough to
@@ -31,7 +30,7 @@ func TestSOAK_CorrelationSustainedStability(t *testing.T) {
 	runtime.GC()
 	runtime.ReadMemStats(&m0)
 
-	svc, err := correlationuc.NewService(fixedDetections{recs: dets}, memory.NewDetectionProvenanceStore(), memory.NewEndpointTimelineStore(), memory.NewCorrelationStateStore(), &countingIncidents{seen: map[shared.ID]bool{}}, nil, cfg, noopAudit{}, func() time.Time { return base })
+	svc, err := newSLOCorrelation(fixedDetections{recs: dets}, memory.NewDetectionProvenanceStore(), memory.NewEndpointTimelineStore(), memory.NewCorrelationStateStore(), &countingIncidents{seen: map[shared.ID]bool{}}, nil, cfg, noopAudit{}, func() time.Time { return base })
 	if err != nil {
 		t.Fatal(err)
 	}

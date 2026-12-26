@@ -3,6 +3,7 @@ import type {
   CodeRating,
   CreateProjectInput,
   Grade,
+  FindingPosition,
   Hotspot,
   HotspotListFilter,
   HotspotPage,
@@ -30,13 +31,12 @@ import type {
   ProjectIssue,
   QualityGate,
   QualityProfile,
-  RatingCheckOutcome,
-  RatingGap,
   RuleType,
   ScanJob,
   Severity,
 } from '../types'
 import { mapProjectOverviewResponse, type ProjectOverview } from '../projectOverview'
+import { mapCheckNames, mapRatingGaps } from '../ratingGaps'
 import {
   mapBehavioralHotspotsResponse,
   mapProjectMeasureResponse,
@@ -47,9 +47,9 @@ import {
 import { ApiError, errorFromResponse } from './errors'
 import { blobDownload, req, snapshotAuth } from './client'
 
-// Branch arguments on measures, issues, hotspots, dependency graphs/subtree exports
-// and latest-analysis reads serve playground fixtures only. Keep those call sites
-// gated until the server supports them; project overview already supports branch.
+// Branch arguments on hotspots and on dependency graphs/subtree exports serve playground
+// fixtures only: the server does not limit those reads to a branch. Keep those call sites
+// gated until it does. Overview, analyses, measures and issues support branch.
 
 import type { ProjectWire } from './wire'
 import { mapScanJob, mapCodeQualityReport } from './scan'
@@ -113,30 +113,7 @@ function mapProject(r: ProjectWire): Project {
 function mapProjectSummaryAnalysis(r: any): ProjectAnalysis {
   const counts = (value: any) => ({ total: value?.total ?? 0, byKind: value?.by_kind ?? {}, bySeverity: value?.by_severity ?? {}, byStatus: value?.by_status ?? {} })
   const grade = (value: any): CodeRating => ({ security: (value?.security ?? '?') as CodeRating['security'], reliability: (value?.reliability ?? '?') as CodeRating['reliability'], maintainability: (value?.maintainability ?? '?') as CodeRating['maintainability'], techDebtMinutes: 0, debtRatioPct: 0, linesOfCode: 0 })
-  return { id: r.id ?? '', createdAt: r.created_at ?? '', origin: r.origin === 'ci' ? 'ci' : 'server', ci: null, sourceRef: '', sourceCommit: r.source_commit ?? '', gate: { passed: r.gate_passed ?? false, results: [] }, gateInfo: { key: r.gate_info?.key ?? '', name: r.gate_info?.name ?? 'Quality gate', source: r.gate_info?.source ?? '' }, issues: counts(r.issues), newCode: { previousId: '', counts: { ...counts(null), total: r.new_issues ?? 0 }, rating: { security: '?', reliability: '?', maintainability: null } }, delta: null, measures: {}, coverage: null, duplication: { blocks: [], duplicatedLines: 0, totalLines: 0, files: 0 }, rating: grade(r.rating) }
-}
-
-const RATING_DIMENSIONS: readonly RatingGap['dimension'][] = ['security', 'reliability', 'maintainability']
-const RATING_CHECK_STATUSES: readonly RatingCheckOutcome['status'][] = ['completed', 'unavailable', 'failed', 'not_requested']
-
-// mapRatingGaps keeps only well-formed gaps. A gap with an unknown dimension is dropped; a check with an
-// unknown status reads as unavailable, so an unrecognised outcome never lets a grade look fully supported.
-export function mapRatingGaps(value: unknown): RatingGap[] {
-  if (!Array.isArray(value)) return []
-  const out: RatingGap[] = []
-  for (const raw of value as any[]) {
-    const dimension = raw?.dimension
-    if (!RATING_DIMENSIONS.includes(dimension)) continue
-    const missing: RatingCheckOutcome[] = (Array.isArray(raw?.missing) ? raw.missing : [])
-      .filter((m: any) => typeof m?.check === 'string' && m.check !== '')
-      .map((m: any) => ({
-        check: m.check,
-        status: RATING_CHECK_STATUSES.includes(m.status) ? m.status : 'unavailable',
-        reason: typeof m.reason === 'string' ? m.reason : '',
-      }))
-    if (missing.length > 0) out.push({ dimension, missing })
-  }
-  return out
+  return { id: r.id ?? '', createdAt: r.created_at ?? '', origin: r.origin === 'ci' ? 'ci' : 'server', ci: null, sourceRef: '', sourceCommit: r.source_commit ?? '', gate: { passed: r.gate_status ? r.gate_status === 'passed' : r.gate_passed ?? false, incomplete: r.gate_status === 'incomplete', results: [] }, gateInfo: { key: r.gate_info?.key ?? '', name: r.gate_info?.name ?? 'Quality gate', source: r.gate_info?.source ?? '' }, issues: counts(r.issues), qualityCounts: r.quality_counts ?? null, newCode: { previousId: '', counts: { ...counts(null), total: r.new_issues ?? 0 }, rating: { security: '?', reliability: '?', maintainability: null } }, delta: null, measures: {}, coverage: null, duplication: { blocks: [], duplicatedLines: 0, totalLines: 0, files: 0 }, rating: grade(r.rating) }
 }
 
 function mapProjectAnalysis(r: any): ProjectAnalysis {
@@ -154,10 +131,16 @@ function mapProjectAnalysis(r: any): ProjectAnalysis {
     id: r.id ?? '', createdAt: r.created_at ?? '', origin, ci, sourceRef: r.source_ref ?? '', sourceCommit: r.source_commit ?? '',
     gate: { passed: r.gate?.passed ?? false, incomplete: r.gate?.incomplete === true, results: (r.gate?.results ?? []).map((result: any) => ({ condition: { metric: result.metric ?? '', op: result.op ?? '', threshold: result.threshold ?? 0 }, actual: result.actual ?? 0, passed: result.passed ?? false, unmeasured: result.unmeasured === true })) },
     gateInfo: { key: r.gate_info?.key ?? '', name: r.gate_info?.name ?? 'Quality gate', source: r.gate_info?.source ?? '' },
-    issues: counts(r.issues), newCode: { previousId: r.new_code?.previous_id ?? '', counts: counts(r.new_code?.counts), rating: { security: (r.new_code?.rating?.security ?? '?') as Grade, reliability: (r.new_code?.rating?.reliability ?? '?') as Grade, maintainability: r.new_code?.rating?.maintainability ? r.new_code.rating.maintainability as Grade : null } },
+    issues: counts(r.issues), newCode: { previousId: r.new_code?.previous_id ?? '', counts: counts(r.new_code?.counts), rating: { security: (r.new_code?.rating?.security ?? '?') as Grade, reliability: (r.new_code?.rating?.reliability ?? '?') as Grade, maintainability: r.new_code?.rating?.maintainability ? r.new_code.rating.maintainability as Grade : null },
+      addedChecks: mapCheckNames(r.new_code?.added_checks), droppedChecks: mapCheckNames(r.new_code?.dropped_checks) },
     delta: r.delta ? { issues: counts(r.delta.issues), measures: r.delta.measures ?? {}, ratings: r.delta.ratings ?? {} } : null, measures: r.measures ?? {},
     coverage: r.coverage ? { coveredLines: r.coverage.covered_lines ?? 0, totalLines: r.coverage.total_lines ?? 0 } : null,
-    duplication: { blocks: [], duplicatedLines: r.duplication?.duplicated_lines ?? 0, totalLines: r.duplication?.total_lines ?? 0, files: r.duplication?.files ?? 0 }, rating: rating(r.rating),
+    duplication: { blocks: [], duplicatedLines: r.duplication?.duplicated_lines ?? 0, totalLines: r.duplication?.total_lines ?? 0, files: r.duplication?.files ?? 0 },
+    duplicationAvailable: typeof r.duplication_available === 'boolean'
+      ? r.duplication_available
+      : (r.duplication?.total_lines ?? 0) > 0 || Object.prototype.hasOwnProperty.call(r.measures ?? {}, 'duplication_density'),
+    rating: rating(r.rating),
+    changedLinesOnly: r.changed_lines_only === true,
   }
 }
 
@@ -203,9 +186,16 @@ function mapProjectDependencyGraph(r: any): ProjectDependencyGraph {
   }
 }
 
+function mapFindingPosition(r: any): FindingPosition | undefined {
+  return typeof r?.file === 'string' && r.file !== '' && Number.isSafeInteger(r.start_line) && r.start_line > 0
+    ? { file: r.file, startLine: r.start_line }
+    : undefined
+}
+
 function mapHotspot(r: any): Hotspot {
   return {
     id: r.id ?? '',
+    findingIdentity: r.finding_identity || undefined,
     ruleKey: r.rule_key ?? '',
     ruleName: r.rule_name ?? '',
     title: r.title ?? '',
@@ -214,6 +204,7 @@ function mapHotspot(r: any): Hotspot {
     kind: r.finding_kind ?? '',
     cwe: r.cwe ?? '',
     location: r.location ?? '',
+    sourceLocation: mapFindingPosition(r.source_location),
     status: (r.status ?? 'to_review') as HotspotStatus,
     version: r.version ?? 1,
     firstSeenAnalysisId: r.first_seen_analysis_id ?? '',
@@ -236,6 +227,7 @@ function mapHotspotReviewEvent(r: any): HotspotReviewEvent {
 function mapProjectIssue(r: any): ProjectIssue {
   return {
     id: r.id ?? '',
+    findingIdentity: r.finding_identity || undefined,
     ruleKey: r.rule_key ?? '',
     ruleName: r.rule_name ?? '',
     type: asRuleType(r.type),
@@ -247,6 +239,7 @@ function mapProjectIssue(r: any): ProjectIssue {
     language: r.language ?? '',
     file: r.file ?? '',
     location: r.location ?? '',
+    sourceLocation: mapFindingPosition(r.source_location),
     status: (r.status ?? 'open') as IssueStatus,
     version: r.version ?? 1,
     isNew: r.is_new ?? false,
@@ -555,11 +548,21 @@ export const codeQualityApi = {
     )
   },
 
-  listProjectCodeFiles: async (projectKey: string, analysisId: string, signal?: AbortSignal): Promise<ProjectCodeFileIndex> =>
-    mapProjectCodeFileIndex(await req(`/projects/${encodeURIComponent(projectKey)}/analyses/${encodeURIComponent(analysisId)}/code/files`, { signal })),
+  listProjectCodeFiles: async (projectKey: string, analysisId: string, signal?: AbortSignal): Promise<ProjectCodeFileIndex> => {
+    try {
+      return mapProjectCodeFileIndex(await req(`/projects/${encodeURIComponent(projectKey)}/analyses/${encodeURIComponent(analysisId)}/code/files?include_withheld=true`, { signal }))
+    } catch (error) {
+      // Older APIs do not enforce the diff policy. Keep the viewer closed during an upgrade.
+      if (error instanceof ApiError && error.status === 400 && error.message.includes('unsupported query parameter: include_withheld')) {
+        throw new ApiError(400, 'The Code page requires an API upgrade to enforce the source policy.')
+      }
+      throw error
+    }
+  },
 
-  projectCodeFile: async (projectKey: string, analysisId: string, path: string, fromLine: number, signal?: AbortSignal): Promise<ProjectCodeFileView> => {
+  projectCodeFile: async (projectKey: string, analysisId: string, path: string, fromLine: number, signal?: AbortSignal, toLine?: number): Promise<ProjectCodeFileView> => {
     const query = new URLSearchParams({ path, from_line: String(fromLine) })
+    if (toLine) query.set('to_line', String(toLine))
     return mapProjectCodeFileView(await req(`/projects/${encodeURIComponent(projectKey)}/analyses/${encodeURIComponent(analysisId)}/code/file?${query}`, { signal }))
   },
 
@@ -646,6 +649,7 @@ export const codeQualityApi = {
         open: res.summary?.open ?? 0,
         resolved: res.summary?.resolved ?? 0,
       },
+      untracked: res.untracked ?? 0,
     }
   },
 

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/measure"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
@@ -19,14 +20,14 @@ func (rt *Router) getProjectMeasures(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 
 	// Strict parsing: reject any unknown parameters
-	allowed := map[string]bool{"path": true, "limit": true, "cursor": true, "domain": true}
+	allowed := map[string]bool{"path": true, "limit": true, "cursor": true, "domain": true, "branch": true}
 	for k := range q {
 		if !allowed[k] {
 			writeError(w, rt.log, fmt.Errorf("%w: unknown query parameter %q", shared.ErrValidation, k))
 			return
 		}
 		// scalar parameters must not have duplicates
-		if (k == "path" || k == "limit" || k == "cursor") && len(q[k]) > 1 {
+		if (k == "path" || k == "limit" || k == "cursor" || k == "branch") && len(q[k]) > 1 {
 			writeError(w, rt.log, fmt.Errorf("%w: duplicate query parameter %q", shared.ErrValidation, k))
 			return
 		}
@@ -53,7 +54,7 @@ func (rt *Router) getProjectMeasures(w http.ResponseWriter, r *http.Request) {
 	cursorStr := q.Get("cursor")
 	domains := q["domain"] // Extract all `domain` values
 
-	res, err := rt.projects.GetMeasures(r.Context(), TenantFrom(r.Context()), key, pathParam, domains, limit, cursorStr)
+	res, err := rt.projects.GetMeasures(r.Context(), TenantFrom(r.Context()), key, strings.TrimSpace(q.Get("branch")), pathParam, domains, limit, cursorStr)
 	if err != nil {
 		writeError(w, rt.log, err)
 		return

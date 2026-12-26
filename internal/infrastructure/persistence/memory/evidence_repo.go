@@ -95,8 +95,8 @@ func (s *EvidenceStore) Append(ctx context.Context, items []evidence.Evidence) e
 				return fmt.Errorf("evidence chain: parent already linked: %w", shared.ErrConflict)
 			}
 		}
-		for j := 0; j < i; j++ {
-			if items[j].EngagementID == e.EngagementID && items[j].PreviousHash == e.PreviousHash {
+		for _, prior := range items[:i] {
+			if prior.EngagementID == e.EngagementID && prior.PreviousHash == e.PreviousHash {
 				return fmt.Errorf("evidence chain: parent already linked within batch: %w", shared.ErrConflict)
 			}
 		}

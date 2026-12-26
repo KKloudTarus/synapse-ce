@@ -31,7 +31,7 @@ kind: ClusterRole
 metadata:
   name: api
 `)
-	origin := helmOriginIndex(chartDir, "charts/app", rendered)
+	origin := helmOriginIndex(t.Context(), chartDir, "charts/app", rendered)
 	if origin == nil {
 		t.Fatal("a render naming its sources must produce an origin index")
 	}
@@ -69,7 +69,7 @@ kind: ClusterRole
 metadata:
   name: operator
 `)
-	origin := helmOriginIndex(chartDir, "base/parent", rendered)
+	origin := helmOriginIndex(t.Context(), chartDir, "base/parent", rendered)
 	if origin == nil {
 		t.Fatal("an aliased subchart must still produce an origin index")
 	}
@@ -94,7 +94,7 @@ kind: Service
 metadata:
   name: api
 `)
-	if origin := helmOriginIndex(chartDir, "charts/app", absent); origin != nil {
+	if origin := helmOriginIndex(t.Context(), chartDir, "charts/app", absent); origin != nil {
 		t.Error("a Source naming a file that is not on disk must contribute no origin")
 	}
 
@@ -139,7 +139,7 @@ metadata:
   name: dify-api
   namespace: prod
 `)
-	origin := helmOriginIndex(chartDir, "apps/prod/dify-web", rendered)
+	origin := helmOriginIndex(t.Context(), chartDir, "apps/prod/dify-web", rendered)
 	if origin == nil {
 		t.Fatal("a packaged subchart must still produce an origin index")
 	}
@@ -155,7 +155,7 @@ metadata:
 
 	// Two candidate packages for one name is a guess, so nothing is named.
 	mustWrite(t, filepath.Join(chartDir, "charts", "dify-0.32.0.tgz"), "also not a tarball\n")
-	if origin := helmOriginIndex(chartDir, "apps/prod/dify-web", rendered); origin != nil {
+	if origin := helmOriginIndex(t.Context(), chartDir, "apps/prod/dify-web", rendered); origin != nil {
 		t.Error("two candidate packages must resolve to nothing rather than to a guess")
 	}
 }
@@ -176,7 +176,7 @@ kind: ClusterRole
 metadata:
   name: a
 `)
-	origin := helmOriginIndex(chartDir, "charts/app", rendered)
+	origin := helmOriginIndex(t.Context(), chartDir, "charts/app", rendered)
 	if origin == nil {
 		t.Fatal("an ambiguous kind must still map the file")
 	}

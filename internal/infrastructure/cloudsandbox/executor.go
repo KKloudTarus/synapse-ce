@@ -177,14 +177,28 @@ func diagnostic(stderr []byte, secrets [][]byte) string {
 	return " reason=" + reason
 }
 
+// helperDeadline is when the helper stops reading and returns what it has. A helper that is still running
+// at the timeout is killed and its inventory is lost, so it stops shortly before. When the run itself ends
+// sooner, more time is kept, because the inventory still has to be stored before then.
+func helperDeadline(ctx context.Context, now time.Time, timeout time.Duration) time.Time {
+	deadline := now.Add(timeout - min(timeout/10, 15*time.Second))
+	if runEnd, ok := ctx.Deadline(); ok {
+		if stop := runEnd.Add(-min(runEnd.Sub(now)/10, time.Minute)); stop.Before(deadline) {
+			return stop
+		}
+	}
+	return deadline
+}
+
 func (e *Executor) EnumerateCloud(ctx context.Context, scope ports.CloudScope) (cloudposture.Inventory, []cloudposture.CoverageIssue, error) {
 	if scope.Authorize == nil {
 		return cloudposture.Inventory{}, nil, fmt.Errorf("%w: cloud operation authorizer is required", shared.ErrForbidden)
 	}
 	input, err := json.Marshal(struct {
-		Scope ports.CloudScope `json:"scope"`
-		Rate  int              `json:"rate"`
-	}{scope, e.rate})
+		Scope    ports.CloudScope `json:"scope"`
+		Rate     int              `json:"rate"`
+		Deadline time.Time        `json:"deadline"`
+	}{scope, e.rate, helperDeadline(ctx, time.Now(), e.timeout)})
 	if err != nil {
 		return cloudposture.Inventory{}, nil, err
 	}

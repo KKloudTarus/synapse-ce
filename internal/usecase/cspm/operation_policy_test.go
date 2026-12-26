@@ -14,6 +14,10 @@ func TestCloudOperationReadOnlyAllowlist(t *testing.T) {
 		allowed   bool
 	}{
 		{name: "AWS read", operation: ports.CloudOperation{Provider: cloudposture.ProviderAWS, Name: "ListBuckets"}, allowed: true},
+		{name: "AWS account public access block", operation: ports.CloudOperation{Provider: cloudposture.ProviderAWS, Name: "GetAccountPublicAccessBlock"}, allowed: true},
+		{name: "AWS bucket public access block", operation: ports.CloudOperation{Provider: cloudposture.ProviderAWS, Name: "GetPublicAccessBlock"}, allowed: true},
+		{name: "AWS bucket ACL", operation: ports.CloudOperation{Provider: cloudposture.ProviderAWS, Name: "GetBucketAcl"}, allowed: true},
+		{name: "AWS bucket ownership", operation: ports.CloudOperation{Provider: cloudposture.ProviderAWS, Name: "GetBucketOwnershipControls"}, allowed: true},
 		{name: "AWS mutation", operation: ports.CloudOperation{Provider: cloudposture.ProviderAWS, Name: "DeleteBucket"}},
 		{name: "Azure token", operation: ports.CloudOperation{Provider: cloudposture.ProviderAzure, Name: "POST login.microsoftonline.com/tenant/oauth2/v2.0/token"}, allowed: true},
 		{name: "Azure Resource Graph", operation: ports.CloudOperation{Provider: cloudposture.ProviderAzure, Name: "POST management.azure.com/providers/Microsoft.ResourceGraph/resources"}, allowed: true},

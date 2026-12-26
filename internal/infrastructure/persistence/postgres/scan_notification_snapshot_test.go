@@ -361,8 +361,20 @@ func TestTerminalScanSnapshotConcurrentRetriesDoNotLockPredecessors(t *testing.T
 		}
 	}
 
+	// The row locks and the lock observer use their own connections. The store's pool then
+	// serves only the two retry saves, so the test does not depend on pgxpool's default size,
+	// which is max(4, NumCPU): on a four-core host two held locks, two saves and the observer
+	// would need five pooled connections and one save would never reach its row lock.
+	dedicatedConn := func() *pgx.Conn {
+		conn, err := pgx.ConnectConfig(ctx, pool.Config().ConnConfig.Copy())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close(context.Background()) })
+		return conn
+	}
 	lockRow := func(id string) pgx.Tx {
-		tx, err := pool.Begin(ctx)
+		tx, err := dedicatedConn().Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -386,7 +398,7 @@ func TestTerminalScanSnapshotConcurrentRetriesDoNotLockPredecessors(t *testing.T
 		t.Fatal(err)
 	}
 
-	deadlineCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	deadlineCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	errs := make(chan error, 2)
 	for _, job := range []ports.ScanJob{first, second} {
@@ -395,20 +407,26 @@ func TestTerminalScanSnapshotConcurrentRetriesDoNotLockPredecessors(t *testing.T
 		job.FinishedAt = &finished
 		go func() { errs <- store.Save(deadlineCtx, job) }()
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	// Wait for the lock condition itself, not a fixed interval: both saves must be blocked by
+	// the held row locks. A save that returns first has not waited on its lock, so it fails the
+	// test at once with its own result instead of a timeout.
+	observer := dedicatedConn()
 	for {
 		var waiting int
-		if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
+		if err := observer.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
 			WHERE wait_event_type='Lock' AND ($1=ANY(pg_blocking_pids(pid)) OR $2=ANY(pg_blocking_pids(pid)))`, firstLockPID, secondLockPID).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
 		if waiting >= 2 {
 			break
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("terminal retry saves did not reach their row locks")
+		select {
+		case err := <-errs:
+			t.Fatalf("terminal retry save returned before its row lock was released: %v", err)
+		case <-deadlineCtx.Done():
+			t.Fatalf("terminal retry saves did not reach their row locks: %d of 2 waiting", waiting)
+		case <-time.After(10 * time.Millisecond):
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
 	startRelease := make(chan struct{})
 	released := make(chan error, 2)

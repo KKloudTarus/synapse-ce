@@ -139,11 +139,13 @@ func TestStoredDASTPhaseCellsInEveryReportFormat(t *testing.T) {
 		{dastworkflow.EvidenceKindStoppedCrawl, []byte(`{"incomplete":true,"reason":"wall_clock","requests":12,"skipped":5}`)},
 		{dastworkflow.EvidenceKindActiveSet, []byte(`{"incomplete":false,"requests":4,"insertion_points":1,"skipped":0,"proofs":[]}`)},
 		{dastworkflow.EvidenceKindScanProofs, []byte(`[]`)},
+		{dastworkflow.EvidenceKindActiveSet, []byte(`{"requests":1,"insertion_points":1,"skipped":0,"incomplete":false,"proofs":[],"accounting":{"preparation_requests":1,"check_requests":0,"points_checked":0,"points_not_applicable":1,"points_already_confirmed":0,"points_not_reached":0}}`)},
 	}
 	wantRows := [][]string{
-		{"scan-sequence-1", "passive", "incomplete", "wall_clock", "12", "-", "5", "-"},
-		{"scan-sequence-2", "active", "complete", "-", "4", "1", "0", "0"},
-		{"scan-sequence-3", "passive", "complete", "-", "-", "-", "-", "0"},
+		{"scan-sequence-1", "passive", "incomplete", "wall_clock", "12", "-", "-", "5", "-"},
+		{"scan-sequence-2", "active", "complete", "-", "4", "unknown", "1", "0", "0"},
+		{"scan-sequence-3", "passive", "complete", "-", "-", "-", "-", "-", "0"},
+		{"scan-sequence-4", "active", "complete", "-", "1", "1 / 0", "1", "0", "0"},
 	}
 	vault, err := evidenceuc.NewService(&fakeEvidence{}, nil, &fakeAudit{}, fakeClock{t: time.Unix(90, 0).UTC()}, &sequenceIDs{})
 	if err != nil {
@@ -176,10 +178,12 @@ func TestStoredDASTPhaseCellsInEveryReportFormat(t *testing.T) {
 			if !bytes.Equal(data, render()) {
 				t.Fatal("same stored records changed on repeat render")
 			}
-			cells := " " + strings.Join(storedReportCells(t, format, data), " ") + " "
+			// pdftotext's layout mode prints "1 / 0" as "1/0", so compare without the spaces around the slash.
+			compact := strings.NewReplacer(" / ", "/")
+			cells := compact.Replace(" " + strings.Join(storedReportCells(t, format, data), " ") + " ")
 			previous := -1
 			for _, row := range wantRows {
-				want := " " + strings.Join(row, " ") + " "
+				want := compact.Replace(" " + strings.Join(row, " ") + " ")
 				pos := strings.Index(cells, want)
 				if pos <= previous {
 					t.Fatalf("missing or out-of-order row %q in visible cells %q", strings.TrimSpace(want), strings.TrimSpace(cells))

@@ -74,24 +74,12 @@ func (r *Runner) Run(ctx context.Context, p Protocol) (Record, error) {
 // for an arrangement whose sends return at once, such as the offline fake. A live study with
 // independent peer processes runs DriveClient in each process instead and merges the logs.
 func (r *Runner) RunTrial(ctx context.Context, p Protocol, spec TrialSpec) (deliverytrial.Trial, error) {
-	start := r.clock.Now()
-	t := deliverytrial.Trial{
-		ID:             spec.ID,
-		Order:          spec.Order,
-		Pair:           spec.Pair,
-		Arm:            spec.Arm,
-		Workload:       p.Workload,
-		Start:          start,
-		ObservationEnd: start.Add(p.Observation),
-		DrainDeadline:  start.Add(p.Observation + p.Drain),
-	}
+	t := TrialSkeleton(p, spec, r.clock.Now())
 	clients := make([]string, len(spec.Clients))
 	drivers := make([]*clientDriver, len(spec.Clients))
 	for i, c := range spec.Clients {
-		events := offered(spec.ID, start, p.Warmup, c)
-		t.Offered = append(t.Offered, events...)
 		clients[i] = c.Client
-		drivers[i] = newClientDriver(c, events, p.Retry, t.DrainDeadline)
+		drivers[i] = newClientDriver(c, ClientEvents(t, c.Client), p.Retry, t.DrainDeadline)
 	}
 
 	sender, err := r.arrangement.Open(ctx, spec.Arm, clients)
@@ -178,6 +166,44 @@ func DriveClient(ctx context.Context, plan ClientPlan, events []deliverytrial.Of
 		}
 	}
 	return d.attempts, nil
+}
+
+// TrialSkeleton is the record RunTrial starts from for spec when the trial begins at start: its
+// identity, its observation and drain windows, and every offered event. A live study whose peers
+// run DriveClient in their own processes builds each trial from it, then fills Attempts from the
+// peers' logs and Stored through OwnStored, so Summarize sees exactly the planned trial.
+func TrialSkeleton(p Protocol, spec TrialSpec, start time.Time) deliverytrial.Trial {
+	t := deliverytrial.Trial{
+		ID:             spec.ID,
+		Order:          spec.Order,
+		Pair:           spec.Pair,
+		Arm:            spec.Arm,
+		Workload:       p.Workload,
+		Start:          start,
+		ObservationEnd: start.Add(p.Observation),
+		DrainDeadline:  start.Add(p.Observation + p.Drain),
+	}
+	for _, c := range spec.Clients {
+		t.Offered = append(t.Offered, offered(spec.ID, start, p.Warmup, c)...)
+	}
+	return t
+}
+
+// ClientEvents returns the offered events of one client in schedule order: the events that
+// client's DriveClient ships.
+func ClientEvents(t deliverytrial.Trial, client string) []deliverytrial.OfferedEvent {
+	var out []deliverytrial.OfferedEvent
+	for _, e := range t.Offered {
+		if e.Client == client {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// OwnStored keeps the stored rows whose identity the trial offered, ordered by event identity.
+func OwnStored(offered []deliverytrial.OfferedEvent, stored []deliverytrial.StoredEvent) []deliverytrial.StoredEvent {
+	return ownStored(offered, stored)
 }
 
 // ownStored keeps the stored rows whose identity this trial offered.

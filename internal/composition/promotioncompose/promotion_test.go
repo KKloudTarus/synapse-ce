@@ -13,8 +13,11 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/judgment"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/blob"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/dastactive"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/dastchecks"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/memory"
 	"github.com/KKloudTarus/synapse-ce/internal/platform/idgen"
+	dastworkflowuc "github.com/KKloudTarus/synapse-ce/internal/usecase/dastworkflow"
 	evidenceuc "github.com/KKloudTarus/synapse-ce/internal/usecase/evidence"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
@@ -61,10 +64,14 @@ func deps(t *testing.T) (Deps, *recorders, *memory.JudgmentStore) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	proofs, err := dastworkflowuc.NewProofReviewer(evidence, dastchecks.NewEvaluator(), dastactive.Verifier{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	rec := &recorders{}
 	judgments := memory.NewJudgmentStore()
 	return Deps{
-		Judgments: judgments, Evidence: evidence, Findings: rec, Promotions: promotions, FindingRepo: findings,
+		Judgments: judgments, Evidence: evidence, DASTProofs: proofs, Findings: rec, Promotions: promotions, FindingRepo: findings,
 		Engagements: engagements, Scopes: engagements, AttackPaths: memory.NewAttackPathStore(), Assets: memory.NewAssetStore(),
 		Detections: memory.NewDetectionRecordStore(), Audit: log, Clock: idgen.SystemClock{}, IDs: idgen.RandomID{},
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -77,6 +84,7 @@ func TestNewRefusesAMissingDependency(t *testing.T) {
 	cases := map[string]func(*Deps){
 		"judgments":    func(d *Deps) { d.Judgments = nil },
 		"evidence":     func(d *Deps) { d.Evidence = nil },
+		"dast proofs":  func(d *Deps) { d.DASTProofs = nil },
 		"findings":     func(d *Deps) { d.Findings = nil },
 		"promotions":   func(d *Deps) { d.Promotions = nil },
 		"finding repo": func(d *Deps) { d.FindingRepo = nil },

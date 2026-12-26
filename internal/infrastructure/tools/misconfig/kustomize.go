@@ -213,6 +213,9 @@ func (s *Scanner) renderKustomization(ctx context.Context, root, dir, relDir str
 			MaxOutputBytes: maxRenderedBytes,
 			// No EgressPolicy: a build needs no network, so full isolation neutralizes a remote-base fetch.
 		})
+		if rendererNotStarted(ctx, res, err) {
+			return k8sScanResult{}, false, notStartedReason(s.kustomizeBin, kustomizeNotFound, kustomizeNotStarted)
+		}
 		// Truncated output drops trailing manifests, so a covered resource might never be scanned: treat it as
 		// a failed render (ok=false) so those files fall back to the raw scan instead of being hidden.
 		if err != nil || res.ExitCode != 0 || res.Truncated {
@@ -220,15 +223,15 @@ func (s *Scanner) renderKustomization(ctx context.Context, root, dir, relDir str
 		}
 		rendered = res.Stdout
 	case s.kustomizeDir:
-		if _, err := exec.LookPath(s.kustomizeBin); err != nil {
-			return k8sScanResult{}, false, "the kustomize binary was not found, so overlay patches were not applied"
-		}
 		cctx, cancel := context.WithTimeout(ctx, kustomizeRenderTimeout)
 		defer cancel()
 		cmd := exec.CommandContext(cctx, s.kustomizeBin, args...)
 		cw := &cappedBuffer{max: maxRenderedBytes}
 		cmd.Stdout, cmd.Stderr = cw, io.Discard
 		if err := cmd.Run(); err != nil || cw.truncated {
+			if rendererNotStarted(cctx, ports.ToolResult{}, err) {
+				return k8sScanResult{}, false, notStartedReason(s.kustomizeBin, kustomizeNotFound, kustomizeNotStarted)
+			}
 			// Truncation would hide trailing manifests: fall back to the raw scan.
 			return k8sScanResult{}, false, "kustomize build failed, so this overlay's patches were not applied"
 		}
@@ -237,11 +240,12 @@ func (s *Scanner) renderKustomization(ctx context.Context, root, dir, relDir str
 		return k8sScanResult{}, false, "kustomization rendering is not enabled for this scan, so overlay patches were not applied"
 	}
 	agg := filepath.ToSlash(filepath.Join(relDir, "kustomization.yaml"))
-	attr := buildKustomizeAttribution(root, dir)
-	if attr == nil {
-		return scanKubernetesFrom(agg, rendered, nil), true, ""
+	var origin k8sOrigin
+	var fields k8sFieldOrigin
+	if attr := buildKustomizeAttribution(ctx, root, dir); attr != nil {
+		origin, fields = attr.origin(), attr.resolveField(ctx, agg)
 	}
-	return scanKubernetesAttributed(agg, rendered, attr.origin(), attr.resolveField(agg)), true, ""
+	return scanKubernetesAttributed(ctx, agg, rendered, origin, fields), true, ""
 }
 
 // kustomizeOriginIndex maps a rendered document back to the manifest that declared it, keyed by
@@ -254,8 +258,8 @@ func (s *Scanner) renderKustomization(ctx context.Context, root, dir, relDir str
 // and name affixes are applied, so the key matches the rendered document. A resource generated with no
 // file behind it simply does not resolve. The per-finding field attribution lives in
 // kustomize_attribution.go; this is the resource-level view of the same index.
-func kustomizeOriginIndex(root, dir string) k8sOrigin {
-	return buildKustomizeAttribution(root, dir).origin()
+func kustomizeOriginIndex(ctx context.Context, root, dir string) k8sOrigin {
+	return buildKustomizeAttribution(ctx, root, dir).origin()
 }
 
 // k8sDocKey identifies a manifest document the way Kubernetes does, by kind plus namespaced name. An
@@ -265,4 +269,10 @@ func k8sDocKey(doc k8sDoc) string {
 		return ""
 	}
 	return doc.Kind + "\x00" + k8sNamespace(doc.Metadata.Namespace) + "\x00" + doc.Metadata.Name
+}
+
+func splitDocKey(key string) (kind, namespace, name string) {
+	kind, rest, _ := strings.Cut(key, "\x00")
+	namespace, name, _ = strings.Cut(rest, "\x00")
+	return kind, namespace, name
 }

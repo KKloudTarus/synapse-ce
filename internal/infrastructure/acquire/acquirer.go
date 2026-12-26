@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -35,6 +36,7 @@ import (
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/scmconnector"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/gitrepo"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/ownsbom"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
@@ -529,18 +531,9 @@ func (a *Acquirer) acquireGit(ctx context.Context, url, ref, fetchRef, commit, b
 		cloneDepth = strconv.Itoa(depth)
 	}
 
-	// argv (no shell), shallow, no tags, restricted transports, no prompts. credential.helper is
-	// blanked so ONLY a connector-provided askpass can authenticate: no ambient credential helper
-	// (cache/store/manager) may supply or persist credentials for a scanned host.
-	args := []string{
-		"-c", "protocol.ext.allow=never",
-		"-c", "protocol.file.allow=never",
-		"-c", "credential.helper=",
-		// Do not follow a cross-host redirect: git re-invokes the askpass on a redirect target, which would
-		// hand the connector token to a host the operator never configured. Fail rather than leak.
-		"-c", "http.followRedirects=false",
-		"clone", "--depth", cloneDepth, "--no-tags", "--single-branch",
-	}
+	// argv (no shell), shallow, no tags, restricted transports, no prompts, no redirect to another host.
+	args := append(slices.Clone(gitrepo.AcquireArgs),
+		"-c", "protocol.file.allow=never", "clone", "--depth", cloneDepth, "--no-tags", "--single-branch")
 	if ref != "" && commit == "" {
 		args = append(args, "--branch", ref) // validated: no option injection
 	}
@@ -678,8 +671,8 @@ func (a *Acquirer) gitFetch(ctx context.Context, dir, url string, gitEnv, roPath
 	// The comparison fetch is the other networked git op on a possibly-authenticated origin, so it carries
 	// the SAME credential hardening as the clone: no ambient credential helper may supply or persist the
 	// PAT, and no cross-host redirect may divert it.
-	args := []string{"-c", "credential.helper=", "-c", "http.followRedirects=false",
-		"fetch", "--depth", strconv.Itoa(a.comparisonDepth), "--no-tags", "origin", ref + ":" + destination}
+	args := append(slices.Clone(gitrepo.AcquireArgs),
+		"fetch", "--depth", strconv.Itoa(a.comparisonDepth), "--no-tags", "origin", ref+":"+destination)
 	if a.sandbox != nil {
 		host, err := gitHost(url)
 		if err != nil {
@@ -718,6 +711,7 @@ func (a *Acquirer) gitMergeBase(ctx context.Context, dir, url string, gitEnv []s
 }
 
 func (a *Acquirer) gitRead(ctx context.Context, dir, url string, gitEnv []string, args ...string) ([]byte, bool) {
+	args = append(slices.Clone(gitrepo.AcquireArgs), args...)
 	if a.sandbox != nil {
 		host, err := gitHost(url)
 		if err != nil {
@@ -746,7 +740,7 @@ func (a *Acquirer) gitCommit(ctx context.Context, dir, url string, gitEnv []stri
 			return "", err
 		}
 		egress, hostNet := a.sandboxNet([]string{host})
-		res, err := a.sandbox.Run(ctx, ports.ToolSpec{Name: "git", Args: []string{"rev-parse", "HEAD"}, Env: gitEnv, Workdir: dir, EgressPolicy: egress, HostNetwork: hostNet})
+		res, err := a.sandbox.Run(ctx, ports.ToolSpec{Name: "git", Args: append(slices.Clone(gitrepo.AcquireArgs), "rev-parse", "HEAD"), Env: gitEnv, Workdir: dir, EgressPolicy: egress, HostNetwork: hostNet})
 		if err != nil {
 			return "", fmt.Errorf("git rev-parse (sandboxed) failed: %w", err)
 		}
@@ -755,7 +749,7 @@ func (a *Acquirer) gitCommit(ctx context.Context, dir, url string, gitEnv []stri
 		}
 		out = res.Stdout
 	} else {
-		cmd := exec.CommandContext(ctx, "git", "rev-parse", "HEAD")
+		cmd := exec.CommandContext(ctx, "git", append(slices.Clone(gitrepo.AcquireArgs), "rev-parse", "HEAD")...)
 		cmd.Dir = dir
 		cmd.Env = append(os.Environ(), gitEnv...)
 		var err error
@@ -892,6 +886,8 @@ type resolvedImage struct {
 	// indexDigest is the digest of the image index the reference resolved to, empty for a reference
 	// that names a single-platform manifest.
 	indexDigest string
+	// indexPlatform is the platform the index gives the image when its config names another one.
+	indexPlatform string
 	// unscanned lists the other runnable platforms of that index, os/arch[/variant].
 	unscanned []string
 }
@@ -959,7 +955,11 @@ func resolveRemoteImage(ctx context.Context, target remoteImageTarget, want v1.P
 		if err != nil {
 			return resolvedImage{}, fmt.Errorf("image pull failed: %s", truncate(redactCreds(err.Error()), 400))
 		}
-		return resolvedImage{img: img, indexDigest: desc.Digest.String(), unscanned: unscanned(chosen.Digest)}, nil
+		listed := declaredPlatforms(manifest.Manifests, chosen.Digest)
+		if explicit {
+			listed = requestedPlatforms(entries, chosen.Digest, want)
+		}
+		return resolvedImage{img: img, indexDigest: desc.Digest.String(), indexPlatform: mislabeledPlatform(img, listed), unscanned: unscanned(chosen.Digest)}, nil
 	}
 	if !explicit {
 		if top, ok := defaultIndexEntry(manifest.Manifests); ok {
@@ -970,7 +970,8 @@ func resolveRemoteImage(ctx context.Context, target remoteImageTarget, want v1.P
 			if err != nil {
 				return resolvedImage{}, fmt.Errorf("image pull failed: %s", truncate(redactCreds(err.Error()), 400))
 			}
-			return resolvedImage{img: img, indexDigest: desc.Digest.String(), unscanned: unscanned(top.Digest)}, nil
+			return resolvedImage{img: img, indexDigest: desc.Digest.String(),
+				indexPlatform: mislabeledPlatform(img, declaredPlatforms(manifest.Manifests, top.Digest)), unscanned: unscanned(top.Digest)}, nil
 		}
 	}
 	chosen, ok := selectPlatform(entries, want)
@@ -990,7 +991,11 @@ func resolveRemoteImage(ctx context.Context, target remoteImageTarget, want v1.P
 	if err != nil {
 		return resolvedImage{}, fmt.Errorf("image pull failed: %s", truncate(redactCreds(err.Error()), 400))
 	}
-	return resolvedImage{img: img, indexDigest: desc.Digest.String(), unscanned: unscanned(chosen.Digest)}, nil
+	listed := declaredPlatforms(manifest.Manifests, chosen.Digest)
+	if explicit {
+		listed = requestedPlatforms(entries, chosen.Digest, want)
+	}
+	return resolvedImage{img: img, indexDigest: desc.Digest.String(), indexPlatform: mislabeledPlatform(img, listed), unscanned: unscanned(chosen.Digest)}, nil
 }
 
 // ImagePlatforms resolves a registry image reference once, through the same validation and
@@ -1129,6 +1134,7 @@ func (a *Acquirer) acquireImage(ctx context.Context, ref, platform string, pin p
 	ws := &ports.Workspace{Dir: layoutDir, Image: readImageInfo(layoutDir, ref), Cleanup: cleanup}
 	if ws.Image != nil && resolved.indexDigest != "" {
 		ws.Image.IndexDigest = resolved.indexDigest
+		ws.Image.IndexPlatform = resolved.indexPlatform
 		ws.Image.UnscannedPlatforms = resolved.unscanned
 	}
 	// Optionally assemble the layers into a walkable root filesystem (owned OS-package cataloging reads it).

@@ -75,7 +75,7 @@ func BunBinaryLockfileCoveredAt(root *os.Root, dir string, hasTextLock func(stri
 
 // bunWorkspaceGlobs reads the workspaces globs of a package.json, or nil when it has none or is unreadable.
 func bunWorkspaceGlobs(root *os.Root, pkgJSON string) []string {
-	content := readBunWorkspaceManifest(root, pkgJSON)
+	content := readWorkspaceManifest(root, pkgJSON)
 	var manifest struct {
 		Workspaces json.RawMessage `json:"workspaces"`
 	}
@@ -95,7 +95,7 @@ func bunWorkspaceGlobs(root *os.Root, pkgJSON string) []string {
 	return nil
 }
 
-func readBunWorkspaceManifest(root *os.Root, pkgJSON string) []byte {
+func readWorkspaceManifest(root *os.Root, pkgJSON string) []byte {
 	info, err := root.Lstat(pkgJSON)
 	if err != nil || !info.Mode().IsRegular() || info.Size() > maxManifestBytes {
 		return nil

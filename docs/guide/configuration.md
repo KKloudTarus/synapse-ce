@@ -63,7 +63,7 @@ the API could not register its routes, as in this example.
 `unknown` covers `sandbox`, `dast` and `cspm` when their work runs on `synapse-worker` (in
 `SYNAPSE_TOOL_EXECUTION_MODE=dispatch-only` the API constructs no sandbox, and the durable DAST verifier
 probes from the worker). It also covers `agent`, `ai_triage` and `taint` when the API cannot observe
-the model provider or sandboxed helper.
+the model provider or sandboxed helper, and the analysis helpers in dispatch-only mode.
 
 On PostgreSQL, enabled `notifications`, `ticketing` and `docpublish` depend on `synapse-worker`.
 Without a worker observation they report `unknown` with source `none` and omit both `observed_at`
@@ -82,6 +82,16 @@ Treat only `available` as ready. The fixed `reason` never contains a host path o
 - `docpublish` has no dedicated switch. Its `switch` field is empty and
   `enabled` reflects whether the API has PostgreSQL persistence. For schedules,
   see [document publishing requirements](#document-publishing).
+- `synapse_ast`, `helm` and `kustomize` are the analysis helpers. An API that runs scans itself
+  checks each one it uses once, at startup, the way a scan runs it. The result covers that API
+  process only and stays until a restart; `observed_at` says when it was taken. Restart the API after you
+  replace a helper: with the sandbox on, scans also refuse a helper that changed after its first use. `available` means the
+  helper answered. `unavailable` with source `this_process` means it is missing, cannot run or, for
+  `synapse_ast`, was built without its parser; `reason` says which. A dispatch-only API checks
+  nothing and reports an enabled helper as `unknown`: run `synapse-cli doctor` on the worker host.
+  Scans on the server render charts and overlays only in the sandbox, so `helm` and `kustomize` need
+  `SYNAPSE_MISCONFIG_ENABLED` and `SYNAPSE_SANDBOX_ENABLED`. `synapse_ast` has no switch of its own;
+  server scans use it for code quality only with the sandbox on, and for taint analysis also without it.
 - `dast` carries `operations`: `history` (reading recorded DAST outcomes from the evidence ledger),
   `verification` (proposing, approving and running a runtime verifier against an existing judgment)
   and `execution` (proposing and running a new authenticated scan). Each has a `state` of
@@ -457,9 +467,9 @@ restore as intact.
 | Variable | Default | Description |
 | --- | --- | --- |
 | `SYNAPSE_SBOM_PRODUCER` | `ownsbom` | `ownsbom` (default; detection-independent owned parsers across 23 ecosystems with dep-graph edges, so no third-party scanner binary is required) or `syft` (the pinned Syft binary, an opt-in cross-check). Set `syft` to roll back. |
-| `SYNAPSE_SYFT_BIN` | `syft` | Syft executable, resolved on PATH. |
-| `SYNAPSE_GRYPE_BIN` | `grype` | Grype executable. Missing means detection degrades to the live source only. |
-| `SYNAPSE_GRYPE_DB_DIR` | (online) | Pin Grype's vulnerability database to a pre-synced directory for offline, reproducible scans. |
+| `SYNAPSE_SYFT_BIN` | `syft` | Syft executable, resolved on PATH. Synapse starts it in an empty temporary folder, so a `.syft.yaml` in the current folder is not read. Outside the sandbox, `SYFT_CONFIG` and the files in your home and XDG folders still work, unless the file lies inside the scanned folder or a link to it passes through that folder. If a CI job sets `HOME` to a folder that contains the scanned one, files in that home folder are read, so point `HOME` elsewhere when the repository can write there. Relative paths inside such a file refer to the temporary folder. Synapse always sets `SYFT_GOLANG_USE_PACKAGES_LIB=false`, so Syft does not run `go` in the scanned folder, and `SYFT_CHECK_FOR_APP_UPDATE=false`. |
+| `SYNAPSE_GRYPE_BIN` | `grype` | Grype executable. Missing means detection degrades to the live source only. Synapse starts it in an empty temporary folder, so a `.grype.yaml` in the current folder is not read; `GRYPE_CONFIG` and the files in your home and XDG folders follow the same rules as those of Syft. Synapse always sets `GRYPE_CHECK_FOR_APP_UPDATE=false`. |
+| `SYNAPSE_GRYPE_DB_DIR` | (online) | Pin Grype's vulnerability database to a pre-synced directory for offline, reproducible scans. When it is empty, an offline scan uses the database Grype already has and does not download one. |
 | `SYNAPSE_DETECTION_SOURCES` | (owned default) | Comma list selecting and ordering the vulnerability detection sources from `grype`, `osv`, `advisory-store` (Synapse's own advisory corpus). Empty selects the owned-only default: `osv` unless offline, then `advisory-store` when `SYNAPSE_OWNED_ADVISORY` (the default), with Grype dropped to an opt-in cross-check. Dropping Grype does not silently lower OS-package recall: the OS-distro coverage guard marks a scan not-confident when an OS-package's distro is not covered by the owned store and Grype is absent. When set it is authoritative, so an operator restores Grype with `osv,grype,advisory-store`. Unknown names fail closed at startup. |
 | `SYNAPSE_STRICT_SOURCES` | `false` | Fail closed on a detection-source error. Default degrades: a source that errors (a transient OSV.dev outage, an advisory-store read blip) is skipped with a warning and the remaining sources still run, matching how Grype self-degrades when its binary or database is absent. |
 | `SYNAPSE_SCAN_TIMEOUT` | `10m` | Per-scan timeout. 0 disables. |
@@ -500,7 +510,7 @@ Most of these ship ON by default (safe, best-effort). See [Features](features.md
 | Variable | Default | Description |
 | --- | --- | --- |
 | `SYNAPSE_SECRET_SCAN_ENABLED` | `true` | Secret scanning over the workspace (regex plus entropy). Matches are redacted; the raw secret never reaches logs, evidence, or the report. |
-| `SYNAPSE_SECRET_HISTORY_ENABLED` | `false` | Also scan git history (every blob reachable from all refs) for a secret committed then removed. Best-effort on a git repository; matches redacted. |
+| `SYNAPSE_SECRET_HISTORY_ENABLED` | `false` | Also scan git history (every blob reachable from all refs) for a secret committed then removed. Best-effort on a git repository; matches redacted. Git does not use the configuration or hooks of the scanned repository, and a partial clone is scanned without the objects it lacks. A finding names the commit author; see [Secret and configuration scanning](features.md#secret-and-configuration-scanning). |
 | `SYNAPSE_SECRET_VERIFY_ENABLED` | `false` | Opt-in active verification for GitHub, GitLab, OpenAI, AWS, and Vault credentials. SECURITY-SENSITIVE: it sends raw detected material over the network to the issuing provider, so enable it only for an authorized assessment. AWS is checked only when a unique nearby access-key/secret-key pair (and an `ASIA` session token) can be correlated; ambiguous/incomplete pairs make no request. Requests use SSRF-hardened, rate-limited clients with no proxy or redirects, raw values are never logged/sealed/reported, and at most 100 distinct credentials are checked per scan. A verified credential raises confidence; unknown/unverified never suppresses the finding. `--offline` disables verification. |
 | `SYNAPSE_SECRET_VERIFY_RPS` | `5` | Cap on the secret verifier's outbound provider requests per second. Only meaningful when `SYNAPSE_SECRET_VERIFY_ENABLED` is `true`. |
 | `SYNAPSE_SECRET_VERIFY_VAULT_ADDR` | (none) | Optional absolute HTTPS Vault base address. Required only for Vault-token verification. Private RFC1918 addresses are permitted, while loopback, link-local, multicast, redirects, and ambient proxies remain blocked. |
@@ -542,7 +552,7 @@ Most of these ship ON by default (safe, best-effort). See [Features](features.md
 | `SYNAPSE_SUPPRESSION_ENABLED` | `true` | Honor a `.synapseignore` file. Acceptance exempts only the `--fail-on` gate; the finding is still reported, persisted, and evidence-sealed. |
 | `SYNAPSE_VEX_ENABLED` | `true` | Consume an in-repo OpenVEX document (`.synapse.vex.json`) at scan time, on the same retain-and-mark surface as suppression. |
 | `SYNAPSE_COMPLIANCE_ENABLED` | `true` | Compliance benchmark. Re-projects findings onto a control specification and reports per-control PASS or FAIL. |
-| `SYNAPSE_SCAN_CACHE_ENABLED` | `true` | Enables content-addressed scan caches. SBOM entries key on content plus producer version. Tenant-bound API AI-triage entries key on tenant, project/engagement scope, finding fingerprint, complete-source hash, prompt-context hash, proposer/verifier models, prompt version, and policy version. Cached AI claims are always rebound to the current finding, re-authorized by server policy, and linked to newly sealed scan evidence; missing tenant identity and provider failures are not cached. The directory must be operator-owned, since a shared-writable cache would allow poisoning. |
+| `SYNAPSE_SCAN_CACHE_ENABLED` | `true` | Enables content-addressed scan caches. SBOM entries key on workspace metadata plus the producer identity. The metadata part revalidates the relative path, size and modification time of each regular file outside `.git` in walk order. The producer identity names the producer version and the content of its inputs. The owned producer hashes the relative path and bytes of every manifest that its walk reaches and of every `go.sum`, `package.json`, `Cargo.toml`, `Gemfile` and `pubspec.yaml` there. The walk skips `.git`, `node_modules`, `vendor`, `.idea`, `.vscode`, `.hg` and `.svn` and follows no symlink. If a pnpm or Bun lockfile makes it look for a workspace member in such a directory, behind a symlink or in a missing folder, the inventory is not cached. The optional Syft producer hashes every regular file, because Syft can catalog any of them, also below `.git`. This makes a Syft lookup read the whole tree: expect about a second for a few hundred megabytes, and trees over 1 GiB, `.git` included, are not cached. A Git command that rewrites a file in `.git`, such as `.git/index`, causes a miss. The identity is computed again before an inventory is stored, and nothing is stored when an input changed during the scan, so a miss pays for it twice. The scan directory itself is not part of the key, so the same tree checked out elsewhere with the same modification times is a hit, while two trees whose files share path, size and modification time but differ in an input each get their own inventory, and so does an input replaced in place by one of the same size and time. The key holds no tenant: tenants that share a cache directory and scan identical trees share the entry. An unreadable walk or input, cancellation, an unknown producer, an empty tree or a tree over 300,000 files skips the cache rather than serving an entry. Tenant-bound API AI-triage entries key on tenant, project/engagement scope, finding fingerprint, complete-source hash, prompt-context hash, proposer/verifier models, prompt version, and policy version. Cached AI claims are always rebound to the current finding, re-authorized by server policy, and linked to newly sealed scan evidence; missing tenant identity and provider failures are not cached. The directory must be operator-owned, since a shared-writable cache would allow poisoning. |
 | `SYNAPSE_SCAN_CACHE_DIR` | (per-user) | Cache location. Empty uses a per-user cache directory; AI-triage entries live in its owner-only `ai-triage` subdirectory and contain typed claims, never source text or credentials. |
 | `SYNAPSE_IMAGE_ROOTFS_ENABLED` | `true` | Materialize a container image root filesystem so the owned OS-package catalogers (dpkg, apk, and the rpm sqlite database) and installed-binary catalogers (Go build info, Python dist-info) can run. Best-effort. |
 
@@ -608,28 +618,42 @@ reports whether traversal was truncated; lowering a bound never produces a resul
 
 ## Reachability tiers (opt-in per language)
 
+**Upgrade order for undecided reachability.** Older readers can let an unknown tier-2 judgment
+hide a lower-tier reachable verdict. Pause scan submissions and drain running jobs before this
+upgrade. Keep workers stopped while replacing every API replica and other judgment readers.
+Check the running image digests against the release manifest, including background jobs and
+export processes. Resume workers and submissions only after every reader runs the corrected
+ranking. In staging, check a finding with both a tier-2 unknown and a tier-1 reachable judgment.
+The findings API and exports must keep the reachable verdict in either insertion order.
+
+Before any new judgments are recorded, the previous release can be restored while jobs are
+paused. After new writes, use a rollback build that retains the corrected ranking or roll forward.
+If neither is available, keep promotion, exports and scanning paused until a compatible build is
+ready. Disabling scans alone leaves the stored judgments visible to incompatible readers.
+Do not delete or rewrite evidence to roll back.
+
 | Variable | Default | Description |
 | --- | --- | --- |
 | `SYNAPSE_REACHABILITY_ENABLED` | `true` | Go Tier-2 call-graph reachability proof (best-effort). |
 | `SYNAPSE_REACHABILITY_BUILDER` | `owned` | Go Tier-2 call-graph producer: `owned` (Synapse's own go/ssa builder, no third-party engine) or `govulncheck`. |
 | `SYNAPSE_JVM_REACHABILITY_ENABLED` | `false` | Opts in to JVM Tier-2 bytecode reachability analysis for target artifacts. |
 | `SYNAPSE_JVM_REACH_TIER2_POINTS_TO_ENABLED` | `false` | Optional JVM Tier-2 receiver points-to refinement. When enabled, applies bounded intraprocedural Andersen-style narrowing and falls back to CHA whenever receiver facts are incomplete. Raise-only: it can increase urgency but never emits `not_affected`. Requires JVM reachability and judgments. |
-| `SYNAPSE_PYREACH_ENABLED` | `true` | Python Tier-1 import-reachability: a declared DIRECT dependency never imported by first-party source becomes an OpenVEX `not_affected` (transitive deps are refused, not answered). Default ON; fails to unknown on any coverage gap. Needs judgments. |
+| `SYNAPSE_PYREACH_ENABLED` | `true` | Python Tier-1 import-reachability: a direct dependency never imported by first-party source can receive OpenVEX `not_affected`. Imported transitive dependencies can be reachable. An unresolved external import prevents negative verdicts for its possible owners. Under normal root invocation, a root script can resolve a regular package or Python file at the project root. Nested scripts and namespace packages alone do not establish local ownership. Without a known runtime, version-specific standard library imports can also prevent negative verdicts. A negative verdict requires SBOM dependency edges for the ecosystem and lock files covering each project, its installed packages and their peers. A dependent in either source rules out a negative verdict. A Python, npm, Composer or gem package gets none either when a command, a script or a setting outside the dependency manifests names it, or when a part of the tree could not be searched for such names. Default ON; fails to unknown on any coverage gap. Needs judgments. |
 | `SYNAPSE_PYREACH_TIER2_ENABLED` | `false` | Python Tier-2 affected-symbol semantic reachability. Requires Tier-1, judgments, and a CGO-enabled `synapse-ast`. |
 | `SYNAPSE_PYTAINT_ENABLED` | `true` | Python interprocedural semantic taint proposals (default-on when the synapse-ast sidecar resolves; a clean no-op otherwise). Requires judgments and a CGO-enabled `synapse-ast`; it does not require the target-compilation sandbox. |
 | `SYNAPSE_JSTAINT_ENABLED` | `false` | JavaScript/TypeScript interprocedural semantic taint proposals. OFF by default while the catalog breadth grows. Requires judgments and a CGO-enabled `synapse-ast`; source-only, so the target-compilation sandbox is not required. |
 | `SYNAPSE_JAVATAINT_ENABLED` | `false` | Java interprocedural semantic taint proposals (Spring/Servlet/JDBC). OFF by default while the catalog breadth grows. Requires judgments and a CGO-enabled `synapse-ast`; source-only, so the target-compilation sandbox is not required. |
 | `SYNAPSE_TRISCORE_REASSESS_ENABLED` | `false` | Tri-score risk reassessment surface (`POST /api/v1/fleet/incidents/{id}/risk/reassess`): re-scores an incident's RiskAssessment via the deterministic Scorer. Threat is live; Exposure/Behavior/Coverage abstain until their producers are wired. |
 | `SYNAPSE_AST_BIN` | bundled / `PATH` | Optional path to the `synapse-ast` sidecar used by Python Tier-2 reachability, Python taint, and code-quality analysis. |
-| `SYNAPSE_JSREACH_ENABLED` | `true` | JS/TS Tier-1 import-level reachability. Default ON; fails to unknown on any coverage gap. Needs judgments. |
+| `SYNAPSE_JSREACH_ENABLED` | `true` | JS/TS Tier-1 import-level reachability. `not_reachable` follows the SBOM and lock file requirements of `SYNAPSE_PYREACH_ENABLED`. Default ON; fails to unknown on any coverage gap. Needs judgments. |
 | `SYNAPSE_JSREACH_TIER2_ENABLED` | `false` | JS/TS Tier-2 affected-export reachability. When Tier-1 is on, Tier-2 runs by default in raise-only mode (mints only reachable/urgency-raising judgments, never suppresses). Setting this to `true` additionally mints not-reachable (suppressing → OpenVEX not_affected) judgments, which the lexical scanner can only assert conservatively. |
 | `SYNAPSE_JSREACH_INTERPROC_TIER2_ENABLED` | `false` | Suppressing direction of the interprocedural JS/TS Tier-2 call graph. The interprocedural recorder is raise-only by default (it proves a reached affected export via first-party wrappers). Setting this to `true` lets it also mint not-reachable (suppressing → OpenVEX not_affected) for an affected export proven unreached, but only on a COMPLETE resolver graph (any dynamic construct or escaping callable taints every negative) with entry points present. A wrong negative would hide a real vulnerability, so this stays off by default. |
-| `SYNAPSE_REACH_RUST` | `true` | Conservative Rust manifest/import reachability (Tier-1). Default ON; fails to unknown on any coverage gap. Needs judgments. |
-| `SYNAPSE_REACH_RUBY` | `true` | Conservative Ruby manifest/import reachability (Tier-1). Default ON; fails to unknown on any coverage gap. Needs judgments. |
-| `SYNAPSE_REACH_PHP` | `true` | Conservative PHP manifest/import reachability (Tier-1). Default ON; fails to unknown on any coverage gap. Needs judgments. |
-| `SYNAPSE_REACH_DOTNET` | `true` | Build-aware .NET (C#/VB) dead-dependency reachability (Tier-1). Reads each direct NuGet package's REAL exported namespaces from its restored assemblies (`project.assets.json` + the on-disk assembly cache), not a guess from the package id, so `AWSSDK.S3` (namespace `Amazon.S3`) is matched correctly. Concludes `not_affected` only when a direct dependency's full namespace set is known and none of it is referenced in first-party source. Reads bytes only, runs nothing. Fails closed to unknown (mints nothing) on any gap: a reflection/`dynamic` construct, no restore graph (build the project first), an unreadable/forwarder-bearing assembly, or a transitive subject. Needs judgments. |
+| `SYNAPSE_REACH_RUST` | `true` | Conservative Rust manifest/import reachability (Tier-1). A dependency can expose a library named `Vec` or `String`. An unqualified path such as `Vec::new()` can leave unused packages unknown unless an import or declaration identifies the type. A matching package name alone cannot establish the library name. An explicit `std::vec::Vec` path removes that ambiguity. `not_reachable` follows the SBOM and lock file requirements of `SYNAPSE_PYREACH_ENABLED`. Default ON; fails to unknown on any coverage gap. Needs judgments. |
+| `SYNAPSE_REACH_RUBY` | `true` | Conservative Ruby manifest/import reachability (Tier-1). The built-in Gemfile.lock parser emits no SBOM edges, so it cannot establish a negative verdict on its own. `not_reachable` follows the SBOM and lock file requirements of `SYNAPSE_PYREACH_ENABLED`. Default ON; fails to unknown on any coverage gap. Needs judgments. |
+| `SYNAPSE_REACH_PHP` | `true` | Conservative PHP manifest/import reachability (Tier-1). `not_reachable` follows the SBOM and lock file requirements of `SYNAPSE_PYREACH_ENABLED`. Default ON; fails to unknown on any coverage gap. Needs judgments. |
+| `SYNAPSE_REACH_DOTNET` | `true` | Build-aware .NET (C#/VB) dead-dependency reachability (Tier-1). Reads each direct NuGet package's REAL exported namespaces from its restored assemblies (`project.assets.json` + the on-disk assembly cache), not a guess from the package id, so `AWSSDK.S3` (namespace `Amazon.S3`) is matched correctly. Concludes `not_affected` only when a direct dependency's full namespace set is known and none of it is referenced in first-party source. Reads bytes only, runs nothing. Fails closed to unknown (mints nothing) on any gap: a reflection/`dynamic` construct, no restore graph (build the project first), an unreadable/forwarder-bearing assembly, or a transitive subject. An unreferenced package also stays unknown when another restored package depends on it, when a project with references under the scan root is not restored, when the packages, versions and ranges that a project asks for are not exactly those that its restore graph recorded for each target framework, when such a version or the target frameworks are not certain, when central transitive pinning is on, when a project references a binary, when a referenced project or an imported MSBuild file cannot be found in the scan, or when a XAML file names an XML namespace that the package defines. The scanner skips MSBuild imports only when their conditions are false independently of the target framework. Framework-dependent imports can keep a result unknown because the framework can change during evaluation. A version is certain when it stands on the only reference to the package, or when all `Version`, `VersionOverride` and `PackageVersion` values that can apply are equal. A property in a version or framework counts when one file that is imported in any case sets it once to a plain value. `Update` or `Remove` with another version, a condition on the version, and a target that names the package make it uncertain. A reference or framework under a condition that the scan cannot rule out must be present in the graph. Environment variables and MSBuild command lines are not read. Needs judgments. |
 | `SYNAPSE_REACH_GOBIN` | `true` | RAISE-ONLY Go-binary affected-symbol reachability (Tier-2). For a Linux/amd64 Go process image, a rooted direct-call path from `main.main` to an affected function can raise the finding only when its exact module and version agree across the advisory, current SBOM, and that binary's build info. Supported inlining metadata can also prove a call. Missing or ambiguous metadata, unsupported binaries, and unresolved indirect calls provide no coverage. It never concludes `not_reachable` or OpenVEX `not_affected`. Reads binaries only, builds nothing. Needs judgments. |
-| `SYNAPSE_REACH_CPP` | `true` | Source-only, RAISE-ONLY C/C++ (Conan) affected-symbol reachability (Tier-2). First-party source that references a curated vulnerable function by its scope-qualified name (`ns::Class::method(`, `new ns::Class(`), through a namespace alias or using-declaration, or as a member call on a variable whose qualified type is declared in an enclosing scope of the same file (`ns::Class c; c.method(`) raises that finding's urgency. Receivers of unknown type, `using namespace` lookups, members reached through another member and string literals stay unresolved; the first three are recorded with file and line, and a curated symbol whose name such a call could reach is reported as unknown (`cpp:unresolved_reference:<reason>`), not as unreferenced. It NEVER concludes `not_reachable` (macros, function pointers, `dlopen`/`dlsym`, textual `#include`, LTO/inlining, and mangling all hide calls), so it can only raise, never suppress, and its verdict never becomes an OpenVEX `not_affected`. Reads source bytes only, builds nothing. Needs judgments. |
+| `SYNAPSE_REACH_CPP` | `true` | Source-only, RAISE-ONLY C/C++ (Conan) affected-symbol reachability (Tier-2). First-party source that references a curated vulnerable function by its scope-qualified name (`ns::Class::method(`, `ns::Class<T>::method(` with the template arguments dropped, `new ns::Class(`), through a namespace alias or using-declaration, or as a member call on a variable whose qualified type is declared in an enclosing scope of the same file (`ns::Class c; c.method(`) raises that finding's urgency. Receivers of unknown type, `using namespace` lookups, members reached through another member, unqualified calls to a name the file neither declares nor defines, and string literals stay unresolved; the first four are recorded with file and line, and so is the first use of each resolved reference. An unqualified call such as `deflateEnd(&strm)` does not state which included header or library provides the function, so it never raises a finding, and a macro from a header keeps the name written in the source (`deflateInit`, not `deflateInit_`). A call to `name` also counts as a possible call to a global function `name_`, because C headers often wrap one in a macro. A curated symbol whose name such a call could reach (for an unqualified call, only a symbol without a namespace or class) carries `cpp:unresolved_reference:<reason>` in the analyzer result and the reachability benchmark instead of reading as unreferenced. The finding then shows the reachability `undecided` with the reason (`unknown_receiver_type`, `using_namespace_only`, `chained_member` or `unqualified_call`) in the API, the console, the report, SARIF, OpenVEX and CSAF. `undecided` never lowers a priority and never suppresses a finding, a verdict from any analysis replaces it, and a later scan that reads every source file and no longer finds the call withdraws it. A namespace alias, using-declaration, alias or typedef applies only in the class, namespace or block that declares it, from its declaration on (a reopened namespace and an out-of-line definition of a class member see the class or namespace's own aliases, and an alias a class declares later stops the lookup instead of falling back to an outer one; a class with a base clause leaves a type or using-declared name it does not declare unresolved), a declaration inside a call's arguments or a constructor's member initializers binds nothing, a smart pointer resolves its pointee only through `->` (for an array of them, only through an element), and a declaration whose type is not resolved hides an outer variable of the same name, so an ambiguous receiver stays unresolved rather than borrowing a type. It NEVER concludes `not_reachable` (macros, function pointers, `dlopen`/`dlsym`, textual `#include`, LTO/inlining, and mangling all hide calls), so it can only raise, never suppress, and its verdict never becomes an OpenVEX `not_affected`. Reads source bytes only, builds nothing. Needs judgments. |
 
 ## Fleet, leader election, and DAST
 
@@ -647,15 +671,15 @@ defaults to `720h` from receipt even if ingestion is later switched off.
 | `SYNAPSE_FLEET_TELEMETRY_INGEST_ENABLED` | `false` | Accept signed agent telemetry batches (A3, `POST /api/v1/fleet/telemetry`); verified + idempotently sequenced server-side. |
 | `SYNAPSE_TELEMETRY_BATCH_RETENTION` | `720h` | How long the worker keeps an accepted raw telemetry event in `telemetry_batch_events` after the server received it. The `control` worker, or the `all` worker's leader, deletes older events every 15 minutes in steps of 1,000 per tenant. Each step that deletes commits a `telemetry.batch_retention` audit obligation with its counts in the same transaction, delivered to the audit chain afterwards and retried until delivered. It never deletes an event that a detection provenance transition references, whatever the detection's status. `0` turns retention off and the table grows without bound; any other value below `24h` is rejected, because a detection can reach the server after the events it cites. A value that is not a Go duration (for example `365d`; use `8760h`) stops the worker at startup instead of falling back to the default. Surrounding whitespace is trimmed, and a blank value keeps the default. Events stored before the upgrade count from the upgrade. |
 | `SYNAPSE_FLEET_DETECTION_INGEST_ENABLED` | `false` | Accept signed agent detection batches (A4, `POST /api/v1/fleet/detections`); sealed once into the evidence chain. |
-| `SYNAPSE_FLEET_DETECTION_RECONCILE_INTERVAL` | `1m` | How often the tenant-scoped reconciler repairs pending attributed detections. |
-| `SYNAPSE_FLEET_CORRELATION_ENABLED` | `false` | Correlation orchestration: folds an engagement's sealed detections into incidents, auto-scoring each when tri-score is enabled. Runs on every detection batch that seals new detections, and on demand through `POST /api/v1/fleet/engagements/{id}/correlate`. |
+| `SYNAPSE_FLEET_DETECTION_RECONCILE_INTERVAL` | `1m` | How often the tenant-scoped reconciler repairs pending attributed detections and, with correlation enabled, resumes engagements whose correlation is behind. |
+| `SYNAPSE_FLEET_CORRELATION_ENABLED` | `false` | Correlation orchestration: folds an engagement's sealed detections into incidents, auto-scoring each when tri-score is enabled. Runs on every detection batch that seals new detections, and on demand through `POST /api/v1/fleet/engagements/{id}/correlate`. Each step commits its checkpoint, incident changes and audit entry together in PostgreSQL. In development without a DSN, a failed audit append rolls back the step before other readers can see it. If a disk error leaves a partial JSONL entry, audit-file recovery is required. Restarting the API discards in-memory state even when the audit file survives. Use PostgreSQL for crash recovery. |
 | `SYNAPSE_FLEET_CORRELATION_WINDOW` | `30m` | Session gap for correlation, detections on one (asset, host) more than this apart start a new incident. |
 | `SYNAPSE_FLEET_CORRELATION_ALLOWED_LATENESS` | `5m` | Delay between maximum observed event time and the monotonic watermark. A newly seen detection behind the previous watermark is isolated with a visible coverage note rather than silently rewriting a finalized session. |
 | `SYNAPSE_FLEET_CORRELATION_MAX_PER_INCIDENT` | `100` | Cap on candidate signals one incident reflects individually: the initial signal, detection signals and distinct detection–timeline event pairs share one count. Beyond it, assignments are recorded as suppressed and summarized in one note per affected incident and page. See [how timeline references count](#correlation-signal-limit). |
 | `SYNAPSE_FLEET_CORRELATION_PAGE_SIZE` | `100` | Source materialization and staged consumption rows per bounded invocation (1–1000). |
 | `SYNAPSE_FLEET_CORRELATION_MAX_ACTIVE_SESSIONS` | `500` | Maximum active session summaries loaded into one correlation transaction (1–10000). |
-| `SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_DETECTION` | `32` | Maximum causal timeline references fetched for one detection (1–1000). Bounds materialization and is separate from the per-incident signal limit. |
-| `SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_PAGE` | `500` | Maximum causal timeline references fetched by one materialization page; at least the per-detection cap (1–10000). Bounds materialization and is separate from the per-incident signal limit. |
+| `SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_DETECTION` | `64`, or the limit per page if lower | Maximum causal timeline references fetched for one detection (1–1000). A detection that cites more is correlated without its causal timeline. The default fits the largest detection a stock agent sends: one reference for each of up to 64 evidence events. Bounds materialization and is separate from the per-incident signal limit. |
+| `SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_PAGE` | `500` | Maximum causal timeline references fetched by one materialization step; at least the per-detection cap (1–10000). A source page whose detections cite more is staged over several steps. Bounds materialization and is separate from the per-incident signal limit. |
 | `SYNAPSE_FLEET_KEY_REGISTRATION_ENABLED` | `false` | Serve agent signing-key registration (`POST /api/v1/fleet/keys`) + operator key list/revoke (A4, A0.2). |
 | `SYNAPSE_FLEET_STALE_AFTER` | `10m` | An agent older than this reads as stale (`<=0` disables the staleness view). |
 | `SYNAPSE_FLEET_COVERAGE_FRESHNESS_TARGET` | `24h` | Coverage freshness SLO. |
@@ -689,8 +713,97 @@ the 36 distinct timeline events referenced by the 95 attached timeline signals.
 `SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_DETECTION` and
 `SYNAPSE_FLEET_CORRELATION_MAX_TIMELINE_REFS_PER_PAGE` bound materialization before correlation,
 not the incident signal limit: the first caps causal timeline references fetched for one detection,
-and the second caps their total across one source page (and must be at least the per-detection
-cap). Exceeding either fails the page as saturated instead of suppressing individual signals.
+and the second caps their total in one materialization step (and must be at least the per-detection
+cap). A source page whose detections cite more references than the per-page cap is staged over
+several steps, each within the cap. A detection that cites more than the per-detection cap is still
+correlated, without its causal timeline, and the detections after it are not held back. The API or
+worker logs the warning `correlation staged a detection without its causal timeline` with the
+engagement, the detection, the `reason` `over_limit`, its reference count and the limit, and the
+`fleet.correlate_engagement` audit entry counts it in `timeline_skipped`. Timeline events that are
+[missing or contradictory](#missing-or-contradictory-timeline-events) are handled in the same way.
+
+A correlation run after a detection batch or a detection repair takes at most 16 steps. With PostgreSQL,
+each detection reconciliation pass (`SYNAPSE_FLEET_DETECTION_RECONCILE_INTERVAL`) also resumes the
+engagements that still have detections to correlate and made no progress for 30 seconds, with up to 128
+steps per engagement and pass. One process executes at most four correlation runs at once, and resumed runs
+use at most two of those. A backlog therefore drains without new detections, also after a restart or an
+upgrade. Under `SYNAPSE_SINGLETON_OWNER=control` the control worker runs these passes, so it needs
+`SYNAPSE_FLEET_CORRELATION_ENABLED` as well.
+
+A completed or archived engagement is resumed only when its correlation has already started. To correlate
+one that never was, call `POST /api/v1/fleet/engagements/{id}/correlate` once; the following passes
+continue it.
+
+An engagement that receives batches less than 30 seconds apart is never idle, so it gets 16 steps per batch
+and not the larger budget. Every snapshot reads the engagement's detections again from the first one, so a
+very large engagement takes long to catch up. Change the correlation settings only while no backlog is
+draining.
+
+When correlation is enabled for the first time, all stored detections of draft and active engagements are
+waiting. After an upgrade, the detections that were left behind are, including those of completed or
+archived engagements whose correlation had started. There can be up to one incident for each. Review the
+`incident.created` rules first. An incident is dated by its earliest signal, and one dated before the tenant first activated
+notifications sends none. For the others, the worker takes in at most 8 new incidents a minute per tenant
+(fewer with several tenants), sends at most 10 attempts a second per tenant and one a second per channel,
+and admits no further event while 10,000 deliveries are pending or retrying. See
+[notification operations](notification-operations.md#retry-and-cutover-behavior).
+
+When a run ends while detections still wait, the API or worker logs the warning `detection correlation is
+behind` with the tenant, the engagement and the reason:
+
+- `iteration_budget_exhausted`: the backlog is larger than one run. The next pass continues it.
+- `step_conflict`: `last_error` names the cause. If another process advanced the engagement at the same time,
+  no action is needed. `missing causal endpoint timeline event` names the detection and the
+  [end of its wait](#missing-or-contradictory-timeline-events); no action is needed for it either. If another
+  cause returns on every pass, the engagement is blocked, for example by `correlation policy changed during
+  snapshot`, which needs the correlation settings from before the change until the snapshot is finished.
+- `step_failed`: `err` names the failure. The next pass tries again.
+
+A blocked engagement does not hold back the others. It logs one warning per pass and per process that runs
+the pass. The warning stops when nothing is left to correlate. `POST /api/v1/fleet/engagements/{id}/correlate`
+still runs one step on demand.
+
+Each API replica records the receipt time before storing a batch. A slow write or a difference between
+replica clocks can put a detection behind the last completed snapshot. Correlation checks for unassigned
+detections when a snapshot finishes and when no newer detection is available. PostgreSQL also tracks
+pending detections so reconciliation can resume a quiet engagement without another batch.
+
+Recovery has no fixed clock-skew limit for retained, unexpired detections. Keep replica clocks synchronized
+because timestamps still affect retention and when a detection becomes eligible for reconciliation.
+Recovery does not restore expired or deleted records.
+
+### Missing or contradictory timeline events
+
+A detection whose cited timeline events cannot be used is correlated without its timeline, and
+logged and counted like one over its [reference limit](#correlation-signal-limit). The `reason` in the warning is one of:
+
+- `contradictory`: the detection cites one event twice, or the event or the stored provenance belongs to
+  another agent, or the event was stored by a release that did not record its agent. Waiting cannot change
+  that, so the detection is not held back. Timeline data of another agent, asset or tenant is never used.
+- `missing_event`: a cited event is still not stored **one minute** after the detection was received.
+
+A detection is recorded only when all telemetry it cites is stored, and the request that stored the
+telemetry then adds the timeline events. A missing event is therefore normally moments away, and one minute is
+twice the 30-second timeout of an agent request. If adding the event failed
+(`fleet.timeline.projection_failed` in the audit log), nothing adds it later. The same holds when the request
+ended before it added the events: the batch that the agent sends again can be acknowledged as a duplicate, which
+adds none and leaves no audit entry about it. The wait has no setting.
+
+The minute counts from the stored receipt time, or from the start of the snapshot if that is earlier.
+Restarts, other API or worker processes and further detections do not extend it. While it lasts, the
+snapshot waits, and so do the other detections of the engagement. A snapshot waits for one minute at most,
+and a detection waits for the open snapshot and then for its own, so an agent that keeps sending detections
+with missing events delays the others by at most two minutes, plus the time until the next run after each
+wait. Runs start with a new batch and, with PostgreSQL, with a reconciliation pass once the engagement made
+no progress for 30 seconds. With the default interval of one minute this is about five minutes in total
+when no batch arrives. A backlog larger than one run, or passes that wait for a free run, take longer.
+
+The outcome is final. An event that is stored after its detection was correlated is not added to the
+incident later, and the skip is reported once, not by every snapshot that reads the detection again. Two
+processes that stage the same page at the same moment can each report it, and if writing the audit entry fails
+after the page was staged, only the log has the skip. The outcome is also final for a detection that was over
+its limit when the limit is raised later. A failed read of the timeline store is not a skip: the step fails and
+is tried again.
 
 ### Response settings
 
@@ -884,9 +997,9 @@ and requires the production sandbox. The specialized `integrations`,
 | `SYNAPSE_SANDBOX_MEM_MAX` | `536870912` | Per-run memory limit in bytes. |
 | `SYNAPSE_SANDBOX_PIDS_MAX` | `256` | Per-run pid limit. |
 | `SYNAPSE_TOOL_HASHES` | (TOFU) | Authoritative sha256 pins. The sandbox refuses a binary whose hash does not match. |
-| `SYNAPSE_RECON_TIMEOUT` | `3m` | Per-run recon timeout. |
+| `SYNAPSE_RECON_TIMEOUT` | `3m` | Per-run recon timeout. Also limits each scope of a [cloud posture run](cloud-posture.md#time-limit). |
 | `SYNAPSE_RECON_CONCURRENCY` | `3` | Recon worker pool size. |
-| `SYNAPSE_RECON_ALLOW_CAPABILITY_SENSITIVE` | `false` | Permit tools that need raw sockets. |
+| `SYNAPSE_RECON_ALLOW_CAPABILITY_SENSITIVE` | `false` | Development override: let a process run tools that need raw sockets (`naabu`) without a sandbox that enforces scoped egress. Production does not need it. The process that runs the tool decides: a dispatch-only API queues `naabu` and the worker runs it when its sandbox has the egress broker (`SYNAPSE_EGRESS_BROKER_SOCKET` with the grant authority), or refuses it. An API that runs tools itself needs `SYNAPSE_SANDBOX_ENABLED=true` with `CAP_NET_ADMIN` and `CAP_SYS_ADMIN`. |
 | `SYNAPSE_TOOL_EXECUTION_MODE` | (role default) | Explicit process execution posture: `dispatch-only`, `worker`, or `in-process`. Production `synapse-api` defaults to `dispatch-only` and refuses `in-process`, so untrusted tools run only on `synapse-worker`; `dispatch-only` requires PostgreSQL. Leave unset unless overriding the role default. |
 | `SYNAPSE_RECON_VIA_WORKER` | `false` | Route recon through the durable queue to synapse-worker. Requires PostgreSQL. |
 
@@ -976,10 +1089,10 @@ rejects private addresses.
 | Variable | Default | Description |
 | --- | --- | --- |
 | `SYNAPSE_DB_MIGRATION_DSN` | `SYNAPSE_DB_DSN` | Optional owner-level PostgreSQL DSN used only for embedded migrations. Use it to keep the runtime DSN least-privileged. |
-| `SYNAPSE_PROJECT_UPLOAD_DIR` | `data/project-uploads` | Server-owned directory for uploaded project source bundles. |
-| `SYNAPSE_PROJECT_ANALYSIS_COMPLETION_TIMEOUT` | `1m` | Maximum wait for project-analysis completion; non-positive values reset to one minute. |
+| `SYNAPSE_PROJECT_UPLOAD_DIR` | `data/project-uploads` | Server-owned directory for uploaded project source bundles. With `SYNAPSE_BLOB_ENDPOINT` set, the API also copies each upload to the object store and a worker that lacks the file fetches it here for the analysis; without one, share this directory between the API and every worker. See [deployment](deployment.md#uploaded-project-archives-and-workers-on-other-hosts). |
+| `SYNAPSE_PROJECT_ANALYSIS_COMPLETION_TIMEOUT` | `SYNAPSE_SCAN_TIMEOUT` | Maximum wait for project-analysis completion. The default follows `SYNAPSE_SCAN_TIMEOUT`, which is `10m` unless changed. The wait is one minute when the value that applies is zero or negative. |
 | `SYNAPSE_APPROVAL_SWEEP_INTERVAL` | `1m` | Sweep interval for expired pending approvals. |
-| `SYNAPSE_PROMOTION_RECONCILE_INTERVAL` | `1m` | Interval for deterministic promotion-rule reevaluation. |
+| `SYNAPSE_PROMOTION_RECONCILE_INTERVAL` | `1m` | Interval for deterministic promotion-rule reevaluation and for recording DAST findings that confirmed judgments are missing. |
 
 ### Advisory, NVD, and resolver access
 
@@ -992,10 +1105,10 @@ allowlist; an empty or overly broad allowlist must not become an implicit networ
 | `SYNAPSE_NVD_API_KEY` | empty | NVD API key. Keep it in the process environment or secret manager; never put it in source. |
 | `SYNAPSE_NVD_BUDGET` | `20s` | Per-request NVD enrichment budget. |
 | `SYNAPSE_NVD_CVSS_DB` | empty | CLI path to an offline CVSS database built with `build-cvss-db`. |
-| `SYNAPSE_MAVEN_RESOLVE_ENABLED` | `false` | Resolve Maven metadata from allowlisted repositories. |
+| `SYNAPSE_MAVEN_RESOLVE_ENABLED` | `false` | Resolve Maven metadata from allowlisted repositories. Runs `mvn` on the project, so its POM files, plugins and extensions can run code, and a project with several modules is compiled. The API requires the sandbox; the CLI runs it directly, so use it there only on projects you trust. |
 | `SYNAPSE_MAVEN_REPO_HOSTS` | empty | Comma-separated Maven host allowlist. |
 | `SYNAPSE_MAVEN_LOCAL_REPO` | platform default | Local Maven repository override. |
-| `SYNAPSE_GRADLE_RESOLVE_ENABLED` | `false` | Resolve Gradle metadata. Requires an isolated Gradle home and approved hosts. |
+| `SYNAPSE_GRADLE_RESOLVE_ENABLED` | `false` | Resolve Gradle metadata. Requires an isolated Gradle home and approved hosts. Gradle evaluates `settings.gradle` and `build.gradle`, i.e. runs project code. The API requires the sandbox; the CLI runs it directly, so use it there only on projects you trust. |
 | `SYNAPSE_GRADLE_HOME` | empty | Isolated Gradle user-home directory. |
 | `SYNAPSE_GRADLE_HTTP_TIMEOUT_MS` | implementation default | Gradle HTTP timeout in milliseconds. |
 | `SYNAPSE_NPM_RESOLVE_ENABLED` | `false` | Resolve npm manifests from allowlisted registries. |

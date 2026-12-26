@@ -59,3 +59,29 @@ func TestScanNotesConflictingRangesForTheInstalledVersion(t *testing.T) {
 		}
 	}
 }
+
+// A catalog advisory merged from a Go record and a GitHub record names both in the finding.
+func TestScanNamesTheRecordsBehindConflictingRanges(t *testing.T) {
+	observation := func(record, introduced string) advisory.Observation {
+		return advisory.Observation{SourceType: "osv", SourceID: "osv", RecordID: record, Status: advisory.StatusActive,
+			Advisory: advisory.Advisory{ID: record, Aliases: []string{"CVE-2026-46595"}, Affected: []advisory.AffectedPackage{{
+				Ecosystem: "Go", Package: "golang.org/x/crypto", FixedVersion: "0.52.0",
+				Ranges: []advisory.Range{{Type: "SEMVER", Events: []advisory.Event{{Introduced: introduced}, {Fixed: "0.52.0"}}}},
+			}}}}
+	}
+	merged, err := advisory.Merge([]advisory.Observation{observation("GO-2026-5023", "0.43.0"), observation("GHSA-x527-x647-q7gg", "0")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := memStore{byKey: map[string][]advisory.Advisory{"Go|golang.org/x/crypto": {merged.Project()}}}
+	raws, err := New(store).Scan(context.Background(), &sbom.SBOM{Components: []sbom.Component{{
+		Name: "golang.org/x/crypto", Version: "v0.36.0", PURL: "pkg:golang/golang.org/x/crypto@v0.36.0",
+	}}})
+	if err != nil || len(raws) != 1 {
+		t.Fatalf("findings = %+v, err = %v, want one", raws, err)
+	}
+	want := "included by >= 0, < 0.52.0 (GHSA-x527-x647-q7gg), excluded by >= 0.43.0, < 0.52.0 (GO-2026-5023)"
+	if !strings.Contains(raws[0].Description, want) {
+		t.Fatalf("description = %q, want it to contain %q", raws[0].Description, want)
+	}
+}

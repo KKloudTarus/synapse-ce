@@ -45,6 +45,9 @@ const (
 	ReasonUnrenderedCharts     EngineReason = "unrendered_charts"
 	ReasonDependencyUnresolved EngineReason = "dependency_unresolved"
 	ReasonAnalysisIncomplete   EngineReason = "analysis_incomplete"
+	// ReasonAdvisoryWithheld: the advisory catalog withheld a record that names a scanned package, and its
+	// ranges include the installed version or cannot be evaluated for it.
+	ReasonAdvisoryWithheld EngineReason = "advisory_withheld"
 )
 
 type EngineMeasure string
@@ -94,7 +97,7 @@ func (o EngineOutcome) Validate() error {
 	case ReasonNone, ReasonNotSelected, ReasonDisabled, ReasonNotApplicable, ReasonUnavailable,
 		ReasonLegacyReporter, ReasonDeadlineExceeded, ReasonBudgetExhausted, ReasonCancelled,
 		ReasonEngineError, ReasonUpstreamFailure, ReasonTruncated, ReasonSourceBudget,
-		ReasonUnrenderedCharts, ReasonDependencyUnresolved, ReasonAnalysisIncomplete:
+		ReasonUnrenderedCharts, ReasonDependencyUnresolved, ReasonAnalysisIncomplete, ReasonAdvisoryWithheld:
 	default:
 		return fmt.Errorf("%w: invalid engine reason", shared.ErrValidation)
 	}

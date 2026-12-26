@@ -172,14 +172,14 @@ func (r *OwnershipRepository) OwnershipInbox(ctx context.Context, f ports.Owners
 			add(` AND f.id COLLATE "C">$%d`, f.After)
 		}
 		args = append(args, ownershipLimit(f.Limit)+1)
-		rows, e := tx.Query(ctx, `SELECT f.id,f.engagement_id,f.title,f.severity,f.status,f.kind,f.version,COALESCE(a.team_id,''),COALESCE(a.assignee_id,''),COALESCE(a.legacy_assignee,f.assignee),COALESCE(a.mode,CASE WHEN f.assignee='' THEN 'auto' ELSE 'manual' END),COALESCE(a.revision,0),COALESCE(a.manual_generation,0),COALESCE(a.resolution,'unresolved'),COALESCE(a.reason,'not_evaluated'),COALESCE(sl.status,''),sa.remediate_by`+ownershipInboxFrom+where+fmt.Sprintf(` ORDER BY f.id COLLATE "C" LIMIT $%d`, len(args)), args...)
+		rows, e := tx.Query(ctx, `SELECT f.id,f.engagement_id,f.title,f.severity,f.status,f.kind,f.version,COALESCE(a.team_id,''),COALESCE(a.assignee_id,''),COALESCE(a.legacy_assignee,f.assignee),COALESCE(a.mode,CASE WHEN f.assignee='' THEN 'auto' ELSE 'manual' END),COALESCE(a.revision,0),COALESCE(a.manual_generation,0),COALESCE(a.resolution,'unresolved'),COALESCE(a.reason,'not_evaluated'),COALESCE(sl.status,''),sa.remediate_by,COALESCE(f.cwe,''),COALESCE(f.dedup_key,'')`+ownershipInboxFrom+where+fmt.Sprintf(` ORDER BY f.id COLLATE "C" LIMIT $%d`, len(args)), args...)
 		if e != nil {
 			return e
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var v ports.OwnershipInboxItem
-			if e := rows.Scan(&v.ID, &v.EngagementID, &v.Title, &v.Severity, &v.Status, &v.Kind, &v.Version, &v.Assignment.TeamID, &v.Assignment.AssigneeID, &v.Assignment.LegacyAssignee, &v.Assignment.Mode, &v.Assignment.Revision, &v.Assignment.ManualGeneration, &v.Resolution, &v.Reason, &v.SLAStatus, &v.RemediateBy); e != nil {
+			if e := rows.Scan(&v.ID, &v.EngagementID, &v.Title, &v.Severity, &v.Status, &v.Kind, &v.Version, &v.Assignment.TeamID, &v.Assignment.AssigneeID, &v.Assignment.LegacyAssignee, &v.Assignment.Mode, &v.Assignment.Revision, &v.Assignment.ManualGeneration, &v.Resolution, &v.Reason, &v.SLAStatus, &v.RemediateBy, &v.CWE, &v.DedupKey); e != nil {
 				return e
 			}
 			out.Items = append(out.Items, v)

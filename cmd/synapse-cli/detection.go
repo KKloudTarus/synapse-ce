@@ -31,8 +31,10 @@ func defaultDetectionDeps() detectionDeps {
 			}
 			return ownadvisory.New(postgres.NewAdvisoryRepository(pool)), nil
 		},
-		newOSV:   func(cfg config.Config) ports.DetectionSource { return osv.New(cfg.OSVBaseURL, nil) },
-		newGrype: func(cfg config.Config) ports.DetectionSource { return grype.New(cfg.GrypeBin, cfg.GrypeDBDir) },
+		newOSV: func(cfg config.Config) ports.DetectionSource { return osv.New(cfg.OSVBaseURL, nil) },
+		newGrype: func(cfg config.Config) ports.DetectionSource {
+			return grype.New(cfg.GrypeBin, cfg.GrypeDBDir).WithOffline(cfg.Offline)
+		},
 	}
 }
 

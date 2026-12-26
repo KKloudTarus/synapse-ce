@@ -15,7 +15,7 @@ import { useSearchParams } from 'react-router-dom'
 import { FindingExplorer } from '../../components/codequality/FindingExplorer'
 import { ProjectAnalysisFocusController } from '../../components/codequality/ProjectAnalysisFocusController'
 import { ProjectCoverageDetail } from '../../components/codequality/ProjectCoverageDetail'
-import { GateEvidence, describeRatingGap, ratingGapFailed } from '../../components/codequality/qualityPresentation'
+import { CheckChangeNote, GateEvidence, describeRatingGap, ratingGapFailed } from '../../components/codequality/qualityPresentation'
 import { Button, Card, ErrorState, InfoNote, Pill, cn } from '../../components/ui'
 import { api } from '../../lib/api'
 import { useFetch } from '../../hooks'
@@ -26,6 +26,7 @@ import {
   type ProjectCodeLens,
 } from '../../lib/projectAnalysisNavigation'
 import { formatOverviewPercentage } from '../../lib/projectOverviewPresentation'
+import { overallDuplicationDensity } from '../../lib/projectDuplication'
 import type { RatedFindingDimension } from '../../lib/ratedFindingDimensions'
 import type { LatestProjectAnalysis, RatingGap } from '../../lib/types'
 import { ProjectRouteEmpty, useProjectRouteContext } from './CodeQualityProject'
@@ -42,14 +43,13 @@ const LANGUAGE_COLORS = [
 
 export function ProjectAnalysisPage() {
   const { projectKey, branch, isRunning, analysisRevision } = useProjectRouteContext()
-  const demoBranch = import.meta.env.VITE_PLAYGROUND === '1' ? branch : ''
   const [searchParams, setSearchParams] = useSearchParams()
   const navigation = normalizeProjectAnalysisSearch(searchParams)
   const normalizedSearch = navigation.params.toString()
 
   const { data: latest, loading, error, refetch } = useFetch(
-    () => demoBranch ? api.latestProjectAnalysis(projectKey, demoBranch) : api.latestProjectAnalysis(projectKey),
-    { deps: [projectKey, analysisRevision, demoBranch] },
+    () => api.latestProjectAnalysis(projectKey, branch),
+    { deps: [projectKey, analysisRevision, branch] },
   )
 
   useEffect(() => {
@@ -112,10 +112,8 @@ function LatestAnalysisView({
     snapshot.coverage && snapshot.coverage.totalLines > 0
       ? (100 * snapshot.coverage.coveredLines) / snapshot.coverage.totalLines
       : null
-  const duplication =
-    snapshot.duplication && snapshot.duplication.totalLines > 0
-      ? (100 * snapshot.duplication.duplicatedLines) / snapshot.duplication.totalLines
-      : 0
+  const duplication = overallDuplicationDensity(snapshot)
+  const isNewCode = lens === 'new-code'
   const dimension = ratedDimensionForNavigation(focus, lens)
   const navigationKey = `${projectKey}:${analysisRevision}:${lens}:${focus ?? 'none'}`
 
@@ -154,7 +152,7 @@ function LatestAnalysisView({
 
       {/* Section 2: Analysis Summary & Quality Ratings */}
       <Card
-        title={lens === 'new-code' ? 'New Code period' : 'Analysis summary'}
+        title={isNewCode ? 'New Code period' : 'Analysis summary'}
         titleId={projectAnalysisLandmarks.newCode}
         titleTabIndex={-1}
         titleClassName="scroll-mt-6 rounded-sm focus:outline-none focus:ring-2 focus:ring-brand/60"
@@ -170,18 +168,19 @@ function LatestAnalysisView({
           </div>
         }
       >
+        <CheckChangeNote className="mb-3" added={snapshot.newCode.addedChecks} dropped={snapshot.newCode.droppedChecks} />
         {/* Row 1: Key metrics */}
         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
           <MetricCell label="Total Issues" value={snapshot.issues.total} icon={Virus} />
           <MetricCell label="New Issues" value={snapshot.newCode.counts.total} icon={AlertTriangle} />
           <MetricCell
-            label="Line Coverage"
-            value={coverage === null ? 'Not supplied' : formatOverviewPercentage(coverage)}
+            label={isNewCode ? 'New Code Coverage' : 'Line Coverage'}
+            value={isNewCode ? formatChangedLinePercentage(snapshot.measures.new_coverage) : coverage === null ? 'Not supplied' : formatOverviewPercentage(coverage)}
             icon={ShieldTick}
           />
           <MetricCell
-            label="Duplication"
-            value={snapshot.duplication ? formatOverviewPercentage(duplication) : 'Unavailable'}
+            label={isNewCode ? 'New Code Duplication' : 'Duplication'}
+            value={isNewCode ? formatChangedLinePercentage(snapshot.measures.new_duplication) : duplication === null ? 'Unavailable' : formatOverviewPercentage(duplication)}
             icon={Copy01}
           />
           <MetricCell
@@ -352,6 +351,10 @@ function ratedDimensionForNavigation(
 ): RatedFindingDimension | null {
   if (lens !== 'overall') return null
   return focus === 'security' || focus === 'reliability' || focus === 'maintainability' ? focus : null
+}
+
+function formatChangedLinePercentage(value: number | undefined): string {
+  return typeof value === 'number' && value >= 0 && value <= 100 ? formatOverviewPercentage(value) : 'Unavailable'
 }
 
 function MetricCell({

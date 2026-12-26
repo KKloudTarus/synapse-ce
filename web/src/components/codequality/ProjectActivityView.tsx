@@ -10,9 +10,11 @@ import {
   InfoCircle,
 } from '@untitledui/icons'
 import { useState } from 'react'
+import { useMeasuredWidth } from '../../hooks/useMeasuredWidth'
+import { overallDuplicationDensity } from '../../lib/projectDuplication'
 import type { ProjectAnalysis } from '../../lib/types'
 import { Button, Card, EmptyState, Pill, Select, cn } from '../ui'
-import { GateEvidence, GateStatus, gradeNumber, metricLabel } from './qualityPresentation'
+import { CheckChangeNote, GateEvidence, GateStatus, gradeNumber, metricLabel } from './qualityPresentation'
 
 type Mode = 'overall' | 'new'
 type MetricKey =
@@ -72,15 +74,24 @@ export function ProjectActivityView({
   }
 
   const options = mode === 'overall' ? overallMetrics : newMetrics
-  const chronological = [...analyses].reverse()
+  // A changed-lines result is not the Project's state, so it never moves the trend.
+  const full = analyses.filter((analysis) => !analysis.changedLinesOnly)
+  const chronological = [...full].reverse()
   const points = chronological
     .map((analysis) => pointOf(analysis, mode, metric))
     .filter((point): point is TrendPoint => point !== null)
 
-  const latestPoint = pointOf(analyses[0], mode, metric)
-  const previousPoint = pointOf(analyses[1], mode, metric)
+  const latestPoint = pointOf(full[0], mode, metric)
+  const previousPoint = pointOf(full[1], mode, metric)
   const direction =
     latestPoint && previousPoint ? trendDirection(latestPoint.value, previousPoint.value, metric) : null
+  const hasCoverageArtifact = full.some((analysis) => analysis.coverage !== null)
+  const coverageUnavailable = hasCoverageArtifact
+    ? 'Line coverage is unavailable. No executable lines were recorded.'
+    : 'Line coverage is unavailable because no coverage artifact was supplied.'
+  const percentageUnavailable = metric === 'coverage'
+    ? coverageUnavailable
+    : 'Duplication density is unavailable because no duplication report was supplied.'
 
   function changeMode(next: Mode) {
     setMode(next)
@@ -118,16 +129,21 @@ export function ProjectActivityView({
         }
         bodyClass="p-0"
       >
-        {mode === 'overall' && metric !== 'coverage' && !analyses.some((analysis) => analysis.coverage) && (
+        {full.length > 0 && mode === 'overall' && metric !== 'coverage' && !hasCoverageArtifact && (
           <span className="sr-only">
-            Line coverage is unavailable because no coverage artifact was supplied.
+            {coverageUnavailable}
           </span>
         )}
 
-        {metric === 'coverage' && points.length === 0 ? (
+        {full.length === 0 ? (
           <div className="m-4 flex items-center gap-2.5 rounded-lg border border-dashed border-secondary bg-secondary px-4 py-4 text-xs text-tertiary">
             <InfoCircle className="size-4 shrink-0 text-fg-tertiary" aria-hidden="true" />
-            <span>Line coverage is unavailable because no coverage artifact was supplied.</span>
+            <span>No full analysis is loaded. Results limited to changed lines are not part of the trend.</span>
+          </div>
+        ) : (metric === 'coverage' || metric === 'duplication') && points.length === 0 ? (
+          <div className="m-4 flex items-center gap-2.5 rounded-lg border border-dashed border-secondary bg-secondary px-4 py-4 text-xs text-tertiary">
+            <InfoCircle className="size-4 shrink-0 text-fg-tertiary" aria-hidden="true" />
+            <span>{percentageUnavailable}</span>
           </div>
         ) : ['security', 'reliability', 'maintainability'].includes(metric) && points.length === 0 ? (
           <div className="m-4 flex items-center gap-2.5 rounded-lg border border-dashed border-secondary bg-secondary px-4 py-4 text-xs text-tertiary">
@@ -150,27 +166,34 @@ export function ProjectActivityView({
         bodyClass="p-3.5"
       >
         <ol className="space-y-2.5">
-          {analyses.map((analysis, index) => {
+          {analyses.map((analysis) => {
             const open = expanded === analysis.id
-            const first = index === analyses.length - 1 && !hasOlder
-            const isPassed = analysis.gate.passed
+            const first = analysis === full[full.length - 1] && !hasOlder
+            const { passed, incomplete } = analysis.gate
+            const isIncomplete = !passed && incomplete === true
+            const previousId = analysis.newCode.previousId.slice(0, 12)
+            const comparison = analysis.changedLinesOnly
+              ? previousId
+                ? `New issues are compared with full analysis ${previousId}.`
+                : 'No full analysis exists to compare with.'
+              : analysis.delta
+                ? `Signed changes are compared with analysis ${previousId}.`
+                : 'Baseline analysis: no previous successful result exists, so no delta is shown.'
 
             return (
               <li
                 key={analysis.id}
                 className={cn(
                   'overflow-hidden rounded-xl border transition-all shadow-2xs',
-                  isPassed
+                  passed
                     ? 'border-utility-green-300 bg-success-primary'
-                    : 'border-error bg-error-primary',
+                    : isIncomplete ? 'border-warning-primary bg-warning-primary' : 'border-error bg-error-primary',
                 )}
               >
                 <button
                   type="button"
-                  className={cn(
-                    'flex w-full flex-wrap items-center justify-between gap-3.5 px-4 py-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand-solid',
-                    isPassed ? 'hover:bg-success-secondary' : 'hover:bg-error-secondary',
-                  )}
+                  // The hover mixes the state colour with the page background, so text only gains contrast.
+                  className="flex w-full flex-wrap items-center justify-between gap-3.5 px-4 py-3 text-left transition-colors hover:bg-primary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand-solid"
                   aria-expanded={open}
                   onClick={() => setExpanded(open ? null : analysis.id)}
                 >
@@ -178,9 +201,9 @@ export function ProjectActivityView({
                     <span
                       className={cn(
                         'mt-0.5 inline-flex size-8 shrink-0 items-center justify-center rounded-lg border shadow-2xs',
-                        isPassed
+                        passed
                           ? 'border-utility-green-400 bg-primary text-fg-success-primary'
-                          : 'border-error bg-primary text-fg-error-primary',
+                          : isIncomplete ? 'border-warning-primary bg-primary text-fg-warning-primary' : 'border-error bg-primary text-fg-error-primary',
                       )}
                     >
                       <GitCommit className="size-4.5" aria-hidden="true" />
@@ -191,6 +214,11 @@ export function ProjectActivityView({
                         {first && (
                           <span className="rounded-md border border-secondary bg-primary px-2 py-0.5 text-[11px] font-medium text-tertiary">
                             first analysis
+                          </span>
+                        )}
+                        {analysis.changedLinesOnly && (
+                          <span className="rounded-md border border-secondary bg-primary px-2 py-0.5 text-[11px] font-medium text-secondary">
+                            changed lines only
                           </span>
                         )}
                         {analysis.origin === 'ci' && (
@@ -233,7 +261,7 @@ export function ProjectActivityView({
                   </div>
 
                   <div className="flex items-center gap-2.5">
-                    <GateStatus passed={analysis.gate.passed} />
+                    <GateStatus passed={passed} incomplete={isIncomplete} />
                     <ChevronDown
                       className={cn(
                         'size-4 text-tertiary transition-transform duration-200',
@@ -253,34 +281,17 @@ export function ProjectActivityView({
                           <h3 className="text-xs font-bold uppercase tracking-wider text-secondary">
                             Changes in this analysis
                           </h3>
-                          {analysis.delta ? (
-                            <span
-                              className="text-tertiary hover:text-primary cursor-help"
-                              title={`Signed changes are compared with analysis ${analysis.newCode.previousId.slice(0, 12)}.`}
-                            >
-                              <HelpCircle className="size-3.5 text-fg-tertiary" aria-hidden="true" />
-                              <span className="sr-only">
-                                Signed changes are compared with analysis {analysis.newCode.previousId.slice(0, 12)}.
-                              </span>
-                            </span>
-                          ) : (
-                            <span
-                              className="text-tertiary hover:text-primary cursor-help"
-                              title="Baseline analysis: no previous successful result exists, so no delta is shown."
-                            >
-                              <HelpCircle className="size-3.5 text-fg-tertiary" aria-hidden="true" />
-                              <span className="sr-only">
-                                Baseline analysis: no previous successful result exists, so no delta is shown.
-                              </span>
-                            </span>
-                          )}
+                          <span className="text-tertiary hover:text-primary cursor-help" title={comparison}>
+                            <HelpCircle className="size-3.5 text-fg-tertiary" aria-hidden="true" />
+                            <span className="sr-only">{comparison}</span>
+                          </span>
                         </div>
 
                         <div className="mt-2.5 grid grid-cols-2 gap-2.5">
                           <AuditMetric
-                            label="Total issues"
+                            label={analysis.changedLinesOnly ? 'Issues in this result' : 'Total issues'}
                             value={analysis.issues.total}
-                            delta={analysis.delta?.issues.total}
+                            delta={analysis.changedLinesOnly ? undefined : analysis.delta?.issues.total}
                           />
                           <AuditMetric
                             label="New issues"
@@ -295,6 +306,12 @@ export function ProjectActivityView({
                             value={analysis.newCode.counts.bySeverity.high ?? 0}
                           />
                         </div>
+                        {analysis.changedLinesOnly && (
+                          <p className="mt-2.5 text-xs text-secondary">
+                            This result leaves out findings outside the changed lines. It is not a baseline, and the trend does not include it.
+                          </p>
+                        )}
+                        <CheckChangeNote className="mt-2.5" added={analysis.newCode.addedChecks} dropped={analysis.newCode.droppedChecks} />
                       </div>
                     </div>
                   </div>
@@ -321,7 +338,7 @@ export function ProjectActivityView({
   )
 }
 
-type TrendPoint = { id: string; label: string; commit: string; value: number; display: string }
+type TrendPoint = { id: string; label: string; date: string; commit: string; value: number; display: string }
 
 function pointOf(analysis: ProjectAnalysis | undefined, mode: Mode, metric: MetricKey): TrendPoint | null {
   if (!analysis) return null
@@ -366,38 +383,43 @@ function pointOf(analysis: ProjectAnalysis | undefined, mode: Mode, metric: Metr
       display = maintainability
       break
     }
-    case 'duplication':
-      if (!analysis.duplication) return null
-      value = analysis.duplication.totalLines
-        ? (100 * analysis.duplication.duplicatedLines) / analysis.duplication.totalLines
-        : 0
+    case 'duplication': {
+      const density = overallDuplicationDensity(analysis)
+      if (density === null) return null
+      value = density
       display = `${value.toFixed(1)}%`
       break
+    }
     case 'coverage':
-      if (!analysis.coverage) return null
-      value = analysis.coverage.totalLines
-        ? (100 * analysis.coverage.coveredLines) / analysis.coverage.totalLines
-        : 0
+      if (!analysis.coverage || analysis.coverage.totalLines <= 0) return null
+      value = (100 * analysis.coverage.coveredLines) / analysis.coverage.totalLines
       display = `${value.toFixed(1)}%`
       break
   }
   return {
     id: analysis.id,
     label: formatDate(analysis.createdAt),
+    date: new Date(analysis.createdAt).toLocaleDateString(undefined, { dateStyle: 'short' }),
     commit: analysis.sourceCommit.slice(0, 12),
     value,
     display,
   }
 }
 
+// The widest chart label is a 12-character commit; its neighbours need this much room.
+const LABEL_WIDTH = 92
+
 function Trend({ metric, points }: { metric: MetricKey; points: TrendPoint[] }) {
-  const width = 760
-  const height = 150
+  // Drawn at its real width: a fixed viewBox scales the text down with the card.
+  const [canvasRef, width] = useMeasuredWidth<HTMLDivElement>(760)
+  const height = 176
   const padLeft = 48
-  const padRight = 32
+  const padRight = LABEL_WIDTH / 2
   const padTop = 28
   const baselineY = height - 38
-  const plotWidth = width - padLeft - padRight
+  // The first value badge starts right of the axis labels, not over them.
+  const plotLeft = padLeft + 26
+  const plotWidth = Math.max(0, width - plotLeft - padRight)
   const plotHeight = baselineY - padTop
 
   const grade = ['security', 'reliability', 'maintainability'].includes(metric)
@@ -420,12 +442,16 @@ function Trend({ metric, points }: { metric: MetricKey; points: TrendPoint[] }) 
   const range = Math.max(1, max - min)
 
   const coords = points.map((point, index) => {
-    const x = points.length === 1 ? padLeft + plotWidth / 2 : padLeft + (index * plotWidth) / (points.length - 1)
+    const x = points.length === 1 ? plotLeft + plotWidth / 2 : plotLeft + (index * plotWidth) / (points.length - 1)
     const y = grade
       ? padTop + ((point.value - 1) / 4) * plotHeight
       : padTop + plotHeight - ((point.value - min) / range) * plotHeight
     return { x, y }
   })
+
+  // Labels that would overlap are left out, counted from the newest analysis. The table names every value.
+  const labelStep = points.length > 1 ? Math.ceil(LABEL_WIDTH / (plotWidth / (points.length - 1))) : 1
+  const labelled = (index: number) => (points.length - 1 - index) % labelStep === 0
 
   const title = grade
     ? `${metricLabel(`${metric}_rating`)} (A is best)`
@@ -454,12 +480,13 @@ function Trend({ metric, points }: { metric: MetricKey; points: TrendPoint[] }) 
   return (
     <div>
       {/* Seamless Chart Canvas */}
-      <div className="relative px-4 pt-3 pb-1">
+      <div className="px-4 pt-3 pb-1">
+        <div ref={canvasRef}>
         <svg
           viewBox={`0 0 ${width} ${height}`}
           role="img"
           aria-label={`${title} trend`}
-          className="h-44 w-full overflow-visible"
+          className="block h-44 w-full overflow-visible"
         >
           <title>{title} trend</title>
 
@@ -484,10 +511,10 @@ function Trend({ metric, points }: { metric: MetricKey; points: TrendPoint[] }) 
                 strokeWidth="1"
               />
               <text
-                x={padLeft - 10}
+                x={padLeft - 15}
                 y={tick.y + 3.5}
                 textAnchor="end"
-                className="fill-secondary font-mono font-bold text-[10px]"
+                className="fill-current text-secondary font-mono font-bold text-[11px]"
               >
                 {tick.label}
               </text>
@@ -544,22 +571,22 @@ function Trend({ metric, points }: { metric: MetricKey; points: TrendPoint[] }) 
           )}
 
           {/* X-Axis Date & Commit Ticks below baseline */}
-          {coords.map((coord, index) => (
+          {coords.map((coord, index) => labelled(index) && (
             <g key={`xtick-${points[index].id}`}>
               <text
                 x={coord.x}
                 y={baselineY + 14}
                 textAnchor="middle"
-                className="fill-primary font-bold font-mono text-[11px]"
+                className="fill-current text-primary font-bold font-mono text-[11px]"
               >
-                {shortDate(points[index].label)}
+                {points[index].date}
               </text>
               {points[index].commit && (
                 <text
                   x={coord.x}
-                  y={baselineY + 26}
+                  y={baselineY + 28}
                   textAnchor="middle"
-                  className="fill-tertiary font-mono text-[9.5px] font-medium"
+                  className="fill-current text-tertiary font-mono text-[11px] font-medium"
                 >
                   {points[index].commit}
                 </text>
@@ -570,17 +597,20 @@ function Trend({ metric, points }: { metric: MetricKey; points: TrendPoint[] }) 
           {/* GitHub Milestone Nodes ("Con ruồi") with High-Contrast Value Badges */}
           {coords.map((coord, index) => {
             const p = points[index]
+            const badgeWidth = Math.max(48, p.display.length * 7 + 12)
             return (
               <g key={p.id} className="cursor-pointer">
                 {/* Outer Glow Halo */}
-                <circle
-                  cx={coord.x}
-                  cy={coord.y}
-                  r="8"
-                  fill="var(--color-utility-blue-50)"
-                  stroke="var(--color-utility-blue-600)"
-                  strokeWidth="2.5"
-                />
+                {labelled(index) && (
+                  <circle
+                    cx={coord.x}
+                    cy={coord.y}
+                    r="8"
+                    fill="var(--color-utility-blue-50)"
+                    stroke="var(--color-utility-blue-600)"
+                    strokeWidth="2.5"
+                  />
+                )}
 
                 {/* Inner Core */}
                 <circle
@@ -596,63 +626,61 @@ function Trend({ metric, points }: { metric: MetricKey; points: TrendPoint[] }) 
                 </circle>
 
                 {/* Top Callout Value Badge */}
-                <g transform={`translate(${coord.x}, ${coord.y - 16})`}>
+                {labelled(index) && <g transform={`translate(${coord.x}, ${coord.y - 16})`}>
                   <rect
-                    x="-24"
+                    x={-badgeWidth / 2}
                     y="-11"
-                    width="48"
+                    width={badgeWidth}
                     height="18"
                     rx="4"
-                    fill="var(--color-utility-blue-600)"
+                    fill="var(--color-bg-primary)"
                     stroke="var(--color-utility-blue-700)"
                     strokeWidth="1"
                   />
                   <polygon
                     points="0,-1 -3,-4 3,-4"
-                    fill="var(--color-utility-blue-600)"
+                    fill="var(--color-bg-primary)"
                   />
                   <text
                     x="0"
                     y="-2"
                     textAnchor="middle"
                     dominantBaseline="middle"
-                    fill="var(--color-text-white)"
-                    className="font-mono font-bold text-[10px]"
+                    className="fill-current text-primary font-mono font-bold text-[11px]"
                   >
                     {p.display}
                   </text>
-                </g>
+                </g>}
               </g>
             )
           })}
         </svg>
+        </div>
       </div>
 
-      {/* Seamless History Data Table Strip */}
-      <div className="border-t border-secondary">
+      {/* One row per analysis, so a long history grows down inside the card and not sideways. */}
+      <div
+        role="region"
+        aria-label={`${title} history`}
+        tabIndex={0}
+        className="max-h-64 overflow-y-auto border-t border-secondary focus-visible:outline-2 focus-visible:outline-brand"
+      >
         <table className="w-full text-left text-xs">
-          <thead>
-            <tr className="border-b border-secondary bg-secondary text-secondary">
-              <th className="px-4 py-2 font-bold">Analysis</th>
-              {points.map((point) => (
-                <th key={point.id} className="px-4 py-2 text-right font-semibold">
-                  {shortDate(point.label)}
-                </th>
-              ))}
+          <thead className="sticky top-0 bg-secondary text-secondary">
+            <tr>
+              <th scope="col" className="px-4 py-2 font-bold">Analysis ({points.length})</th>
+              <th scope="col" className="px-2 py-2 font-bold">Commit</th>
+              <th scope="col" className="px-4 py-2 text-right font-bold first-letter:uppercase">{title}</th>
             </tr>
           </thead>
           <tbody>
-            <tr>
-              <th className="px-4 py-2 font-semibold text-tertiary">{title}</th>
-              {points.map((point) => (
-                <td
-                  key={point.id}
-                  className="px-4 py-2 text-right font-mono font-bold tabular-nums text-primary"
-                >
-                  {point.display}
-                </td>
-              ))}
-            </tr>
+            {[...points].reverse().map((point) => (
+              <tr key={point.id} className="border-t border-secondary">
+                <th scope="row" className="px-4 py-2 font-medium text-primary">{point.label}</th>
+                <td className="whitespace-nowrap px-2 py-2 font-mono text-tertiary">{point.commit || 'unknown'}</td>
+                <td className="px-4 py-2 text-right font-mono font-bold tabular-nums text-primary">{point.display}</td>
+              </tr>
+            ))}
           </tbody>
         </table>
       </div>
@@ -743,7 +771,7 @@ function AuditMetric({ label, value, delta }: { label: string; value: number; de
       {delta !== undefined && (
         <div
           className={cn(
-            'mt-0.5 font-mono text-[10px] font-semibold tabular-nums',
+            'mt-0.5 font-mono text-[11px] font-semibold tabular-nums',
             delta > 0
               ? 'text-error-primary'
               : delta < 0
@@ -760,8 +788,4 @@ function AuditMetric({ label, value, delta }: { label: string; value: number; de
 
 function formatDate(value: string) {
   return new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
-}
-
-function shortDate(formatted: string) {
-  return formatted.split(',')[0]
 }

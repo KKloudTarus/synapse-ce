@@ -2,9 +2,12 @@ package codequality
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/finding"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/rating"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
@@ -31,6 +34,7 @@ func TestReportGradesNameTheChecksThatDidNotRun(t *testing.T) {
 			want: []rating.Gap{
 				{Dimension: rating.Maintainability, Missing: []rating.CheckOutcome{notRequested("structural")}},
 				{Dimension: rating.Reliability, Missing: []rating.CheckOutcome{notRequested("bugs"), notRequested("structural")}},
+				{Dimension: rating.Security, Missing: []rating.CheckOutcome{notRequested("structural")}},
 			},
 		},
 		{
@@ -42,6 +46,7 @@ func TestReportGradesNameTheChecksThatDidNotRun(t *testing.T) {
 					unavailable("bugs", "confined_tool_runner_unavailable"),
 					unavailable("structural", "confined_tool_runner_unavailable"),
 				}},
+				{Dimension: rating.Security, Missing: []rating.CheckOutcome{unavailable("structural", "confined_tool_runner_unavailable")}},
 			},
 		},
 		{
@@ -50,6 +55,7 @@ func TestReportGradesNameTheChecksThatDidNotRun(t *testing.T) {
 			want: []rating.Gap{
 				{Dimension: rating.Maintainability, Missing: []rating.CheckOutcome{unavailable("structural", "backend_unavailable")}},
 				{Dimension: rating.Reliability, Missing: []rating.CheckOutcome{unavailable("structural", "backend_unavailable")}},
+				{Dimension: rating.Security, Missing: []rating.CheckOutcome{unavailable("structural", "backend_unavailable")}},
 			},
 		},
 		{
@@ -68,6 +74,30 @@ func TestReportGradesNameTheChecksThatDidNotRun(t *testing.T) {
 				t.Fatalf("gaps = %+v, want %+v", rep.Rating.Gaps, tc.want)
 			}
 		})
+	}
+}
+
+// domainKind turns whatever a structural rule calls its class into one of these kinds, so a new rule cannot
+// reach a grade that does not require the structural check.
+func TestEveryGradeAStructuralFindingCanChangeRequiresTheCheck(t *testing.T) {
+	grades := func(rep rating.Report) map[rating.Dimension]rating.Grade {
+		return map[rating.Dimension]rating.Grade{rating.Security: rep.Security, rating.Reliability: rep.Reliability, rating.Maintainability: rep.Maintainability}
+	}
+	clean := grades(rating.Compute(nil, 1))
+	for raw := range analyzerKinds {
+		changed := 0
+		for dim, grade := range grades(rating.Compute([]finding.Finding{{Kind: domainKind(raw), Severity: shared.SeverityCritical}}, 1)) {
+			if grade == clean[dim] {
+				continue
+			}
+			changed++
+			if !slices.Contains(rating.RequiredChecks(dim), "structural") {
+				t.Errorf("a structural finding of kind %q changes the %s grade, which does not require the structural check", raw, dim)
+			}
+		}
+		if changed == 0 {
+			t.Errorf("a critical finding of kind %q changes no grade", raw)
+		}
 	}
 }
 

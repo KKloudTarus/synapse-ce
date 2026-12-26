@@ -183,7 +183,7 @@ Which engine uses the helpers depends on how the scan runs:
 
 - **`synapse-cli` inside the image** runs as the `synapse` user and executes the helpers directly,
   the trusted-local posture it also uses for Maven and Gradle. Run `synapse-cli doctor <path>` in the
-  container to see each helper's resolved path and version before scanning.
+  container to see each helper's resolved path, and whether it runs, before scanning.
 - **The API server in the full Compose stack** runs with `SYNAPSE_SANDBOX_ENABLED=false`. Rendering a
   chart or overlay executes untrusted templates, so the API leaves Helm and Kustomize rendering off
   without a sandbox runner, even though the binaries are present. A chart is reported as not
@@ -196,6 +196,9 @@ Which engine uses the helpers depends on how the scan runs:
   JavaScript tier-2 reachability when those are enabled. It logs a warning saying so; the helper
   parses target source and never executes it. Set `SYNAPSE_PYTAINT_ENABLED=false` to keep it off. A host
   with bubblewrap and the sandbox enabled renders charts and overlays confined, with egress denied.
+  `GET /api/v1/capabilities` lists the helpers as `synapse_ast`, `helm` and `kustomize`. In this stack the
+  two renderers report `enabled: false`, although the CLI in the same image can use them. See
+  [Reading the enabled set back](configuration.md#reading-the-enabled-set-back).
 
 ## Execution modes: one product, three placements
 
@@ -331,6 +334,18 @@ api:
 The render refuses several replicas on pod-local storage rather than serving a console whose captured source
 appears and disappears. An install that does not read captured source can say so with
 `api.persistence.acknowledgeEphemeral=true`, which keeps the `emptyDir`.
+
+#### Uploaded Project archives and workers on other hosts
+
+An uploaded Project archive is written to the API's `SYNAPSE_PROJECT_UPLOAD_DIR`, and only its path reaches the
+worker that analyses it. With `SYNAPSE_BLOB_ENDPOINT` set, the API also copies the archive to the object store,
+keyed by tenant and Project. A worker that cannot find the path on its own disk then fetches the copy for the
+job's tenant into its own `SYNAPSE_PROJECT_UPLOAD_DIR`, analyses it, and deletes it. Set the same endpoint and
+bucket on the API and the workers. Deleting the Project deletes the local archive and the copy.
+
+Without `SYNAPSE_BLOB_ENDPOINT`, mount `SYNAPSE_PROJECT_UPLOAD_DIR` from shared storage on the API and on every
+worker. A worker that lacks the archive fails the analysis with an error naming both settings. Archives
+uploaded before the API had an object store have no copy: upload them again, or keep the directory shared.
 
 Run static validation before installation:
 
@@ -503,6 +518,9 @@ as the `synapse-worker` service identity with delegated cgroup v2 and an empty c
 route claims to an image that fails this check. The worker service has no sudo or capabilities; only the separate
 root broker has the narrowly bounded namespace/firewall capabilities required by its typed protocol.
 
+`packaging/scripts/build-worker-package.sh` checks the requested native Linux Go target,
+`nfpm` and the required tool files before it clears `dist/worker` or starts building.
+
 Before a rollout:
 
 1. Run `bash packaging/tests/static.sh`, Terraform formatting/validation/static checks, and inspect a saved plan.
@@ -555,6 +573,16 @@ line per check with its name, status and reason:
 | `broker` | The egress broker answers a probe. The broker loads its grant replay journal before it is constructed, and it answers no request, the probe included, until it has recovered stale namespace state and probed enforcement. A probe answer therefore proves replay recovery finished. |
 | `dependencies` | Every binary an enabled engine runs exists and matches its `SYNAPSE_TOOL_HASHES` pin when one exists. The gate takes each path from the same setting the worker hands the engine and resolves a bare name on PATH as the sandbox runner does, so it hashes the file the worker will execute: `SYNAPSE_SANDBOX_CHECK_BIN`; `synapse-ast` (`SYNAPSE_AST_BIN`, or the sidecar next to the worker), which code-quality complexity runs on every execution worker; `SYNAPSE_SYFT_BIN` when `SYNAPSE_SBOM_PRODUCER=syft`; `SYNAPSE_GRYPE_BIN` when `SYNAPSE_DETECTION_SOURCES` selects `grype`; `SYNAPSE_MVN_BIN`, `SYNAPSE_GRADLE_BIN` and `SYNAPSE_NPM_BIN` when their resolvers are enabled; the CSPM helper when `SYNAPSE_CSPM_ENABLED=true` (which also requires a pin); and each extra tool in `SYNAPSE_WORKER_LAUNCH_REQUIRED_TOOLS`. A disabled engine adds nothing. The worker never runs the DAST helper or the taint call-graph builder, so neither is checked. In production with a non-empty pin set, the conformance helper must be pinned. |
 | `sandbox` | `synapse-sandbox-check -mode=full -strict` reports exactly the full suite: strict, cgroup limits enforced, and every check of the suite ran once and passed. The gate never runs a helper that failed its own dependency check. |
+
+The gate tests the sandbox in a separate process, so the worker also checks its own sandbox runners. At
+startup it retries until they can apply the memory and PID limits, for up to 60 seconds in `enforce` mode
+and 5 seconds in `report` mode. A runner that still has no limits refuses every tool, so the worker logs
+`worker sandbox has no resource limits` with the reason and does not claim the job kinds that need it: in
+`enforce` mode, or when no other kind is left, it stops with status 3, and otherwise those jobs stay
+queued for another worker. Limits that become available later are used only after a restart. A scan or
+recon run that no worker claims within its timeout plus five minutes
+is marked failed. None of this applies to scans in development without a sandbox, or when both limits are
+set to `0`.
 
 In `enforce` mode a failed check stops the worker with status 3 before it claims anything, so the host
 never enters service. The systemd unit restarts it within a bounded start limit, and a host whose worker
@@ -618,7 +646,8 @@ exit would hit every host's start limit together and replace the fleet. The wait
 parse error is logged as `SYNAPSE_DB_DSN could not be parsed` without its text.
 
 `synapse-worker.service` sets `StartLimitIntervalSec=30min` and `StartLimitBurst=4` in `[Unit]`. A local
-failure takes at most one database attempt (2 minutes) plus the gate (3 minutes) plus `RestartSec=5s`,
+failure takes at most one database attempt (2 minutes) plus the wait for sandbox limits (2 minutes) plus
+the gate (3 minutes) plus `RestartSec=5s`,
 so the fifth start falls inside 30 minutes and systemd refuses it: the unit ends `failed/failed` with
 `NRestarts=4`, or fewer when the boot start or a manual start or restart falls inside the same 30
 minutes, since the limit counts those starts and `NRestarts` does not. systemd keeps the last run's `Result` (`exit-code`, `signal`), so `Result` alone does not
@@ -699,6 +728,201 @@ the old pod to drain and terminate, so a rollout of N workers takes about N x (D
 T_ready is the time a new pod needs to pass readiness. At the defaults that is up to 80s plus T_ready per
 replica. Set `helm upgrade --timeout` above that total, or the release is marked failed while pods are
 still draining.
+
+## Upgrading reachability judgments
+
+A withdrawal records the exact earlier judgment IDs in `withdrawn_ids`. Older binaries reject this
+field when reading stored claims. Use a coordinated upgrade for every service that shares the database.
+
+1. Pause scheduled and interactive scans. Drain jobs and traffic. Stop all old readers and writers,
+   including any scanner clients that access the database directly.
+2. Replace all judgment readers and writers, including API replicas, workers and MCP. Verify that the new readers
+   can list existing judgments before reopening traffic. Reload open dashboard tabs before using the results.
+3. Resume scans. Check a rescan that loses coverage against the finding panel, OpenVEX and the
+   `judgment.verdict` audit entry. The entry identifies each withdrawn judgment.
+
+Before a new claim is written, you can restore the previous binaries. After the first proposal containing
+`withdrawn_ids`, use a compatible release or roll forward. Keep the original judgments and audit chain intact.
+
+A scan withdraws only negative judgments already observed by the same prover for a finding in that scan.
+A disabled prover and a finding absent from a scan leave earlier judgments unchanged. The API serializes
+observations for the same engagement and prover. Overlapping scans take effect in the order that
+the prover processes their observations.
+
+## Upgrading with pending correlation work
+
+Keep the previous application version running until `synapse-migrate` succeeds. Migration 0295 installs
+triggers that track new detections, assignments and retention deletes. Migration 0296 scans retained
+history in primary-key order. Each transaction commits at most 1,000 detections with its checkpoint.
+Budget the upgrade against the size of the retained history and check database disk space and WAL growth
+during a rehearsal. The backfill can outlast the migration command's two-minute deadline.
+
+The Helm migration Job retries once. If the Job exhausts its retries during backfill, keep the rollout
+paused. Run the same migration image with its existing private configuration as a pre-upgrade job.
+The following shell loop retries only while the checkpoint advances. It requires a private libpq service
+named `synapse_migration` for the schema owner on the same database. It prints no tenant or detection IDs.
+
+```sh
+set -eu
+previous=
+until synapse-migrate; do
+    current=$(PGSERVICE=synapse_migration psql -XAtq -v ON_ERROR_STOP=1 -c \
+        'SELECT row(tenant_id, engagement_id, signal_id)::text
+           FROM public.correlation_pending_backfill_progress WHERE singleton')
+    if [ -z "$current" ] || [ "$current" = "$previous" ]; then
+        exit 1
+    fi
+    previous=$current
+    sleep 5
+done
+```
+
+If the checkpoint stops moving, inspect the migration error, database locks and capacity before retrying.
+A missing progress table means the backfill has not started or has already finished. Check migration
+status and runtime grants before resuming the rollout. Never drop the checkpoint to clear a timeout.
+
+A concurrent delete or assignment can leave a stale marker during backfill. Both reads recheck the
+detection and assignment, so stale markers cannot cause duplicate assignments. If markers remain
+after the engagement has finished processing, pause writes to that engagement before cleanup. In
+`psql` as the schema owner, set the `tenant` and `engagement` variables to the affected IDs. Run the
+following transaction until it reports `DELETE 0`, then resume writes. Each transaction removes at
+most 1,000 markers and leaves unassigned detections in place.
+
+```sql
+BEGIN;
+SELECT set_config('app.current_tenant', :'tenant', true);
+WITH stale AS (
+    SELECT p.tenant_id, p.engagement_id, p.signal_id
+    FROM correlation_pending_detections p
+    WHERE p.tenant_id = :'tenant' AND p.engagement_id = :'engagement'
+      AND (EXISTS (
+          SELECT 1 FROM correlation_assignments a
+          WHERE (a.tenant_id, a.engagement_id, a.signal_id) =
+                (p.tenant_id, p.engagement_id, p.signal_id)
+      ) OR NOT EXISTS (
+          SELECT 1 FROM detections d
+          WHERE (d.tenant_id, d.engagement_id, d.id) =
+                (p.tenant_id, p.engagement_id, p.signal_id)
+      ))
+    ORDER BY p.signal_id
+    LIMIT 1000
+)
+DELETE FROM correlation_pending_detections p USING stale s
+WHERE (p.tenant_id, p.engagement_id, p.signal_id) =
+      (s.tenant_id, s.engagement_id, s.signal_id);
+COMMIT;
+```
+
+## Upgrading with pending imported SBOM license jobs
+
+A license-only scan of an imported SBOM is admitted with the digest of the document active when it was
+queued. Since #1889 (commit 8daa08d7, in no release tag) the queued job carries that digest; a build
+without #1889 queues none. The worker only processes a document it can identify, so a job whose
+document it cannot confirm fails with the recorded error
+`conflict: admitted SBOM is no longer available for this scan`.
+
+The check is not specific to license mode. A scan with an empty target against the import in `full`
+or `vulnerabilities` mode is queued the same way and is refused the same way, so record and reconcile
+those jobs too, and resubmit each in its original mode.
+
+An upgrade replaces such a build. An imported SBOM job still queued when the old workers stop
+fails this way when the new worker claims it. A job already claimed by an old worker either
+finishes under the old build's checks or is redelivered. Its outcome is recorded under its job ID like
+any other; if the new worker refuses it, reconcile it the same way. A job that finished before the
+upgrade needs nothing. No supported interface reports the digest a queued job was admitted with, so
+record the intended document before upgrading. The refusal of queued work before claim has been
+reproduced; in-flight jobs, the standalone worker's recovery timing and production recovery windows
+under load have not been tested.
+
+### Before the upgrade
+
+1. Stop the clients and pipelines that submit scans, including CI jobs that run `synapse-cli` with
+   `--push-sbom`, and keep them stopped until every recorded job is reconciled after the upgrade (see
+   [Resume submitters](#resume-submitters)). There is no supported admission switch. Stopping the API
+   stops new submissions too, but workers claim queued jobs from the durable queue directly.
+2. Leave the workers running and wait for the jobs that are already running to reach a terminal
+   status where you can. A job that is only queued also shows the status `running`: the status covers
+   both queued and claimed jobs, so it cannot tell a queued job from a claimed one.
+3. For each engagement with an active imported SBOM, record every job that is still not terminal:
+   - the engagement ID;
+   - the job ID and mode of every non-terminal imported SBOM job, from your submission record,
+     verified on `GET /api/v1/sca/scans/{id}` (`GET /api/v1/engagements/{id}/scan-status` shows only the latest
+     job);
+   - the SHA-256 of the intended document, computed from the artifact file itself with `sha256sum`,
+     not read back from the server. A later import replaces the active document, so compute the
+     digest from your artifact.
+4. Stop or drain the workers and run the upgrade.
+
+### After the upgrade
+
+Reconcile each recorded job ID through `GET /api/v1/sca/scans/{id}`:
+
+- `running` is not evidence of progress. After the upgrade, a job still queued is claimed by the new
+  worker, whose refusal is recorded as `failed` once it processes the payload. Poll until the status
+  is terminal.
+- `failed` with `admitted SBOM is no longer available for this scan` is the recorded refusal this
+  note exists for. The job keeps its ID and its failure; it never resumes.
+- `failed` with any other reason, such as the stale-job sweeper's reclaim or a dead letter, did not
+  finish either. Read the reason in [troubleshooting](troubleshooting.md), then check the document and
+  resubmit the same way.
+- `succeeded` needs no action.
+
+Three states are easy to confuse and are not interchangeable:
+
+- a **sealed native run** is the evidence record a license job writes under its job ID before
+  publishing results (`SYNAPSE_ASSESSMENT_SNAPSHOT_ENABLED=true` on the worker). A sealed run is
+  readable on `GET /api/v1/engagements/{id}/scan-runs`, but a sealed run under a failed job is
+  recorded evidence of an interrupted publication, not a completed scan;
+- a **terminal job** is a job whose `status` is `succeeded` or `failed` on
+  `GET /api/v1/sca/scans/{id}`. Only a terminal status settles what happened to the request;
+- a **finalized snapshot** is the assessment-lifecycle record a completed scan (or the lifecycle
+  shadow coordinator) writes. A snapshot can exist for any sealed run; a resumed delivery can
+  project a snapshot after finishing publication, so a snapshot alone does not prove that the
+  original request finished.
+
+### Check the document, then resubmit
+
+For each engagement, compare the active import with the intended document:
+
+1. `GET /api/v1/engagements/{id}/sbom` and read its `sha256`.
+2. Compare with the digest you recorded from the artifact. If the document is unknown or differs,
+   stop: re-import the intended document (which becomes the new active import) or resolve which
+   document should be scanned before submitting anything.
+
+When the digests match, submit a new license-only scan with an empty target through
+`POST /api/v1/sca/scans` (`engagement_id` set, `mode` set to `licenses`, or to the recorded job's
+original mode); the server uses the active import. Keep the old and new job IDs together: the failed job is the record that the original request
+existed, and the new job is the one to wait on. Poll `GET /api/v1/sca/scans/{id}` (the new job's ID)
+until the status is terminal, then read `engine_coverage` on the job before claiming license
+coverage.
+
+With the assessment lifecycle enabled for the tenant (the assessment cycle, snapshot and lifecycle
+read settings in [configuration](configuration.md#finding-ownership-and-assessment-lifecycle)) and
+the engagement in an open assessment cycle, an explicit record can be finalized. Read the default version first with
+`GET /api/v1/engagements/{id}/snapshots` (its `default_version`, echoed in the `ETag` header), then
+finalize with `POST /api/v1/engagements/{id}/snapshots/finalize`, a body naming the runs to include
+(`{"selected_runs":[{"run_id":"<run-id>"}]}`; a license job's run ID is its job ID, so name the new
+job once it has succeeded, never a run under a failed job), an `Idempotency-Key` header and that
+version in an `If-Match` header, so a finalize nobody expected is refused instead of superseding a snapshot another
+reviewer chose. A scan in a lifecycle-enabled deployment can already add a snapshot on completion, so
+send the version the read returns. Without the lifecycle the engagement has no cycle, and the
+snapshot routes are absent or disabled.
+
+Never: edit queue rows by hand (the queued payload is the admission record the worker checks the
+document against), forge or "correct" a digest
+to make an old job runnable, or submit a scan against whichever import is newest without checking it
+against the intended document. See [an imported license scan fails after an
+interruption](troubleshooting.md#an-imported-license-scan-fails-after-an-interruption) for what the
+other imported-license failure reasons mean.
+
+### Resume submitters
+
+Keep every submitter paused, including CI jobs that push SBOMs with `--push-sbom`, until each recorded
+job is reconciled: the old job is terminal and, where it needed a resubmission, the new job has
+reached a terminal status. Resume them only after that. A pipeline that pushes an SBOM imports a new
+active document, which replaces the one you compared. If it runs between the digest check and the
+resubmission, the new job is admitted against that pipeline's document instead of the intended one, and
+no supported interface shows a job's admitted digest afterwards, so the mix-up is not visible.
 
 ## Native host lifecycle: launch, refresh and termination
 
@@ -898,6 +1122,7 @@ unprotected. Provision these before deploying, not after a scan blames the targe
 | Requirement | Why | Check |
 | --- | --- | --- |
 | `bubblewrap`, and permission to create a mount namespace | every tool runs confined; a host that cannot create the namespace runs nothing | `synapse-sandbox-check -mode full` |
+| on Ubuntu 24.04, an AppArmor profile that grants `userns` to `bwrap` | the default `kernel.apparmor_restrict_unprivileged_userns=1` denies bubblewrap the capabilities it needs inside its namespace, and the worker refuses to start with `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted` | `sudo aa-status \| grep synapse-bwrap`; profile in [troubleshooting](troubleshooting.md#the-worker-refuses-to-start-on-ubuntu-2404-bwrap-loopback-failed-rtm_newaddr-operation-not-permitted) |
 | `net.ipv4.ip_forward = 1` | the egress namespace routes through a veth pair; with forwarding off the kernel drops every packet crossing it, so an allowed destination is as unreachable as a denied one, and the broker refuses to start | `cat /proc/sys/net/ipv4/ip_forward`; the worker package sets it in `/usr/lib/sysctl.d/90-synapse-worker.conf` |
 | `CAP_NET_ADMIN` and `CAP_SYS_ADMIN` on the broker | building the namespace, the veth pair and the filter rules needs them; only the root broker holds them, never the worker | `getpcaps` on the broker process |
 | a delegated cgroup v2 subtree | the per-run memory and pid limits are applied through it; without one they have nothing to act on | run the tier as a systemd unit, or under `systemd-run --user` |
@@ -1018,6 +1243,18 @@ large table, run the `CREATE INDEX CONCURRENTLY` statement from
 migration keeps a valid index of that name and only records it. An invalid index left
 by an interrupted build is dropped and built again on the next run.
 
+Migration `0297` replaces an index of the `evidence` table in the same way. The build reads the whole table and
+waits for transactions older than it, so do not run it beside a backup. On a large table, run the
+`CREATE INDEX CONCURRENTLY` statement from `migrations/0297_evidence_chain_head_index.sql` before the upgrade and
+let it finish. Allow about 100 bytes of disk space per evidence link. Check `pg_index.indisvalid` and
+`pg_get_indexdef` for `evidence_tenant_engagement_seq_idx`. It must be a valid non-unique B-tree on
+`evidence (tenant_id, engagement_id, seq)`. If either index name conflicts, inspect its table and definition
+before retrying. Leave indexes belonging to other tables intact.
+
+Removing an invalid index can queue writes for up to 5 seconds while waiting for the table lock. If the
+lock times out, retry after the blocking transaction finishes. A downgrade restores the non-unique index on
+`evidence (engagement_id)` before removing the new index.
+
 The distinction is intentional: an API with a stale schema stays running but reports `503` from
 `/readyz`, allowing the orchestrator to remove it from traffic. `synapse-worker` and `synapse-mcp`
 have no equivalent HTTP readiness endpoint, so they refuse startup until migrations are ready.
@@ -1071,17 +1308,23 @@ the column, and applying `0291` again cannot restore the dropped values: every r
 the downgrade then reads as "outcome not recorded" in the Recon tab. Keep a
 [backup](backup-restore-upgrade.md) taken before any schema downgrade if those counts matter.
 
-### Recon run tenant enforcement (0294)
+### Recon run tenant enforcement (0301)
 
-Migration `0294` is the contract step for `0289`. It makes `recon_runs.tenant_id` NOT NULL and
-forces row-level security on `recon_runs`. Deploy the release that carries `0289` and let every
-instance run it before you apply `0294`: a binary from before `0289` reads `recon_runs` with no
-tenant bound, and forced row-level security hides every run from it and refuses every run it writes.
+Deploy the release carrying migration `0289` to every instance before applying `0301`.
+Earlier binaries access `recon_runs` without binding a tenant. Forced row-level security
+will hide their reads and refuse their writes.
 
-`0294` gives a run that `0289` left without a tenant the tenant of its engagement. It deletes a run
-whose engagement still sits on the legacy empty tenant, which row-level security denies, and logs
-the count as a notice. Its Down step removes row-level security and the NOT NULL constraint from the
-table but cannot restore deleted rows.
+Take a [backup](backup-restore-upgrade.md) and schedule a maintenance window. Migration
+`0301` locks engagements and recon runs exclusively while checking ownership. The migration
+owner temporarily lifts forced row-level security on engagements within the transaction
+and restores it before commit. The migration validates the composite
+foreign key, restores missing engagement links and requires a tenant on every run. If existing
+ownership conflicts with the engagement or its bridge, the transaction rolls back. Reconcile
+the conflicting records against the engagement history before retrying.
+
+The migration logs how many runs it deletes from engagements verified to belong to the
+legacy empty tenant. Downgrading removes the forced policy and allows null tenants again.
+It retains validated ownership and repaired links. Only the backup can restore deleted runs.
 
 ## Metrics and access logging
 

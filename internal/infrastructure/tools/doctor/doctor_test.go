@@ -247,6 +247,9 @@ func TestProbeMisconfigRendererExecutionReadiness(t *testing.T) {
 				if fixture.want == StatusPartial && (!strings.Contains(strings.ToLower(got.NextStep), renderer.name) || tool.Detail == "") {
 					t.Fatalf("unusable renderer needs detail and actionable guidance: tool = %#v, misconfig = %#v", tool, got)
 				}
+				if slow := fixture.name == "timeout"; strings.Contains(tool.Detail, "did not answer within 2s") != slow || strings.Contains(got.NextStep, "less busy") != slow {
+					t.Fatalf("only a slow renderer is reported as slow: tool = %#v, misconfig = %#v", tool, got)
+				}
 				if strings.Contains(tool.Detail+got.Reason+got.NextStep, "secret renderer output") {
 					t.Fatal("renderer output leaked into readiness report")
 				}

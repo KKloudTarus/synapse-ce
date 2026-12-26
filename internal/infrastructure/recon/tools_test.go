@@ -1,6 +1,8 @@
 package recon
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
@@ -31,7 +33,7 @@ func TestSubfinderBuildArgsAndParse(t *testing.T) {
 		t.Errorf("binary = %q", spec.Name)
 	}
 	// argv passes the domain as its own token after -d (never concatenated).
-	want := []string{"-silent", "-json", "-d", "example.com"}
+	want := []string{"-json", "-stats", "-nc", "-duc", "-d", "example.com"}
 	if len(spec.Args) != len(want) {
 		t.Fatalf("args = %v", spec.Args)
 	}
@@ -59,6 +61,58 @@ not-json-banner-line
 	}
 }
 
+// recordedSubfinder reads output recorded from the real binary; testdata/subfinder/README.md says how.
+func recordedSubfinder(t *testing.T, name string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", "subfinder", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestSubfinderSourcesAnsweredOnRecordedOutput(t *testing.T) {
+	cases := []struct {
+		recording string
+		reason    string // empty: a source answered
+	}{
+		{recording: "empty"},
+		{recording: "crtsh-https-only"},
+		{recording: "partial"},
+		{recording: "names-partial"},
+		{recording: "keyed-empty"},
+		// builtwith and virustotal print "0s 0 0" without a key, so they are neither answers nor failures.
+		{recording: "offline", reason: "none of the 7 passive source(s) subfinder queried answered; each ended in an error (alienvault, anubis, crtsh, digitorus, dnsdumpster and 2 more)"},
+		// bevigil, c99 and shodan had a key, could not be reached, and still print no error.
+		{recording: "keyed-offline", reason: "none of the 10 passive source(s) subfinder queried answered; each ended in an error (alienvault, anubis, builtwith, crtsh, digitorus and 5 more)"},
+		{recording: "keyed-verbose", reason: "none of the 8 passive source(s) subfinder queried answered; each ended in an error (alienvault, anubis, builtwith, crtsh, digitorus and 3 more)"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.recording, func(t *testing.T) {
+			answered, reason := Subfinder{}.SourcesAnswered(recordedSubfinder(t, tc.recording+".stderr"))
+			if answered != (tc.reason == "") || reason != tc.reason {
+				t.Fatalf("answered = %v, reason = %q, want reason %q", answered, reason, tc.reason)
+			}
+		})
+	}
+}
+
+// The recorded binary never writes these; they pin what malformed or missing output may cause.
+func TestSubfinderSourcesAnsweredRejectsMalformedOutput(t *testing.T) {
+	for name, stderr := range map[string]string{
+		"nothing":               "",
+		"malformed rows":        " crtsh notaduration 0 0\n crtsh 1s x 0\n crtsh 1s 0 -1\n",
+		"arbitrary source name": " <script>alert(1)</script> 1s 0 0\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			answered, reason := Subfinder{}.SourcesAnswered([]byte(stderr))
+			if answered || reason != "the source statistics of subfinder show no source that is known to have been asked" {
+				t.Fatalf("answered = %v, reason = %q", answered, reason)
+			}
+		})
+	}
+}
+
 // TestHTTPXParseKeepsStatusAndCertificateTrustSeparate pins that a recorded status never implies a
 // certificate verdict, and that only explicit tlsx failure flags produce one.
 func TestHTTPXParseKeepsStatusAndCertificateTrustSeparate(t *testing.T) {
@@ -78,6 +132,11 @@ func TestHTTPXParseKeepsStatusAndCertificateTrustSeparate(t *testing.T) {
 		{"expired with a 200", `{"url":"https://g.example.com","status_code":200,"tls":{"expired":true}}`, 200, recon.CertificateFailed, recon.CertificateReasonExpired},
 		{"mismatched and untrusted", `{"url":"https://h.example.com","status_code":503,"tls":{"mismatched":true,"untrusted":true}}`, 503, recon.CertificateFailed, "mismatched,untrusted"},
 		{"revoked and self signed", `{"url":"https://i.example.com","status_code":401,"tls":{"self_signed":true,"revoked":true}}`, 401, recon.CertificateFailed, "revoked,self_signed"},
+		{"tls section is not an object", `{"url":"https://k.example.com","status_code":200,"tls":true}`, 200, recon.CertificateUnchecked, recon.CertificateReasonNoVerdict},
+		{"tls section is an array", `{"url":"https://l.example.com","status_code":200,"tls":[{"expired":true}]}`, 200, recon.CertificateUnchecked, recon.CertificateReasonNoVerdict},
+		{"tls section is null", `{"url":"https://m.example.com","status_code":200,"tls":null}`, 200, recon.CertificateUnchecked, recon.CertificateReasonNotRecorded},
+		{"tls flag is not a boolean", `{"url":"https://n.example.com","status_code":200,"tls":{"expired":"true"}}`, 200, recon.CertificateUnchecked, recon.CertificateReasonNoVerdict},
+		{"readable flag beside an unreadable one", `{"url":"https://o.example.com","status_code":200,"tls":{"expired":"true","untrusted":true}}`, 200, recon.CertificateFailed, "untrusted"},
 		{"no status recorded", `{"url":"https://j.example.com","tls":{"expired":true}}`, 0, recon.CertificateFailed, recon.CertificateReasonExpired},
 	}
 	for _, tc := range cases {

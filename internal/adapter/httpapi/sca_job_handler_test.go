@@ -22,7 +22,12 @@ type scanJobsFake struct{ jobs map[string]ports.ScanJob }
 func (s scanJobsFake) CreateRunning(context.Context, ports.ScanJob) error { return nil }
 func (s scanJobsFake) Save(context.Context, ports.ScanJob) error          { return nil }
 
-func (s scanJobsFake) LatestForEngagement(context.Context, shared.ID) (ports.ScanJob, error) {
+func (s scanJobsFake) LatestForEngagement(_ context.Context, engagementID shared.ID) (ports.ScanJob, error) {
+	for _, job := range s.jobs {
+		if job.EngagementID == engagementID.String() {
+			return job, nil
+		}
+	}
 	return ports.ScanJob{}, shared.ErrNotFound
 }
 
@@ -126,5 +131,57 @@ func TestScanJobRequiresID(t *testing.T) {
 	rt.scanJob(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400, body = %s", rec.Code, rec.Body.String())
+	}
+}
+
+// queuedScansFake returns one settable queue row and records what it was asked for.
+type queuedScansFake struct {
+	scan   *ports.HostScan
+	err    error
+	calls  int
+	tenant shared.ID
+	ids    []shared.ID
+}
+
+func (f *queuedScansFake) LatestHostScans(_ context.Context, tenantID shared.ID, ids []shared.ID) (map[shared.ID]*ports.HostScan, error) {
+	f.calls, f.tenant, f.ids = f.calls+1, tenantID, ids
+	if f.err != nil {
+		return nil, f.err
+	}
+	out := map[shared.ID]*ports.HostScan{}
+	for _, id := range ids {
+		out[id] = f.scan
+	}
+	return out, nil
+}
+
+func TestScanReadsCarryQueueState(t *testing.T) {
+	status := func(rt *Router) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/engagements/engA/scan", nil)
+		req.SetPathValue("id", "engA")
+		rec := httptest.NewRecorder()
+		rt.scanStatus(rec, req)
+		return rec
+	}
+	byID := func(rt *Router) *httptest.ResponseRecorder { return scanJobCall(rt, "tenantA", "job-A") }
+	for name, call := range map[string]func(*Router) *httptest.ResponseRecorder{"by id": byID, "latest": status} {
+		t.Run(name, func(t *testing.T) {
+			rt := newScanJobRouter(t)
+			if rec := call(rt); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "queue_state") {
+				t.Fatalf("without a reader: %d %s", rec.Code, rec.Body.String())
+			}
+			rt.SetQueuedScans(&queuedScansFake{scan: &ports.HostScan{ID: "job-A", QueueState: "retry"}})
+			rec := call(rt)
+			for _, want := range []string{`"queue_state":"retry"`, `"stage":"resolve"`, `"status":"running"`} {
+				if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), want) {
+					t.Fatalf("missing %s: %d %s", want, rec.Code, rec.Body.String())
+				}
+			}
+		})
+	}
+	rt, reader := newScanJobRouter(t), &queuedScansFake{}
+	rt.SetQueuedScans(reader)
+	if rec := scanJobCall(rt, "tenantB", "job-A"); rec.Code != http.StatusNotFound || reader.calls != 0 {
+		t.Fatalf("cross tenant: status %d, reader calls %d", rec.Code, reader.calls)
 	}
 }

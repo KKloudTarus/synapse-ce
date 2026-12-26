@@ -48,6 +48,7 @@ type Workflow struct {
 	autoPushSourceAvailable bool
 	sla                     ports.SLAStore
 	inboundDeduper          ports.InboundWebhookEventDeduper
+	proofs                  dastProofPresenter
 	// Metadata is bounded to 32 entries/256 KiB each, TTL 30s. The mutex protects
 	// cache values and active discovery admission; singleflight coalesces same-key
 	// HTTP without holding it. At most four distinct discoveries run at once.
@@ -56,6 +57,15 @@ type Workflow struct {
 	metadataActive map[string]struct{}
 	discovery      singleflight.Group
 }
+
+// dastProofPresenter relabels DAST findings whose sealed proof does not support them.
+type dastProofPresenter interface {
+	PresentFindings(ctx context.Context, engagementID shared.ID, findings []finding.Finding) ([]finding.Finding, error)
+}
+
+// SetDASTProofs wires the review of stored DAST proofs into ticket text. Only rendering uses it, so a
+// failed review holds up the ticket of that DAST finding and no other. nil renders titles as stored.
+func (w *Workflow) SetDASTProofs(p dastProofPresenter) { w.proofs = p }
 
 func (w *Workflow) SetPublicBaseURL(base string) {
 	w.publicBase = strings.TrimRight(strings.TrimSpace(base), "/")
@@ -474,6 +484,13 @@ func (w *Workflow) Preview(ctx context.Context, req PreviewRequest) (Preview, er
 	}
 	if err = w.validateSelections(m, meta, in.Provider); err != nil {
 		return Preview{}, err
+	}
+	if w.proofs != nil {
+		shown, err := w.proofs.PresentFindings(tenantCtx, req.EngagementID, []finding.Finding{f})
+		if err != nil {
+			return Preview{}, fmt.Errorf("review DAST proof for a ticket: %w", err)
+		}
+		f = shown[0]
 	}
 	summary, body, links, err := w.renderTicket(tenantCtx, m, f, class)
 	if err != nil {

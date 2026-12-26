@@ -99,6 +99,7 @@ type Router struct {
 	agent                    *agentDeps                 // optional; nil ⇒ agent routes are not registered
 	exploitation             findingVerifier            // optional; nil ⇒ the verify route is not registered
 	judgments                judgmentService            // optional; nil ⇒ judgment routes are not registered
+	dastProofs               dastProofPresenter         // optional; nil ⇒ DAST findings are listed as stored
 	autoVerifier             autoVerifierService        // optional; nil ⇒ the LLM auto-verify route is not registered
 	threatModels             threatModelService         // optional; nil ⇒ threat-model routes are not registered
 	drafts                   writeupDraftService        // optional; nil ⇒ writeup-draft sign-off routes are not registered
@@ -108,6 +109,7 @@ type Router struct {
 	hostVulns                hostVulnerabilityService   // optional; nil ⇒ host vulnerability routes are not registered (#820)
 	findingSummaries         ports.FindingSummaryReader // optional; nil ⇒ engagement list rows carry no finding counts
 	scanJobs                 ports.ScanJobStore         // optional; nil ⇒ engagement list rows carry no last scan
+	queuedScans              ports.HostScanReader       // optional; nil ⇒ running scans carry no queue state
 	scanRunHistory           scanRunHistoryReader       // optional; normalized provenance read side for the existing scan-runs route
 	offensivePolicy          *offensivepolicy.Register  // optional; nil ⇒ the policy register route is not registered
 	responses                responseService            // optional; nil ⇒ governed defensive-response routes are not registered (#425)

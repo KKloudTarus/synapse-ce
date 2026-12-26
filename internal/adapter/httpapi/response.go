@@ -9,6 +9,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/authz"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/identitybff"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/safety"
 )
 
 // writeJSON writes v as the response. For an error status, an error body gains the contract
@@ -35,6 +36,9 @@ func requestLogger(w http.ResponseWriter, fallback *slog.Logger) *slog.Logger {
 	}
 	return fallback
 }
+
+// pendingApprovalMessage is the public text for an action the approval gate holds for a human decision.
+const pendingApprovalMessage = "action awaiting human approval: decide the approval before running it"
 
 // writeError maps domain sentinel errors to HTTP status codes.
 func writeError(w http.ResponseWriter, log *slog.Logger, err error) {
@@ -67,6 +71,11 @@ func writeError(w http.ResponseWriter, log *slog.Logger, err error) {
 		err = scoped.sanitizePublicError(err)
 	}
 	switch {
+	case errors.Is(err, safety.ErrPendingApproval):
+		// The approval gate refused an action nobody has decided yet. That is the caller's state, not a
+		// server failure: answer 409 with a reason that names the missing approval, never 500, so clients
+		// do not retry it blindly and monitoring does not count it as an error.
+		writeJSON(w, http.StatusConflict, errorBody{Error: pendingApprovalMessage, Code: CodeConflict})
 	case errors.Is(err, shared.ErrValidation):
 		writeJSON(w, http.StatusBadRequest, errorBody{Error: err.Error()})
 	case errors.Is(err, shared.ErrForbidden):

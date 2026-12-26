@@ -265,14 +265,14 @@ func TestInMemoryCachePutOverwriteConsistent(t *testing.T) {
 	cache := NewInMemoryCacheWithCapacity(4, 0)
 	mk := func(n int) *reachability.Analysis {
 		res := make([]reachability.Result, n)
-		return &reachability.Analysis{Results: res}
+		return &reachability.Analysis{Results: res, SourceComplete: true}
 	}
 	_ = cache.Put(context.Background(), "a", mk(3))
 	_ = cache.Put(context.Background(), "b", mk(3))
 	_ = cache.Put(context.Background(), "a", mk(1)) // overwrite a: results should drop 3 then add 1
 	for _, fp := range []string{"a", "b"} {
-		if _, hit, _ := cache.Get(context.Background(), fp); !hit {
-			t.Fatalf("overwrite must not evict %q", fp)
+		if got, hit, _ := cache.Get(context.Background(), fp); !hit || !got.SourceComplete {
+			t.Fatalf("overwrite must preserve coverage and not evict %q", fp)
 		}
 	}
 	if cache.results != 4 { // b:3 + a:1

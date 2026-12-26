@@ -117,6 +117,15 @@ describe('EngagementTable honest columns', () => {
     expect(row.queryByText(/^started/)).not.toBeInTheDocument()
   })
 
+  it('reads a job waiting for a retry from its queue state, not the stage of the earlier attempt', () => {
+    const row = renderTable([
+      engagement({ lastScanDate: new Date().toISOString(), lastScanStatus: 'running', lastScanStage: 'deriving findings', lastScanQueueState: 'retry' }),
+    ])
+
+    expect(row.getByText('Retry queued')).toBeInTheDocument()
+    expect(row.queryByText('Scanning')).not.toBeInTheDocument()
+  })
+
   it('keeps counts from a previous result beside a newer queued job', () => {
     const row = renderTable([
       engagement({

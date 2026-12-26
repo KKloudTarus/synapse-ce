@@ -91,10 +91,11 @@ instance: the block is lowered with `each.key` and `each.value` bound to that in
 attribute such as `cidr_ipv4 = try(each.value.cidr_ipv4, null)` reads the entry's value with
 the resource's own type and direction, and an entry the resource never reads produces
 nothing. `each` is bound only there; anywhere else it stays unknown, including inside `try`.
-An instance finding names its key. At most 256 instances are read for one block and 4096
-instance evaluations run across the workspace, every pass counted; a block past either bound
-keeps its merged reading and is reported as a coverage gap. A `module` block's own `for_each`
-is not evaluated per instance.
+The report marks findings from instance evaluation without printing the instance key.
+Instances that share the same rule and source line can share a finding. The evaluator reads
+up to 256 instances per block and runs up to 4096 instance evaluations across all workspace
+passes. A block past either limit keeps its merged reading and produces a coverage gap.
+A `module` block's own `for_each` is not evaluated per instance.
 
 `aws_ebs_encryption_by_default` is recorded per configuration, a root module together with
 the local modules it instantiates. A directory's `terraform-ebs-unencrypted` and
@@ -282,25 +283,70 @@ produces the same findings. A JSON document is classified at its ROOT: an ARM de
 template carries `apiVersion` and `kind` inside its resources, and claiming it as a
 Kubernetes manifest on that basis sent it to a parser that scanned nothing.
 
+The items of a `List`, of a typed list such as `DeploymentList` and of a list nested in either are
+checked as if each had its own document. A finding points at the item's own line, and its description
+names the item. An item of a typed list that carries no `kind` takes it from the list. An item the
+scanner cannot read, for example an item of a plain `List` without a `kind`, is not evaluated. The scan
+then reports an unassessed input that names the file.
+The same applies to lists nested more than 16 levels deep and to a list whose YAML aliases expand
+past the parser's limit.
+
+A container field whose value has the wrong type, such as a placeholder that was never filled in, costs
+only that field. The other fields and the other containers are still checked, and a rule that needs the
+field gives no answer for that container. The scan names the field in a warning, and coverage stays
+complete. The same holds for a whole `ephemeralContainers` list. Elsewhere, such a value in a field that
+the rules read, for example `hostNetwork` or `runAsUser` in the pod's own `securityContext`, or such a
+field given twice, leaves the whole object unread. A workload, role or binding of Kubernetes itself that
+is not read for this reason is reported as an unassessed input. Another kind is skipped without a notice
+when it is a document of its own. A wrong value in a field that no rule reads, such as `replicas`, changes
+nothing.
+
+YAML aliases let a small Kubernetes manifest repeat a large part of itself many times. The work on
+objects that use aliases is therefore limited in proportion to the size of the file. The limit is far
+above what ordinary manifests need. An object that passes it gives no findings, and the scan reports an
+unassessed input that names the file. The other objects of the file are still checked. An object
+without aliases has no such limit. The same applies to the output of a Kustomize overlay or a Helm chart.
+
+App, init and ephemeral containers are all read. The liveness and readiness probe rules skip a
+container that Kubernetes does not let declare one: an ephemeral container, and an init container
+without `restartPolicy: Always`. An init container with that setting is a sidecar and is checked.
+
 Helm charts and Kustomize overlays carry their security-relevant values in templates and
 patches, so they have to be rendered before the Kubernetes rules can read them. Rendering
 executes untrusted input, so it is off unless a sandbox runner is configured (the API) or
 an explicit trusted-local exec is enabled (the CLI).
 
+A finding on a rendered overlay points at the line that set the value, in the manifest or in the
+patch. A patch target is read as Kustomize reads it: group, version, kind, name and namespace are
+patterns over the whole value, and the label and annotation selectors must also match. A target
+that names one kind and one name is followed to that resource. Any other target is followed only
+when it can reach exactly one resource. It is not followed when it can reach several, when a remote,
+generated or unreadable resource could match too, or when it selects on a name, namespace, label or
+annotation that an earlier layer may have changed to a value the scanner does not know. A finding stays
+on the resource declaration when such a patch may reach that resource and is the last one to set the
+field. It also stays there when a patch that reaches the resource was not read, and when two resources
+may have exchanged their names. A transformer that is not one of the built-in ones for labels, annotations,
+images, replicas, names, namespaces, patches or replacements may change anything, so findings behind it
+stay on the declaration. The patches of a component are read in the same way and also reach the resources
+of the overlay that includes it.
+
 An input left unrendered is reported, never returned as a clean result:
 
 | Situation | What is reported |
 | --- | --- |
-| Helm rendering disabled, binary absent, or the render failed | an unrendered chart, with the reason |
-| Kustomize rendering disabled, binary absent, the render failed, or the render budget was reached | an unassessed input, with the reason |
+| Helm rendering disabled, binary absent, the renderer could not start, or the render failed | an unrendered chart, with the reason |
+| Kustomize rendering disabled, binary absent, the renderer could not start, the render failed, or the render budget was reached | an unassessed input, with the reason |
+| A Kubernetes `List` holds an item that could not be read | an unassessed input that names the file |
+| A Kubernetes workload, role or binding could not be read | an unassessed input that names the file |
+| The aliases of a Kubernetes object take more work to read than the file size allows | an unassessed input that names the file |
 
-Both make the `iac` engine's coverage partial, so `--require-complete` rejects the run.
+Each makes the `iac` engine's coverage partial, so `--require-complete` rejects the run.
 The manifests behind an unrendered input are still scanned raw, so this is a coverage gap
 and never a lost scan: a base manifest's findings stand, and only the patches or values
 that were never applied are missing. A Helm library chart declares no resources of its
 own and is not counted as a gap.
 
-Unresolved Terraform attributes are different. They sit inside the published evaluation
+Unresolved Terraform attributes and unread Kubernetes container fields are different. They sit inside the published evaluation
 contract above, so they are reported as a warning that names them rather than as a
 coverage gap.
 

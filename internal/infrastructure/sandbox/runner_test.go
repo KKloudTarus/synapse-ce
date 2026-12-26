@@ -93,6 +93,55 @@ func TestProbeBubblewrapRejectsMissingExecutable(t *testing.T) {
 	}
 }
 
+// TestProbeBubblewrapMountsWhatARunMounts fails when the startup probe stops mounting a
+// filesystem that every run mounts. A host can allow the namespaces and still refuse a fresh
+// proc mount; a probe that skipped it would accept work that then fails on every run.
+func TestProbeBubblewrapMountsWhatARunMounts(t *testing.T) {
+	probe := probeBubblewrapArgs()
+	run := fakeRunner("").bwrapArgs(ports.ToolSpec{Name: "tool"}, false, "", 3, 0, 0)
+	for _, flag := range []string{"--proc", "--dev"} {
+		i := slices.Index(run, flag)
+		if i < 0 || i+1 >= len(run) {
+			t.Fatalf("run argv has no %s mount: %v", flag, run)
+		}
+		j := slices.Index(probe, flag)
+		if j < 0 || j+1 >= len(probe) || probe[j+1] != run[i+1] {
+			t.Errorf("probe argv must mount %s %s like a run does: %v", flag, run[i+1], probe)
+		}
+		if sep := slices.Index(probe, "--"); j > sep {
+			t.Errorf("probe mounts %s after the command separator: %v", flag, probe)
+		}
+	}
+	for _, want := range []string{"--unshare-all", "--seccomp"} {
+		if !slices.Contains(probe, want) {
+			t.Errorf("probe argv lost %s: %v", want, probe)
+		}
+	}
+}
+
+// TestProbeBubblewrapFailsWhenProcCannotBeMounted runs the probe against a bwrap stand-in that
+// refuses --proc the way the kernel does under a locked /proc overmount, and checks the probe
+// fails with the bwrap message rather than passing.
+func TestProbeBubblewrapFailsWhenProcCannotBeMounted(t *testing.T) {
+	if !seccompSupported {
+		t.Skip("seccomp probe is Linux-only")
+	}
+	filter, err := seccompFile()
+	if err != nil {
+		t.Fatalf("build seccomp filter: %v", err)
+	}
+	defer func() { _ = filter.Close() }()
+	stub := filepath.Join(t.TempDir(), "bwrap")
+	script := "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = --proc ]; then\n    echo \"bwrap: Can't mount proc on /newroot/proc: Operation not permitted\" >&2\n    exit 1\n  fi\ndone\nexit 0\n"
+	if err := os.WriteFile(stub, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	err = probeBubblewrap(stub, filter)
+	if err == nil || !strings.Contains(err.Error(), "Can't mount proc") {
+		t.Fatalf("probeBubblewrap() error = %v, want the proc mount refusal", err)
+	}
+}
+
 func TestSandboxArgvConfinesTheRun(t *testing.T) {
 	r := fakeRunner("")
 	argv := r.command(ports.ToolSpec{Name: "subfinder", Args: []string{"-d", "example.com"}, Workdir: "/run/work"}, "", "", 3, 0, 0, false)
@@ -209,6 +258,65 @@ func TestNewRunnerReadyAcceptsFallbackOnlyCgroupLimiter(t *testing.T) {
 	}
 	if attempts != 1 {
 		t.Fatalf("constructor calls = %d, want 1", attempts)
+	}
+}
+
+func TestNewRunnerAwaitingLimitsDoesNotWaitWithoutConfiguredLimits(t *testing.T) {
+	unlimited := &Runner{}
+	attempts := 0
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	runner, err := newRunnerAwaitingLimits(ctx, time.Second, 0, 0, 0, time.Millisecond, func(time.Duration, int, int64, int) (*Runner, error) {
+		attempts++
+		return unlimited, nil
+	})
+	if err != nil || runner != unlimited || attempts != 1 {
+		t.Fatalf("runner = %p after %d attempts, %v; want the first one at once", runner, attempts, err)
+	}
+}
+
+func TestNewRunnerAwaitingLimitsRetriesABusyCgroup(t *testing.T) {
+	busy := errors.New("enable delegated cgroup controllers: device or resource busy")
+	unlimited := &Runner{directCgroupErr: busy}
+	limited := &Runner{directCgroupRoot: "/sys/fs/cgroup/synapse"}
+	construct := func(attempts *int, results ...*Runner) func(time.Duration, int, int64, int) (*Runner, error) {
+		return func(time.Duration, int, int64, int) (*Runner, error) {
+			*attempts++
+			return results[min(*attempts, len(results))-1], nil
+		}
+	}
+
+	attempts := 0
+	runner, err := newRunnerAwaitingLimits(context.Background(), time.Second, 0, 64<<20, 32, time.Nanosecond, construct(&attempts, unlimited, unlimited, limited))
+	if err != nil || runner != limited || attempts != 3 || runner.CgroupLimitsError() != nil {
+		t.Fatalf("runner = %#v, err = %v after %d attempts, want the limited runner on the third", runner, err, attempts)
+	}
+
+	// The wait ends: the caller gets the runner, which refuses limited runs, and the reason.
+	expired, cancel := context.WithCancel(context.Background())
+	cancel()
+	attempts = 0
+	runner, err = newRunnerAwaitingLimits(expired, time.Second, 0, 64<<20, 32, time.Hour, construct(&attempts, unlimited))
+	if err != nil || runner != unlimited || runner.CgroupLimitsEnforced() || !errors.Is(runner.CgroupLimitsError(), busy) {
+		t.Fatalf("runner = %#v, err = %v, want the unlimited runner with its reason", runner, err)
+	}
+	if _, runErr := runner.Run(context.Background(), ports.ToolSpec{Name: "/bin/true", MemMaxBytes: 1 << 20}); runErr == nil {
+		t.Fatal("a limited run started without a limiter")
+	}
+
+	// A missing sandbox is not a missing limiter: it fails at once, also after an attempt that built a runner.
+	for _, before := range []int{0, 1} {
+		attempts = 0
+		runner, err = newRunnerAwaitingLimits(context.Background(), time.Second, 0, 64<<20, 32, time.Nanosecond, func(time.Duration, int, int64, int) (*Runner, error) {
+			attempts++
+			if attempts <= before {
+				return unlimited, nil
+			}
+			return nil, permanentConstruction(ErrUnavailable)
+		})
+		if runner != nil || !errors.Is(err, ErrUnavailable) || attempts != before+1 {
+			t.Fatalf("runner = %#v, err = %v after %d attempts, want ErrUnavailable at once", runner, err, attempts)
+		}
 	}
 }
 

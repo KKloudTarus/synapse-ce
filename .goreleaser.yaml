@@ -8,10 +8,10 @@
 # .github/workflows/release.yml, which builds Dockerfile.cli directly: one place owns the image, and it is
 # the place whose build can be run and verified locally.
 #
-# Every command is pure Go and builds with CGO_ENABLED=0 (the sqlite driver is pure Go), so all five
-# cross-compile from a single Linux runner. `synapse-ast` (the tree-sitter sidecar) is intentionally
-# NOT released here: it needs cgo for full parsing and cannot cross-compile with CGO_ENABLED=0. It can
-# be added later with per-platform cgo toolchains.
+# Every command but `synapse-ast` is pure Go and builds with CGO_ENABLED=0 (the sqlite driver is pure Go), so
+# all of them cross-compile from a single Linux runner. `synapse-ast` (the tree-sitter helper) needs a C
+# compiler, so the release job installs one per target. macOS has none on a Linux runner, so its archives do
+# not carry the helper.
 version: 2
 
 project_name: synapse-ce
@@ -130,13 +130,44 @@ builds:
       - linux
     goarch: *build_goarch
 
+  # synapse-cli finds this helper next to itself. It is linked statically, so one Linux build runs on glibc
+  # and musl systems alike.
+  - id: synapse-ast
+    main: ./cmd/synapse-ast
+    binary: synapse-ast
+    env:
+      - CGO_ENABLED=1
+    flags: *build_flags
+    tags:
+      - netgo
+      - osusergo
+    ldflags:
+      - -s -w -linkmode external -extldflags "-static"
+    targets:
+      - linux_amd64
+      - linux_arm64
+      - windows_amd64
+    overrides:
+      - goos: linux
+        goarch: amd64
+        env:
+          - CC=x86_64-linux-gnu-gcc
+      - goos: linux
+        goarch: arm64
+        env:
+          - CC=aarch64-linux-gnu-gcc
+      - goos: windows
+        goarch: amd64
+        env:
+          - CC=x86_64-w64-mingw32-gcc
+
 archives:
   # One archive per OS/arch bundling the whole suite (download once, get everything).
   #
   # allow_different_binary_count is required and deliberate. The agents are linux-only, because that is
   # where they deploy: the endpoint agent inventories a Linux host and the cluster agent runs as a
-  # Kubernetes workload. So the Linux archives carry nine binaries and the darwin and windows archives
-  # carry seven, and goreleaser refuses that asymmetry by default to protect users from a surprise.
+  # Kubernetes workload. synapse-ast has no macOS build. So the archives differ per platform, and goreleaser
+  # refuses that asymmetry by default to protect users from a surprise.
   # Here the asymmetry is the honest answer: building a windows synapse-agent that has no deployment
   # would be worse than shipping an archive whose contents match the platform.
   - id: synapse
@@ -151,6 +182,7 @@ archives:
       - synapse-migrate
       - synapse-agent
       - synapse-cluster-agent
+      - synapse-ast
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     formats:
       - tar.gz
@@ -160,17 +192,20 @@ archives:
           - zip
     files:
       - LICENSE
+      - NOTICE
       - README.md
       - CHANGELOG.md
       - src: internal/infrastructure/report/assets/LiberationSans-LICENSE.txt
         dst: LICENSES
         strip_parent: true
 
-  # A slim CI archive: just synapse-cli. A scan/gate job needs only that one binary, so this avoids
-  # downloading the whole suite on every pipeline run across hundreds of projects.
+  # A slim CI archive: synapse-cli and the helper its code-quality checks run. A scan/gate job needs only
+  # these, so this avoids downloading the whole suite on every pipeline run across hundreds of projects.
   - id: synapse-cli
+    allow_different_binary_count: true
     ids:
       - synapse-cli
+      - synapse-ast
     name_template: "synapse-cli_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     formats:
       - tar.gz
@@ -180,6 +215,7 @@ archives:
           - zip
     files:
       - LICENSE
+      - NOTICE
       - src: internal/infrastructure/report/assets/LiberationSans-LICENSE.txt
         dst: LICENSES
         strip_parent: true

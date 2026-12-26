@@ -198,7 +198,7 @@ func TestImportedSBOMScanReportsAnUnreadableKEVCatalogue(t *testing.T) {
 }
 
 // The one place a feed outage changes a recorded status: an assessment lane is partial whenever the scan
-// carries any source warning (the same rule the stale-catalogue warning already follows). Engine coverage,
+// carries any source warning, except the notice of a withheld record that excludes the version. Engine coverage,
 // which --require-complete reads, is not part of that rule.
 func TestAssessmentLaneIsPartialWithAnUnreadableKEVCatalogue(t *testing.T) {
 	now := time.Date(2026, 9, 8, 0, 0, 0, 0, time.UTC)

@@ -801,6 +801,10 @@ func (s comparisonSourceStub) FileChanges(context.Context, string, string, strin
 	return s.changes, s.err
 }
 
+func (s comparisonSourceStub) IsCodeFile(path string, data []byte) bool {
+	return strings.HasSuffix(path, ".go") && data != nil
+}
+
 func (s comparisonSourceStub) FileAtRevision(_ context.Context, _ string, _ string, path string) ([]byte, error) {
 	if s.fileErr != nil {
 		return nil, s.fileErr

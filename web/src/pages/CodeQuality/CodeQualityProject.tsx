@@ -1,6 +1,6 @@
 import { AlertTriangle, ArrowLeft, BarChart01, Check, CheckCircle, ChevronDown, Copy01, File06, GitBranch01 as BranchIcon, Play, Trash01, Upload01 } from '@untitledui/icons'
 import { copyText } from '../../lib/clipboard'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, NavLink, Outlet, useLocation, useMatch, useNavigate, useOutletContext, useParams, useSearchParams } from 'react-router-dom'
 import { Button, EmptyState, ErrorState, Pill, Spinner, cn } from '../../components/ui'
 import { ViewSelect } from '../../components/synapse/ViewSelect'
@@ -104,6 +104,8 @@ export function CodeQualityProject() {
     setSearchParams(
       (prev) => {
         const next = new URLSearchParams(prev)
+        // A pinned analysis, file or item belongs to the branch being left.
+        for (const pinned of ['analysis', 'path', 'line', 'finding', 'id']) next.delete(pinned)
         if (value === defaultBranch) next.delete('branch')
         else next.set('branch', value)
         return next
@@ -295,7 +297,7 @@ export function CodeQualityProject() {
 
   function viewRoute(slug: string) {
     const path = `/code-quality/projects/${encodeURIComponent(key)}${slug ? `/${slug}` : ''}`
-    const branch = import.meta.env.VITE_PLAYGROUND === '1' ? searchParams.get('branch') : null
+    const branch = searchParams.get('branch')
     return branch ? `${path}?${new URLSearchParams({ branch })}` : path
   }
 
@@ -491,8 +493,19 @@ export function CodeQualityProject() {
         </div>
       </nav>
       {operationError && <div className="mb-6"><ErrorState message={operationError} /></div>}
-      <Outlet context={context} />
+      {/* Keyed on the branch so no page keeps rows, pages or drafts of the branch before it. */}
+      <Outlet key={selectedBranch} context={context} />
     </div>
+  )
+}
+
+/** States that a page covers the whole project, so its numbers are not read as those of the chosen branch. */
+export function ProjectScopeNote({ branch, children }: { branch: string; children: ReactNode }) {
+  if (!branch) return null
+  return (
+    <p role="note" className="rounded-lg border border-secondary bg-secondary/50 px-4 py-2.5 text-sm text-secondary wrap-anywhere">
+      {children} It is not limited to <span className="font-mono text-primary">{branch}</span>.
+    </p>
   )
 }
 

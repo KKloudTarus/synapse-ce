@@ -2,6 +2,7 @@ package sca
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -154,6 +155,9 @@ func (s *Service) ImportedSBOMMetadata(ctx context.Context, tenantID, engagement
 
 // ---- minimal CycloneDX JSON parser (components only) ----
 
+// importedCycloneDXSource is the SBOM source of an imported CycloneDX document.
+const importedCycloneDXSource = "imported-cyclonedx"
+
 type parsedCycloneDX struct {
 	SpecVersion string
 	sbom.SBOM
@@ -161,7 +165,7 @@ type parsedCycloneDX struct {
 
 func (p parsedCycloneDX) document(target string, created time.Time, raw []byte) *sbom.SBOM {
 	p.TargetRef = target
-	p.Source = "imported-cyclonedx"
+	p.Source = importedCycloneDXSource
 	p.DependencyResolver = "cyclonedx-local-v1"
 	p.Raw = append([]byte(nil), raw...)
 	p.Audit = shared.Audit{CreatedAt: created, UpdatedAt: created}
@@ -176,7 +180,11 @@ type cdxBOM struct {
 		// kept raw so a modern document does not fail the whole decode on this optional field. Parsed by
 		// cdxGeneratorVersion.
 		Tools     json.RawMessage `json:"tools"`
-		Component cdxComponent    `json:"component"`
+		Component struct {
+			cdxComponent
+			// Kept raw, so an unusual value here does not fail the whole decode.
+			Properties json.RawMessage `json:"properties"`
+		} `json:"component"`
 	} `json:"metadata"`
 	// Growing a slice of pointers avoids repeatedly copying the full component and evidence fields.
 	Components   []*cdxComponent     `json:"components"`
@@ -265,6 +273,7 @@ func parseCycloneDX(data []byte) (parsedCycloneDX, error) {
 	ids := make(map[string]bool, len(bom.Components))
 	tools := cdxEvidenceTools(bom.Metadata.Tools, bom.Services)
 	nextID := 0
+	subjectID := ""
 	add := func(c *cdxComponent, subject bool) {
 		if c == nil {
 			return
@@ -277,9 +286,12 @@ func parseCycloneDX(data []byte) (parsedCycloneDX, error) {
 			comp.DeclaredType = c.Type
 		}
 		comp.FirstParty = subject
+		if subject {
+			comp.DeclaredImage = cdxDeclaredImage(bom.Metadata.Component.Properties)
+		}
 		ref := c.BOMRef
 		packageIdentity := !subject || metadataComponentHasIdentity(*c)
-		comp.MetadataSubject = subject && (c.Type == "application" || !packageIdentity && validCDXComponentType(c.Type))
+		comp.MetadataSubject = subject && (c.Type == "application" || c.Type == "container" || !packageIdentity && validCDXComponentType(c.Type))
 		if !packageIdentity {
 			if !comp.MetadataSubject {
 				return
@@ -296,9 +308,12 @@ func parseCycloneDX(data []byte) (parsedCycloneDX, error) {
 			comp.DependencyRef = id
 		}
 		ids[id] = true
+		if subject {
+			subjectID = id
+		}
 		if ref != "" {
 			refs[ref] = id
-		} else if len(bom.Dependencies) != 0 && !comp.MetadataSubject {
+		} else if len(bom.Dependencies) != 0 && (!comp.MetadataSubject || c.Type == "container" && packageIdentity) {
 			if _, duplicate := legacy[canonical]; duplicate {
 				id = ""
 			}
@@ -310,7 +325,7 @@ func parseCycloneDX(data []byte) (parsedCycloneDX, error) {
 			doc.DeclaredSubject = new(comp)
 		}
 	}
-	subject := &bom.Metadata.Component
+	subject := &bom.Metadata.Component.cdxComponent
 	add(subject, true)
 	for _, c := range bom.Components {
 		add(c, false)
@@ -336,8 +351,12 @@ func parseCycloneDX(data []byte) (parsedCycloneDX, error) {
 		refs[key] = id
 	}
 	var root string
-	if subject.Type == "application" && strings.TrimSpace(subject.Name) != "" {
+	// An image SBOM has a container root, and what that root lists is direct just as for an application.
+	if (subject.Type == "application" || subject.Type == "container") && strings.TrimSpace(subject.Name) != "" {
 		root = refs[subject.BOMRef]
+		if subject.BOMRef == "" {
+			root = subjectID
+		}
 	}
 	doc.Dependencies = make([]sbom.Dependency, 0, len(bom.Dependencies))
 	for _, d := range bom.Dependencies {
@@ -501,6 +520,44 @@ func cdxAttributeTools(doc *sbom.SBOM, tools map[string]*sbom.EvidenceTool, refs
 
 func metadataComponentHasIdentity(c cdxComponent) bool {
 	return strings.TrimSpace(c.PURL) != "" || strings.TrimSpace(c.Version) != "" || len(c.Licenses) > 0
+}
+
+// cdxDeclaredImage reads the image identity that Synapse writes on the root of an image SBOM. The document
+// comes from a client and the values are exported again, so only a digest or a platform name is accepted. Each
+// property is decoded alone, so an unusual one does not hide the others. The first valid value of a repeated
+// property counts. It is nil without one.
+func cdxDeclaredImage(raw json.RawMessage) *sbom.DeclaredImage {
+	var props []json.RawMessage
+	if len(raw) == 0 || json.Unmarshal(raw, &props) != nil {
+		return nil
+	}
+	var img sbom.DeclaredImage
+	for _, rawProp := range props {
+		var p cdxOutProperty
+		if json.Unmarshal(rawProp, &p) != nil {
+			continue
+		}
+		var stated sbom.DeclaredImage
+		switch p.Name {
+		case cdxImageDigestProperty:
+			stated.Digest = p.Value
+		case cdxImageIndexDigestProperty:
+			stated.IndexDigest = p.Value
+		case cdxImageIndexPlatformProperty:
+			stated.IndexPlatform = p.Value
+		case cdxImagePlatformProperty:
+			stated.Platform = p.Value
+		}
+		stated = stated.Valid()
+		img = sbom.DeclaredImage{
+			Platform: cmp.Or(img.Platform, stated.Platform), Digest: cmp.Or(img.Digest, stated.Digest),
+			IndexDigest: cmp.Or(img.IndexDigest, stated.IndexDigest), IndexPlatform: cmp.Or(img.IndexPlatform, stated.IndexPlatform),
+		}
+	}
+	if img == (sbom.DeclaredImage{}) {
+		return nil
+	}
+	return &img
 }
 
 // Invalid combinations fall back to the existing best-effort license interpretation.

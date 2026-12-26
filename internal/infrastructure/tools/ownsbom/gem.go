@@ -15,7 +15,7 @@ import (
 // components, and reads the COMPANION Gemfile (via ParseInput.Dir) to scope gems declared in a
 // `group:development`/`:test` block (or with an inline group: option) as development, since Gemfile.lock
 // carries no group flag. Components only – a spec's deeper-indented deps are version CONSTRAINTS (edges),
-// deferred. Hand-parsed (the GEM section's `specs:` block), no Ruby/Bundler dependency.
+// deferred. The CHECKSUMS section can supply recorded artifact digests to these components.
 type Gem struct{}
 
 // Ecosystem identifies this parser's package ecosystem.
@@ -25,8 +25,8 @@ func (Gem) Ecosystem() string { return "gem" }
 func (Gem) Markers() []string { return []string{"Gemfile.lock"} }
 
 // Parse extracts the resolved gems from the GEM section's `specs:` block. A spec is `name (version)` at the
-// spec indent; its deeper-indented lines are dependency constraints (edges) and are skipped. Only
-// the GEM section is read (a GIT/PATH section's specs are not rubygems.org packages).
+// spec indent; its deeper-indented lines are dependency constraints (edges) and are skipped. The specs of a
+// GIT, PATH or PLUGIN SOURCE section are not rubygems.org packages, so lockSources reports them instead.
 func (Gem) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.Dependency, error) {
 	if err := ctx.Err(); err != nil { // honor cancellation before the companion read (Parse does I/O)
 		return nil, nil, err
@@ -35,7 +35,9 @@ func (Gem) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.D
 	baseScope := in.PathScope()
 
 	set := newComponentSet()
-	inGEM, inSpecs := false, false
+	sources := newLockSources(ctx, in, "Gemfile.lock")
+	section, remote, inSpecs := "", "", false
+	checksums := map[string]string{}
 	specIndent := -1
 	sc := bufio.NewScanner(bytes.NewReader(in.Content))
 	sc.Buffer(make([]byte, 0, 64*1024), 4<<20)
@@ -45,15 +47,36 @@ func (Gem) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.D
 		indent := len(raw) - len(strings.TrimLeft(raw, " "))
 		switch {
 		case indent == 0: // a top-level section header (GEM, GIT, PATH, PLATFORMS, DEPENDENCIES, BUNDLED WITH…)
-			inGEM = trimmed == "GEM"
+			section, remote = trimmed, ""
 			inSpecs, specIndent = false, -1
-		case inGEM && trimmed == "specs:":
+		case section == "CHECKSUMS":
+			ref, digests := gemLockChecksums(trimmed)
+			for _, digest := range digests {
+				if previous, present := checksums[ref]; present && digest != previous {
+					checksums[ref] = "" // Conflicting declarations establish no single checksum.
+				} else {
+					checksums[ref] = digest
+				}
+			}
+		case trimmed == "specs:":
 			inSpecs, specIndent = true, -1
+		case !inSpecs && strings.HasPrefix(trimmed, "remote:"):
+			remote = strings.TrimSpace(strings.TrimPrefix(trimmed, "remote:"))
 		case inSpecs && trimmed != "":
 			if specIndent == -1 {
 				specIndent = indent // the first spec line sets the spec indent; deeper lines are deps
 			}
-			if indent == specIndent {
+			if indent == specIndent && section != "GEM" {
+				name, _, _ := strings.Cut(trimmed, " (")
+				switch section {
+				case "GIT":
+					sources.missing(name, "a git source")
+				case "PATH":
+					sources.path(name, remote)
+				default:
+					sources.missing(name, "a source other than a gem server")
+				}
+			} else if indent == specIndent {
 				if name, version, ok := parseGemSpec(trimmed); ok {
 					scope := baseScope
 					if dev[name] {
@@ -67,7 +90,36 @@ func (Gem) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.D
 	if err := sc.Err(); err != nil {
 		return nil, nil, fmt.Errorf("scan Gemfile.lock: %w", err)
 	}
-	return set.components(), nil, nil
+	sources.done()
+	components := set.components()
+	for i := range components {
+		if digest := checksums[components[i].PURL]; digest != "" {
+			components[i].Checksums = []sbom.Checksum{{Algorithm: "SHA256", Value: digest}}
+		}
+	}
+	return components, nil, nil
+}
+
+// gemLockChecksums reads the valid SHA-256 digests from a CHECKSUMS row. Bundler writes a comma-separated
+// <algorithm>=<digest> list after the exact locked spec, including its platform suffix.
+func gemLockChecksums(line string) (ref string, digests []string) {
+	end := strings.LastIndexByte(line, ')')
+	if end < 0 {
+		return "", nil
+	}
+	name, version, valid := parseGemSpec(line[:end+1])
+	fields := strings.Fields(line[end+1:])
+	if !valid || len(fields) != 1 {
+		return "", nil
+	}
+	for _, entry := range strings.Split(fields[0], ",") {
+		if value, present := strings.CutPrefix(entry, "sha256="); present {
+			if _, digest, ok := sbom.CanonicalHexDigest("SHA256", value); ok {
+				digests = append(digests, digest)
+			}
+		}
+	}
+	return "pkg:gem/" + name + "@" + version, digests
 }
 
 // parseGemSpec parses a `name (version)` spec line. A version containing a space or comma is a dependency

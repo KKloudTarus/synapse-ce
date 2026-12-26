@@ -1,0 +1,83 @@
+
+               __    _____           __
+   _______  __/ /_  / __(_)___  ____/ /__  _____
+  / ___/ / / / __ \/ /_/ / __ \/ __  / _ \/ ___/
+ (__  ) /_/ / /_/ / __/ / / / / /_/ /  __/ /
+/____/\__,_/_.___/_/ /_/_/ /_/\__,_/\___/_/
+
+		projectdiscovery.io
+
+[INF] Loading provider config from /tmp/h/.config/subfinder/provider-config.yaml
+[DBG] API key(s) found for shodan.
+[DBG] API key(s) found for builtwith.
+[DBG] Selected source(s) for this search: anubis, censys, chaos, dnsdumpster, fofa, hackertarget, leakix, passivetotal, chinaz, digitorus, securitytrails, whoisxmlapi, facebook, builtwith, alienvault, fullhunt, redhuntlabs, shodan, certspotter, robtex, virustotal, bevigil, crtsh, dnsrepo, bufferover, c99, hunter, intelx, quake
+[WRN] New API credentials for PassiveTotal can't be generated, but existing user account credentials are still functional. Please ensure your integrations are using valid credentials.
+[INF] Enumerating subdomains for example.com
+[DBG] Cannot use the quake source because there was no API key/secret defined for it.
+[DBG] Cannot use the censys source because there was no API key/secret defined for it.
+[DBG] Cannot use the chaos source because there was no API key/secret defined for it.
+[DBG] Cannot use the fofa source because there was no API key/secret defined for it.
+[DBG] Cannot use the leakix source because there was no API key/secret defined for it.
+[DBG] Cannot use the passivetotal source because there was no API key/secret defined for it.
+[DBG] Cannot use the chinaz source because there was no API key/secret defined for it.
+[DBG] Cannot use the securitytrails source because there was no API key/secret defined for it.
+[DBG] Cannot use the whoisxmlapi source because there was no API key/secret defined for it.
+[DBG] Cannot use the bevigil source because there was no API key/secret defined for it.
+[DBG] Cannot use the fullhunt source because there was no API key/secret defined for it.
+[DBG] Cannot use the redhuntlabs source because there was no API key/secret defined for it.
+[DBG] Cannot use the certspotter source because there was no API key/secret defined for it.
+[DBG] Cannot use the robtex source because there was no API key/secret defined for it.
+[DBG] Cannot use the virustotal source because there was no API key/secret defined for it.
+[DBG] Cannot use the c99 source because there was no API key/secret defined for it.
+[DBG] Cannot use the dnsrepo source because there was no API key/secret defined for it.
+[DBG] Cannot use the bufferover source because there was no API key/secret defined for it.
+[DBG] Cannot use the intelx source because there was no API key/secret defined for it.
+[DBG] Cannot use the hunter source because there was no API key/secret defined for it.
+[WRN] Could not run source alienvault: Get "https://otx.alienvault.com/api/v1/indicators/domain/example.com/passive_dns": dial tcp: lookup otx.alienvault.com on 169.254.169.254:53: dial udp 169.254.169.254:53: connect: network is unreachable
+[WRN] Could not run source dnsdumpster: Get "https://dnsdumpster.com/": dial tcp: lookup dnsdumpster.com on 169.254.169.254:53: dial udp 169.254.169.254:53: connect: network is unreachable
+[WRN] Could not run source hackertarget: Get "https://api.hackertarget.com/hostsearch/?q=example.com": dial tcp: lookup api.hackertarget.com on 169.254.169.254:53: dial udp 169.254.169.254:53: connect: network is unreachable
+[WRN] Could not run source leakix: Get "https://leakix.net/api/subdomains/example.com": dial tcp: lookup leakix.net on 169.254.169.254:53: dial udp 169.254.169.254:53: connect: network is unreachable
+[WRN] Could not run source digitorus: Get "https://certificatedetails.com/example.com": dial tcp: lookup certificatedetails.com on 169.254.169.254:53: dial udp 169.254.169.254:53: connect: network is unreachable
+[WRN] Could not run source crtsh: dial tcp: lookup crt.sh on 169.254.169.254:53: dial udp 169.254.169.254:53: connect: network is unreachable
+[WRN] Could not run source crtsh: Get "https://crt.sh/?q=%25.example.com&output=json": dial tcp: lookup crt.sh on 169.254.169.254:53: dial udp 169.254.169.254:53: connect: network is unreachable
+[WRN] Could not run source anubis: Get "https://jonlu.ca/anubis/subdomains/example.com": dial tcp: lookup jonlu.ca on 169.254.169.254:53: dial udp 169.254.169.254:53: connect: network is unreachable
+[DBG] Response for failed request against https://api.builtwith.com/v21/api.json?KEY=FAKEKEY0000bw&HIDETEXT=yes&HIDEDL=yes&NOLIVE=yes&NOMETA=yes&NOPII=yes&NOATTR=yes&LOOKUP=example.com:
+[WRN] Could not run source builtwith: unexpected status code 403 received from https://api.builtwith.com/v21/api.json?KEY=FAKEKEY0000bw&HIDETEXT=yes&HIDEDL=yes&NOLIVE=yes&NOMETA=yes&NOPII=yes&NOATTR=yes&LOOKUP=example.com
+[INF] Found 0 subdomains for example.com in 133 milliseconds 883 microseconds
+[INF] Printing source statistics for example.com
+
+ Source               Duration      Results     Errors
+────────────────────────────────────────────────────────
+ alienvault           2ms                 0          1
+ anubis               17ms                0          1
+ builtwith            131ms               0          1
+ crtsh                3ms                 0          2
+ digitorus            3ms                 0          1
+ dnsdumpster          3ms                 0          1
+ hackertarget         3ms                 0          1
+ leakix               3ms                 0          1
+ shodan               3ms                 0          0
+ virustotal           0s                  0          0
+
+
+ The following sources were included but skipped...
+
+ bevigil
+ bufferover
+ c99
+ censys
+ certspotter
+ chaos
+ chinaz
+ dnsrepo
+ facebook
+ fofa
+ fullhunt
+ hunter
+ intelx
+ passivetotal
+ quake
+ redhuntlabs
+ robtex
+ securitytrails
+ whoisxmlapi

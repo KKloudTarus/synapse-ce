@@ -389,6 +389,7 @@ const RESULTS_UNAVAILABLE_TEXT: Record<NonNullable<ReconRunResults['reason']>, s
   evidence_missing: 'The evidence link this run names is not in the chain.',
   unexpected_kind: 'The evidence this run links is not recon tool output.',
   tool_unavailable: 'This build no longer includes the tool that produced the run.',
+  not_observed: 'No source the tool asks answered, so this run observed nothing. An empty output here does not mean there are no assets.',
 }
 
 export function ReconResults({ engagementId, runId }: { engagementId: string; runId: string }) {

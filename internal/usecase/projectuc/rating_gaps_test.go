@@ -16,7 +16,7 @@ import (
 )
 
 // A code-quality engine the scan budget stopped or skipped ran no structural, bug or duplication check,
-// so the analysis must not grade reliability or maintainability as if those checks found nothing.
+// so the analysis must not grade the Project as if those checks found nothing.
 func TestRecordProjectAnalysisQualifiesGradesWhenCodeQualityMissedTheDeadline(t *testing.T) {
 	unavailable := func(check string, reason scanrun.EngineReason) rating.CheckOutcome {
 		return rating.CheckOutcome{Check: check, Status: rating.CheckUnavailable, Reason: string(reason)}
@@ -25,6 +25,7 @@ func TestRecordProjectAnalysisQualifiesGradesWhenCodeQualityMissedTheDeadline(t 
 		return []rating.Gap{
 			{Dimension: rating.Maintainability, Missing: []rating.CheckOutcome{unavailable("duplication", reason), unavailable("structural", reason)}},
 			{Dimension: rating.Reliability, Missing: []rating.CheckOutcome{unavailable("bugs", reason), unavailable("structural", reason)}},
+			{Dimension: rating.Security, Missing: []rating.CheckOutcome{unavailable("structural", reason)}},
 		}
 	}
 	cases := []struct {

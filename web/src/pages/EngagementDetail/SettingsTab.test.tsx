@@ -4,7 +4,8 @@ import { MemoryRouter } from 'react-router-dom'
 import { api, ApiError } from '../../lib/api'
 import { ToastProvider } from '../../components/synapse/Toast'
 import type { Engagement } from '../../lib/types'
-import { AssetAssignmentCard, ExternalNotificationCard, LifecycleCard, ScopeEditorCard, isTerminalStatus } from './SettingsTab'
+import { AssetAssignmentCard, ExternalNotificationCard, LifecycleCard, ScopeEditorCard, WindowEditorCard, isTerminalStatus } from './SettingsTab'
+import { AUTHORIZATION_WINDOW_TOLERANCE_NOTE } from '../../lib/authorizationWindow'
 
 vi.mock('../../lib/api', () => ({
   api: {
@@ -238,5 +239,13 @@ describe('ExternalNotificationCard', () => {
     expect(screen.getByRole('combobox', { name: 'External notification limit' })).toHaveTextContent(
       /Signal — event/,
     )
+  })
+})
+
+describe('WindowEditorCard', () => {
+  it('states that runs are accepted two minutes either side of the window', () => {
+    render(<WindowEditorCard eng={engagement('active')} onUpdated={vi.fn()} />)
+    expect(screen.getByText(/Runs are accepted from 2 minutes before the start until 2 minutes after the end/)).toHaveTextContent(AUTHORIZATION_WINDOW_TOLERANCE_NOTE)
+    expect(screen.queryByText(/±2 min skew/)).not.toBeInTheDocument()
   })
 })

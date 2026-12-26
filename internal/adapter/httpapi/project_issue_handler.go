@@ -28,6 +28,7 @@ type projectIssueResponse struct {
 	Language            string                  `json:"language"`
 	File                string                  `json:"file"`
 	Location            string                  `json:"location"`
+	FindingIdentity     string                  `json:"finding_identity,omitempty"`
 	SourceLocation      *finding.SourceLocation `json:"source_location,omitempty"`
 	Status              string                  `json:"status"`
 	Version             int                     `json:"version"`
@@ -62,6 +63,8 @@ type projectIssuePageResponse struct {
 	Next    *projectIssueCursorResponse `json:"next"`
 	Facets  projectIssueFacetsResponse  `json:"facets"`
 	Summary projectIssueSummaryResponse `json:"summary"`
+	// Untracked is set only for a branch whose analysis has issues that are not stored and so not listed.
+	Untracked int `json:"untracked,omitempty"`
 }
 
 type projectIssueEventResponse struct {
@@ -82,7 +85,7 @@ type transitionIssueRequest struct {
 var projectIssueQueryParameters = map[string]bool{
 	"lens": true, "status": true, "type": true, "severity": true, "rule": true,
 	"language": true, "path": true, "new_code": true, "search": true,
-	"limit": true, "before_last_seen_at": true, "before_id": true,
+	"limit": true, "before_last_seen_at": true, "before_id": true, "branch": true,
 }
 
 func (rt *Router) listProjectIssues(w http.ResponseWriter, r *http.Request) {
@@ -91,7 +94,7 @@ func (rt *Router) listProjectIssues(w http.ResponseWriter, r *http.Request) {
 		writeError(w, rt.log, err)
 		return
 	}
-	page, err := rt.projects.ListIssues(r.Context(), shared.ID(TenantFrom(r.Context())), r.PathValue("key"), filter)
+	page, err := rt.projects.ListIssues(r.Context(), shared.ID(TenantFrom(r.Context())), r.PathValue("key"), strings.TrimSpace(r.URL.Query().Get("branch")), filter)
 	if err != nil {
 		writeError(w, rt.log, err)
 		return
@@ -102,7 +105,8 @@ func (rt *Router) listProjectIssues(w http.ResponseWriter, r *http.Request) {
 			Types: page.Facets.Types, Statuses: page.Facets.Statuses, Severities: page.Facets.Severities,
 			RuleKeys: page.Facets.RuleKeys, Languages: page.Facets.Languages,
 		},
-		Summary: projectIssueSummaryResponse{Total: page.Summary.Total, Open: page.Summary.Open, Resolved: page.Summary.Resolved},
+		Summary:   projectIssueSummaryResponse{Total: page.Summary.Total, Open: page.Summary.Open, Resolved: page.Summary.Resolved},
+		Untracked: page.Untracked,
 	}
 	names := rt.ruleNames(r, page.Items)
 	for i, item := range page.Items {
@@ -157,10 +161,14 @@ func (rt *Router) projectIssueHistory(w http.ResponseWriter, r *http.Request) {
 }
 
 func projectIssueDTO(item issue.Issue, ruleName string) projectIssueResponse {
+	var identity string
+	if item.SourceLocation != nil {
+		identity = item.FindingIdentity
+	}
 	return projectIssueResponse{
 		ID: item.ID.String(), RuleKey: item.RuleKey, RuleName: ruleName, Type: string(item.Type),
 		Title: item.Title, Description: item.Description, Severity: string(item.Severity), FindingKind: string(item.Kind),
-		CWE: item.CWE, Language: item.Language, File: item.File, Location: item.Location, SourceLocation: item.SourceLocation,
+		CWE: item.CWE, Language: item.Language, File: item.File, Location: item.Location, SourceLocation: item.SourceLocation, FindingIdentity: identity,
 		Status: string(item.Status), Version: item.Version, IsNew: item.IsNew,
 		FirstSeenAnalysisID: item.FirstSeenAnalysisID, LastSeenAnalysisID: item.LastSeenAnalysisID,
 		FirstSeenAt: item.FirstSeenAt, LastSeenAt: item.LastSeenAt,
@@ -204,6 +212,9 @@ func projectIssueListParams(r *http.Request) (issue.ListFilter, error) {
 		}
 	}
 	q := r.URL.Query()
+	if len(q["branch"]) > 1 {
+		return issue.ListFilter{}, fmt.Errorf("%w: duplicate query parameter: branch", shared.ErrValidation)
+	}
 	filter := issue.ListFilter{
 		Lens:        issue.LensOverall,
 		RuleKey:     strings.TrimSpace(q.Get("rule")),

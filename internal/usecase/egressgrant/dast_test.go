@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -144,5 +145,34 @@ func TestDASTGrantDoesNotExposeSignedTokenOnClaimFailure(t *testing.T) {
 	token, err := f.service.Authorize(f.ctx, f.request)
 	if err == nil || token != "" || f.signer.calls != 1 {
 		t.Fatalf("claim failure token=%t signed=%d err=%v", token != "", f.signer.calls, err)
+	}
+}
+
+func TestDASTGrantRefusesLegacyAddressProbe(t *testing.T) {
+	f, a := newDASTFixture(t)
+	raw := "https://93.184.216.34/fixture.json"
+	a.auth.Job.Probe.URL = raw
+	a.auth.Action.Target.Value = raw
+	a.auth.Action.Argv[1] = "--config-sha256=" + a.auth.Job.Probe.ApprovalDigest()
+	var adm map[string]any
+	if err := json.Unmarshal(a.auth.Admission.Content, &adm); err != nil {
+		t.Fatal(err)
+	}
+	adm["target"] = raw
+	adm["argv"] = a.auth.Action.Argv
+	a.auth.Admission.Content, _ = json.Marshal(adm)
+	a.auth.Admission = a.auth.Admission.Seal()
+	a.auth.Consumption.PreviousHash = a.auth.Admission.Hash
+	a.auth.Consumption = a.auth.Consumption.Seal()
+	f.engagement.Scope.InScope = []engagement.Target{{Kind: engagement.TargetURL, Value: raw}}
+	if err := f.engagements.Update(f.ctx, f.engagement); err != nil {
+		t.Fatal(err)
+	}
+	token, err := f.service.Authorize(f.ctx, f.request)
+	if !errors.Is(err, shared.ErrValidation) || !strings.Contains(err.Error(), "DAST verifier probe must use a host name") || token != "" || a.auth.GrantIssued {
+		t.Fatalf("address grant token=%q err=%v", token, err)
+	}
+	if f.canonicalizer.calls != 0 || f.signer.calls != 0 {
+		t.Fatal("address reached resolution or signing")
 	}
 }

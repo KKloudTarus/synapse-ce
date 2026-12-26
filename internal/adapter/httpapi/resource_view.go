@@ -64,6 +64,9 @@ type engagementView struct {
 	// LastScanStage is the recorded stage of that job. A running job still at the admission stage
 	// "queued" has not been claimed by a worker, so the console can show it as waiting.
 	LastScanStage string `json:"last_scan_stage,omitempty"`
+	// LastScanQueueState is the delivery state of that job while it runs. A retry keeps the stage of
+	// the earlier attempt, so the stage alone cannot show that it waits.
+	LastScanQueueState string `json:"last_scan_queue_state,omitempty"`
 }
 
 // engagementFindingsView counts an engagement's open findings of every kind by severity.

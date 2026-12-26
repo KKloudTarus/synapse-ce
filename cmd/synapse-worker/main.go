@@ -12,9 +12,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -52,6 +54,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/notificationsender"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/ownershipcapture"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/postgres"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/projectarchive"
 	recontools "github.com/KKloudTarus/synapse-ce/internal/infrastructure/recon"
 	reportinfra "github.com/KKloudTarus/synapse-ce/internal/infrastructure/report"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/rulecatalog"
@@ -129,6 +132,9 @@ import (
 	writeupdraftuc "github.com/KKloudTarus/synapse-ce/internal/usecase/writeupdraftuc"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// workerCapabilityRemediation ends a capability refusal of any recon service in this process.
+const workerCapabilityRemediation = "give synapse-worker scoped egress: set SYNAPSE_EGRESS_BROKER_SOCKET to the root-owned egress broker and SYNAPSE_EGRESS_GRANT_AUTHORITY_URL with SYNAPSE_EGRESS_GRANT_AUTHORITY_TOKEN"
 
 func main() {
 	cfg := config.Load()
@@ -326,6 +332,12 @@ func main() {
 	evidenceStore := postgres.NewEvidenceStore(pool)
 	auditLog := postgres.NewAuditLog(pool)
 	queue := postgres.NewJobQueue(pool, ids)
+	dastFindings, err := newDASTFindingPresenter(postgres.NewJudgmentRepository(pool), evidenceStore, auditLog, clock, ids)
+	if err != nil {
+		log.Error("DAST finding presenter init failed", "err", err)
+		os.Exit(1)
+	}
+	shownFindings := dastFindings.Reviewed(postgres.NewFindingRepository(pool))
 	if cfg.WorkerProfile == config.WorkerProfileNotifications {
 		// ValidateWorkerProfile already requires an enabled notification plane and a
 		// configured shared vault key. Decode it before starting any claim loop so a
@@ -535,6 +547,7 @@ func main() {
 		}
 		workflow.SetPublicBaseURL(cfg.EffectivePublicBaseURL())
 		workflow.SetProjects(postgres.NewProjectRepository(pool))
+		workflow.SetDASTProofs(dastFindings)
 		workflow.SetAutoPushSourceAvailable(cfg.NotificationEnabled)
 		workflow.SetSLAStore(postgres.NewSLAStore(pool))
 		runner, ticketErr := ticketruntime.New(workflow, repo, log)
@@ -678,7 +691,7 @@ func main() {
 		log.Info("SCA execution adapters omitted from integrations worker; stored report reads use fail-closed dispatch-only ports")
 	} else {
 		var eerr error
-		scaExecution, eerr = scacompose.BuildExecution(cfg, log, postgres.NewAdvisoryRepository(pool), scmConnectorStore)
+		scaExecution, eerr = scacompose.BuildExecution(ctx, cfg, log, postgres.NewAdvisoryRepository(pool), scmConnectorStore)
 		if eerr != nil {
 			log.Error(eerr.Error())
 			os.Exit(1)
@@ -691,7 +704,15 @@ func main() {
 		log.Error(ferr.Error())
 		os.Exit(1)
 	}
-	scaService := scauc.NewService(repo, findingRepo, scanRepo, scanResultStore, scanJobStore, scanRunStore, evidenceService, ids, prov, clock, auditLog, shared.Severity(cfg.FindingMinSeverity), cfg.ScanTimeout, acquire.GuardPaths(sourceupload.NewAcquirer(scaAcquirer, uploadedSources), targetFloor),
+	// A worker that does not mount the API's SYNAPSE_PROJECT_UPLOAD_DIR reads an uploaded Project
+	// archive from object storage instead. The fetched file lands in this host's upload directory,
+	// so the floor below still judges it.
+	projectArchiveAcquirer, aerr := projectarchive.NewAcquirer(acquire.GuardPaths(sourceupload.NewAcquirer(scaAcquirer, uploadedSources), targetFloor), scacompose.ProjectArchiveObjects(cfg, objectStore), cfg.ProjectUploadDir, cfg.MaxWorkspaceBytes)
+	if aerr != nil {
+		log.Error("project archive acquirer init failed", "err", aerr)
+		os.Exit(1)
+	}
+	scaService := scauc.NewService(repo, findingRepo, scanRepo, scanResultStore, scanJobStore, scanRunStore, evidenceService, ids, prov, clock, auditLog, shared.Severity(cfg.FindingMinSeverity), cfg.ScanTimeout, projectArchiveAcquirer,
 		enry.New(), scaSBOMGen, scaSources,
 		risk.New(cfg.KEVURL, cfg.EPSSURL, nil), license.New(), licensemeta.NewChain(licensemeta.NewOSMetadata(), licensemeta.New(cfg.DepsDevURL, nil), licensemeta.NewPyPI("", nil)))
 	if cfg.AssessmentSnapshotEnabled {
@@ -799,6 +820,7 @@ func main() {
 	// report sources in the all and integrations worker profiles.
 	documentReportRenderer := reportinfra.NewRenderer()
 	documentReportService := reportuc.NewService(repo, findingRepo, postgres.NewRetestRepository(pool), evidenceService, documentReportRenderer, scaService, clock, buildinfo.App())
+	documentReportService.SetDASTProofs(dastFindings)
 	documentProjectService := projectuc.NewService(postgres.NewProjectRepository(pool), repo, clock, ids, auditLog, !cfg.IsProduction())
 	documentProjectService.SetAnalysisStore(postgres.NewProjectAnalysisStore(pool))
 	documentArtifacts, documentArtifactErr := docpublishuc.NewArtifactBuilder(repo, documentReportService, assessmentCycleStore, assessmentCycleStore, assessmentClosureReportService, documentProjectService, documentReportRenderer)
@@ -1145,7 +1167,9 @@ func main() {
 	}
 
 	// The sandbox is REQUIRED here – the worker exists to run recon contained.
-	sb, serr := sandbox.NewRunner(cfg.ReconTimeout, cfg.ReconMaxOutput, cfg.SandboxMemMax, cfg.SandboxPidsMax)
+	limitsCtx, cancelLimits := context.WithTimeout(ctx, cfg.SandboxLimitsWait())
+	sb, serr := sandbox.NewRunnerAwaitingLimits(limitsCtx, cfg.ReconTimeout, cfg.ReconMaxOutput, cfg.SandboxMemMax, cfg.SandboxPidsMax, 250*time.Millisecond)
+	cancelLimits()
 	if serr != nil {
 		log.Error("synapse-worker requires the sandbox (bubblewrap) – install it", "err", serr)
 		os.Exit(1)
@@ -1214,6 +1238,7 @@ func main() {
 	if egressLive {
 		reconService.SetSandboxEnforcement(egresspolicy.Compile)
 	}
+	reconService.SetCapabilityRemediation(workerCapabilityRemediation)
 	reconService.SetRunLock(postgres.NewLeaseRunLock(pool, ids.NewID().String(), cfg.ReconTimeout+time.Minute))
 	// A delivery that lost its claim cannot write the run (#1559 section 2).
 	reconService.SetClaimFencing(postgres.NewTenantTransactionRunner(pool), queue)
@@ -1280,7 +1305,12 @@ func main() {
 	{
 		var dastProber dastrunuc.Prober
 		if egressLive {
-			dastJudgmentSvc, jerr := analysisuc.NewService(postgres.NewJudgmentRepository(pool), evidenceService, auditLog, clock, ids)
+			dastRecorder, ferr := newRecorderFindings(cfg, pool, postgres.NewFindingRepository(pool), repo, postgres.NewAssetRepository(pool), postgres.NewAttackPathStore(pool), auditLog, clock, ids)
+			if ferr != nil {
+				log.Error("DAST finding recorder init failed", "err", ferr)
+				os.Exit(1)
+			}
+			dastJudgmentSvc, jerr := newDASTJudgmentService(postgres.NewJudgmentRepository(pool), evidenceService, dastRecorder, auditLog, clock, ids)
 			if jerr != nil {
 				log.Error("DAST judgment service init failed", "err", jerr)
 				os.Exit(1)
@@ -1446,6 +1476,7 @@ func main() {
 			log.Error("agent recon service init failed", "err", aerr)
 			os.Exit(1)
 		}
+		agentReconSvc.SetCapabilityRemediation(workerCapabilityRemediation)
 		if egressLive {
 			agentReconSvc.SetSandboxEnforcement(egresspolicy.Compile) // NO SetQueue / SetRunLock – in-process only
 		}
@@ -1469,7 +1500,7 @@ func main() {
 		for _, t := range recontools.Registry() {
 			reconToolList = append(reconToolList, t)
 		}
-		agentCatalog, cerr := agenttools.New(findingRepo, evidenceStore, reconToolList, auditLog, clock, ids)
+		agentCatalog, cerr := agenttools.New(shownFindings, evidenceStore, reconToolList, auditLog, clock, ids)
 		if cerr != nil {
 			log.Error("agent catalog init failed", "err", cerr)
 			os.Exit(1)
@@ -1562,6 +1593,21 @@ func main() {
 		maintenanceTasks = append(maintenanceTasks, staleSweepTask("recon stale-run", cfg.ReconTimeout+5*time.Minute, reconService.SweepStaleRuns, log))
 	}
 
+	// The launch gate below tests the sandbox in a helper process. This worker's own runners can still lack
+	// limits, and then every tool they start is refused, so the kinds that need them are not claimed.
+	claimable := claimableHandlers(handlers, runnerUsable(cfg, scaSandbox), runnerUsable(cfg, sb), egressLive)
+	if len(claimable) < len(handlers) {
+		if ctx.Err() != nil {
+			log.Info("worker stopped while waiting for its sandbox limits; claimed nothing")
+			return
+		}
+		log.Error("worker sandbox has no resource limits; not claiming the work that needs it", "claimed", slices.Sorted(maps.Keys(claimable)), "composed", slices.Sorted(maps.Keys(handlers)), "tool_runner_err", sb.CgroupLimitsError())
+		// A claim loop without kinds would claim every kind, so a worker with nothing left stops as well.
+		if mode, modeErr := cfg.ResolveWorkerLaunchGate(); modeErr != nil || mode == config.LaunchGateEnforce || len(claimable) == 0 {
+			os.Exit(exitLaunchGateFailed)
+		}
+	}
+
 	// The launch gate (#1559 section 5, AC14) runs after composition and before any claim loop for both
 	// roles that reach this point, execution and all. Data-only roles returned above and never reach it.
 	gateErr := runLaunchGate(ctx, cfg, broker, launchReady, telemetry, log)
@@ -1583,7 +1629,7 @@ func main() {
 			log.Error("execution worker claim set is wrong", "err", err)
 			os.Exit(1)
 		}
-		runWorkerRuntime(shutdown, cfg, queue, handlers, maintenanceTasks, ownsSingletons(cfg), leaderStore, auditLog, clock, ids, visibility, telemetry, log)
+		runWorkerRuntime(shutdown, cfg, queue, claimable, maintenanceTasks, ownsSingletons(cfg), leaderStore, auditLog, clock, ids, visibility, telemetry, log)
 		return
 	}
 
@@ -1596,7 +1642,7 @@ func main() {
 		log.Error("worker claim set is wrong", "err", err)
 		os.Exit(1)
 	}
-	runWorkerRuntime(shutdown, cfg, queue, handlers, maintenanceTasks, ownsSingletons(cfg), leaderStore, auditLog, clock, ids, visibility, telemetry, log)
+	runWorkerRuntime(shutdown, cfg, queue, claimable, maintenanceTasks, ownsSingletons(cfg), leaderStore, auditLog, clock, ids, visibility, telemetry, log)
 }
 
 // configureWorkerJudgmentScanners is the worker's production configuration gate.
@@ -1722,6 +1768,12 @@ func runWorkerRuntime(
 
 	// The shutdown context is the stop-claim context: SIGTERM stops claims at once, and each in-flight
 	// run drains for up to SYNAPSE_WORKER_DRAIN_TIMEOUT before it is cancelled (#1559 section 5).
+	if len(handlers) == 0 {
+		// A claim without kinds takes every kind.
+		log.Warn("worker has no claimable kinds; claiming nothing")
+		<-ctx.Done()
+		return
+	}
 	loopConfig := workerLoopConfig(cfg, visibility)
 	// One observer for every claim loop: its series are resolved once for this role's handler set.
 	loopConfig.Observer = telemetry.claimObserver(handlers)

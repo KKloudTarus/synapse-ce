@@ -10,12 +10,18 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
+// findingRecoverer records findings that confirmed judgments of one engagement are missing.
+type findingRecoverer interface {
+	Recover(ctx context.Context, engagementID shared.ID) error
+}
+
 // ReconciliationRunner invokes a reconciler for every discovered tenant-bound engagement.
 type ReconciliationRunner struct {
 	scopes     ports.PromotionReconciliationScopeReader
 	evaluator  ports.PromotionEvaluator
 	reconciler ports.PromotionReconciler
 	governance ports.GovernanceReconciler
+	findings   findingRecoverer
 	log        *slog.Logger
 }
 
@@ -31,6 +37,9 @@ func NewReconciliationRunner(scopes ports.PromotionReconciliationScopeReader, ev
 func (r *ReconciliationRunner) SetGovernanceReconciler(governance ports.GovernanceReconciler) {
 	r.governance = governance
 }
+
+// SetFindingRecovery adds the recovery of findings that confirmed judgments are missing.
+func (r *ReconciliationRunner) SetFindingRecovery(findings findingRecoverer) { r.findings = findings }
 
 // RunOnce reconciles every scope. Per-scope failures are logged and do not block
 // other tenants; scope discovery and cancellation failures are returned.
@@ -61,6 +70,11 @@ func (r *ReconciliationRunner) RunOnce(ctx context.Context) error {
 			}
 			if !ready {
 				continue
+			}
+		}
+		if r.findings != nil {
+			if err := r.findings.Recover(scopeCtx, scope.EngagementID); err != nil {
+				r.log.Error("finding recovery failed", "tenant", scope.TenantID, "engagement", scope.EngagementID, "err", err)
 			}
 		}
 		if _, err := r.evaluator.Evaluate(scopeCtx, scope.EngagementID); err != nil {

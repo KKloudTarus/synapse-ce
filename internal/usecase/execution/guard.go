@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/KKloudTarus/synapse-ce/internal/domain/dastcheck"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/engagement"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
@@ -72,7 +73,7 @@ func (g *Guard) Authorize(ctx context.Context, req Request) (time.Time, error) {
 	if err := g.audit.Record(ctx, ports.AuditEntry{
 		Actor:    req.Actor,
 		Action:   req.Action,
-		Target:   req.Target.Value,
+		Target:   auditTarget(req.Target),
 		Metadata: req.Metadata,
 		At:       now,
 	}); err != nil {
@@ -112,7 +113,7 @@ func (g *Guard) AuthorizeEngagementArtifact(ctx context.Context, req Request) (t
 	if err := g.audit.Record(ctx, ports.AuditEntry{
 		Actor:    req.Actor,
 		Action:   req.Action,
-		Target:   req.Target.Value,
+		Target:   auditTarget(req.Target),
 		Metadata: req.Metadata,
 		At:       now,
 	}); err != nil {
@@ -142,8 +143,16 @@ func (g *Guard) auditDenied(ctx context.Context, req Request, now time.Time, rea
 	_ = g.audit.Record(ctx, ports.AuditEntry{
 		Actor:    req.Actor,
 		Action:   req.Action + ".denied",
-		Target:   req.Target.Value,
+		Target:   auditTarget(req.Target),
 		Metadata: md,
 		At:       now,
 	})
+}
+
+// auditTarget is the target as recorded. A URL that a crawl found can carry a session id in a path parameter.
+func auditTarget(t engagement.Target) string {
+	if t.Kind != engagement.TargetURL {
+		return t.Value
+	}
+	return dastcheck.RedactPathParameters(t.Value)
 }

@@ -22,13 +22,17 @@ const MaxReportPhases = 50
 
 // reportActiveReasons is the closed set of stored active-phase reasons a report may print.
 var reportActiveReasons = map[string]bool{
-	"request_budget":         true,
-	"request_not_authorized": true,
-	"request_failed":         true,
-	"wall_clock":             true,
-	"context_cancelled":      true,
-	"crawl_incomplete":       true,
-	"active_phase_missing":   true,
+	"request_budget":            true,
+	"request_not_authorized":    true,
+	"request_failed":            true,
+	"wall_clock":                true,
+	"context_cancelled":         true,
+	"crawl_incomplete":          true,
+	"active_phase_missing":      true,
+	"certificate_expired":       true,
+	"certificate_not_yet_valid": true,
+	"certificate_mismatched":    true,
+	"certificate_untrusted":     true,
 }
 
 // reportActiveRecord is the sealed active outcome as ActiveScanResult writes it. ActiveScanResult
@@ -126,13 +130,15 @@ func passiveIncompletePhase(item evdom.Evidence) ports.ReportDASTPhase {
 func activePhase(item evdom.Evidence) ports.ReportDASTPhase {
 	row := ports.ReportDASTPhase{EvidenceID: item.ID.String(), Phase: ports.ReportDASTPhaseActive}
 	var stored reportActiveRecord
-	if err := json.Unmarshal(item.Content, &stored); err != nil || stored.Incomplete == nil ||
+	activity, activityErr := StoredActiveActivity(item.Content)
+	if err := json.Unmarshal(item.Content, &stored); err != nil || activityErr != nil || stored.Incomplete == nil ||
 		!measuredCount(stored.Requests) || !measuredCount(stored.InsertionPoints) || !measuredCount(stored.Skipped) ||
 		stored.Proofs == nil || !storedProofs(stored.Proofs) || (!*stored.Incomplete && stored.Reason != "") {
 		row.State, row.Reason = ports.ReportDASTPhaseUnreadable, ports.ReportDASTReasonUnknown
 		return row
 	}
 	row.HasRequestCounts, row.HasInsertionPoints, row.HasProofs = true, true, true
+	row.Activity = activity
 	row.Requests, row.InsertionPoints, row.Skipped, row.Proofs = *stored.Requests, *stored.InsertionPoints, *stored.Skipped, len(stored.Proofs)
 	if !*stored.Incomplete {
 		row.State = ports.ReportDASTPhaseComplete

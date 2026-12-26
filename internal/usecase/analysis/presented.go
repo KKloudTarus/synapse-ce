@@ -12,15 +12,18 @@ import (
 // longer supports the confirmation. The stored state stays confirmed; only the read changes.
 const PresentedUnsupported = "unsupported"
 
-// confirmedProofReviewer re-reads the sealed source behind a confirmed judgment when it is read. It
-// returns a closed reason when that source does not support the confirmation, "" otherwise.
+// confirmedProofReviewer re-reads the sealed source behind a confirmed judgment when it is read and
+// before it is confirmed. It returns a closed reason when that source does not support the
+// confirmation, "" otherwise.
 // *dastworkflow.ProofReviewer satisfies it.
 type confirmedProofReviewer interface {
 	ReviewConfirmed(ctx context.Context, engagementID shared.ID, claim judgment.Claim) (string, error)
 }
 
-// SetProofReviewer wires the optional read-time review of confirmed DAST judgments. Without it,
-// ListPresented presents every judgment in its stored state.
+// SetProofReviewer wires the review of confirmed DAST judgments. It governs both the
+// read-time presentation in ListPresented and the confirmation/emission gating in Verify and
+// VerifyRuntime. Without it, ListPresented presents every judgment in its stored state and
+// confirming a DAST judgment fails.
 func (s *Service) SetProofReviewer(r confirmedProofReviewer) { s.proofReviewer = r }
 
 // JudgmentView is a stored judgment as the read path presents it. The embedded judgment is the

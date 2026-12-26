@@ -17,6 +17,7 @@ const protocolVersion = 2
 
 var (
 	ErrUnavailable = errors.New("egress broker unavailable")
+	errRejected    = errors.New("egress broker rejected the request")
 	runIDPattern   = regexp.MustCompile(`^syn[0-9]{1,2}$`)
 )
 
@@ -75,9 +76,9 @@ func decodeResponse(r io.Reader) (response, error) {
 	}
 	if !res.OK {
 		if strings.TrimSpace(res.Error) == "" {
-			return response{}, errors.New("egress broker rejected the request")
+			return response{}, errRejected
 		}
-		return response{}, errors.New(res.Error)
+		return response{}, fmt.Errorf("%w: %s", errRejected, res.Error)
 	}
 	return res, nil
 }

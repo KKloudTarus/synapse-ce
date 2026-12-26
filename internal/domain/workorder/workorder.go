@@ -97,6 +97,10 @@ type WorkOrder struct {
 	Audit           shared.Audit
 }
 
+// storedPrecision is what PostgreSQL keeps of a timestamp. An order is cut to it before it is signed, so its
+// expiry is the same before and after a storage round trip.
+const storedPrecision = time.Microsecond
+
 // New validates and constructs a work order in the issued state. Signature is set separately by
 // the issuing service after signing SigningPayload().
 func New(id, tenantID, assetID, agentID shared.ID, capability string, authorizationID shared.ID, idempotencyKey string, notAfter time.Time, timeBucket int64, now time.Time) (*WorkOrder, error) {
@@ -134,7 +138,7 @@ func New(id, tenantID, assetID, agentID shared.ID, capability string, authorizat
 		Capability:      capability,
 		AuthorizationID: authorizationID,
 		IdempotencyKey:  idempotencyKey,
-		NotAfter:        notAfter,
+		NotAfter:        notAfter.Truncate(storedPrecision),
 		TimeBucket:      timeBucket,
 		State:           StateIssued,
 		Audit:           shared.Audit{CreatedAt: now, UpdatedAt: now},
@@ -151,7 +155,7 @@ func (w *WorkOrder) AttachResponseCommand(command fleetagent.ResponseCommand) er
 		return err
 	}
 	if command.CommandID != w.ID || command.TenantID != w.TenantID || command.AssetID != w.AssetID || command.AgentID != w.AgentID ||
-		command.EngagementID != w.AuthorizationID || command.AttemptKey != w.IdempotencyKey || command.NotAfter.After(w.NotAfter) {
+		command.EngagementID != w.AuthorizationID || command.AttemptKey != w.IdempotencyKey || w.outlivedBy(command.NotAfter) {
 		return fmt.Errorf("%w: response command is not bound to its addressed work order", shared.ErrForbidden)
 	}
 	cp := command
@@ -171,7 +175,7 @@ func (w *WorkOrder) AttachResponseHaltCommand(command fleetagent.ResponseHaltCom
 		return err
 	}
 	if command.CommandID != w.ID || command.TenantID != w.TenantID || command.AssetID != w.AssetID ||
-		command.AgentID != w.AgentID || command.AttemptKey != w.IdempotencyKey || command.NotAfter.After(w.NotAfter) {
+		command.AgentID != w.AgentID || command.AttemptKey != w.IdempotencyKey || w.outlivedBy(command.NotAfter) {
 		return fmt.Errorf("%w: response halt command is not bound to its addressed work order", shared.ErrForbidden)
 	}
 	cp := command
@@ -191,13 +195,19 @@ func (w *WorkOrder) AttachResponseObservation(request fleetagent.ResponseObserva
 	}
 	if request.RequestID != w.ID || request.TenantID != w.TenantID || request.AssetID != w.AssetID ||
 		request.ObserverAgentID != w.AgentID || request.EngagementID != w.AuthorizationID ||
-		request.NotAfter.After(w.NotAfter) {
+		w.outlivedBy(request.NotAfter) {
 		return fmt.Errorf("%w: response observation is not bound to its addressed work order", shared.ErrForbidden)
 	}
 	cp := request
 	w.ResponseObserve = &cp
 	w.Priority = ResponseObservePriority
 	return w.ValidateResponseBinding()
+}
+
+// outlivedBy reports whether a signed envelope ends after the order. The envelope keeps nanoseconds, so it is
+// compared at the precision of the order.
+func (w *WorkOrder) outlivedBy(notAfter time.Time) bool {
+	return notAfter.Truncate(storedPrecision).After(w.NotAfter)
 }
 
 // ValidateResponseBinding revalidates the persisted response-command envelope after a storage round trip.
@@ -216,7 +226,7 @@ func (w *WorkOrder) ValidateResponseBinding() error {
 			return err
 		}
 		if command.CommandID != w.ID || command.TenantID != w.TenantID || command.AssetID != w.AssetID ||
-			command.AgentID != w.AgentID || command.AttemptKey != w.IdempotencyKey || command.NotAfter.After(w.NotAfter) {
+			command.AgentID != w.AgentID || command.AttemptKey != w.IdempotencyKey || w.outlivedBy(command.NotAfter) {
 			return fmt.Errorf("%w: persisted response halt command is not bound to its work order", shared.ErrForbidden)
 		}
 		return nil
@@ -230,7 +240,7 @@ func (w *WorkOrder) ValidateResponseBinding() error {
 		}
 		if request.RequestID != w.ID || request.TenantID != w.TenantID || request.AssetID != w.AssetID ||
 			request.ObserverAgentID != w.AgentID || request.EngagementID != w.AuthorizationID ||
-			request.NotAfter.After(w.NotAfter) {
+			w.outlivedBy(request.NotAfter) {
 			return fmt.Errorf("%w: persisted response observation is not bound to its work order", shared.ErrForbidden)
 		}
 		return nil
@@ -246,7 +256,7 @@ func (w *WorkOrder) ValidateResponseBinding() error {
 	}
 	if command.CommandID != w.ID || command.TenantID != w.TenantID || command.AssetID != w.AssetID ||
 		command.AgentID != w.AgentID || command.EngagementID != w.AuthorizationID ||
-		command.AttemptKey != w.IdempotencyKey || command.NotAfter.After(w.NotAfter) {
+		command.AttemptKey != w.IdempotencyKey || w.outlivedBy(command.NotAfter) {
 		return fmt.Errorf("%w: persisted response command is not bound to its work order", shared.ErrForbidden)
 	}
 	if w.ResponseResult == nil {

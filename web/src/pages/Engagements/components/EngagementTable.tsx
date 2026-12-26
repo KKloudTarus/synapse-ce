@@ -20,10 +20,12 @@ import type { Engagement } from '../../../lib/types'
 import type { SortField, SortDirection } from '../types'
 
 /** A running job reads as waiting, executing or pending from its recorded stage; never execution by default. */
-function lastScanStateOf(engagement: Pick<Engagement, 'lastScanStatus' | 'lastScanStage'>): ScanState {
-  switch (scanExecutionOf(engagement.lastScanStatus, engagement.lastScanStage)) {
+function lastScanStateOf(engagement: Pick<Engagement, 'lastScanStatus' | 'lastScanStage' | 'lastScanQueueState'>): ScanState {
+  switch (scanExecutionOf(engagement.lastScanStatus, engagement.lastScanStage, engagement.lastScanQueueState)) {
     case 'queued':
       return 'queued'
+    case 'retry':
+      return 'retry'
     case 'executing':
       return 'running'
     case 'unknown':

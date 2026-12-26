@@ -81,14 +81,8 @@ func NormalizeCapabilities(in []string) ([]string, error) {
 		if capability == "" {
 			continue
 		}
-		if !utf8.ValidString(capability) {
-			return nil, fmt.Errorf("%w: capability %q is not valid UTF-8", shared.ErrValidation, capability)
-		}
-		if len(capability) > MaxCapabilityLen {
-			return nil, fmt.Errorf("%w: capability %q is longer than %d bytes", shared.ErrValidation, capability, MaxCapabilityLen)
-		}
-		if strings.IndexFunc(capability, unicode.IsControl) >= 0 {
-			return nil, fmt.Errorf("%w: capability %q contains a control character", shared.ErrValidation, capability)
+		if err := validateCapability(capability); err != nil {
+			return nil, err
 		}
 		if _, exists := seen[capability]; exists {
 			continue
@@ -103,22 +97,37 @@ func NormalizeCapabilities(in []string) ([]string, error) {
 	return out, nil
 }
 
+func validateCapability(capability string) error {
+	if !utf8.ValidString(capability) {
+		return fmt.Errorf("%w: capability %q is not valid UTF-8", shared.ErrValidation, capability)
+	}
+	if len(capability) > MaxCapabilityLen {
+		return fmt.Errorf("%w: capability %q is longer than %d bytes", shared.ErrValidation, capability, MaxCapabilityLen)
+	}
+	if strings.IndexFunc(capability, unicode.IsControl) >= 0 {
+		return fmt.Errorf("%w: capability %q contains a control character", shared.ErrValidation, capability)
+	}
+	return nil
+}
+
 // canonicalCapabilities reports whether NormalizeCapabilities would return caps unchanged and without
 // error: between 1 and MaxCapabilities entries, each already trimmed, non-empty, valid UTF-8, at most
 // MaxCapabilityLen bytes and free of control characters, in strictly increasing byte order. It is
-// O(total bytes) and allocates nothing.
+// O(total bytes) and allocates nothing for canonical sets.
 func canonicalCapabilities(caps []string) bool {
 	if len(caps) == 0 || len(caps) > MaxCapabilities {
 		return false
 	}
-	for i, capability := range caps {
+	prev := "" // the empty string sorts before every capability, which is never empty
+	for _, capability := range caps {
 		if capability == "" || len(capability) > MaxCapabilityLen || strings.TrimSpace(capability) != capability {
 			return false
 		}
-		if !utf8.ValidString(capability) || strings.IndexFunc(capability, unicode.IsControl) >= 0 {
+		if prev >= capability {
 			return false
 		}
-		if i > 0 && caps[i-1] >= capability {
+		prev = capability
+		if validateCapability(capability) != nil {
 			return false
 		}
 	}

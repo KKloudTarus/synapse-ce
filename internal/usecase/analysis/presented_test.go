@@ -23,14 +23,12 @@ func (f *fakeProofReviewer) ReviewConfirmed(_ context.Context, _ shared.ID, clai
 
 func presentedFixture(store *fakeStore) {
 	dast := judgment.DASTClaim{CWE: "CWE-319", Location: "https://app.test/", Rule: "security-headers", Source: "first_party", Fingerprint: "sha256_abc", ProofEvidenceID: "proof-1"}
-	for _, j := range []judgment.Judgment{
+	store.saved = append(store.saved, []judgment.Judgment{
 		{ID: "dast-confirmed", EngagementID: "e1", Capability: judgment.CapDAST, State: judgment.StateConfirmed, EvidenceScore: 75, Claim: dast},
 		{ID: "dast-proposed", EngagementID: "e1", Capability: judgment.CapDAST, State: judgment.StateProposed, Claim: dast},
 		{ID: "dast-refuted", EngagementID: "e1", Capability: judgment.CapDAST, State: judgment.StateRefuted, Claim: dast},
 		{ID: "reach-confirmed", EngagementID: "e1", Capability: judgment.CapReachability, State: judgment.StateConfirmed, EvidenceScore: 90, Claim: reach()},
-	} {
-		store.saved = append(store.saved, j)
-	}
+	}...)
 }
 
 func TestListPresented(t *testing.T) {

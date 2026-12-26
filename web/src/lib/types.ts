@@ -113,6 +113,8 @@ export interface Engagement {
   lastScanStatus?: string
   /** Recorded stage of that job. A running job at stage "queued" has not been claimed by a worker. */
   lastScanStage?: string
+  /** Delivery state of that job while it runs; absent on finished scans and older servers. */
+  lastScanQueueState?: HostScan['queueState']
 }
 
 export interface EngagementFindingsCount {
@@ -771,7 +773,7 @@ export interface AssetCoverage { rows:AssetCoverageRow[]; counts:Partial<Record<
 export interface AssetPosture { rating:string; explanation:string; findingCounts:Record<string,number>; coverageCounts:Partial<Record<AssetCoverageVerdict,number>> }
 export interface AssetFindingProvenance { toolName:string; toolVersion:string; ruleId:string; sourceDigest:string; ingestedBy:string; ingestedAt:string|null }
 export interface AssetReachabilityEvidence { judgmentId:string; state:ReachabilityState; tier:ReachabilityTier; confidence:number; path:string[]; status:string; observedAt:string|null }
-export interface AssetReachability { state:ReachabilityState; tier:ReachabilityTier; confidence:number; path:string[]; status:string; source:string; history:AssetReachabilityEvidence[] }
+export interface AssetReachability { state:ReachabilityState; tier:ReachabilityTier; confidence:number; path:string[]; status:string; source:string; reasons?:string[]; history:AssetReachabilityEvidence[] }
 export interface AssetFinding { finding:Finding; external:boolean; canSelfPromote?:boolean; suppressedByTool:boolean; provenance?:AssetFindingProvenance; reachability:AssetReachability; engagementId:string; engagementName:string }
 export interface AssetHistoryItem { engagementId:string; name:string; status:string; authorizedFrom:string|null; authorizedTo:string|null; scopeCount:number; findingCount:number; retestCount:number; updatedAt:string }
 
@@ -963,8 +965,8 @@ export interface CritiqueClaim {
   confidence: number // 0..100
 }
 
-export type ReachabilityState = 'reachable' | 'not_reachable' | 'unknown'
-export type ReachabilityTier = 'tier-0' | 'tier-1' | 'tier-1.5' | 'tier-2'
+export type ReachabilityState = 'reachable' | 'conditionally_reachable' | 'not_reachable' | 'unknown'
+export type ReachabilityTier = 'tier-0' | 'tier-1' | 'tier-1.5' | 'tier-2' | 'tier-runtime'
 
 // ReachabilityClaim (gated): whether the vulnerable symbol is reachable, at what tier (a
 // deterministic Tier-2 call-graph proof supersedes an LLM Tier-1.5), and the call-path proof chain.
@@ -973,6 +975,10 @@ export interface ReachabilityClaim {
   tier: ReachabilityTier
   path: string[] // "importPath.Symbol" chain – the call path from an entrypoint to the vulnerable symbol
   confidence: number // 0..100
+  entrypoints_present?: boolean
+  withdrawn_ids?: string[]
+  unknown_symbols?: string[]
+  blind_constructs?: string[] // "<language>:unresolved_reference:<reason>" says why the verdict is unknown
 }
 
 // Judgment is one AI-proposed, human-ratified analysis over a subject (a finding, a data flow…).
@@ -1231,6 +1237,7 @@ export interface ScanJob {
   kind: string
   status: 'running' | 'succeeded' | 'failed'
   stage: string
+  queueState?: HostScan['queueState']
   progress: number
   error: string
   startedAt: string | null
@@ -1560,7 +1567,7 @@ export interface ReconRunResults {
   runId: string
   evidenceId?: string
   available: boolean
-  reason?: 'no_sealed_output' | 'evidence_missing' | 'unexpected_kind' | 'tool_unavailable'
+  reason?: 'no_sealed_output' | 'evidence_missing' | 'unexpected_kind' | 'tool_unavailable' | 'not_observed'
   results: ReconResult[]
 }
 
@@ -1919,12 +1926,26 @@ export interface ProjectAnalysis {
   gate: ProjectGateResult
   gateInfo: ProjectGateInfo
   issues: ProjectIssueCounts
-  newCode: { previousId: string; counts: ProjectIssueCounts; rating: { security: Grade; reliability: Grade; maintainability: Grade | null } }
+  /** Findings on each graded axis, from the project list only. Null when the analysis recorded none. */
+  qualityCounts?: Record<'security' | 'reliability' | 'maintainability', number> | null
+  newCode: {
+    previousId: string
+    counts: ProjectIssueCounts
+    rating: { security: Grade; reliability: Grade; maintainability: Grade | null }
+    /** Checks only this analysis completed, so existing problems they find count as new. */
+    addedChecks?: string[]
+    /** Checks only the baseline completed, so their issues are missing without being fixed. */
+    droppedChecks?: string[]
+  }
   delta: { issues: ProjectIssueCounts; measures: Record<string, number>; ratings: Record<string, number> } | null
   measures: Record<string, number>
   coverage: { coveredLines: number; totalLines: number } | null
   duplication?: DuplicationSummary | null
+  /** False when no duplication report was supplied; true when it was, including a measured 0 from a report with no eligible lines. */
+  duplicationAvailable?: boolean
   rating: CodeRating
+  /** The pipeline kept only the findings on changed lines, so this is neither the Project's state nor a baseline. */
+  changedLinesOnly?: boolean
 }
 
 export interface ProjectAnalysisCursor {
@@ -2060,8 +2081,15 @@ export interface RuleFacets {
 
 export type HotspotStatus = 'to_review' | 'acknowledged' | 'fixed' | 'safe'
 
+/** The file and first line a scan recorded for a finding. */
+export interface FindingPosition {
+  file: string
+  startLine: number
+}
+
 export interface Hotspot {
   id: string
+  findingIdentity?: string
   ruleKey: string
   ruleName: string
   title: string
@@ -2070,6 +2098,7 @@ export interface Hotspot {
   kind: string
   cwe: string
   location: string
+  sourceLocation?: FindingPosition
   status: HotspotStatus
   version: number
   firstSeenAnalysisId: string
@@ -2137,6 +2166,7 @@ export type IssueStatus = 'open' | 'accepted' | 'false_positive' | 'wont_fix'
 
 export interface ProjectIssue {
   id: string
+  findingIdentity?: string
   ruleKey: string
   ruleName: string
   type: RuleType
@@ -2148,6 +2178,7 @@ export interface ProjectIssue {
   language: string
   file: string
   location: string
+  sourceLocation?: FindingPosition
   status: IssueStatus
   version: number
   isNew: boolean
@@ -2192,6 +2223,8 @@ export interface IssuePage {
   next: { beforeLastSeenAt: string; beforeId: string } | null
   facets: IssueFacets
   summary: IssueSummary
+  /** Issues of the branch's analysis that are not stored, and so not listed. */
+  untracked?: number
 }
 
 export interface IssueReviewEvent {
@@ -2624,6 +2657,8 @@ export interface ImportedFinding {
   sourceDigest: string
   ingestedBy: string
   ingestedAt: string
+  /** The scanned image as the uploaded document states it. Null for any other target. */
+  image: { platform: string; digest: string; indexDigest: string; indexPlatform: string } | null
 }
 
 /** One version of an approved observation-to-finding binding (#1184). */

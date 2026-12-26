@@ -1,8 +1,10 @@
 package projectuc
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 
@@ -61,5 +63,44 @@ func TestCreateRefusesAnArchiveKindPaddedWithWhitespace(t *testing.T) {
 		if !errors.Is(err, shared.ErrValidation) || !strings.Contains(err.Error(), "uploading the archive") {
 			t.Fatalf("kind %q: err = %v, want the archive binding refused", kind, err)
 		}
+	}
+}
+
+type recordingArchives struct {
+	saved, deleted []string
+}
+
+func (r *recordingArchives) Save(_ context.Context, tenantID, projectID shared.ID, filename string, src io.Reader) (string, error) {
+	if _, err := io.Copy(io.Discard, src); err != nil {
+		return "", err
+	}
+	r.saved = append(r.saved, tenantID.String()+"/"+projectID.String())
+	return "/var/lib/synapse/project-uploads/" + projectID.String() + ".zip", nil
+}
+
+func (r *recordingArchives) Delete(_ context.Context, tenantID, projectID shared.ID) error {
+	r.deleted = append(r.deleted, tenantID.String()+"/"+projectID.String())
+	return nil
+}
+
+// An uploaded archive may be copied to object storage under its tenant, so the store must learn
+// the tenant on upload, and deleting the Project must remove the copy it no longer needs.
+func TestArchiveProjectPassesItsTenantToTheStoreAndDeletesTheArchive(t *testing.T) {
+	ctx := context.Background()
+	archives := &recordingArchives{}
+	svc := NewService(memory.NewProjectRepository(), memory.NewEngagementRepository(), fixedClock{}, fixedIDs{}, &captureAudit{}, false)
+	svc.SetArchiveStore(archives)
+	p, err := svc.CreateFromArchive(ctx, CreateInput{TenantID: "tenant-a", CreatedBy: "alice", Name: "Upload", Key: "upload"}, "src.zip", bytes.NewBufferString("zip"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(archives.saved) != 1 || archives.saved[0] != "tenant-a/"+p.ID.String() {
+		t.Fatalf("saved = %v, want the tenant and project", archives.saved)
+	}
+	if err := svc.Delete(ctx, "alice", "tenant-a", "upload"); err != nil {
+		t.Fatal(err)
+	}
+	if len(archives.deleted) != 1 || archives.deleted[0] != "tenant-a/"+p.ID.String() {
+		t.Fatalf("deleted = %v, want the project's archive removed", archives.deleted)
 	}
 }

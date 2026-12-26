@@ -68,8 +68,8 @@ func familyOf(norm string) licenseFamily {
 	// Only a SINGLE SPDX id — never an expression/list ("A OR B", "A AND B", "a, b", "(x)").
 	// Those must be split by classify()/classifyRisk() first; a family prefix would otherwise
 	// match the leading operand of the whole string (e.g. "mit and gpl-3.0" → permissive,
-	// dropping the GPL). SPDX ids contain no spaces, commas, semicolons, or parentheses.
-	if norm == "" || strings.ContainsAny(norm, " \t\n,;()") {
+	// dropping the GPL). SPDX ids contain no spaces, commas, semicolons, slashes, or parentheses.
+	if norm == "" || strings.ContainsAny(norm, " \t\n,;/()") {
 		return famUnknown
 	}
 

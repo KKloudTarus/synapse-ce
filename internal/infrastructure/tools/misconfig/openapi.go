@@ -1,6 +1,7 @@
 package misconfig
 
 import (
+	"context"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -81,8 +82,9 @@ func scanOpenAPI(rel string, data []byte) []ports.MisconfigRawFinding {
 	}
 
 	var out []ports.MisconfigRawFinding
+	steps := newNodeSteps(context.Background(), len(data)) // two searches that follow no alias stay far below it
 	add := func(rule, title, desc, key, resource string, sev shared.Severity) {
-		line := firstKeyLine(&node, key)
+		line := firstKeyLine(steps, &node, key)
 		if line == 0 {
 			line = 1
 		}

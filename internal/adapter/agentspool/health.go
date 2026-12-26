@@ -65,6 +65,9 @@ func RecordCoverage(ctx context.Context, durable ports.TelemetrySpool, coverage 
 	return nil
 }
 
+// enqueueHealth keys the WAL record by kind and payload so a repeated observation stays one record. That
+// key names no agent, so it is local to this spool: delivery sends the record under an agent-scoped
+// report ID (sensorstateship.AgentReportID), because control-plane report IDs are unique per tenant.
 func enqueueHealth(ctx context.Context, durable ports.TelemetrySpool, kind ports.SpoolRecordKind, value any, observedAt time.Time) error {
 	payload, err := json.Marshal(value)
 	if err != nil {

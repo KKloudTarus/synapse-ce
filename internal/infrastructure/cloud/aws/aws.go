@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
+	"sync"
 	"time"
 
 	awssdk "github.com/aws/aws-sdk-go-v2/aws"
@@ -35,6 +37,7 @@ const (
 	defaultMaxAccounts  = 100
 	defaultMaxResources = 1000
 	defaultRate         = 5
+	maxAttempts         = 2
 	// maxListAccountsPageSize is the largest MaxResults AWS Organizations accepts for
 	// ListAccounts. Anything higher is rejected with InvalidInputException rather than clamped.
 	maxListAccountsPageSize = 20
@@ -125,7 +128,7 @@ func (c *Connector) Enumerate(ctx context.Context, scope ports.CloudScope) (clou
 	}
 	organization, err := org.DescribeOrganization(ctx, &organizations.DescribeOrganizationInput{})
 	if err != nil {
-		return inventory, []cloudposture.CoverageIssue{*coverageGap(scope.Root, "accounts", err)}, nil
+		return inventory, []cloudposture.CoverageIssue{*coverageGap(ctx, scope.Root, "accounts", err)}, nil
 	}
 	if organization.Organization == nil || awssdk.ToString(organization.Organization.Id) != scope.Root {
 		return inventory, nil, fmt.Errorf("%w: AWS credential organization does not match approved root", shared.ErrForbidden)
@@ -146,6 +149,9 @@ func (c *Connector) Enumerate(ctx context.Context, scope ports.CloudScope) (clou
 	if len(accounts) >= c.opts.MaxAccounts {
 		gaps = append(gaps, cloudposture.CoverageIssue{Provider: cloudposture.ProviderAWS, Scope: scope.Root, Category: "accounts", Code: "limit_reached", Detail: "account enumeration reached the configured limit"})
 	}
+	// Buckets take several requests each, so every account's list calls run first. A run that reaches its
+	// time limit then loses bucket details rather than whole categories.
+	var readBuckets []func()
 	for _, account := range accounts {
 		accountConfig, gap := c.accountConfig(ctx, base, credential, account, scope.Root)
 		if gap != nil {
@@ -154,6 +160,10 @@ func (c *Connector) Enumerate(ctx context.Context, scope ports.CloudScope) (clou
 			continue
 		}
 		c.enumerateAccount(ctx, accountConfig, account, limiter, &inventory, &gaps)
+		readBuckets = append(readBuckets, func() { c.buckets(ctx, accountConfig, account, limiter, &inventory, &gaps) })
+	}
+	for _, read := range readBuckets {
+		read()
 	}
 	appendUnsupportedCoverage(&inventory, &gaps, scope.Root)
 	if len(gaps) != 0 {
@@ -185,7 +195,7 @@ func (c *Connector) loadConfig(ctx context.Context, credential vaultCredential) 
 	options := []func(*config.LoadOptions) error{
 		config.WithRegion(c.opts.Region),
 		config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(credential.AccessKeyID, credential.SecretAccessKey, credential.SessionToken)),
-		config.WithRetryMaxAttempts(2),
+		config.WithRetryMaxAttempts(maxAttempts),
 	}
 	if c.opts.Endpoint != "" {
 		options = append(options, config.WithBaseEndpoint(c.opts.Endpoint))
@@ -213,7 +223,7 @@ func (c *Connector) accounts(ctx context.Context, client *organizations.Client, 
 	for pager.HasMorePages() {
 		page, err := pager.NextPage(ctx)
 		if err != nil {
-			return nil, coverageGap(root, "accounts", err)
+			return nil, coverageGap(ctx, root, "accounts", err)
 		}
 		for _, item := range page.Accounts {
 			if item.Id == nil || item.Arn == nil {
@@ -235,7 +245,7 @@ func (c *Connector) accountConfig(ctx context.Context, base awssdk.Config, crede
 		if err == nil {
 			err = errors.New("AssumeRole returned no credentials")
 		}
-		return awssdk.Config{}, coverageGap(account.id, "account", err)
+		return awssdk.Config{}, coverageGap(ctx, account.id, "account", err)
 	}
 	config := base.Copy()
 	config.Credentials = credentials.NewStaticCredentialsProvider(awssdk.ToString(result.Credentials.AccessKeyId), awssdk.ToString(result.Credentials.SecretAccessKey), awssdk.ToString(result.Credentials.SessionToken))
@@ -244,7 +254,6 @@ func (c *Connector) accountConfig(ctx context.Context, base awssdk.Config, crede
 
 func (c *Connector) enumerateAccount(ctx context.Context, cfg awssdk.Config, account account, limiter *limiter, inventory *cloudposture.Inventory, gaps *[]cloudposture.CoverageIssue) {
 	c.instances(ctx, ec2.NewFromConfig(cfg), account, limiter, inventory, gaps)
-	c.buckets(ctx, s3.NewFromConfig(cfg, func(o *s3.Options) { o.UsePathStyle = true }), account, limiter, inventory, gaps)
 	c.securityGroups(ctx, ec2.NewFromConfig(cfg), account, limiter, inventory, gaps)
 	c.users(ctx, iam.NewFromConfig(cfg), account, limiter, inventory, gaps)
 }
@@ -254,12 +263,12 @@ func (c *Connector) instances(ctx context.Context, client *ec2.Client, account a
 	count := 0
 	for pager.HasMorePages() && count < c.opts.MaxResourcesPerCategory {
 		if err := limiter.wait(ctx); err != nil {
-			*gaps = append(*gaps, *coverageGap(account.id, "compute", err))
+			*gaps = append(*gaps, *coverageGap(ctx, account.id, "compute", err))
 			return
 		}
 		page, err := pager.NextPage(ctx)
 		if err != nil {
-			*gaps = append(*gaps, *coverageGap(account.id, "compute", err))
+			*gaps = append(*gaps, *coverageGap(ctx, account.id, "compute", err))
 			return
 		}
 		for _, reservation := range page.Reservations {
@@ -268,11 +277,7 @@ func (c *Connector) instances(ctx context.Context, client *ec2.Client, account a
 				if id == "" {
 					continue
 				}
-				public := cloudposture.StateDisabled
-				if instance.PublicIpAddress != nil {
-					public = cloudposture.StateEnabled
-				}
-				inventory.Resources = append(inventory.Resources, cloudposture.Resource{Provider: cloudposture.ProviderAWS, AccountID: account.id, ID: "arn:aws:ec2:" + c.opts.Region + ":" + account.id + ":instance/" + id, Name: id, Kind: asset.KindHost, ResourceType: "aws:ec2:instance", Region: c.opts.Region, Public: public, PublicNetwork: cloudposture.StateUnknown})
+				inventory.Resources = append(inventory.Resources, cloudposture.Resource{Provider: cloudposture.ProviderAWS, AccountID: account.id, ID: "arn:aws:ec2:" + c.opts.Region + ":" + account.id + ":instance/" + id, Name: id, Kind: asset.KindHost, ResourceType: "aws:ec2:instance", Region: c.opts.Region, Public: stateOf(hasPublicAddress(instance)), PublicNetwork: cloudposture.StateUnknown})
 				count++
 				if count == c.opts.MaxResourcesPerCategory {
 					*gaps = append(*gaps, cloudposture.CoverageIssue{Provider: cloudposture.ProviderAWS, Scope: account.id, Category: "inventory", Code: "limit_reached", Detail: "resource enumeration reached the configured limit"})
@@ -283,17 +288,25 @@ func (c *Connector) instances(ctx context.Context, client *ec2.Client, account a
 	}
 }
 
-func (c *Connector) buckets(ctx context.Context, client *s3.Client, account account, limiter *limiter, inventory *cloudposture.Inventory, gaps *[]cloudposture.CoverageIssue) {
+func (c *Connector) buckets(ctx context.Context, cfg awssdk.Config, account account, limiter *limiter, inventory *cloudposture.Inventory, gaps *[]cloudposture.CoverageIssue) {
+	client := s3.NewFromConfig(cfg, func(o *s3.Options) { o.UsePathStyle = true })
+	// Read once per account, and only after a bucket whose own settings do not already block public access.
+	// From then on, an account that blocks everything settles its buckets without a request.
+	var knownBlock publicAccessBlock
+	accountBlock := sync.OnceValue(func() publicAccessBlock {
+		knownBlock = c.accountBlock(ctx, cfg, account.id, limiter)
+		return knownBlock
+	})
 	var token *string
 	count := 0
 	for count < c.opts.MaxResourcesPerCategory {
 		if err := limiter.wait(ctx); err != nil {
-			*gaps = append(*gaps, *coverageGap(account.id, "storage", err))
+			*gaps = append(*gaps, *coverageGap(ctx, account.id, "storage", err))
 			return
 		}
 		result, err := client.ListBuckets(ctx, &s3.ListBucketsInput{ContinuationToken: token, MaxBuckets: awssdk.Int32(int32(c.opts.MaxResourcesPerCategory))})
 		if err != nil {
-			*gaps = append(*gaps, *coverageGap(account.id, "storage", err))
+			*gaps = append(*gaps, *coverageGap(ctx, account.id, "storage", err))
 			return
 		}
 		for _, bucket := range result.Buckets {
@@ -302,33 +315,17 @@ func (c *Connector) buckets(ctx context.Context, client *s3.Client, account acco
 				continue
 			}
 			resource := cloudposture.Resource{Provider: cloudposture.ProviderAWS, AccountID: account.id, ID: "arn:aws:s3:::" + name, Name: name, Kind: asset.KindStorage, ResourceType: "aws:s3:bucket", Public: cloudposture.StateUnknown, Encrypted: cloudposture.StateUnknown}
-			if err := limiter.wait(ctx); err != nil {
-				*gaps = append(*gaps, *coverageGap(account.id, "storage", err))
+			if knownBlock.blocksAll() {
+				resource.Public = cloudposture.StateDisabled
 			} else {
-				status, statusErr := client.GetBucketPolicyStatus(ctx, &s3.GetBucketPolicyStatusInput{Bucket: awssdk.String(name)})
-				switch {
-				case statusErr != nil && isAbsentConfig(statusErr, "NoSuchBucketPolicy"):
-					// No bucket policy is a DEFINITIVE answer, not a failure to observe: the bucket
-					// is not public by policy. Treating it as a coverage gap both invented a
-					// provider_error and left Public unknown, so an evidence-backed negative was
-					// downgraded to "we could not tell".
-					resource.Public = cloudposture.StateDisabled
-				case statusErr != nil:
-					*gaps = append(*gaps, *coverageGap(account.id, "storage", statusErr))
-				case status.PolicyStatus == nil:
-					// A 200 carrying no policy-status field is NOT evidence of absence, so the state
-					// stays unknown. Collapsing it into the negative below would manufacture an
-					// evidence-backed claim out of a missing field - the same category error this
-					// function fixes in the other direction.
-				case awssdk.ToBool(status.PolicyStatus.IsPublic):
-					resource.Public = cloudposture.StateEnabled
-				default:
-					// PolicyStatus present and IsPublic false: an observed negative.
-					resource.Public = cloudposture.StateDisabled
+				public, gap := bucketPublicAccess(ctx, client, name, limiter, accountBlock)
+				resource.Public = public
+				if gap != nil {
+					*gaps = append(*gaps, *gap)
 				}
 			}
 			if err := limiter.wait(ctx); err != nil {
-				*gaps = append(*gaps, *coverageGap(account.id, "storage", err))
+				*gaps = append(*gaps, *coverageGap(ctx, account.id, "storage", err))
 			} else {
 				encryption, encryptionErr := client.GetBucketEncryption(ctx, &s3.GetBucketEncryptionInput{Bucket: awssdk.String(name)})
 				switch {
@@ -338,7 +335,7 @@ func (c *Connector) buckets(ctx context.Context, client *s3.Client, account acco
 					// finding; a coverage gap here silently suppressed that finding.
 					resource.Encrypted = cloudposture.StateDisabled
 				case encryptionErr != nil:
-					*gaps = append(*gaps, *coverageGap(account.id, "storage", encryptionErr))
+					*gaps = append(*gaps, *coverageGap(ctx, account.id, "storage", encryptionErr))
 				case encryption.ServerSideEncryptionConfiguration != nil:
 					resource.Encrypted = cloudposture.StateEnabled
 				default:
@@ -366,12 +363,12 @@ func (c *Connector) securityGroups(ctx context.Context, client *ec2.Client, acco
 	count := 0
 	for pager.HasMorePages() && count < c.opts.MaxResourcesPerCategory {
 		if err := limiter.wait(ctx); err != nil {
-			*gaps = append(*gaps, *coverageGap(account.id, "network", err))
+			*gaps = append(*gaps, *coverageGap(ctx, account.id, "network", err))
 			return
 		}
 		page, err := pager.NextPage(ctx)
 		if err != nil {
-			*gaps = append(*gaps, *coverageGap(account.id, "network", err))
+			*gaps = append(*gaps, *coverageGap(ctx, account.id, "network", err))
 			return
 		}
 		for _, group := range page.SecurityGroups {
@@ -401,12 +398,12 @@ func (c *Connector) users(ctx context.Context, client *iam.Client, account accou
 	count := 0
 	for pager.HasMorePages() && count < c.opts.MaxResourcesPerCategory {
 		if err := limiter.wait(ctx); err != nil {
-			*gaps = append(*gaps, *coverageGap(account.id, "identity", err))
+			*gaps = append(*gaps, *coverageGap(ctx, account.id, "identity", err))
 			return
 		}
 		page, err := pager.NextPage(ctx)
 		if err != nil {
-			*gaps = append(*gaps, *coverageGap(account.id, "identity", err))
+			*gaps = append(*gaps, *coverageGap(ctx, account.id, "identity", err))
 			return
 		}
 		for _, user := range page.Users {
@@ -424,6 +421,48 @@ func (c *Connector) users(ctx context.Context, client *iam.Client, account accou
 	}
 }
 
+// hasPublicAddress reports whether any network interface has a public IPv4 or global IPv6 address. It
+// says nothing about reachability, which also depends on routes and security groups.
+func hasPublicAddress(instance ec2types.Instance) bool {
+	if awssdk.ToString(instance.PublicIpAddress) != "" || globalIPv6(awssdk.ToString(instance.Ipv6Address)) {
+		return true
+	}
+	for _, networkInterface := range instance.NetworkInterfaces {
+		if publicAssociation(networkInterface.Association) {
+			return true
+		}
+		for _, address := range networkInterface.PrivateIpAddresses {
+			if publicAssociation(address.Association) {
+				return true
+			}
+		}
+		for _, address := range networkInterface.Ipv6Addresses {
+			if globalIPv6(awssdk.ToString(address.Ipv6Address)) {
+				return true
+			}
+		}
+		for _, delegated := range networkInterface.Ipv6Prefixes {
+			network, _, _ := strings.Cut(awssdk.ToString(delegated.Ipv6Prefix), "/")
+			if globalIPv6(network) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// publicAssociation counts a carrier address like the main address of the instance, which can be one.
+func publicAssociation(association *ec2types.InstanceNetworkInterfaceAssociation) bool {
+	return association != nil && (awssdk.ToString(association.PublicIp) != "" || awssdk.ToString(association.CarrierIp) != "")
+}
+
+// globalIPv6 excludes unique local and link-local addresses. EC2 does not say when a global range is only
+// used privately, so such an address counts as public.
+func globalIPv6(value string) bool {
+	address, err := netip.ParseAddr(value)
+	return err == nil && address.IsGlobalUnicast() && !address.IsPrivate()
+}
+
 func publicIngress(permission ec2types.IpPermission) bool {
 	for _, range_ := range permission.IpRanges {
 		if awssdk.ToString(range_.CidrIp) == "0.0.0.0/0" {
@@ -439,7 +478,7 @@ func publicIngress(permission ec2types.IpPermission) bool {
 }
 
 func appendUnsupportedCoverage(inventory *cloudposture.Inventory, gaps *[]cloudposture.CoverageIssue, scope string) {
-	for _, category := range []string{"regions", "network-reachability", "identity-policy", "identity-last-use"} {
+	for _, category := range []string{"regions", "network-reachability", "identity-policy", "identity-last-use", "storage-object-acls", "storage-access-points"} {
 		*gaps = append(*gaps, cloudposture.CoverageIssue{Provider: cloudposture.ProviderAWS, Scope: scope, Category: category, Code: "unsupported", Detail: "connector does not yet establish this posture category"})
 	}
 	inventory.Complete = false
@@ -455,10 +494,14 @@ func isAbsentConfig(err error, code string) bool {
 	return errors.As(err, &apiErr) && apiErr.ErrorCode() == code
 }
 
-func coverageGap(scope, category string, err error) *cloudposture.CoverageIssue {
+func coverageGap(ctx context.Context, scope, category string, err error) *cloudposture.CoverageIssue {
 	code := "unreachable_account"
 	var apiErr smithy.APIError
 	var responseErr *smithyhttp.ResponseError
+	// The run is out of time only when its own context is. A single request can also time out.
+	if errors.Is(err, context.DeadlineExceeded) && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return &cloudposture.CoverageIssue{Provider: cloudposture.ProviderAWS, Scope: scope, Category: category, Code: "time_limit_reached", Detail: "not read before the run reached its time limit"}
+	}
 	if errors.As(err, &responseErr) && responseErr.HTTPStatusCode() == http.StatusForbidden {
 		code = "permission_denied"
 	} else if errors.As(err, &apiErr) {
@@ -494,6 +537,7 @@ type limiter struct{ ticker *time.Ticker }
 func newLimiter(rate int) *limiter {
 	return &limiter{ticker: time.NewTicker(time.Second / time.Duration(rate))}
 }
+
 func (l *limiter) wait(ctx context.Context) error {
 	select {
 	case <-ctx.Done():

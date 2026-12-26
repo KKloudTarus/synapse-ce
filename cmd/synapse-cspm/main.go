@@ -28,6 +28,8 @@ const inputCap = 64 << 10
 type helperInput struct {
 	Scope ports.CloudScope `json:"scope"`
 	Rate  int              `json:"rate"`
+	// Deadline is when the helper must stop reading and return what it has. Zero means no limit.
+	Deadline time.Time `json:"deadline"`
 }
 
 type helperOutput struct {
@@ -98,13 +100,33 @@ func main() {
 	if err != nil {
 		fail("initialize connector")
 	}
-	inventory, coverage, err := connector.Enumerate(context.Background(), input.Scope)
+	output, err := enumerate(context.Background(), connector, input.Scope, input.Deadline)
 	if err != nil {
 		fail("enumerate cloud posture")
 	}
-	if err := json.NewEncoder(os.Stdout).Encode(helperOutput{Inventory: inventory, Coverage: coverage}); err != nil {
+	if err := json.NewEncoder(os.Stdout).Encode(output); err != nil {
 		fail("encode output")
 	}
+}
+
+// enumerate runs the connector until the deadline. Reaching it is not a failure: connectors leave what they
+// did not read unknown, and the result says that it is partial.
+func enumerate(ctx context.Context, connector ports.CloudConnector, scope ports.CloudScope, deadline time.Time) (helperOutput, error) {
+	if !deadline.IsZero() {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, deadline)
+		defer cancel()
+	}
+	inventory, coverage, err := connector.Enumerate(ctx, scope)
+	timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded)
+	if err != nil && (!timedOut || !errors.Is(err, context.DeadlineExceeded)) {
+		return helperOutput{}, err
+	}
+	if timedOut {
+		inventory.Provider, inventory.Complete = scope.Provider, false
+		coverage = append(coverage, cloudposture.CoverageIssue{Provider: scope.Provider, Scope: scope.Root, Category: "inventory", Code: "time_limit_reached", Detail: "the run reached its time limit, so the inventory is partial"})
+	}
+	return helperOutput{Inventory: inventory, Coverage: coverage}, nil
 }
 
 func helperAuthorizer() (ports.CloudOperationAuthorizer, error) {

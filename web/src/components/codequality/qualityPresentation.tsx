@@ -73,15 +73,16 @@ export function gradeNumber(grade: Grade) {
   return grade === '?' ? undefined : { A: 1, B: 2, C: 3, D: 4, E: 5 }[grade]
 }
 
+// The utility colours turn around in the dark theme by themselves, so no step needs a dark: variant.
 export function gradeTone(grade: Grade) {
   return grade === 'A'
     ? 'border-utility-green-400 bg-success-primary text-success-primary'
     : grade === 'B'
-      ? 'border-utility-green-500 bg-success-secondary text-utility-green-600 dark:text-utility-green-400'
+      ? 'border-utility-green-500 bg-primary text-utility-green-700'
       : grade === 'C'
         ? 'border-warning-primary bg-warning-primary text-warning-primary'
         : grade === 'D'
-          ? 'border-utility-orange-500 bg-utility-orange-50 text-utility-orange-600 dark:text-utility-orange-400'
+          ? 'border-utility-orange-500 bg-utility-orange-50 text-utility-orange-700'
           : grade === '?'
             ? 'border-secondary bg-secondary text-tertiary'
             : 'border-error bg-error-primary text-error-primary'
@@ -160,7 +161,7 @@ export function GateEvidence({
   const results = [...gate.results].sort((a, b) => Number(a.passed) - Number(b.passed))
 
   return (
-    <div className="space-y-3">
+    <div className="@container space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-secondary pb-2.5">
         <div>
           <span className="text-sm font-bold text-primary">{info.name || 'Quality gate'}</span>
@@ -173,7 +174,8 @@ export function GateEvidence({
         </p>
       )}
 
-      <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+      {/* Columns follow the space this panel gets, not the window: Activity gives it half the page. */}
+      <div className="grid gap-2.5 @md:grid-cols-2 @2xl:grid-cols-3">
         {results.map((result, index) => {
           const isPassed = result.passed
           const { actual: actualFormatted, threshold: thresholdFormatted } = conditionValues(
@@ -186,17 +188,17 @@ export function GateEvidence({
             <div
               key={`${result.condition.metric}-${index}`}
               className={cn(
-                'flex items-center justify-between gap-2.5 rounded-lg border px-3.5 py-2.5 text-xs transition-all shadow-2xs',
+                'flex items-center justify-between gap-2.5 rounded-lg border px-3.5 py-2.5 text-xs shadow-2xs',
                 isPassed
-                  ? 'border-utility-green-300 bg-success-primary hover:bg-success-secondary'
-                  : 'border-error bg-error-primary hover:bg-error-secondary',
+                  ? 'border-utility-green-300 bg-success-primary'
+                  : 'border-error bg-error-primary',
               )}
             >
-              <div className="min-w-0 flex-1 truncate">
-                <div className="text-xs font-bold text-primary truncate">
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-bold text-primary wrap-anywhere">
                   {metricLabel(result.condition.metric)}
                 </div>
-                <div className="flex items-center gap-1.5 font-mono text-xs tabular-nums mt-1">
+                <div className="mt-1 flex flex-wrap items-center gap-x-1.5 font-mono text-xs tabular-nums">
                   <span className={cn('font-black text-sm', isPassed ? 'text-success-primary' : 'text-error-primary')}>
                     {actualFormatted}
                   </span>
@@ -222,7 +224,12 @@ export function GateEvidence({
 const ratingCheckLabels: Record<string, string> = {
   structural: 'structural check',
   bugs: 'bug check',
-  duplication: 'duplication walk',
+  duplication: 'duplication check',
+  code_quality: 'code quality analysis',
+}
+
+function checkLabel(check: string) {
+  return ratingCheckLabels[check] ?? check.replaceAll('_', ' ')
 }
 
 const ratingCheckStatusLabels: Record<string, string> = {
@@ -233,12 +240,41 @@ const ratingCheckStatusLabels: Record<string, string> = {
 
 /** describeRatingGap says which required checks a grade lacks, for a tooltip next to the grade. */
 export function describeRatingGap(gap: RatingGap): string {
-  const parts = gap.missing.map((m) => {
-    const label = ratingCheckLabels[m.check] ?? m.check.replaceAll('_', ' ')
+  return `This grade counts only the checks that ran. Missing: ${describeMissingChecks([gap])}.`
+}
+
+function describeMissingChecks(gaps: RatingGap[]): string {
+  const parts = gaps.flatMap((gap) => gap.missing).map((m) => {
+    if (m.reason === 'truncated') return `${checkLabel(m.check)} incomplete`
     const status = ratingCheckStatusLabels[m.status] ?? m.status.replaceAll('_', ' ')
-    return m.reason ? `${label} ${status} (${m.reason.replaceAll('_', ' ')})` : `${label} ${status}`
+    return m.reason ? `${checkLabel(m.check)} ${status} (${m.reason.replaceAll('_', ' ')})` : `${checkLabel(m.check)} ${status}`
   })
-  return `This grade counts only the checks that ran. Missing: ${parts.join('; ')}.`
+  return [...new Set(parts)].join('; ')
+}
+
+/** LowerBoundNote names the checks that did not complete, whatever the gate decided. */
+export function LowerBoundNote({ gaps = [] }: { gaps?: RatingGap[] }) {
+  if (gaps.length === 0) return null
+  return (
+    <p className="flex w-full items-start gap-2 text-xs font-medium text-warning-primary">
+      <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+      <span className="min-w-0 break-words">
+        Not every check completed: {describeMissingChecks(gaps)}. The counts and grades below are a lower bound.
+      </span>
+    </p>
+  )
+}
+
+/** CheckChangeNote says why new or missing issues can come from a change in checks rather than in code. */
+export function CheckChangeNote({ added = [], dropped = [], className }: { added?: string[]; dropped?: string[]; className?: string }) {
+  if (added.length === 0 && dropped.length === 0) return null
+  return (
+    <p className={cn('w-full break-words text-xs text-secondary', className)}>
+      This analysis and its baseline did not complete the same checks.
+      {added.length > 0 && ` Not in the baseline: ${added.map(checkLabel).join(', ')} (existing problems found this way count as new).`}
+      {dropped.length > 0 && ` Only in the baseline: ${dropped.map(checkLabel).join(', ')} (issues found this way are missing, not fixed).`}
+    </p>
+  )
 }
 
 /** ratingGapFailed reports whether a gap holds a check that was meant to run and could not. */

@@ -142,7 +142,15 @@ func normalizeComponentLicenses(in []sbom.License, keepUnresolved bool) []sbom.L
 				}
 			}
 		}
+		var flat []string
 		for _, part := range parts {
+			if list := splitSlashList(licenseValueWithoutMetadata(part)); list != nil {
+				flat = append(flat, list...)
+			} else {
+				flat = append(flat, part)
+			}
+		}
+		for _, part := range flat {
 			key := canonicalLicenseKey(part)
 			if key == "" || seen[key] {
 				continue
@@ -519,7 +527,24 @@ func splitLicenseList(s string) []string {
 			return parts
 		}
 	}
-	return nil
+	return splitSlashList(s)
+}
+
+// splitSlashList splits "MIT/GPL-3.0-only", an older list form without a defined meaning, so like a comma list
+// it is no proof of a choice. A slash also occurs in URLs and names, so every part must be a known license and
+// the whole must not be a known license name.
+func splitSlashList(s string) []string {
+	parts := strings.Split(s, "/")
+	if _, known := licenseAliases[normalizeName(s)]; known || len(parts) < 2 {
+		return nil
+	}
+	for i, part := range parts {
+		parts[i] = strings.TrimSpace(part)
+		if classify(parts[i]) == sbom.LicenseUnknown {
+			return nil
+		}
+	}
+	return parts
 }
 
 func licenseValueWithoutMetadata(raw string) string {

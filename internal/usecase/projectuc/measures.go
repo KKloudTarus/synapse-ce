@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/measure"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/projectanalysis"
@@ -26,8 +25,10 @@ var validDomains = map[string]bool{
 	"ratings":             true,
 }
 
-// GetMeasures retrieves the measure node and its direct children for a specific path.
-func (s *Service) GetMeasures(ctx context.Context, tenantID, projectKey, path string, domains []string, limit int, cursorStr string) (ProjectMeasureResponse, error) {
+// GetMeasures retrieves the measure node and its direct children for a specific path. An empty branch
+// reads the latest analysis of any branch; a non-empty branch reads that branch's latest analysis, and
+// a branch without one reads as not analyzed.
+func (s *Service) GetMeasures(ctx context.Context, tenantID, projectKey, branch, path string, domains []string, limit int, cursorStr string) (ProjectMeasureResponse, error) {
 	if s.cursorSecret == nil {
 		return ProjectMeasureResponse{}, fmt.Errorf("measure cursor signing key is not configured")
 	}
@@ -89,13 +90,16 @@ func (s *Service) GetMeasures(ctx context.Context, tenantID, projectKey, path st
 			}
 			return ProjectMeasureResponse{}, err
 		}
+		if branch != "" && a.Branch() != branch {
+			return ProjectMeasureResponse{}, fmt.Errorf("%w: cursor mismatch", shared.ErrValidation)
+		}
 		analysis = &a
 	} else {
-		analyses, _, err := s.analyses.List(ctx, p.TenantID, p.ID, "", 1, time.Time{}, "")
+		latest, ok, err := s.latestMeasuredAnalysis(ctx, p.TenantID, p.ID, branch)
 		if err != nil {
 			return ProjectMeasureResponse{}, err
 		}
-		if len(analyses) == 0 {
+		if !ok {
 			// No-analysis semantics
 			return ProjectMeasureResponse{
 				State: "not_analyzed",
@@ -113,7 +117,7 @@ func (s *Service) GetMeasures(ctx context.Context, tenantID, projectKey, path st
 				},
 			}, nil
 		}
-		analysis = &analyses[0]
+		analysis = &latest
 	}
 
 	if err := analysis.Snapshot.Validate(); err != nil {
@@ -273,6 +277,14 @@ func (s *Service) GetMeasures(ctx context.Context, tenantID, projectKey, path st
 			NextCursor: nextCursorStr,
 		},
 	}, nil
+}
+
+func (s *Service) latestMeasuredAnalysis(ctx context.Context, tenantID, projectID shared.ID, branch string) (projectanalysis.Analysis, bool, error) {
+	latest, err := s.analyses.Latest(ctx, tenantID, projectID, branch)
+	if errors.Is(err, shared.ErrNotFound) {
+		return projectanalysis.Analysis{}, false, nil
+	}
+	return latest, err == nil, err
 }
 
 func toPtr(s string) *string { return &s }
@@ -548,7 +560,7 @@ func mapDomainMeasures(n *measure.Node, domains map[string]bool, analysis *proje
 				Reliability:     MeasureGradeMetric{Availability: AvailabilityAvailable, Grade: toPtr(string(analysis.Rating.Reliability)), Reason: nil},
 				Maintainability: MeasureGradeMetric{Availability: AvailabilityAvailable, Grade: toPtr(string(analysis.Rating.Maintainability)), Reason: nil},
 			}
-			if analysis.Rating.Security == "" {
+			if analysis.Rating.Security == "" || analysis.Rating.Undecided(rating.Security, analysis.Rating.Security) {
 				mn.Ratings.Security = MeasureGradeMetric{Availability: AvailabilityUnavailable, Reason: toPtr("rating_not_available")}
 			}
 			if analysis.Rating.Reliability == "" || analysis.Rating.Unsupported(rating.Reliability) {

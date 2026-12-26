@@ -9,12 +9,15 @@ import "github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 // can't drift between parsers. A component missing a name, version, or PURL is dropped – an SBOM entry must
 // be identifiable and matchable against an advisory.
 type componentSet struct {
-	seen  map[string]int // PURL -> position in comps
-	comps []sbom.Component
+	seen     map[string]int // PURL -> position in comps
+	comps    []sbom.Component
+	evidence sbom.LicenseEvidenceIndex
 }
 
 // newComponentSet returns an empty set.
-func newComponentSet() *componentSet { return &componentSet{seen: map[string]int{}} }
+func newComponentSet() *componentSet {
+	return &componentSet{seen: map[string]int{}, evidence: sbom.LicenseEvidenceIndex{}}
+}
 
 // add records a component unless it is incomplete (no name/version/PURL). A PURL-duplicate of one held is not
 // added, but its scope is merged into the held one with sbom.MergeScope: one manifest can name a package twice
@@ -25,7 +28,7 @@ func (s *componentSet) add(c sbom.Component) {
 		return
 	}
 	if i, dup := s.seen[c.PURL]; dup {
-		s.comps[i].MergeLicenseData(c)
+		s.evidence.Merge(i, &s.comps[i], c)
 		s.comps[i].Scope = sbom.MergeScope(s.comps[i].Scope, c.Scope)
 		return
 	}

@@ -560,7 +560,7 @@ func TestGateReportUnresolvedConditions(t *testing.T) {
 			if got := v.conditionMark(tc.rows[0]); got != "UNRESOLVED" {
 				t.Errorf("condition mark = %q, want UNRESOLVED", got)
 			}
-			md := qualitygate.RenderMarkdownWithUnresolved("changed lines", rating.Report{}, 0, "n/a", result, qualitygate.DecisionNoVerdict, v.conditionOpen)
+			md := qualitygate.RenderMarkdownWithUnresolved("changed lines", rating.Report{}, "0.0%", "n/a", result, qualitygate.DecisionNoVerdict, v.conditionOpen)
 			if got := strings.Count(md, "| ❌ |"); got != tc.wantFailures || !strings.Contains(md, "| `"+tc.rows[0].Condition.String()+"` | actual 0 | UNRESOLVED |") {
 				t.Errorf("want the open condition unresolved and %d failed rows, got %s", tc.wantFailures, md)
 			}

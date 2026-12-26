@@ -327,10 +327,10 @@ func TestDartDigestGraphSkipsThePreviousCacheEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if id == previousDartProducer {
+	if identityProducer(id) == previousDartProducer {
 		t.Fatalf("producer identity is still %q, so an SBOM cached before the digests were read would be reused", id)
 	}
-	if id != ownsbomVersion || !cacheable {
+	if identityProducer(id) != ownsbomVersion || !cacheable {
 		t.Fatalf("identity %q cacheable=%v, want %q and cacheable", id, cacheable, ownsbomVersion)
 	}
 	doc, err := registry.Generate(context.Background(), dir)

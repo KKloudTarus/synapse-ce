@@ -2,6 +2,7 @@ package dastactive
 
 import (
 	"fmt"
+	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
@@ -26,6 +27,11 @@ var (
 	sha256RE  = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	sstiRE    = regexp.MustCompile(`^(syn[0-9a-f]{12})(\{\{|\$\{|<%= |#\{)([0-9]{3})\*([0-9]{3})(\}\}|\}| %>)(syn[0-9a-f]{12})$`)
 	redactTag = "[REDACTED]"
+
+	emptyBodySHA256 = sha256Hex(nil)
+	// redactionRE matches every character a placeholder is made of. Redaction can run inside an earlier
+	// placeholder and the excerpt window can cut one, so whole placeholders are not enough.
+	redactionRE = regexp.MustCompile(`[][A-Z*]+`)
 )
 
 func invalid(format string, args ...any) error {
@@ -88,6 +94,12 @@ func verifyExchange(p ports.DASTActiveProof, ex ports.DASTActiveExchange) error 
 	if ex.NormalizedSHA256 != "" && !sha256RE.MatchString(ex.NormalizedSHA256) {
 		return invalid("normalized hash is malformed")
 	}
+	if (ex.BodyBytes == 0) != (ex.BodySHA256 == emptyBodySHA256) {
+		return invalid("body size and body hash disagree on whether the response was empty")
+	}
+	if ex.Excerpt != "" && (ex.BodyBytes < minBodyBytes(ex.Excerpt) || ex.Status == http.StatusNoContent || ex.Status == http.StatusNotModified) {
+		return invalid("sealed excerpt cannot come from the recorded response body")
+	}
 	var encoded string
 	if p.Location == LocationForm {
 		if ex.URL != p.Endpoint {
@@ -116,6 +128,13 @@ func verifyExchange(p ports.DASTActiveProof, ex ports.DASTActiveExchange) error 
 		}
 	}
 	return nil
+}
+
+// minBodyBytes is a lower bound on the response bytes behind a non-empty excerpt. A placeholder or
+// U+FFFD can be longer than the text it replaced, so an excerpt may be longer than a genuine body.
+func minBodyBytes(excerpt string) int {
+	kept := redactionRE.ReplaceAllString(excerpt, "")
+	return max(1, len(strings.ReplaceAll(kept, "\uFFFD", "?")))
 }
 
 func roles(p ports.DASTActiveProof, want ...string) error {

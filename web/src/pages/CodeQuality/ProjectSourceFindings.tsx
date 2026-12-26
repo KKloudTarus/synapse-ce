@@ -7,7 +7,7 @@ import { api, type ProjectSourceFinding } from '../../lib/api'
 import { statusLabel } from '../../lib/format'
 import { canTriage } from '../../lib/roles'
 import { TicketsPanel } from '../EngagementDetail/components/TicketsPanel'
-import { useProjectRouteContext } from './CodeQualityProject'
+import { ProjectScopeNote, useProjectRouteContext } from './CodeQualityProject'
 
 const statuses = ['open', 'triage', 'confirmed', 'false_positive', 'remediated']
 
@@ -88,7 +88,7 @@ function Sources({ sources }: { sources: string[] | undefined }) {
 
 /** Project-scoped SCA findings. The client never receives the internal engagement identity backing a source scan. */
 export function ProjectSourceFindings() {
-  const { projectKey } = useProjectRouteContext()
+  const { projectKey, branch } = useProjectRouteContext()
   const location = useLocation()
   const navigate = useNavigate()
   const [after, setAfter] = useState('')
@@ -126,7 +126,7 @@ export function ProjectSourceFindings() {
 
   function select(findingID: string) {
     setSelectedID(findingID)
-    navigate({ hash: `finding-${encodeURIComponent(findingID)}` }, { replace: true })
+    navigate({ search: location.search, hash: `finding-${encodeURIComponent(findingID)}` }, { replace: true })
   }
 
   function updated(_next: ProjectSourceFinding) {
@@ -156,14 +156,17 @@ export function ProjectSourceFindings() {
     })
   }
 
+  const scopeNote = <ProjectScopeNote branch={branch}>This page lists the source findings of the whole project.</ProjectScopeNote>
+
   if (loading && !page) return <Card><Spinner label="Loading source findings…" /></Card>
   if (error && !page) return <div className="space-y-3"><ErrorState message={error} /><Button variant="secondary" onClick={refetch}>Retry source findings</Button></div>
-  if (!findings.length && !requestedID) return <Card><EmptyState icon={Package} title="No source findings" hint="Run a Project source scan to inspect SCA results here. Full quality analysis remains separate." /></Card>
+  if (!findings.length && !requestedID) return <div className="space-y-4">{scopeNote}<Card><EmptyState icon={Package} title="No source findings" hint="Run a Project source scan to inspect SCA results here. Full quality analysis remains separate." /></Card></div>
   if (!findings.length && requestedID && loadingDeepLink) return <Card><Spinner label="Loading linked source finding…" /></Card>
   if (!findings.length && requestedID && deepLinkError) return <div className="space-y-3"><ErrorState message="The linked source finding is no longer available in this Project." /><Button variant="secondary" onClick={refetchDeepLink}>Retry linked finding</Button></div>
 
   return (
     <div className="grid min-w-0 grid-cols-1 items-start gap-4 wrap-anywhere xl:grid-cols-[minmax(18rem,0.7fr)_minmax(0,1.3fr)]">
+      <div className="empty:hidden xl:col-span-2">{scopeNote}</div>
       <Card title="Source findings" className="min-w-0" actions={<div className="flex flex-wrap justify-end gap-1"><Button variant="secondary" className="px-2 py-1" disabled={previous.length === 0 || loading} onClick={previousPage}><ChevronLeft className="size-4" /> Previous</Button><Button variant="secondary" className="px-2 py-1" disabled={!page?.nextCursor || loading} onClick={nextPage}>Next <ChevronRight className="size-4" /></Button></div>} bodyClass="p-0">
         <ul className="divide-y divide-secondary">
           {findings.map((finding) => (

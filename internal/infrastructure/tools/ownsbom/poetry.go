@@ -39,7 +39,7 @@ type poetryDep struct {
 // [package.dependencies] sub-table (resolved to edges in pass 2).
 type poetryPkg struct {
 	name, version, category string
-	hash                    string      // first artifact hash ("sha256:<hex>") from the package's own `files = [...]` (lock v2.0)
+	hashes                  []string    // artifact hashes ("sha256:<hex>") from the package's own `files = [...]` (lock v2.0)
 	deps                    []poetryDep // direct dependencies + explicit optional=true metadata
 }
 
@@ -61,7 +61,7 @@ func (Poetry) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbo
 	// package; collect them here and attach in pass 2 to whichever layout the lock used.
 	inMeta := false
 	metaName := ""
-	metaHashes := map[string]string{}
+	metaHashes := map[string][]string{}
 	flush := func() {
 		if cur.name != "" && cur.version != "" {
 			pkgs = append(pkgs, cur)
@@ -81,8 +81,8 @@ func (Poetry) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbo
 			} else {
 				if line == "]" {
 					inFiles = false
-				} else if cur.hash == "" {
-					cur.hash = poetryFileHash(line) // keep the first artifact hash; "" if the line has none
+				} else if h := poetryFileHash(line); h != "" {
+					cur.hashes = append(cur.hashes, h)
 				}
 				continue
 			}
@@ -98,9 +98,7 @@ func (Poetry) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbo
 				metaName = ""
 			default:
 				if h := poetryFileHash(line); h != "" {
-					if _, ok := metaHashes[metaName]; !ok {
-						metaHashes[metaName] = h
-					}
+					metaHashes[metaName] = append(metaHashes[metaName], h)
 				}
 			}
 			continue
@@ -162,11 +160,11 @@ func (Poetry) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbo
 			scope = sbom.ScopeDevelopment
 		}
 		ref := purlOf(n, p.version)
-		hash := p.hash // lock v2.0 per-package files; fall back to the v1 [metadata.files] table
-		if hash == "" {
-			hash = metaHashes[n]
+		hashes := p.hashes // lock v2.0 per-package files; fall back to the v1 [metadata.files] table
+		if len(hashes) == 0 {
+			hashes = metaHashes[n]
 		}
-		set.add(sbom.Component{Name: n, Version: p.version, PURL: ref, Location: in.Path, Scope: scope, Checksums: pyHashChecksums([]string{hash})})
+		set.add(sbom.Component{Name: n, Version: p.version, PURL: ref, Location: in.Path, Scope: scope, Checksums: pyHashChecksums(hashes)})
 		// Per resolved target, the WINNING declaration decides both the edge's optionality and its recorded
 		// range. Priority: a required declaration (2) beats an optional one (1), and a strict > keeps the FIRST
 		// declaration at a given priority (a later required tie does not overwrite an earlier one). The range is

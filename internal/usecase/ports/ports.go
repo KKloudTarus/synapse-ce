@@ -5,6 +5,7 @@ package ports
 import (
 	"context"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/accuracy"
@@ -264,16 +265,23 @@ type QualityGateMutator interface {
 type ProjectAnalysisStore interface {
 	Save(ctx context.Context, analysis projectanalysis.Analysis) error
 	SaveWithResult(ctx context.Context, analysis projectanalysis.Analysis, result []byte) error
+	// The Latest methods skip an analysis limited to changed lines (Analysis.ChangedLinesOnly): it does not
+	// describe the Project, so it is neither its current state nor a baseline. List and Get still return it.
+
 	// LatestWithResult returns the newest completed analysis for the project. An empty branch means
 	// the latest across all branches; a non-empty branch restricts the result to that branch.
 	LatestWithResult(ctx context.Context, tenantID, projectID shared.ID, branch string) (projectanalysis.Analysis, []byte, error)
 	LatestForProjects(ctx context.Context, tenantID shared.ID, projectIDs []shared.ID) (map[shared.ID]projectanalysis.Analysis, error)
+	// Latest returns the newest analysis without its stored result, or shared.ErrNotFound. Branch has the
+	// meaning it has in LatestWithResult.
+	Latest(ctx context.Context, tenantID, projectID shared.ID, branch string) (projectanalysis.Analysis, error)
 	// List pages a project's analysis history newest first. An empty branch means all branches; a
 	// non-empty branch restricts the page to analyses produced on that branch.
 	List(ctx context.Context, tenantID, projectID shared.ID, branch string, limit int, beforeCreatedAt time.Time, beforeID shared.ID) ([]projectanalysis.Analysis, bool, error)
 	// Branches returns the distinct non-deleted branch values recorded for the project, sorted.
 	Branches(ctx context.Context, tenantID, projectID shared.ID) ([]string, error)
-	// PruneBranchAnalyses deletes all but the newest keep analyses on one branch of a project, and
+	// PruneBranchAnalyses deletes all but the newest keep analyses on one branch of a project, always
+	// keeping the one Latest returns for the branch so a changed-lines analysis cannot evict it, and
 	// returns how many were deleted. It is used to retire stale short-lived-branch history. keep must
 	// be >= 1 (a keep < 1 is a no-op that deletes nothing, so pruning can be disabled by configuration).
 	PruneBranchAnalyses(ctx context.Context, tenantID, projectID shared.ID, branch string, keep int) (int, error)
@@ -295,6 +303,14 @@ type ProjectIssueProjectionStore interface {
 	SaveWithResultAndProjections(ctx context.Context, analysis projectanalysis.Analysis, result []byte, hotspots []hotspot.Candidate, issues []issue.Candidate) error
 }
 
+// ProjectAnalysisFileStore reads the part of an analysis that describes one file. GetForFile returns the
+// analysis as Get does, except that its snapshot nodes, findings, changes, line coverage and duplicated blocks
+// are only those of path, and that the measures of the whole Project are absent. The manifests stay complete.
+// It is optional: Get returns a superset.
+type ProjectAnalysisFileStore interface {
+	GetForFile(ctx context.Context, tenantID, projectID, analysisID shared.ID, path string) (projectanalysis.Analysis, error)
+}
+
 // ProjectFindingStatusStore resolves current mutable triage by immutable finding key.
 // It is optional for Code reads, which remain available when projections are absent.
 type ProjectFindingStatusStore interface {
@@ -305,12 +321,16 @@ type ProjectFindingStatusStore interface {
 // projections and their append-only triage lifecycle. It mirrors ProjectHotspotStore.
 type ProjectIssueStore interface {
 	ListIssues(ctx context.Context, tenantID, projectID shared.ID, filter issue.ListFilter) (issue.Page, error)
+	// IssuesByKeys returns the Project's issues whose keys are in keys, by key.
+	IssuesByKeys(ctx context.Context, tenantID, projectID shared.ID, keys []string) (map[string]issue.Issue, error)
 	GetIssue(ctx context.Context, tenantID, projectID, issueID shared.ID) (issue.Issue, error)
 	TransitionIssue(ctx context.Context, cmd issue.TransitionCommand) (issue.Issue, issue.ReviewEvent, error)
 	IssueHistory(ctx context.Context, tenantID, projectID, issueID shared.ID) ([]issue.ReviewEvent, error)
 	// ResolvedIssueKeys returns the projection keys currently in a resolved (gate-exempt)
 	// status for a Project, so a subsequent analysis can carry the triage forward.
 	ResolvedIssueKeys(ctx context.Context, tenantID, projectID shared.ID) (map[string]bool, error)
+	// CountIssuesByType counts, for each Project, the issues last seen by the given analysis, in one read.
+	CountIssuesByType(ctx context.Context, tenantID shared.ID, analyses map[shared.ID]projectanalysis.Analysis) (map[shared.ID]map[rule.Type]int, error)
 }
 
 // ProjectHotspotStore reads tenant- and Project-scoped hotspot projections.
@@ -332,6 +352,7 @@ type ProjectHotspotStore interface {
 // ProjectComparisonSource reads immutable Git comparison data while the acquired
 // workspace still exists.
 type ProjectComparisonSource interface {
+	IsCodeFile(path string, data []byte) bool
 	FileChanges(ctx context.Context, dir, base, head string) ([]projectanalysis.FileChange, error)
 	FileAtRevision(ctx context.Context, dir, revision, path string) ([]byte, error)
 }
@@ -352,10 +373,11 @@ type ProjectSourceArtifactStore interface {
 	CleanupExpired(ctx context.Context, before time.Time) error
 }
 
-// ProjectArchiveStore retains uploaded source archives so a Project can be re-analyzed.
+// ProjectArchiveStore retains uploaded source archives so a Project can be re-analyzed. Save returns
+// the path the Project's source binding records; the tenant scopes any copy kept outside that path.
 type ProjectArchiveStore interface {
-	Save(ctx context.Context, projectID shared.ID, filename string, src io.Reader) (string, error)
-	Delete(ctx context.Context, projectID shared.ID) error
+	Save(ctx context.Context, tenantID, projectID shared.ID, filename string, src io.Reader) (string, error)
+	Delete(ctx context.Context, tenantID, projectID shared.ID) error
 }
 
 type ObjectStore interface {
@@ -642,6 +664,17 @@ type RetestRepository interface {
 // to 1,000 findings. Equal timestamps retain the adapter's historical tie order.
 type ReportRetestReader interface {
 	LatestReportRetests(context.Context, shared.ID, []shared.ID) (map[shared.ID]finding.Retest, error)
+}
+
+// ReportFindingReader is the optional narrower findings read for report
+// generation: it returns exactly the findings a report may publish, in report
+// order, without the columns no renderer consumes. Implementations MUST apply
+// the same single gate as ListPublishableByEngagement (finding.Publishable) so
+// the report path cannot leak an unproven finding, and MUST scope the read to
+// the tenant bound to ctx. A repository that does not implement it keeps the
+// report service on ListPublishableByEngagement.
+type ReportFindingReader interface {
+	ListPublishableForReport(ctx context.Context, engagementID shared.ID) ([]finding.Finding, error)
 }
 
 // PromotionCommand bundles every input the store needs to atomically construct,
@@ -1171,7 +1204,7 @@ type ImportedSBOMStore interface {
 	MetadataByEngagements(ctx context.Context, tenantID shared.ID, engagementIDs []shared.ID) (map[shared.ID]importedsbom.Metadata, error)
 }
 
-// HostScan is the latest scan shown on a host. QueueState is absent for inline and terminal scans.
+// HostScan is the latest scan of an engagement, shown on hosts and engagements. QueueState is absent for inline and terminal scans.
 type HostScan struct {
 	ID         string     `json:"job_id"`
 	Status     ScanStatus `json:"status"`
@@ -1182,7 +1215,7 @@ type HostScan struct {
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
 }
 
-// HostScanReader reads each host's latest scan and durable queue state in one snapshot.
+// HostScanReader reads the latest scan of each host or other engagement and durable queue state in one snapshot.
 type HostScanReader interface {
 	LatestHostScans(ctx context.Context, tenantID shared.ID, engagementIDs []shared.ID) (map[shared.ID]*HostScan, error)
 }
@@ -1472,6 +1505,7 @@ type AuditReader interface {
 // findings: license coverage, scan completeness, reproducibility, and the
 // evidence-integrity attestation. Assembled from the latest scan + evidence chain.
 type ReportInsight struct {
+	UndecidedReachability   map[string]string
 	DetectionSources        []string // confirmed source IDs from the current execution, independent of finding counts
 	ScanTarget              string
 	HasScan                 bool
@@ -1788,6 +1822,11 @@ type InstalledCatalogReport struct {
 	// Unreadable counts the rootfs entries the walk could not read. Each one is a package that may exist and
 	// was never examined.
 	Unreadable int
+	// UnassessedGoStdlib counts Go binaries whose build information names a development, custom or missing
+	// Go version, so the standard library compiled into them could not be matched against advisories.
+	UnassessedGoStdlib int
+	// UnassessedGoStdlibPaths holds a bounded, sorted prefix of those binaries' paths inside the image.
+	UnassessedGoStdlibPaths []string
 }
 
 // InstalledPackageCatalogReporter is the reporting form of InstalledPackageCataloger: the same components
@@ -1881,6 +1920,11 @@ type SBOMWarningReporter interface {
 // generation, so a cache lookup made before it would read the same key for every producer and hand
 // one producer's inventory to another (#1638).
 //
+// The identity must also cover the content of the inputs the producer reads. The cache's own key is file
+// metadata (path, size, modification time), so without input content two trees that share that metadata
+// would share an entry and one tree's packages would be reported for the other. A producer that learns only
+// during generation that it read something else sets sbom.SBOM.UnkeyedInput.
+//
 // cacheable is false when external inputs cannot be safely represented by the cache key.
 // An error means identity or eligibility could not be established; either disables caching.
 type SBOMProducerIdentity interface {
@@ -1904,6 +1948,41 @@ type ReachabilitySubject struct {
 	// package-exact attribution (notably JVM/Maven) use it to prevent a same-named symbol in another
 	// dependency from raising the wrong finding; analyzers that do not need it may ignore it.
 	PackagePURL string
+	// UsedByPackages reports that another package depends on this one, or may. The package can then run although
+	// first-party source never names it, so a recorder gives no not-reachable verdict.
+	UsedByPackages bool
+}
+
+// MaxDependencyBytes limits lock-file reads across all ecosystems in a scan.
+const MaxDependencyBytes = 128 << 20
+
+// PackageDependents reads which packages of an ecosystem, a package-URL type, other packages depend on.
+type PackageDependents interface {
+	Dependents(ctx context.Context, dir, purlType string, remaining *int64) (DependentPackages, error)
+}
+
+// DependentPackages is what the lock files of a project say about one ecosystem.
+type DependentPackages struct {
+	LocalCrates map[[2]string]bool       // exact Cargo name and version with a local manifest and unique source-less lock entry
+	Normalize   func(name string) string // gives the form of a name that the sets use
+	Locked      map[string]bool          // every package of a lock file, by LockedPackage
+	Depended    map[string]bool          // the packages that another package depends on
+	Complete    bool                     // false when a lock file could not be read
+	// Programs are the commands that a package installs, by normalized name. An empty one has an unknown name.
+	Programs map[string][]string
+}
+
+// PackageMentions finds packages that a tree names outside its dependency manifests, such as in a container command or a
+// setting. They can run although no first-party source imports them.
+type PackageMentions interface {
+	// Mentioned returns the keys of names of which the tree at dir mentions a name. complete is false when a part of the
+	// tree was not read.
+	Mentioned(ctx context.Context, dir string, names map[string][]string) (mentioned map[string]bool, complete bool, err error)
+}
+
+// LockedPackage is the key of DependentPackages.Locked for a normalized name. A leading v is no part of the version.
+func LockedPackage(name, version string) string {
+	return name + "@" + strings.TrimPrefix(strings.ToLower(strings.TrimSpace(version)), "v")
 }
 
 // ReachabilityRecorder runs deterministic reachability over a target and records the resulting Tier-2
@@ -1973,6 +2052,7 @@ type PyImportGraph struct {
 	ImportedModules   []string // top-level module names appearing in first-party absolute imports
 	DynamicModules    []string // top-level modules recovered from constant __import__/import_module calls
 	FirstPartyModules []string // the project's own top-level modules (import roots), for provenance
+	ExternalModules   []string // the imported and dynamic modules that the tree does not provide to an importing file
 	DynamicImports    bool     // an unresolved dynamic import or execution could load an unknown package
 	FilesScanned      int
 	// CoverageDegraded is true when some first-party source could not be fully observed (an unreadable entry,
@@ -2116,6 +2196,7 @@ type SBOMEnrichment struct {
 	ScopesRefined     int      // components re-scoped from workspace attribution (pnpm importers)
 	ChecksumsAttached int      // components given a lockfile integrity digest the generator omitted (npm/pnpm/Cargo/Pipfile)
 	Sources           []string // which manifest parsers contributed (gemfile, pnpm, maven, gradle, checksums)
+	Warnings          []string // what the enricher left out; any entry makes the inventory partial
 }
 
 // SBOMEnricher augments a generator's SBOM from dependency manifests the generator
@@ -2465,7 +2546,8 @@ type SASTAnalyzer interface {
 // SASTSourceReport is the bounded output of a deterministic SAST scan.
 //
 // Truncated means a safety cap (per-file finding budget, whole-tree finding budget, retained-source
-// budget, or an oversized line) stopped the scan, so Findings is a LOWER BOUND: a caller must not
+// budget, a source file over the size limit, or an oversized line) stopped the scan, so Findings is a LOWER
+// BOUND: a caller must not
 // read it as a clean result.
 //
 // SkippedFiles counts files the analyzer excluded by policy rather than by budget: a vendored
@@ -2478,9 +2560,14 @@ type SASTSourceReport struct {
 	Truncated    bool
 	SkippedFiles int
 	// UnscannedFiles counts files the walk reached but could not retain, because the source budget was
-	// already full. A large monorepo can hold several times the budget in source, and every rule reports
+	// already full, or because they are over the size limit (OversizedFiles). A large monorepo can hold
+	// several times the budget in source, and every rule reports
 	// nothing for the part that was never held, so the count is what makes "lower bound" actionable.
 	UnscannedFiles int
+	// OversizedFiles names the part of UnscannedFiles that is over the analyzer's size limit. A larger source
+	// budget does not help there. A vendored, minified or generated file counts in SkippedFiles instead, and a
+	// file that is not in a source language is not counted.
+	OversizedFiles UnreadablePaths
 	// SourceBudget is the retained-source budget in bytes that UnscannedFiles was measured against.
 	SourceBudget int64
 	// EntryCapReached is true when the walk stopped after visiting EntryCap tree entries. Truncated is
@@ -2650,6 +2737,12 @@ type MisconfigRawFinding struct {
 	// resources can share one authored File:Line (two overlays over one base), so storage keys on this and
 	// on Resource as well. Empty for a file scanned as written.
 	Rendered string
+	// ListItem names the object, as "namespace/name", when the file declares it as an item of a Kubernetes
+	// List. Several items can share one File:Line in a compact file or a chart template, so storage keys on
+	// this and on Resource as well. Empty for an object declared in its own document.
+	// For a Terraform rule list with several findings of one rule on a line, it names the object and field of
+	// each finding after the first, as "ingress #2 cidr_blocks".
+	ListItem string
 }
 
 // Location values for a finding on a rendered manifest.
@@ -2723,10 +2816,13 @@ type MisconfigScanReport struct {
 	// UnresolvedInputs names the configuration attributes whose effective value the scanner could not
 	// establish within its bounded evaluation contract, as "file:line: attribute". These are the places a
 	// rule saw source text rather than a value, so a clean result there means "not evaluated", not "secure".
+	// It also names each Kubernetes container field whose value has the wrong type, such as a placeholder.
 	UnresolvedInputs []string
 	// UnassessedInputs counts the inputs a rendering or parsing capability could not evaluate at all: a
 	// Kustomize overlay left unrendered because the capability is off, absent, or failed. The raw manifests
 	// behind such an input are still scanned, so this is a coverage gap rather than a lost scan.
+	// It also counts each file with a Kubernetes object or List item that could not be read, and each Kubernetes
+	// manifest with an object that took too much work to read.
 	UnassessedInputs int
 	// UnassessedReasons holds up to a few distinct reasons for UnassessedInputs, so a reader learns what to
 	// enable rather than only that something was skipped.

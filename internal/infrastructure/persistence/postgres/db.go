@@ -242,7 +242,13 @@ func MigrateLocked(ctx context.Context, dsn string) error {
 		defer cancel()
 		_, _ = db.ExecContext(releaseCtx, "SELECT pg_advisory_unlock($1)", migrationLockKey())
 	}()
-	return migrate(ctx, db)
+	if err := migrate(ctx, db); err != nil {
+		return err
+	}
+	if err := backfillProjectLists(ctx, dsn); err != nil {
+		return err
+	}
+	return nil
 }
 
 // migrationLockPoll is how often a waiting migrator retries the migration lock.
@@ -306,7 +312,17 @@ func checkDatabaseReady(ctx context.Context, queryer readinessQueryer) error {
 // CheckMigrationsReady verifies the latest state of every embedded migration is applied. Goose
 // retains down records, so the query considers only the newest row for each migration version.
 func CheckMigrationsReady(ctx context.Context, pool *pgxpool.Pool) error {
-	return checkMigrationsReady(ctx, pool)
+	if err := checkMigrationsReady(ctx, pool); err != nil {
+		return err
+	}
+	var ready bool
+	if err := pool.QueryRow(ctx, `SELECT ready FROM project_list_backfill WHERE singleton`).Scan(&ready); err != nil {
+		return fmt.Errorf("project list backfill readiness: %w", err)
+	}
+	if !ready {
+		return fmt.Errorf("project list backfill is incomplete")
+	}
+	return nil
 }
 
 type migrationReadinessQueryer interface {
@@ -565,6 +581,13 @@ func GrantRuntimePrivileges(ctx context.Context, adminDSN, runtimeDSN string, ha
 	if err := adminDB.QueryRowContext(ctx, "SELECT to_regclass('public.notification_capture_policy') IS NOT NULL").Scan(&capturePolicyInstalled); err != nil {
 		return fmt.Errorf("inspect notification capture policy: %w", err)
 	}
+	var projectListInstalled bool
+	if err := adminDB.QueryRowContext(ctx, "SELECT to_regclass('public.project_list_backfill') IS NOT NULL").Scan(&projectListInstalled); err != nil {
+		return fmt.Errorf("inspect project list backfill: %w", err)
+	}
+	if projectListInstalled {
+		statements = append(statements, "REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE project_list_backfill FROM "+quotedRole)
+	}
 	if capturePolicyInstalled {
 		statements = append(statements,
 			"REVOKE ALL ON TABLE notification_capture_policy FROM "+quotedRole,
@@ -751,9 +774,14 @@ func GrantRuntimePrivileges(ctx context.Context, adminDSN, runtimeDSN string, ha
 			"GRANT EXECUTE ON FUNCTION synapse_identity_admission_source(TEXT,TEXT,TEXT,TIMESTAMPTZ) TO "+quotedRole,
 			"GRANT EXECUTE ON FUNCTION synapse_identity_revoke_admission_source(TEXT,TEXT,TEXT,TIMESTAMPTZ) TO "+quotedRole)
 	}
+	tx, err := adminDB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin runtime privilege grant: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
 	for _, statement := range statements {
 		// #nosec G701 -- SQL is fixed apart from quoteIdentifier-escaped DSN identifiers; PostgreSQL cannot bind identifiers as parameters.
-		if _, err := adminDB.ExecContext(ctx, statement); err != nil {
+		if _, err := tx.ExecContext(ctx, statement); err != nil {
 			// ALTER ROLE and REVOKE on another role need more than schema ownership. PostgreSQL 16 lets a
 			// non-superuser alter a role only when it holds CREATEROLE and ADMIN OPTION on that role, and
 			// following the documented setup (owner role for migrations, separate runtime role, both created
@@ -769,6 +797,29 @@ func GrantRuntimePrivileges(ctx context.Context, adminDSN, runtimeDSN string, ha
 			}
 			return fmt.Errorf("grant runtime privileges: %w", err)
 		}
+	}
+	// Check after the blanket grant, so a concurrently created table cannot retain DML.
+	// PostgreSQL quotes the role as an identifier. Both tables can be absent during a phased upgrade.
+	for _, query := range []string{
+		`SELECT format('REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public.correlation_pending_detections FROM %I', $1::text)
+		 WHERE to_regclass('public.correlation_pending_detections') IS NOT NULL`,
+		`SELECT format('REVOKE ALL ON public.correlation_pending_backfill_progress FROM %I', $1::text)
+		 WHERE to_regclass('public.correlation_pending_backfill_progress') IS NOT NULL`,
+	} {
+		var revoke string
+		err := tx.QueryRowContext(ctx, query, role).Scan(&revoke)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("prepare correlation privileges: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, revoke); err != nil {
+			return fmt.Errorf("restrict correlation privileges: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit runtime privileges: %w", err)
 	}
 	return nil
 }

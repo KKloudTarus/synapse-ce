@@ -17,10 +17,44 @@ import (
 
 type CorrelationStateRepository struct{ pool *pgxpool.Pool }
 
-var _ ports.CorrelationStateStore = (*CorrelationStateRepository)(nil)
+var (
+	_ ports.CorrelationStateStore    = (*CorrelationStateRepository)(nil)
+	_ ports.CorrelationBacklogLister = (*CorrelationStateRepository)(nil)
+	_ ports.CorrelationLateProbe     = (*CorrelationStateRepository)(nil)
+)
 
 func NewCorrelationStateRepository(pool *pgxpool.Pool) *CorrelationStateRepository {
 	return &CorrelationStateRepository{pool: pool}
+}
+
+func (r *CorrelationStateRepository) MatchesDetectionSource(source *DetectionRecordRepository) bool {
+	return r != nil && r.pool != nil && source != nil && r.pool == source.pool
+}
+
+func (r *CorrelationStateRepository) HasLateCorrelationDetection(ctx context.Context, engagementID shared.ID, position correlation.SourcePosition, asOf time.Time) (bool, error) {
+	tenant, err := requireCorrelationStateTenant(ctx, engagementID)
+	if err != nil {
+		return false, err
+	}
+	if position.RecordedAt.IsZero() || position.ID.IsZero() || asOf.IsZero() {
+		return false, fmt.Errorf("%w: invalid correlation lookback", shared.ErrValidation)
+	}
+	var found bool
+	err = WithContextTenant(ctx, r.pool, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT EXISTS (
+            SELECT 1 FROM correlation_pending_detections p
+            JOIN detections d ON d.tenant_id=p.tenant_id AND d.engagement_id=p.engagement_id AND d.id=p.signal_id
+            WHERE p.tenant_id=$1 AND p.engagement_id=$2
+              AND (p.recorded_at,p.signal_id) <= ($3,$4)
+              AND (d.expires_at IS NULL OR d.expires_at > $5)
+              AND NOT EXISTS (SELECT 1 FROM correlation_assignments a
+                WHERE a.tenant_id=p.tenant_id AND a.engagement_id=p.engagement_id AND a.signal_id=p.signal_id)
+        )`, tenant.String(), engagementID.String(), position.RecordedAt, position.ID.String(), asOf).Scan(&found)
+	})
+	if err != nil {
+		return false, fmt.Errorf("probe late correlation detections: %w", err)
+	}
+	return found, nil
 }
 
 func (r *CorrelationStateRepository) LoadCorrelationState(ctx context.Context, engagementID shared.ID, ids []shared.ID, activeLimit int) (correlation.State, error) {
@@ -99,6 +133,48 @@ func (r *CorrelationStateRepository) LoadCorrelationState(ctx context.Context, e
 	}
 	if err = out.Validate(); err != nil {
 		return correlation.State{}, err
+	}
+	return out, nil
+}
+
+// correlationBacklogSQL lists stale engagements with active work or retained, unassigned detections.
+// An assignment can race the backfill, so pending rows are checked against the ledger.
+const correlationBacklogSQL = `
+WITH w AS MATERIALIZED (
+  SELECT e.id, c.updated_at, c.phase
+  FROM engagements e
+  LEFT JOIN correlation_checkpoints c ON c.tenant_id = e.tenant_id AND c.engagement_id = e.id
+  WHERE e.tenant_id = $1 AND (c.updated_at IS NULL OR c.updated_at < now() - interval '30 seconds')
+    AND (e.status NOT IN ('completed','archived') OR c.engagement_id IS NOT NULL))
+SELECT w.id FROM w
+WHERE w.phase <> '' OR EXISTS (
+  SELECT 1 FROM correlation_pending_detections p
+  JOIN detections d ON d.tenant_id=p.tenant_id AND d.engagement_id=p.engagement_id AND d.id=p.signal_id
+  WHERE p.tenant_id=$1 AND p.engagement_id=w.id
+    AND p.recorded_at < now() - interval '30 seconds'
+    AND (d.expires_at IS NULL OR d.expires_at > now())
+    AND NOT EXISTS (SELECT 1 FROM correlation_assignments a
+      WHERE a.tenant_id=p.tenant_id AND a.engagement_id=p.engagement_id AND a.signal_id=p.signal_id))
+ORDER BY w.updated_at NULLS FIRST, w.id`
+
+// ListCorrelationBacklog implements ports.CorrelationBacklogLister. The 30 seconds leave out work that a run
+// in another process is advancing and detections whose own batch is about to correlate them.
+func (r *CorrelationStateRepository) ListCorrelationBacklog(ctx context.Context) ([]shared.ID, error) {
+	tenant, ok := shared.TenantFrom(ctx)
+	if !ok || tenant.IsZero() {
+		return nil, fmt.Errorf("%w: correlation backlog requires a tenant", shared.ErrValidation)
+	}
+	var out []shared.ID
+	err := WithContextTenant(ctx, r.pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, correlationBacklogSQL, tenant.String())
+		if err != nil {
+			return err
+		}
+		out, err = pgx.CollectRows(rows, pgx.RowTo[shared.ID])
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list correlation backlog: %w", err)
 	}
 	return out, nil
 }

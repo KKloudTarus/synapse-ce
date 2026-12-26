@@ -109,6 +109,78 @@ func RangesEvaluable(ecosystem, version string, ranges []Range) bool {
 	return true
 }
 
+// RangeReadable reports whether the range says where it starts and its scheme can read every bound it names. The match
+// skips a bound it cannot read, so a version outside a range that is not readable may still be affected.
+func RangeReadable(ecosystem string, r Range) bool {
+	sc, ok := schemeFor(ecosystem, r.Type)
+	if !ok {
+		return false
+	}
+	starts := false
+	for _, e := range r.Events {
+		if !isOpenIntroduced(e.Introduced) && !sc.valid(eventBound(e)) {
+			return false
+		}
+		starts = starts || e.Introduced != ""
+	}
+	return starts
+}
+
+// BoundRelationUnresolved reports whether the version meets a range bound whose relation its scheme cannot
+// decide, such as a PyPI build compared with a bound that names a different local build (pep440_local.go).
+// Unlike RangesEvaluable it ignores ranges with no scheme or an unparseable version: it answers only "did
+// the match rest on an undecidable order", so a finding can say so.
+func BoundRelationUnresolved(ecosystem, version string, ranges []Range) bool {
+	for _, current := range ranges {
+		sc, ok := schemeFor(ecosystem, current.Type)
+		if !ok || sc.relate == nil || !sc.valid(version) {
+			continue
+		}
+		for _, e := range current.Events {
+			bound := eventBound(e)
+			if bound == "" || !sc.valid(bound) {
+				continue
+			}
+			if _, resolved := sc.relate(version, bound); !resolved {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// RangesInclude reports whether any range includes version. supported is true when at least one including
+// range has only bounds the contract can order against the version; included without supported means every
+// including range rests on an undecidable order. Each range is judged on its own, so the answer does not
+// depend on how a record groups its ranges into affected blocks.
+func RangesInclude(ecosystem, version string, ranges []Range) (included, supported bool) {
+	for _, current := range ranges {
+		single := []Range{current}
+		if !affectedRanges(ecosystem, version, single) {
+			continue
+		}
+		if !BoundRelationUnresolved(ecosystem, version, single) {
+			return true, true
+		}
+		included = true
+	}
+	return included, false
+}
+
+// FixRelation relates an installed version to a candidate fixed version with the same contract the matcher
+// uses for range bounds, so a fix and the range it closes are ordered alike. comparable is false when the
+// ecosystem has no owned ordering or either version is unparseable. resolved is false when both parse but
+// the contract cannot order them, for example a PyPI build "1.0+abd" against the fix "1.0+abc.10"; cmp is
+// then only informational. For every ecosystem without a bound contract the result equals CompareVersions.
+func FixRelation(ecosystem, installed, candidate string) (cmp int, comparable, resolved bool) {
+	sc, ok := schemeFor(ecosystem, "ECOSYSTEM")
+	if !ok || !sc.valid(installed) || !sc.valid(candidate) {
+		return 0, false, false
+	}
+	cmp, resolved = sc.relation(installed, candidate)
+	return cmp, true, resolved
+}
+
 // eventBound returns the version an event names, or "" for none, including the open start.
 func eventBound(e Event) string {
 	switch {
@@ -130,6 +202,7 @@ func eventBound(e Event) string {
 // ecosystem has an owned comparator, ecosystem-CANONICAL equality, so a PyPI advisory listing "1.0"
 // matches a "1.0.0" component (PEP 440 trailing zeros), Maven folds qualifiers, and so on. An empty or
 // comparator-less ecosystem falls back to the exact token match only (fail-closed, no guessed order).
+// A RubyGems entry that names a platform does not match another platform's build (rubygems_platform.go).
 func AffectedVersionList(ecosystem, version string, versions []string) bool {
 	if version == "" {
 		return false
@@ -141,6 +214,9 @@ func AffectedVersionList(ecosystem, version string, versions []string) bool {
 		// trailing zeros), Maven folds qualifiers, etc. — instead of only the raw string form.
 		if normalizeVersionToken(x) == v {
 			return true
+		}
+		if ecosystem == "RubyGems" && !gemEntryCovers(normalizeVersionToken(x), v) {
+			continue
 		}
 		if cmp, ok := CompareVersions(ecosystem, version, x); ok && cmp == 0 {
 			return true
@@ -242,6 +318,17 @@ func CompareVersions(ecosystem, left, right string) (int, bool) {
 		return 0, false
 	}
 	return sc.compare(left, right), true
+}
+
+// OrderVersions is the total order CompareVersions refines: versions it calls equal but that differ in a PyPI
+// local segment are ordered by PEP 440, so "1.0+abc.9" sorts before "1.0+abc.10". Use it to sort versions,
+// never to decide whether one version is affected or fixed.
+func OrderVersions(ecosystem, left, right string) (int, bool) {
+	sc, ok := schemeFor(ecosystem, "ECOSYSTEM")
+	if !ok || !sc.valid(left) || !sc.valid(right) {
+		return 0, false
+	}
+	return sc.sortOrder(left, right), true
 }
 
 // affectedRanges reports whether version falls in any of the advisory's ranges, each matched with its

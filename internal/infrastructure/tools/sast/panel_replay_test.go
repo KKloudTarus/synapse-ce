@@ -33,6 +33,13 @@ var panelReplayFixture = []panelReplayCase{
 	// but the python-os-system hotspot reports every os.system call. Only when no rule does, want becomes
 	// DecisionNotFlagged.
 	{"python/cmd_quoted.py", "CWE-78", sastbench.LabelNegative, sastbench.DecisionFlagged, "import os\nimport shlex\nfrom flask import request\n\n\ndef listing():\n    directory = request.args.get(\"dir\")\n    os.system(\"ls \" + shlex.quote(directory))\n"},
+	// Argument injection through a quoted operand. shlex.quote keeps the shell from splitting the value, but
+	// git still parses a value such as `--upload-pack=...` as an option, so the quoted operand after `clone`
+	// is reported as CWE-88, as is each non-constant element of shlex.join.
+	{"python/argopt_unsafe.py", "CWE-88", sastbench.LabelPositive, sastbench.DecisionFlagged, "import os\nimport shlex\nfrom flask import request\n\n\ndef clone():\n    url = request.args.get(\"url\")\n    os.system(\"git clone \" + shlex.quote(url))\n"},
+	{"python/argopt_join_unsafe.py", "CWE-88", sastbench.LabelPositive, sastbench.DecisionFlagged, "import shlex\nimport subprocess\nfrom flask import request\n\n\ndef clone():\n    url = request.args.get(\"url\")\n    subprocess.run(shlex.join([\"git\", \"clone\", url]), shell=True, check=True)\n"},
+	// `--` ends option parsing, so the same quoted operand can only be a repository argument.
+	{"python/argopt_safe.py", "CWE-88", sastbench.LabelNegative, sastbench.DecisionNotFlagged, "import shlex\nimport subprocess\nfrom flask import request\n\n\ndef clone():\n    url = request.args.get(\"url\")\n    subprocess.run(\"git clone -- \" + shlex.quote(url), shell=True, check=True)\n"},
 	{"python/hash_unsafe.py", "CWE-327", sastbench.LabelPositive, sastbench.DecisionFlagged, "import hashlib\n\n\ndef fingerprint(data):\n    return hashlib.md5(data).hexdigest()\n"},
 	{"python/hash_safe.py", "CWE-327", sastbench.LabelNegative, sastbench.DecisionNotFlagged, "import hashlib\n\n\ndef fingerprint(data):\n    return hashlib.sha256(data).hexdigest()\n"},
 	{"python/hash_nonsecurity.py", "CWE-327", sastbench.LabelNegative, sastbench.DecisionNotFlagged, "import hashlib\n\n\ndef cache_key(data):\n    return hashlib.md5(data, usedforsecurity=False).hexdigest()\n"},

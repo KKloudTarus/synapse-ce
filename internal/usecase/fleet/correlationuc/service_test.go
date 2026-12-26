@@ -110,7 +110,7 @@ func rec(id, host string, at time.Time) detection.Record {
 func newSvc(t *testing.T, dets []detection.Record, reassessor RiskReassessor) (*Service, *fakeAudit) {
 	t.Helper()
 	audit := &fakeAudit{}
-	service, err := NewService(fakeDetections{recs: dets}, memory.NewDetectionProvenanceStore(), memory.NewEndpointTimelineStore(), memory.NewCorrelationStateStore(), &fakeIncidents{}, reassessor, correlation.Config{Window: time.Hour, AllowedLateness: time.Minute, MaxPerIncident: 50}, audit, func() time.Time { return time.Unix(1_700_000_100, 0).UTC() })
+	service, err := newTestService(fakeDetections{recs: dets}, memory.NewDetectionProvenanceStore(), memory.NewEndpointTimelineStore(), memory.NewCorrelationStateStore(), &fakeIncidents{}, reassessor, correlation.Config{Window: time.Hour, AllowedLateness: time.Minute, MaxPerIncident: 50}, audit, func() time.Time { return time.Unix(1_700_000_100, 0).UTC() })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +179,7 @@ func TestCorrelationSnapshotIsIndependentOfSourceOrderAndPageSize(t *testing.T) 
 		}
 		source := &mutableDetections{recs: []detection.Record{right, left}}
 		recorder := &fakeIncidents{}
-		svc, err := NewService(source, memory.NewDetectionProvenanceStore(), memory.NewEndpointTimelineStore(), memory.NewCorrelationStateStore(), recorder, nil, correlation.Config{Window: time.Hour, AllowedLateness: 3 * time.Hour, MaxPerIncident: 10, PageSize: pageSize}, &fakeAudit{}, func() time.Time { return base.Add(4 * time.Hour) })
+		svc, err := newTestService(source, memory.NewDetectionProvenanceStore(), memory.NewEndpointTimelineStore(), memory.NewCorrelationStateStore(), recorder, nil, correlation.Config{Window: time.Hour, AllowedLateness: 3 * time.Hour, MaxPerIncident: 10, PageSize: pageSize}, &fakeAudit{}, func() time.Time { return base.Add(4 * time.Hour) })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -225,7 +225,7 @@ func TestCorrelationSnapshotExcludesConcurrentDetectionUntilNextSnapshot(t *test
 	source := &mutableDetections{recs: []detection.Record{rec("d1", "host-1", base)}}
 	source.recs[0].RecordedAt = base
 	recorder := &fakeIncidents{}
-	svc, err := NewService(source, memory.NewDetectionProvenanceStore(), memory.NewEndpointTimelineStore(), memory.NewCorrelationStateStore(), recorder, nil, correlation.Config{Window: time.Hour, MaxPerIncident: 10, PageSize: 1}, &fakeAudit{}, func() time.Time { return base.Add(time.Hour) })
+	svc, err := newTestService(source, memory.NewDetectionProvenanceStore(), memory.NewEndpointTimelineStore(), memory.NewCorrelationStateStore(), recorder, nil, correlation.Config{Window: time.Hour, MaxPerIncident: 10, PageSize: 1}, &fakeAudit{}, func() time.Time { return base.Add(time.Hour) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +249,9 @@ func TestCorrelationSnapshotExcludesConcurrentDetectionUntilNextSnapshot(t *test
 	}
 }
 
-func TestCorrelationFanoutSaturationDoesNotAdvanceMaterialization(t *testing.T) {
+// A detection over its own reference limit does not freeze the snapshot: the detection signal is
+// staged without its timeline, and the source cursor moves past it.
+func TestCorrelationFanoutOverDetectionLimitStillAdvancesMaterialization(t *testing.T) {
 	base := time.Unix(1_700_000_000, 0).UTC()
 	ctx := testCtx()
 	provenance := memory.NewDetectionProvenanceStore()
@@ -261,7 +263,7 @@ func TestCorrelationFanoutSaturationDoesNotAdvanceMaterialization(t *testing.T) 
 		t.Fatal(err)
 	}
 	state, recorder := memory.NewCorrelationStateStore(), &fakeIncidents{}
-	svc, err := NewService(fakeDetections{recs: []detection.Record{record}}, provenance, memory.NewEndpointTimelineStore(), state, recorder, nil, correlation.Config{Window: time.Hour, MaxPerIncident: 10, MaxTimelineRefsPerDetection: 1, MaxTimelineRefsPerPage: 1}, &fakeAudit{}, func() time.Time { return base.Add(time.Hour) })
+	svc, err := newTestService(fakeDetections{recs: []detection.Record{record}}, provenance, memory.NewEndpointTimelineStore(), state, recorder, nil, correlation.Config{Window: time.Hour, MaxPerIncident: 10, MaxTimelineRefsPerDetection: 1, MaxTimelineRefsPerPage: 1}, &fakeAudit{}, func() time.Time { return base.Add(time.Hour) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -272,12 +274,17 @@ func TestCorrelationFanoutSaturationDoesNotAdvanceMaterialization(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.CorrelateEngagement(ctx, "operator", "eng-1"); !errors.Is(err, shared.ErrSaturated) {
-		t.Fatalf("fanout saturation error=%v", err)
+	result, err := svc.CorrelateEngagement(ctx, "operator", "eng-1")
+	if err != nil || result.Phase != correlation.PhaseConsume || !result.HasMore {
+		t.Fatalf("over-limit detection must not stop materialization: result=%+v err=%v", result, err)
 	}
 	after, err := state.LoadCorrelationState(ctx, "eng-1", nil, 10)
-	if err != nil || after.Checkpoint != before.Checkpoint || len(recorder.events) != 0 {
-		t.Fatalf("fanout saturation mutated state=%+v before=%+v events=%+v err=%v", after.Checkpoint, before.Checkpoint, recorder.events, err)
+	if err != nil || after.Checkpoint.Revision != before.Checkpoint.Revision+1 || after.Checkpoint.SourceCursor.ID != record.ID || len(recorder.events) != 0 {
+		t.Fatalf("materialization state=%+v before=%+v events=%+v err=%v", after.Checkpoint, before.Checkpoint, recorder.events, err)
+	}
+	staged, more, err := state.ListStagedCorrelationSignals(ctx, "eng-1", after.Checkpoint.Snapshot, correlation.SignalPosition{}, 10)
+	if err != nil || more || len(staged) != 1 || staged[0].ID != record.ID || staged[0].Timeline != nil {
+		t.Fatalf("staged=%+v more=%v err=%v, want only the detection signal", staged, more, err)
 	}
 }
 
@@ -289,7 +296,7 @@ func TestCorrelationActiveSessionEvictionMakesTerminalForwardProgress(t *testing
 	}
 	recorder := &fakeIncidents{}
 	state := memory.NewCorrelationStateStore()
-	svc, err := NewService(fakeDetections{recs: records}, memory.NewDetectionProvenanceStore(), memory.NewEndpointTimelineStore(), state, recorder, nil, correlation.Config{Window: time.Hour, MaxPerIncident: 10, PageSize: 1, MaxActiveSessions: 1}, &fakeAudit{}, func() time.Time { return base.Add(time.Hour) })
+	svc, err := newTestService(fakeDetections{recs: records}, memory.NewDetectionProvenanceStore(), memory.NewEndpointTimelineStore(), state, recorder, nil, correlation.Config{Window: time.Hour, MaxPerIncident: 10, PageSize: 1, MaxActiveSessions: 1}, &fakeAudit{}, func() time.Time { return base.Add(time.Hour) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -312,7 +319,7 @@ func TestCorrelationActiveSessionEvictionMakesTerminalForwardProgress(t *testing
 	}
 }
 
-func TestSignalsLoadsOnlyCausalTimelineAndRejectsContradictions(t *testing.T) {
+func TestSignalsLoadsOnlyCausalTimelineAndLeavesOutContradictions(t *testing.T) {
 	ctx := testCtx()
 	base := time.Unix(1_700_000_000, 0).UTC()
 	records := []detection.Record{{ID: "d1", AgentID: "agent-1", AssetID: "asset-1", Detection: detection.Detection{HostID: "host-1", Observed: base, Severity: shared.SeverityHigh, RuleID: "r"}}}
@@ -328,7 +335,7 @@ func TestSignalsLoadsOnlyCausalTimelineAndRejectsContradictions(t *testing.T) {
 	if err := timeline.AppendTimeline(ctx, entries); err != nil {
 		t.Fatal(err)
 	}
-	svc, err := NewService(fakeDetections{recs: records}, provenance, timeline, memory.NewCorrelationStateStore(), &fakeIncidents{}, nil, correlation.Config{Window: time.Hour, MaxPerIncident: 10}, &fakeAudit{}, func() time.Time { return base.Add(time.Minute) })
+	svc, err := newTestService(fakeDetections{recs: records}, provenance, timeline, memory.NewCorrelationStateStore(), &fakeIncidents{}, nil, correlation.Config{Window: time.Hour, MaxPerIncident: 10}, &fakeAudit{}, func() time.Time { return base.Add(time.Minute) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -345,8 +352,9 @@ func TestSignalsLoadsOnlyCausalTimelineAndRejectsContradictions(t *testing.T) {
 	if err := timeline.AppendTimeline(ctx, entries[:1]); err != nil {
 		t.Fatal(err)
 	}
-	svc.timeline = timeline
-	if _, err := svc.sourceSignals(ctx, "eng-1", records); err == nil {
-		t.Fatal("wrong timeline agent must fail closed")
+	svc.timeline, svc.state = timeline, memory.NewCorrelationStateStore()
+	part, err := svc.sourceSignals(ctx, "eng-1", base, records)
+	if err != nil || len(part.signals) != 1 || part.signals[0].ID != "d1" || len(part.skipped) != 1 || part.skipped[0].reason != skipContradictory {
+		t.Fatalf("event of another agent: part=%+v err=%v, want only the detection signal and one skip", part, err)
 	}
 }

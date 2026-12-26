@@ -16,6 +16,8 @@ import (
 
 	"github.com/KKloudTarus/synapse-ce/internal/adapter/mcpserver"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/dastactive"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/dastchecks"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/file"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/memory"
 	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/postgres"
@@ -27,6 +29,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/platform/logging"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/agenttools"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/analysis"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/dastworkflow"
 	evidenceuc "github.com/KKloudTarus/synapse-ce/internal/usecase/evidence"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
@@ -161,17 +164,26 @@ func buildCatalog(findingRepo ports.FindingRepository, evidenceStore ports.Evide
 	for _, t := range recontools.Registry() {
 		reconToolList = append(reconToolList, t)
 	}
-	catalog, err := agenttools.New(findingRepo, evidenceStore, reconToolList, auditLog, clock, ids)
+	evidenceSvc, err := evidenceuc.NewService(evidenceStore, nil, auditLog, clock, ids)
+	if err != nil {
+		return nil, false, fmt.Errorf("evidence service: %w", err)
+	}
+	// A client reads DAST findings held to their stored proof, as in the findings list.
+	proofReviewer, err := dastworkflow.NewProofReviewer(evidenceSvc, dastchecks.NewEvaluator(), dastactive.Verifier{})
+	if err != nil {
+		return nil, false, fmt.Errorf("DAST proof reviewer: %w", err)
+	}
+	dastFindings, err := dastworkflow.NewFindingPresenter(judgmentStore, proofReviewer)
+	if err != nil {
+		return nil, false, fmt.Errorf("DAST finding presenter: %w", err)
+	}
+	catalog, err := agenttools.New(dastFindings.Reviewed(findingRepo), evidenceStore, reconToolList, auditLog, clock, ids)
 	if err != nil {
 		return nil, false, err
 	}
 	idempotentAudit, ok := auditLog.(ports.IdempotentAuditLogger)
 	if !ok {
 		return catalog, false, nil
-	}
-	evidenceSvc, err := evidenceuc.NewService(evidenceStore, nil, auditLog, clock, ids)
-	if err != nil {
-		return nil, false, fmt.Errorf("evidence service: %w", err)
 	}
 	analysisSvc, err := analysis.NewService(judgmentStore, evidenceSvc, idempotentAudit, clock, ids)
 	if err != nil {

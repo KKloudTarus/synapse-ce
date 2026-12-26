@@ -3,6 +3,7 @@
 package astwalk
 
 import (
+	"bytes"
 	"math"
 	"math/big"
 	"path/filepath"
@@ -178,6 +179,7 @@ func pythonFindings(root *sitter.Node, src []byte, rel string) []QualityFinding 
 	var out []QualityFinding
 	imports := map[string]*sitter.Node{}
 	exported := exportedNames(root, src)
+	nonUTF8 := pythonDeclaresNonUTF8(src)
 	stack := []*sitter.Node{root}
 	for len(stack) > 0 {
 		n := stack[len(stack)-1]
@@ -269,7 +271,7 @@ func pythonFindings(root *sitter.Node, src []byte, rel string) []QualityFinding 
 				out = append(out, pythonFinding("return-finally", n, rel))
 			}
 		case "dictionary":
-			if key := duplicateLiteralKey(n, src); key != nil {
+			if key := duplicateLiteralKey(n, src, nonUTF8); key != nil {
 				out = append(out, pythonRangeFinding("duplicate-dict", key, rel))
 			}
 		case "assert_statement":
@@ -470,8 +472,8 @@ func controlInFinally(n *sitter.Node, src []byte) bool {
 
 // duplicateLiteralKey returns the first key in dictionary n whose literal value repeats an earlier key, so
 // a finding can point at the entry that overwrites the earlier value. It returns nil when no literal key
-// repeats.
-func duplicateLiteralKey(n *sitter.Node, src []byte) *sitter.Node {
+// repeats. nonUTF8 reports that the file declares a source encoding other than UTF-8.
+func duplicateLiteralKey(n *sitter.Node, src []byte, nonUTF8 bool) *sitter.Node {
 	seen := map[string]bool{}
 	for i := 0; i < int(n.NamedChildCount()); i++ {
 		pair := n.NamedChild(i)
@@ -482,7 +484,7 @@ func duplicateLiteralKey(n *sitter.Node, src []byte) *sitter.Node {
 		if key == nil {
 			continue
 		}
-		canonical, ok := canonicalLiteralKey(strings.TrimSpace(key.Content(src)))
+		canonical, ok := canonicalLiteralKeyNode(key, src, nonUTF8)
 		if !ok {
 			continue
 		}
@@ -513,9 +515,332 @@ func canonicalLiteralKey(s string) (string, bool) {
 	return "", false
 }
 
+// canonicalLiteralKeyNode evaluates a parsed dictionary key node: it unwraps grouping and nested unary
+// numeric signs (tracking minus parity and whether any sign occurred), folds signs into booleans and
+// numbers, and decodes supported text literals. Signed text and signed None raise TypeError in Python,
+// so they stay unclassified; unsupported or malformed expressions are never guessed.
+func canonicalLiteralKeyNode(n *sitter.Node, src []byte, nonUTF8 bool) (string, bool) {
+	canonical, ok := pythonKeyNode(n, src, false, false)
+	// Literal text bytes are read as UTF-8, so a file declaring another encoding compares text keys
+	// by exact spelling only.
+	if ok && nonUTF8 && strings.HasPrefix(canonical, "string:") {
+		return canonicalPythonStringSourceKey(n, src)
+	}
+	return canonical, ok
+}
+
+// pythonDeclaresNonUTF8 reports a PEP 263 encoding declaration on line 1 or 2 naming an encoding
+// other than UTF-8.
+func pythonDeclaresNonUTF8(src []byte) bool {
+	lines := bytes.SplitN(src, []byte("\n"), 3)
+	for _, line := range lines[:min(2, len(lines))] {
+		if m := pythonCodingRE.FindSubmatch(line); m != nil {
+			enc := strings.ReplaceAll(strings.ToLower(string(m[1])), "_", "-")
+			return enc != "utf-8" && enc != "utf8"
+		}
+	}
+	return false
+}
+
+func pythonKeyNode(n *sitter.Node, src []byte, neg, signed bool) (string, bool) {
+	if n == nil || n.HasError() {
+		return "", false
+	}
+	switch n.Type() {
+	case "parenthesized_expression":
+		if n.NamedChildCount() != 1 {
+			return "", false
+		}
+		return pythonKeyNode(n.NamedChild(0), src, neg, signed)
+	case "unary_operator":
+		if n.NamedChildCount() != 1 || n.ChildCount() < 2 {
+			return "", false
+		}
+		op := n.Child(0)
+		if op == nil {
+			return "", false
+		}
+		switch op.Type() {
+		case "+":
+			return pythonKeyNode(n.NamedChild(0), src, neg, true)
+		case "-":
+			return pythonKeyNode(n.NamedChild(0), src, !neg, true)
+		default:
+			return "", false
+		}
+	case "string":
+		if signed {
+			return "", false // +/-'a' raises TypeError in Python; never a replaced key
+		}
+		if canonical, ok := canonicalPythonStringKey(n, src); ok {
+			return canonical, true
+		}
+		return canonicalPythonStringSourceKey(n, src)
+	case "concatenated_string":
+		if signed {
+			return "", false
+		}
+		// Adjacent literals join after each part is decoded under its own prefix: 'a' r'\x' == 'a\\x'.
+		var b strings.Builder
+		for i := 0; i < int(n.NamedChildCount()); i++ {
+			part, ok := canonicalPythonStringKey(n.NamedChild(i), src)
+			if !ok {
+				return canonicalPythonStringSourceKey(n, src)
+			}
+			b.WriteString(strings.TrimPrefix(part, "string:"))
+		}
+		return "string:" + b.String(), true
+	case "integer", "float":
+		text := strings.TrimSpace(n.Content(src))
+		if neg {
+			text = "-" + text
+		}
+		v, ok := pythonNumberKey(text)
+		if !ok {
+			return "", false
+		}
+		return "number:" + v, true
+	case "true", "false":
+		canonical, ok := canonicalLiteralKey(strings.TrimSpace(n.Content(src)))
+		if !ok {
+			return "", false
+		}
+		if !neg {
+			return canonical, true
+		}
+		// A signed bool is a number: -True is -1, +False is 0.
+		v, ok := pythonNumberKey("-" + strings.TrimPrefix(canonical, "number:"))
+		if !ok {
+			return "", false
+		}
+		return "number:" + v, true
+	case "none":
+		if signed {
+			return "", false // +None and -None raise TypeError in Python; never a replaced key
+		}
+		return canonicalLiteralKey(strings.TrimSpace(n.Content(src)))
+	}
+	return "", false
+}
+
+// canonicalPythonStringKey decodes a supported text literal key: no prefix or one of r/R/u/U, with
+// matching single, double, triple-single or triple-double quotes, decoded the same way either way.
+// Bytes, f-strings and interpolation never decode as text; undecodable text falls back to
+// canonicalPythonStringSourceKey. Unlike decodeSimplePyString in python_facts_cgo.go (deliberately
+// conservative for field sensitivity), this decoder evaluates dictionary keys and must not be
+// unified with it.
+func canonicalPythonStringKey(n *sitter.Node, src []byte) (string, bool) {
+	var start, end *sitter.Node
+	for i := 0; i < int(n.NamedChildCount()); i++ {
+		ch := n.NamedChild(i)
+		switch ch.Type() {
+		case "string_start":
+			start = ch
+		case "string_end":
+			end = ch
+		}
+	}
+	if start == nil || end == nil {
+		return "", false
+	}
+	startText := start.Content(src)
+	if len(startText) < 1 {
+		return "", false
+	}
+	quote := startText[len(startText)-1]
+	if quote != '\'' && quote != '"' {
+		return "", false
+	}
+	// Triple-quoted keys keep the same decoded value as their single-quoted spelling, so the
+	// quote text itself (""" or ''') must match on both sides.
+	quoteLen := 1
+	if len(startText) >= 3 && startText[len(startText)-2] == quote && startText[len(startText)-3] == quote {
+		quoteLen = 3
+	}
+	if end.Content(src) != startText[len(startText)-quoteLen:] {
+		return "", false
+	}
+	prefix := startText[:len(startText)-quoteLen]
+	raw := false
+	switch prefix {
+	case "":
+	case "r", "R":
+		raw = true
+	case "u", "U":
+	default:
+		return "", false
+	}
+	var b strings.Builder
+	for i := 0; i < int(n.NamedChildCount()); i++ {
+		ch := n.NamedChild(i)
+		switch ch.Type() {
+		case "string_start", "string_end":
+			continue
+		case "string_content", "escape_sequence":
+			// The tokenizer reads CRLF and CR line breaks as "\n" before decoding, raw or not.
+			text := pythonSourceNewlines.Replace(ch.Content(src))
+			if raw {
+				b.WriteString(text)
+				continue
+			}
+			decoded, ok := decodePythonStringEscapes(text)
+			if !ok {
+				return "", false
+			}
+			b.WriteString(decoded)
+		default:
+			return "", false // interpolation, format specifier or composite content
+		}
+	}
+	return "string:" + b.String(), true
+}
+
+// canonicalPythonStringSourceKey keeps the exact source spelling of a text key that cannot be decoded
+// (malformed or unsupported escapes, or adjacent literals with such a part or a bytes or f-string
+// part) when the source starts and ends with the same quote character, as canonicalLiteralKey
+// accepted before evaluation. It uses a separate
+// namespace, so identical spellings still match while a source key never equals a decoded text key.
+// Signed text stays unclassified (rejected before this call), as do standalone bytes and f-string
+// literals, which do not start with a quote. Only interpolated parts exclude a text key.
+func canonicalPythonStringSourceKey(n *sitter.Node, src []byte) (string, bool) {
+	text := strings.TrimSpace(n.Content(src))
+	if len(text) < 2 || (text[0] != '\'' && text[0] != '"') || text[len(text)-1] != text[0] {
+		return "", false
+	}
+	if pythonStringHasInterpolation(n) {
+		return "", false
+	}
+	return "source:" + text, true
+}
+
+// pythonStringHasInterpolation reports a nested interpolation or format specifier, such as an
+// f-string placeholder. Only interpolated parts are excluded; non-interpolated f-string or bytes
+// parts inside adjacent literals still match their identical source spelling.
+func pythonStringHasInterpolation(n *sitter.Node) bool {
+	stack := []*sitter.Node{n}
+	for len(stack) > 0 {
+		c := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if c.Type() == "interpolation" || c.Type() == "format_specifier" {
+			return true
+		}
+		for i := 0; i < int(c.ChildCount()); i++ {
+			stack = append(stack, c.Child(i))
+		}
+	}
+	return false
+}
+
+// decodePythonStringEscapes decodes the common Python string escapes in one non-raw string content.
+// Unknown escapes keep their backslash verbatim, while named escapes, incomplete escapes and
+// out-of-range code points are rejected so no replacement character or guessed value is produced.
+func decodePythonStringEscapes(s string) (string, bool) {
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		if s[i] != '\\' {
+			b.WriteByte(s[i])
+			i++
+			continue
+		}
+		if i+1 >= len(s) {
+			return "", false
+		}
+		e := s[i+1]
+		switch e {
+		case '\\':
+			b.WriteByte('\\')
+			i += 2
+		case '\'':
+			b.WriteByte('\'')
+			i += 2
+		case '"':
+			b.WriteByte('"')
+			i += 2
+		case 'a':
+			b.WriteByte('\a')
+			i += 2
+		case 'b':
+			b.WriteByte('\b')
+			i += 2
+		case 'f':
+			b.WriteByte('\f')
+			i += 2
+		case 'n':
+			b.WriteByte('\n')
+			i += 2
+		case 'r':
+			b.WriteByte('\r')
+			i += 2
+		case 't':
+			b.WriteByte('\t')
+			i += 2
+		case 'v':
+			b.WriteByte('\v')
+			i += 2
+		case '\n':
+			i += 2
+		case '\r':
+			if i+2 < len(s) && s[i+2] == '\n' {
+				i += 3
+			} else {
+				i += 2
+			}
+		case 'x', 'u', 'U':
+			width := 2
+			if e == 'u' {
+				width = 4
+			} else if e == 'U' {
+				width = 8
+			}
+			if i+2+width > len(s) {
+				return "", false
+			}
+			digits := s[i+2 : i+2+width]
+			// ParseUint with base 16 also rejects signs and underscores; the width check above keeps
+			// the escape to exactly 2/4/8 digits.
+			v64, err := strconv.ParseUint(digits, 16, 32)
+			if err != nil {
+				return "", false
+			}
+			v := uint32(v64)
+			if e != 'x' && (v > 0x10FFFF || (v >= 0xD800 && v <= 0xDFFF)) {
+				return "", false
+			}
+			b.WriteRune(rune(v))
+			i += 2 + width
+		case 'N':
+			return "", false
+		default:
+			if e >= '0' && e <= '7' {
+				j := i + 1
+				end := j + 3
+				if end > len(s) {
+					end = len(s)
+				}
+				for j < end && s[j] >= '0' && s[j] <= '7' {
+					j++
+				}
+				var v rune
+				for _, d := range []byte(s[i+1 : j]) {
+					v = v*8 + rune(d-'0')
+				}
+				b.WriteRune(v)
+				i = j
+			} else {
+				b.WriteByte('\\')
+				b.WriteByte(e)
+				i += 2
+			}
+		}
+	}
+	return b.String(), true
+}
+
 var (
-	pythonDecimalIntRE  = regexp.MustCompile(`^[0-9](?:_?[0-9])*$`)
-	pythonPrefixedIntRE = map[byte]*regexp.Regexp{
+	pythonCodingRE       = regexp.MustCompile(`^[ \t\f]*#.*?coding[:=][ \t]*([-\w.]+)`)
+	pythonSourceNewlines = strings.NewReplacer("\r\n", "\n", "\r", "\n")
+	pythonDecimalIntRE   = regexp.MustCompile(`^[0-9](?:_?[0-9])*$`)
+	pythonPrefixedIntRE  = map[byte]*regexp.Regexp{
 		'x': regexp.MustCompile(`^(?:_?[0-9a-fA-F])+$`),
 		'o': regexp.MustCompile(`^(?:_?[0-7])+$`),
 		'b': regexp.MustCompile(`^(?:_?[01])+$`),

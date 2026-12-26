@@ -82,6 +82,9 @@ func (s *overviewAnalysisStoreSpy) LatestForProjects(_ context.Context, tenantID
 	}
 	return s.latest, nil
 }
+func (s *overviewAnalysisStoreSpy) Latest(context.Context, shared.ID, shared.ID, string) (projectanalysis.Analysis, error) {
+	panic("unexpected Latest")
+}
 func (s *overviewAnalysisStoreSpy) List(context.Context, shared.ID, shared.ID, string, int, time.Time, shared.ID) ([]projectanalysis.Analysis, bool, error) {
 	panic("unexpected List")
 }
@@ -213,12 +216,117 @@ func TestOverviewMapsUnavailableAndNotApplicableMetrics(t *testing.T) {
 	assertRatingUnavailable(t, got.NewCode.Security, ReasonRatingNotAvailable)
 	assertRatingUnavailable(t, got.NewCode.Maintainability, ReasonChangedLineMetricsNotAvailable)
 	assertPercentageUnavailable(t, got.Overall.Coverage, MetricNotApplicable, ReasonNoExecutableLines)
-	assertPercentageUnavailable(t, got.Overall.Duplications, MetricNotApplicable, ReasonDuplicationNotAvailable)
+	// No duplication report was supplied (no duplication_density in the snapshot): unavailable, as the gate
+	// and Measures show it, not "not applicable".
+	assertPercentageUnavailable(t, got.Overall.Duplications, MetricUnavailable, ReasonDuplicationNotAvailable)
 	if got.Gate == nil || got.Gate.Status != OverviewGatePassed || len(got.Gate.FailedConditions) != 0 {
 		t.Fatalf("gate=%+v", got.Gate)
 	}
 	if got.LatestAnalysis == nil || !got.LatestAnalysis.NewCode.FirstAnalysis || got.LatestAnalysis.NewCode.HasBaseline || got.LatestAnalysis.NewCode.BaselineAnalysisID != nil {
 		t.Fatalf("period=%+v", got.LatestAnalysis)
+	}
+}
+
+// The New Code lens reads the same stored snapshot the gate evaluates. A measured value, including a
+// measured zero, is available; an absent key keeps the changed-line reason; a stored value outside 0-100 is
+// rejected as corrupt evidence rather than shown.
+func TestOverviewNewCodeLensReadsStoredMeasures(t *testing.T) {
+	base := func(measures qualitygate.Snapshot) projectanalysis.Analysis {
+		return projectanalysis.Analysis{
+			ID: "analysis-1", ProjectID: "p1", CreatedAt: time.Unix(1, 0),
+			Rating:      rating.Report{Security: rating.GradeA, Reliability: rating.GradeA, Maintainability: rating.GradeA},
+			NewCode:     projectanalysis.NewCode{Rating: projectanalysis.NewCodeRating{Security: rating.GradeA, Reliability: rating.GradeA}},
+			Coverage:    &measure.CoverageReport{CoveredLines: 90, TotalLines: 100},
+			Duplication: measure.DuplicationReport{DuplicatedLines: 20, TotalLines: 100},
+			Measures:    measures,
+			Gate:        qualitygate.Result{Passed: true},
+		}
+	}
+	type want struct {
+		available bool
+		value     float64
+	}
+	tests := []struct {
+		name        string
+		measures    qualitygate.Snapshot
+		coverage    want
+		duplication want
+	}{
+		{name: "both measured", measures: qualitygate.Snapshot{qualitygate.MetricNewCoverage: 100, qualitygate.MetricNewDuplication: 50},
+			coverage: want{true, 100}, duplication: want{true, 50}},
+		{name: "measured zero", measures: qualitygate.Snapshot{qualitygate.MetricNewCoverage: 0, qualitygate.MetricNewDuplication: 0},
+			coverage: want{true, 0}, duplication: want{true, 0}},
+		{name: "coverage only", measures: qualitygate.Snapshot{qualitygate.MetricNewCoverage: 37.5},
+			coverage: want{true, 37.5}, duplication: want{false, 0}},
+		{name: "duplication only", measures: qualitygate.Snapshot{qualitygate.MetricNewDuplication: 12.5},
+			coverage: want{false, 0}, duplication: want{true, 12.5}},
+		{name: "both absent", measures: qualitygate.Snapshot{qualitygate.MetricCoveragePct: 90, qualitygate.MetricDuplicationPct: 20},
+			coverage: want{false, 0}, duplication: want{false, 0}},
+		{name: "no snapshot", measures: nil, coverage: want{false, 0}, duplication: want{false, 0}},
+	}
+	check := func(t *testing.T, label string, got PercentageMetric, w want) {
+		t.Helper()
+		if w.available {
+			if got.Availability != MetricAvailable || got.Value == nil || *got.Value != w.value || got.UnavailableReason != nil {
+				t.Fatalf("%s = %+v, want available %v", label, got, w.value)
+			}
+			return
+		}
+		assertPercentageUnavailable(t, got, MetricUnavailable, ReasonChangedLineMetricsNotAvailable)
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := analyzedOverview(overviewTestProject(), base(tc.measures))
+			if err != nil {
+				t.Fatal(err)
+			}
+			check(t, "new-code coverage", got.NewCode.Coverage, tc.coverage)
+			check(t, "new-code duplication", got.NewCode.Duplications, tc.duplication)
+			// The overall lens keeps its own report-derived values whatever the snapshot holds.
+			assertPercentageAvailable(t, got.Overall.Coverage, 90)
+			assertPercentageAvailable(t, got.Overall.Duplications, 20)
+		})
+	}
+	for _, metric := range []string{qualitygate.MetricNewCoverage, qualitygate.MetricNewDuplication} {
+		if _, err := analyzedOverview(overviewTestProject(), base(qualitygate.Snapshot{metric: 150})); err == nil {
+			t.Fatalf("%s = 150 was accepted, want a corrupt-evidence error", metric)
+		}
+	}
+}
+
+// A duplication report with no eligible code lines is a measured 0 on the Overview, the value the gate
+// snapshot records; a missing report stays unavailable; a nonzero density keeps its value.
+func TestOverviewOverallDuplicationMatchesTheGate(t *testing.T) {
+	base := func(report measure.DuplicationReport, measures qualitygate.Snapshot) projectanalysis.Analysis {
+		return projectanalysis.Analysis{
+			ID: "analysis-1", ProjectID: "p1", CreatedAt: time.Unix(1, 0),
+			Rating:      rating.Report{Security: rating.GradeA, Reliability: rating.GradeA, Maintainability: rating.GradeA},
+			NewCode:     projectanalysis.NewCode{Rating: projectanalysis.NewCodeRating{Security: rating.GradeA, Reliability: rating.GradeA}},
+			Duplication: report,
+			Measures:    measures,
+			Gate:        qualitygate.Result{Passed: true},
+		}
+	}
+	missing, err := analyzedOverview(overviewTestProject(), base(measure.DuplicationReport{}, qualitygate.Snapshot{qualitygate.MetricNewIssues: 0}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertPercentageUnavailable(t, missing.Overall.Duplications, MetricUnavailable, ReasonDuplicationNotAvailable)
+
+	zero, err := analyzedOverview(overviewTestProject(), base(measure.DuplicationReport{}, qualitygate.Snapshot{qualitygate.MetricDuplicationPct: 0}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertPercentageAvailable(t, zero.Overall.Duplications, 0)
+
+	measured, err := analyzedOverview(overviewTestProject(), base(measure.DuplicationReport{DuplicatedLines: 20, TotalLines: 100}, qualitygate.Snapshot{qualitygate.MetricDuplicationPct: 20}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertPercentageAvailable(t, measured.Overall.Duplications, 20)
+
+	if _, err := analyzedOverview(overviewTestProject(), base(measure.DuplicationReport{}, qualitygate.Snapshot{qualitygate.MetricDuplicationPct: 150})); err == nil {
+		t.Fatal("a stored duplication_density of 150 was accepted, want a corrupt-evidence error")
 	}
 }
 

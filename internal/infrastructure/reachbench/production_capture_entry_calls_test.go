@@ -18,15 +18,18 @@ func TestGoBinaryProductionCaptureUsesRaiseOnlyEntrypointCallProof(t *testing.T)
 	if err != nil {
 		t.Skip("go toolchain unavailable")
 	}
+	// The fixture depends on the same x/net and x/text versions as this repository, so the
+	// module cache that `go mod download` fills for the repository is enough to build it with
+	// GOPROXY=off. A version pinned here independently would need its own download.
+	netVersion, netSum := repositoryModuleSum(t, goPath, "golang.org/x/net")
+	textVersion, textSum := repositoryModuleSum(t, goPath, "golang.org/x/text")
 	build := func(t *testing.T, source string) (MaterializedFixture, string) {
 		t.Helper()
 		root := t.TempDir()
 		for name, body := range map[string]string{
-			"go.mod": "module example.invalid/capture-fixture\n\ngo 1.27\n\nrequire (\n\tgolang.org/x/net v0.59.0\n\tgolang.org/x/text v0.42.0 // indirect\n)\n",
-			"go.sum": "golang.org/x/net v0.59.0 h1:5zfYln+w5XCxwrnMMJPufRgNoXEaGxl0wo5GqPXyues=\n" +
-				"golang.org/x/net v0.59.0/go.mod h1:2DA/G1UfVbCpQPeWTmMPGY7Cs2PkBkwu743bVX5PIVg=\n" +
-				"golang.org/x/text v0.42.0 h1:JbOZXgfeCPU9gacVtYliJqOhD+zhrEqK4LfdpmlUZqI=\n" +
-				"golang.org/x/text v0.42.0/go.mod h1:ojzP1Z+2QtioaF8DTtO8K5q7JWVVYwZKenzujK0Zd0E=\n",
+			"go.mod": "module example.invalid/capture-fixture\n\ngo 1.27\n\nrequire (\n\tgolang.org/x/net " + netVersion +
+				"\n\tgolang.org/x/text " + textVersion + " // indirect\n)\n",
+			"go.sum":  netSum + textSum,
 			"main.go": source,
 		} {
 			if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0o600); err != nil {
@@ -36,12 +39,14 @@ func TestGoBinaryProductionCaptureUsesRaiseOnlyEntrypointCallProof(t *testing.T)
 		output := filepath.Join(root, "capture-binary")
 		command := exec.Command(goPath, "build", "-trimpath", "-o", output, ".")
 		command.Dir = root
+		// The entry-call proof reads linux/amd64 ELF images only, so the fixture is always built
+		// for linux/amd64 whatever the host is. Static analysis of that image works on any host.
 		command.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64", "GOPROXY=off", "GOTOOLCHAIN=local")
 		if buildOutput, err := command.CombinedOutput(); err != nil {
 			t.Fatalf("build versioned Go-binary capture fixture: %v: %s", err, buildOutput)
 		}
 		buildInfo, err := exec.Command(goPath, "version", "-m", output).CombinedOutput()
-		if err != nil || !strings.Contains(string(buildInfo), "dep\tgolang.org/x/net\tv0.59.0\t") {
+		if err != nil || !strings.Contains(string(buildInfo), "dep\tgolang.org/x/net\t"+netVersion+"\t") {
 			t.Fatalf("fixture lacks pinned x/net build identity: %v: %s", err, buildInfo)
 		}
 		return MaterializedFixture{Root: root}, output
@@ -50,7 +55,7 @@ func TestGoBinaryProductionCaptureUsesRaiseOnlyEntrypointCallProof(t *testing.T)
 		"func main() { _, _ = idna.ToASCII(\"example.test\") }\n")
 	positive := measurement.ResolvedFixtureSubject{Subject: measurement.FixtureSubject{
 		ID:              "versioned-dependency-positive",
-		PackageIdentity: "golang:golang.org/x/net@v0.59.0",
+		PackageIdentity: "golang:golang.org/x/net@" + netVersion,
 		Locator: measurement.FixtureLocator{
 			Kind:   measurement.FixtureLocatorSourceSymbol,
 			Symbol: "golang.org/x/net/idna.ToASCII",
@@ -119,7 +124,9 @@ func TestGoBinaryProductionCaptureUsesRaiseOnlyEntrypointCallProof(t *testing.T)
 					t.Fatalf("retained control symbol missing: %v", err)
 				}
 			}
-			if tc.output != "" && runtime.GOOS == "linux" {
+			// The runtime check executes the linux/amd64 fixture, which only a linux/amd64 host
+			// can run. On other hosts it is skipped; the static assertions below still run.
+			if tc.output != "" && runtime.GOOS == "linux" && runtime.GOARCH == "amd64" {
 				output, err := exec.Command(binary, "invoke").CombinedOutput()
 				if err != nil || string(output) != tc.output {
 					t.Fatalf("indirect runtime call = %q, error %v; want %q", output, err, tc.output)
@@ -153,6 +160,36 @@ func TestGoBinaryProductionCaptureUsesRaiseOnlyEntrypointCallProof(t *testing.T)
 			}
 		})
 	}
+}
+
+// repositoryModuleSum returns the version this repository selects for module and the two
+// go.sum lines (content and go.mod) that pin it, read from the repository's own go.sum.
+func repositoryModuleSum(t *testing.T, goPath, module string) (string, string) {
+	t.Helper()
+	listed, err := exec.Command(goPath, "list", "-m", "-f", "{{.Version}}\t{{.GoMod}}", module).Output()
+	if err != nil {
+		t.Fatalf("resolve repository version of %s: %v", module, err)
+	}
+	version, _, _ := strings.Cut(strings.TrimSpace(string(listed)), "\t")
+	goModPath, err := exec.Command(goPath, "env", "GOMOD").Output()
+	if err != nil {
+		t.Fatalf("locate repository go.mod: %v", err)
+	}
+	sums, err := os.ReadFile(filepath.Join(filepath.Dir(strings.TrimSpace(string(goModPath))), "go.sum"))
+	if err != nil {
+		t.Fatalf("read repository go.sum: %v", err)
+	}
+	var lines strings.Builder
+	for _, line := range strings.Split(string(sums), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 3 && fields[0] == module && (fields[1] == version || fields[1] == version+"/go.mod") {
+			lines.WriteString(line + "\n")
+		}
+	}
+	if version == "" || strings.Count(lines.String(), "\n") != 2 {
+		t.Fatalf("repository go.sum lacks the content and go.mod sums for %s %s", module, version)
+	}
+	return version, lines.String()
 }
 
 func fixtureSubjectByID(t *testing.T, specification measurement.FixtureSpecification, id string) measurement.ResolvedFixtureSubject {

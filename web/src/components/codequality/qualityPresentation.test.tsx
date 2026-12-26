@@ -67,6 +67,19 @@ describe('GateEvidence', () => {
     expect(screen.getByText('(>= 80.0%)')).toBeInTheDocument()
   })
 
+  it('never clips the value or the threshold of a condition', () => {
+    const gate: ProjectGateResult = {
+      passed: true,
+      results: [{ condition: { metric: 'new_coverage', op: '>=', threshold: 80 }, actual: 100, passed: true }],
+    }
+    const { container } = render(<GateEvidence gate={gate} info={{ key: 'default', name: 'Default gate', source: 'default' }} />)
+    const threshold = screen.getByText(/80\.0%/)
+    for (let node: HTMLElement | null = threshold; node && node !== container; node = node.parentElement) {
+      expect(node).not.toHaveClass('truncate')
+      expect(node).not.toHaveClass('overflow-hidden')
+    }
+  })
+
   it('does not round a failed value onto its threshold', () => {
     const gate: ProjectGateResult = {
       passed: false,

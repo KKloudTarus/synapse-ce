@@ -36,6 +36,8 @@ const (
 type Store interface {
 	ports.JudgmentStore
 	ports.JudgmentAuditStore
+	// GetByID returns shared.ErrNotFound for an id outside the engagement.
+	GetByID(ctx context.Context, engagementID, id shared.ID) (judgment.Judgment, error)
 }
 
 // evidenceSealer seals one link into the engagement's hash-chained evidence ledger.
@@ -61,7 +63,8 @@ type Service struct {
 	// best-effort. Injected from the composition root – never reachable by the agent.
 	dastRecorder      ports.ConfirmedDASTRecorder
 	promotionRecorder ports.ConfirmedPromotionRecorder
-	// proofReviewer (optional) re-reads the sealed proof behind a confirmed DAST judgment on read.
+	// proofReviewer reviews the sealed proof behind a confirmed DAST judgment, both when it is
+	// presented and before verify confirms or emits it. Without it no DAST judgment is confirmed.
 	proofReviewer confirmedProofReviewer
 }
 
@@ -172,6 +175,9 @@ func (s *Service) verify(ctx context.Context, verifier string, engagementID, jud
 		if cur.Version != expectedVersion {
 			return judgment.Judgment{}, shared.ErrConflict
 		}
+		if err := s.reviewConfirmedProof(ctx, engagementID, cur); err != nil {
+			return judgment.Judgment{}, err
+		}
 		if cur.Capability == judgment.CapPromotion {
 			if err := s.deliverPendingForJudgment(ctx, engagementID, judgmentID); err != nil {
 				return judgment.Judgment{}, err
@@ -181,13 +187,49 @@ func (s *Service) verify(ctx context.Context, verifier string, engagementID, jud
 			}
 			return cur, nil
 		}
-		s.emitFinding(ctx, verifier, cur, runtimeProof)
+		// The stored confirmation stands, but a probe that did not confirm it proves no runtime finding.
+		if !runtimeProof || verdict.MeetsBar(score) {
+			s.emitFinding(ctx, verifier, cur, runtimeProof)
+		}
 		return cur, nil
+	}
+	var withdrawn []shared.ID
+	if claim, ok := cur.Claim.(judgment.ReachabilityClaim); ok && len(claim.WithdrawnIDs) > 0 {
+		if cur.Capability != judgment.CapReachability || cur.SubjectKind != judgment.SubjectFinding {
+			return judgment.Judgment{}, fmt.Errorf("%w: invalid withdrawal subject", shared.ErrValidation)
+		}
+		history, err := s.store.ListBySubject(ctx, engagementID, cur.SubjectID)
+		if err != nil {
+			return judgment.Judgment{}, fmt.Errorf("list withdrawal targets: %w", err)
+		}
+		remaining := make(map[shared.ID]bool, len(claim.WithdrawnIDs))
+		for _, id := range claim.WithdrawnIDs {
+			remaining[id] = true
+		}
+		for _, prior := range history {
+			old, ok := prior.Claim.(judgment.ReachabilityClaim)
+			if ok && prior.Publishable() && old.SuppressesFinding() && prior.Capability == judgment.CapReachability &&
+				prior.SubjectKind == judgment.SubjectFinding && prior.EngagementID == cur.EngagementID &&
+				prior.SubjectID == cur.SubjectID && prior.ProposedBy == cur.ProposedBy {
+				delete(remaining, prior.ID)
+			}
+		}
+		if len(remaining) != 0 {
+			return judgment.Judgment{}, fmt.Errorf("%w: invalid withdrawn judgment", shared.ErrValidation)
+		}
+		withdrawn = claim.WithdrawnIDs
 	}
 	// Pure transition first: re-asserts gated + self-confirm + proposed-state, so an ineligible
 	// judgment is rejected WITHOUT writing a spurious evidence link.
 	updated, err := cur.ApplyVerdict(v, s.clock.Now())
 	if err != nil {
+		return judgment.Judgment{}, err
+	}
+	// A stale request is a conflict whatever its proof says, and it seals nothing.
+	if cur.Version != expectedVersion {
+		return judgment.Judgment{}, shared.ErrConflict
+	}
+	if err := s.reviewConfirmedProof(ctx, engagementID, updated); err != nil {
 		return judgment.Judgment{}, err
 	}
 	payload, err := json.Marshal(sealedVerdict{JudgmentID: judgmentID.String(), Verifier: v.Verifier, Score: v.Score, Rationale: v.Rationale})
@@ -201,6 +243,17 @@ func (s *Service) verify(ctx context.Context, verifier string, engagementID, jud
 		Actor: verifier, Action: "judgment.verdict", Target: judgmentID.String(),
 		Metadata: map[string]string{"idempotency_key": "judgment.verdict:" + judgmentID.String() + ":" + strconv.Itoa(expectedVersion+1), "engagement": engagementID.String(), "score": strconv.Itoa(v.Score), "state": string(updated.State), "publishable": strconv.FormatBool(updated.Publishable())},
 		At:       s.clock.Now(),
+	}
+	// The outbox preserves the linkage even when the supplemental supersession event fails.
+	if len(withdrawn) > 0 {
+		encoded, err := json.Marshal(withdrawn)
+		if err != nil {
+			return judgment.Judgment{}, fmt.Errorf("marshal withdrawn ids: %w", err)
+		}
+		entry.Metadata["withdrawn_ids"] = string(encoded)
+		if len(withdrawn) == 1 {
+			entry.Metadata["superseded_id"] = withdrawn[0].String()
+		}
 	}
 	saved, err := s.store.SetVerdictStateWithAudit(ctx, engagementID, judgmentID, updated.EvidenceScore, updated.State, updated.VerifiedBy, updated.VerdictRationale, expectedVersion, entry)
 	if err != nil {
@@ -221,36 +274,101 @@ func (s *Service) verify(ctx context.Context, verifier string, engagementID, jud
 	return saved, nil
 }
 
-func (s *Service) emitFinding(ctx context.Context, verifier string, saved judgment.Judgment, runtimeProof bool) {
-	if s.threatRecorder != nil && saved.Capability == judgment.CapThreat {
-		if err := s.threatRecorder.RecordConfirmedThreat(ctx, verifier, saved); err != nil {
-			s.recordProjectionFailure(ctx, verifier, "threat", saved)
-		}
+// reviewConfirmedProof gates confirmation and emission of a confirmed CapDAST judgment on the
+// sealed proof behind it. A closed rejection reason is an explicit validation refusal; a lookup
+// failure or a missing reviewer is a non-validation error, so the caller fails closed. Judgments
+// outside this review pass.
+func (s *Service) reviewConfirmedProof(ctx context.Context, engagementID shared.ID, j judgment.Judgment) error {
+	if j.Capability != judgment.CapDAST || j.State != judgment.StateConfirmed {
+		return nil
 	}
-	switch saved.Capability {
-	case judgment.CapDAST:
+	if s.proofReviewer == nil {
+		return errors.New("DAST proof review is not configured")
+	}
+	reason, err := s.proofReviewer.ReviewConfirmed(ctx, engagementID, j.Claim)
+	if err != nil {
+		return fmt.Errorf("review sealed DAST proof: %w", err)
+	}
+	if reason != "" {
+		return fmt.Errorf("%w: sealed DAST proof cannot support confirmation (%s)", shared.ErrValidation, reason)
+	}
+	return nil
+}
+
+var (
+	// errNoFindingRecorder is the projection failure of a process that confirms without a recorder.
+	errNoFindingRecorder = errors.New("no finding recorder is configured")
+	// errProbeSelfApproved is why a confirmation whose probe its own proposer approved gets no finding.
+	errProbeSelfApproved = errors.New("the probe was approved by its proposer")
+)
+
+// emitFinding records the finding of a confirmed judgment. A failure never undoes the confirmation, so it
+// leaves an audit entry instead.
+func (s *Service) emitFinding(ctx context.Context, verifier string, saved judgment.Judgment, runtimeProof bool) {
+	var kind string
+	err := errNoFindingRecorder
+	switch {
+	case saved.Capability == judgment.CapThreat:
+		kind = "threat"
+		if s.threatRecorder != nil {
+			err = s.threatRecorder.RecordConfirmedThreat(ctx, verifier, saved)
+		}
+	case saved.Capability == judgment.CapDAST, saved.Capability == judgment.CapSAST && runtimeProof:
+		kind = "dast"
 		if s.dastRecorder != nil {
-			if err := s.dastRecorder.RecordConfirmedDAST(ctx, verifier, saved); err != nil {
-				s.recordProjectionFailure(ctx, verifier, "dast", saved)
-			}
+			err = s.dastRecorder.RecordConfirmedDAST(ctx, verifier, saved)
 		}
-	case judgment.CapSAST:
-		if runtimeProof && s.dastRecorder != nil {
-			if err := s.dastRecorder.RecordConfirmedDAST(ctx, verifier, saved); err != nil {
-				s.recordProjectionFailure(ctx, verifier, "dast", saved)
-			}
-		} else if !runtimeProof && s.sastRecorder != nil {
-			if err := s.sastRecorder.RecordConfirmedSAST(ctx, verifier, saved); err != nil {
-				s.recordProjectionFailure(ctx, verifier, "sast", saved)
-			}
+	case saved.Capability == judgment.CapSAST:
+		kind = "sast"
+		if s.sastRecorder != nil {
+			err = s.sastRecorder.RecordConfirmedSAST(ctx, verifier, saved)
 		}
+	default:
+		return
+	}
+	if err != nil {
+		s.recordProjectionFailure(ctx, verifier, kind, saved, err)
 	}
 }
 
-func (s *Service) recordProjectionFailure(ctx context.Context, verifier, kind string, j judgment.Judgment) {
-	_ = s.audit.Record(ctx, ports.AuditEntry{
-		Actor: verifier, Action: kind + "_finding.emit_failed", Target: j.ID.String(),
-		Metadata: map[string]string{"engagement": j.EngagementID.String()}, At: s.clock.Now(),
+// EmitRuntimeFinding records the DAST finding of a judgment that a runtime probe already confirmed, for a
+// caller that found it missing. It moves no score and seals nothing. The verifier who confirmed the
+// judgment stays the actor.
+func (s *Service) EmitRuntimeFinding(ctx context.Context, j judgment.Judgment) error {
+	if !j.Publishable() || j.VerifiedBy == "" || j.VerifiedBy == j.ProposedBy {
+		return fmt.Errorf("%w: judgment %s has no distinct confirmation", shared.ErrValidation, j.ID)
+	}
+	if err := s.reviewConfirmedProof(ctx, j.EngagementID, j); err != nil {
+		return err
+	}
+	s.emitFinding(ctx, j.VerifiedBy, j, true)
+	return nil
+}
+
+// RefuseSelfApprovedFinding audits that j keeps no DAST finding because one person proposed and approved
+// the probe that confirmed it.
+func (s *Service) RefuseSelfApprovedFinding(ctx context.Context, j judgment.Judgment) {
+	s.recordProjectionFailure(ctx, j.VerifiedBy, "dast", j, errProbeSelfApproved)
+}
+
+// recordProjectionFailure audits a missing finding once per judgment version and reason, so a recovery
+// loop that keeps failing does not fill the audit chain.
+func (s *Service) recordProjectionFailure(ctx context.Context, verifier, kind string, j judgment.Judgment, cause error) {
+	reason := "record_failed"
+	switch {
+	case errors.Is(cause, errNoFindingRecorder):
+		reason = "recorder_not_configured"
+	case errors.Is(cause, errProbeSelfApproved):
+		reason = "probe_self_approved"
+	}
+	action := kind + "_finding.emit_failed"
+	_ = s.audit.RecordOnce(ctx, ports.AuditEntry{
+		Actor: verifier, Action: action, Target: j.ID.String(),
+		Metadata: map[string]string{
+			"idempotency_key": action + ":" + j.ID.String() + ":" + strconv.Itoa(j.Version) + ":" + reason,
+			"engagement":      j.EngagementID.String(), "reason": reason,
+		},
+		At: s.clock.Now(),
 	})
 }
 
@@ -291,17 +409,17 @@ func (s *Service) recordPromotion(ctx context.Context, j judgment.Judgment) erro
 	return nil
 }
 
-// SetThreatRecorder wires the optional confirmed-threat → finding promoter. nil ⇒ no finding is
-// emitted on confirm. Composition-root only.
+// SetThreatRecorder wires the optional confirmed-threat → finding promoter. nil ⇒ the missing finding is
+// audited on confirm. Composition-root only.
 func (s *Service) SetThreatRecorder(r ports.ConfirmedThreatRecorder) { s.threatRecorder = r }
 
-// SetSASTRecorder wires the optional confirmed-CapSAST → finding promoter. nil ⇒ no finding is
-// emitted on confirm. Composition-root only.
+// SetSASTRecorder wires the optional confirmed-CapSAST → finding promoter. nil ⇒ the missing finding is
+// audited on confirm. Composition-root only.
 func (s *Service) SetSASTRecorder(r ports.ConfirmedSASTRecorder) { s.sastRecorder = r }
 
 // SetDASTRecorder wires the optional runtime-confirmed-CapSAST → Kind=dast finding promoter, used only by
-// the VerifyRuntime path. nil ⇒ a runtime confirmation still confirms the judgment but emits no DAST
-// finding. Composition-root only.
+// the VerifyRuntime path. nil ⇒ a runtime confirmation still confirms the judgment and audits the
+// missing DAST finding. Composition-root only.
 func (s *Service) SetDASTRecorder(r ports.ConfirmedDASTRecorder) { s.dastRecorder = r }
 
 func (s *Service) SetPromotionRecorder(r ports.ConfirmedPromotionRecorder) { s.promotionRecorder = r }
@@ -389,19 +507,14 @@ func (s *Service) List(ctx context.Context, engagementID shared.ID) ([]judgment.
 	return s.store.ListByEngagement(ctx, engagementID)
 }
 
-// load returns one judgment scoped to its engagement (the store lists by engagement, so a single
-// get is a scan-and-match – mirrors the exploitation use case).
+// load returns one judgment scoped to its engagement. A scan verifies each judgment that it records, so this must
+// not read the others.
 func (s *Service) load(ctx context.Context, engagementID, id shared.ID) (judgment.Judgment, error) {
-	all, err := s.store.ListByEngagement(ctx, engagementID)
+	j, err := s.store.GetByID(ctx, engagementID, id)
 	if err != nil {
-		return judgment.Judgment{}, fmt.Errorf("load judgment: %w", err)
+		return judgment.Judgment{}, fmt.Errorf("load judgment %s: %w", id, err)
 	}
-	for _, j := range all {
-		if j.ID == id {
-			return j, nil
-		}
-	}
-	return judgment.Judgment{}, fmt.Errorf("judgment %s: %w", id, shared.ErrNotFound)
+	return j, nil
 }
 
 // GovernanceReconciler retries immutable judgment audit outboxes. It has no

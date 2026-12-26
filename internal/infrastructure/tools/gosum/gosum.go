@@ -7,7 +7,12 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/base64"
+	"path/filepath"
+	"strconv"
 	"strings"
+
+	"golang.org/x/mod/modfile"
+	"golang.org/x/mod/module"
 )
 
 // contentAlgorithm is the only go.sum hash scheme Go defines: a SHA-256 over the sorted list of file
@@ -16,11 +21,10 @@ const contentAlgorithm = "h1:"
 
 // ContentSums maps "path@version" to the h1: module content checksum that go.sum records for exactly that
 // module version. A "/go.mod" line covers only the module's manifest and is skipped. A malformed line or
-// value, and a path and version declared with two different content checksums, yield no entry. Line order
-// never changes the result.
+// value yields no entry. A path and version declared with two different content checksums maps to "". Line
+// order never changes the result.
 func ContentSums(data []byte) map[string]string {
 	sums := make(map[string]string)
-	conflicting := make(map[string]bool)
 	sc := bufio.NewScanner(bytes.NewReader(data))
 	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
 	for sc.Scan() {
@@ -33,13 +37,8 @@ func ContentSums(data []byte) map[string]string {
 			continue
 		}
 		key := path + "@" + version
-		if conflicting[key] {
-			continue
-		}
 		if prev, ok := sums[key]; ok && prev != sum {
-			delete(sums, key)
-			conflicting[key] = true
-			continue
+			sum = ""
 		}
 		sums[key] = sum
 	}
@@ -58,12 +57,20 @@ func validContentSum(sum string) bool {
 	return err == nil && len(raw) == 32
 }
 
+// Replacement is the target of one replace directive. Versioned is true only when the target is an
+// unambiguous module path and a "v"-prefixed version; a local path, a malformed target or conflicting
+// duplicate directives leave it false, so the effective source stays unknown.
+type Replacement struct {
+	Path      string
+	Version   string
+	Versioned bool
+}
+
 // Replacements records the replace directives of one go.mod: module path to the replaced versions, where
 // the empty version means every version of that path.
-type Replacements map[string]map[string]bool
+type Replacements map[string]map[string]Replacement
 
 // ParseReplacements reads the replace directives of a go.mod, in both the single-line and block forms.
-// Only the main module's go.mod replaces anything in a build, so callers pass the root manifest.
 func ParseReplacements(gomod []byte) Replacements {
 	out := make(Replacements)
 	inBlock := false
@@ -72,14 +79,16 @@ func ParseReplacements(gomod []byte) Replacements {
 	for sc.Scan() {
 		line, _, _ := strings.Cut(sc.Text(), "//")
 		line = strings.TrimSpace(line)
+		// Go separates the keyword with any whitespace, so match it as a field, not a fixed prefix.
+		f := strings.Fields(line)
 		switch {
-		case line == "":
-		case strings.HasPrefix(line, "replace (") || line == "replace(":
+		case len(f) == 0:
+		case len(f) == 1 && f[0] == "replace(", len(f) == 2 && f[0] == "replace" && f[1] == "(":
 			inBlock = true
 		case inBlock && line == ")":
 			inBlock = false
-		case strings.HasPrefix(line, "replace "):
-			out.add(strings.TrimPrefix(line, "replace "))
+		case !inBlock && len(f) > 1 && f[0] == "replace":
+			out.add(line[len("replace"):])
 		case inBlock:
 			out.add(line)
 		}
@@ -88,36 +97,159 @@ func ParseReplacements(gomod []byte) Replacements {
 }
 
 func (r Replacements) add(directive string) {
-	old, _, found := strings.Cut(directive, "=>")
+	old, target, found := strings.Cut(directive, "=>")
 	if !found {
 		return
 	}
-	f := strings.Fields(old)
-	if len(f) == 0 || len(f) > 2 {
+	left, ok := replacementTokens(old)
+	if !ok || len(left) == 0 || len(left) > 2 {
 		return
 	}
-	version := ""
-	if len(f) == 2 {
-		version = f[1]
+	path, version := left[0], ""
+	if len(left) == 2 {
+		version = left[1]
 	}
-	if r[f[0]] == nil {
-		r[f[0]] = make(map[string]bool)
+	if path == "" {
+		return
 	}
-	r[f[0]][version] = true
+	// An unreadable target still replaces the module; it only leaves the source unknown.
+	right, ok := replacementTokens(target)
+	if version != module.CanonicalVersion(version) {
+		// Go resolves such a version as a query, so any version of this path may be the replaced one.
+		version, ok = "", false
+	}
+	var replacement Replacement
+	if ok && len(right) == 2 && right[0] != "" && strings.HasPrefix(right[1], "v") && !localReplacementPath(right[0]) {
+		replacement = Replacement{Path: right[0], Version: right[1], Versioned: true}
+	}
+	r.record(path, version, replacement)
 }
 
-// Replaced reports whether a replace directive applies to path at version.
-func (r Replacements) Replaced(path, version string) bool {
-	versions := r[path]
-	return versions[""] || versions[version]
+func (r Replacements) record(path, version string, replacement Replacement) {
+	if r[path] == nil {
+		r[path] = make(map[string]Replacement)
+	}
+	if previous, exists := r[path][version]; exists {
+		if previous != replacement {
+			r[path][version] = Replacement{}
+		}
+		return
+	}
+	r[path][version] = replacement
 }
 
-// Lookup returns the recorded content checksum for path at version, or "" when go.sum records none or
-// when the module is replaced. A replacement builds from another source, so a checksum recorded under the
-// original path and version says nothing about the content actually used; it stays unknown.
-func Lookup(sums map[string]string, replaced Replacements, path, version string) string {
-	if replaced.Replaced(path, version) {
+// replacementTokens splits a replace directive on whitespace and decodes a quoted path the way go.mod does,
+// so a path with spaces or escapes stays one token. It reports false for a malformed quote.
+func replacementTokens(s string) ([]string, bool) {
+	const space = " \t\r\n"
+	var out []string
+	for s = strings.TrimLeft(s, space); s != ""; s = strings.TrimLeft(s, space) {
+		if s[0] == '"' || s[0] == '`' {
+			quoted, err := strconv.QuotedPrefix(s)
+			if err != nil {
+				return nil, false
+			}
+			token, err := strconv.Unquote(quoted)
+			if err != nil {
+				return nil, false
+			}
+			out = append(out, token)
+			s = s[len(quoted):]
+			continue
+		}
+		end := strings.IndexAny(s, space)
+		if end < 0 {
+			end = len(s)
+		}
+		if strings.ContainsAny(s[:end], "\"`") {
+			return nil, false
+		}
+		out = append(out, s[:end])
+		s = s[end:]
+	}
+	return out, true
+}
+
+// localReplacementPath reports a filesystem target, which has no module coordinate and no recorded sum.
+func localReplacementPath(path string) bool {
+	if path == "." || path == ".." || strings.HasPrefix(path, "./") || strings.HasPrefix(path, "../") ||
+		strings.HasPrefix(path, "/") || strings.HasPrefix(path, `\`) {
+		return true
+	}
+	if len(path) >= 2 && path[1] == ':' {
+		drive := path[0]
+		return drive >= 'a' && drive <= 'z' || drive >= 'A' && drive <= 'Z'
+	}
+	return false
+}
+
+// ParseWorkspace indexes one go.work's replacements by member directory relative
+// to the workspace. No path from the file is opened.
+func ParseWorkspace(data []byte, dir string) (map[string]Replacements, bool, error) {
+	work, err := modfile.ParseWork("go.work", data, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	r := make(Replacements)
+	for _, rep := range work.Replace {
+		r.record(rep.Old.Path, rep.Old.Version, Replacement{
+			Path: rep.New.Path, Version: rep.New.Version, Versioned: rep.New.Version != "",
+		})
+	}
+	members := make(map[string]Replacements, len(work.Use))
+	if len(work.Use) == 0 {
+		members["."] = r
+	}
+	absolute := false
+	for _, use := range work.Use {
+		member := filepath.Clean(use.Path)
+		if filepath.IsAbs(member) {
+			absolute = true
+			base, err := filepath.Abs(dir)
+			if err != nil {
+				return nil, true, err
+			}
+			member, err = filepath.Rel(base, member)
+			if err != nil {
+				return nil, true, err
+			}
+		}
+		members[member] = r
+	}
+	return members, absolute, nil
+}
+
+// Match returns the exact replacement if present, then the wildcard.
+func (r Replacements) Match(path, version string) (Replacement, bool) {
+	replacement, ok := r[path][version]
+	if !ok {
+		replacement, ok = r[path][""]
+	}
+	return replacement, ok
+}
+
+// Effective returns the "<path>@<version>" that supplies path at version once the directives apply, or "" for
+// a local or unresolved replacement.
+func (r Replacements) Effective(path, version string) string {
+	replacement, ok := r.Match(path, version)
+	switch {
+	case !ok:
+		return path + "@" + version
+	case !replacement.Versioned:
 		return ""
 	}
-	return sums[path+"@"+version]
+	return replacement.Path + "@" + replacement.Version
+}
+
+// Lookup returns the recorded content checksum for path at version and, when a versioned replace directive
+// supplied a different module, the effective "<path>@<version>" that checksum covers. A local or
+// unresolved replacement has no demonstrated source, so both stay empty: a sum recorded under the original
+// coordinate says nothing about the content actually used.
+func Lookup(sums map[string]string, replaced Replacements, path, version string) (h1, contentModule string) {
+	source := replaced.Effective(path, version)
+	h1 = sums[source]
+	if h1 == "" || source == path+"@"+version {
+		return h1, ""
+	}
+	return h1, source
 }
