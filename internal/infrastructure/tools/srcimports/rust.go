@@ -123,9 +123,10 @@ func (m rustOutputModules) observe(file, body string) {
 		code := body[start:i]
 		observe(code)
 		if rustPathRE.MatchString(code) {
-			moved = true
 			literal := body[i:end]
 			first, last := strings.IndexByte(literal, '"'), strings.LastIndexByte(literal, '"')
+			// Only a module with a body takes a directory as its path.
+			moved = moved || last <= first || !strings.HasSuffix(literal[:last], ".rs")
 			for name := range rustSkip.output {
 				if last <= first || strings.Contains(literal, `\`) || strings.Contains("/"+literal[first+1:last]+"/", "/"+name+"/") {
 					m.names[name] = true

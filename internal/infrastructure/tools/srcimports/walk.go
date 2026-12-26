@@ -70,6 +70,7 @@ type scanAccumulator struct {
 	sourceBytes         int64
 	excluded            map[string]bool // paths of the directories that were left out as build output
 	cargoTargets        map[string]bool // paths and patterns that Cargo manifests list, from the scan root
+	cargoTargetBytes    int
 }
 
 func newScanAccumulator() *scanAccumulator {
@@ -494,8 +495,9 @@ var tomlFilesRE = regexp.MustCompile(`^\s*(?:include|exclude)\s*=\s*\[[^\]]*\]\s
 
 const tomlStringPattern = `"(?:[^"\\\n]|\\.)*"|'[^'\n]*'`
 
-// cargoListRE matches a list of workspace members or build scripts, which can take several lines.
-var cargoListRE = regexp.MustCompile(`\b(?:members|build)["']?\s*=\s*\[((?:[^\]"']|` + tomlStringPattern + `)*)\]`)
+// cargoListRE matches a list of workspace members or build scripts, which can take several lines. It is anchored: a
+// search would follow an open string to the end of its line again for every list.
+var cargoListRE = regexp.MustCompile(`^(?:members|build)["']?\s*=\s*\[((?:[^\]"']|` + tomlStringPattern + `)*)\]`)
 
 // cargoListStartRE matches where such a list starts.
 var cargoListStartRE = regexp.MustCompile(`\b(?:members|build)["']?\s*=\s*\[`)
@@ -503,38 +505,61 @@ var cargoListStartRE = regexp.MustCompile(`\b(?:members|build)["']?\s*=\s*\[`)
 // tomlStringRE matches a string on one line.
 var tomlStringRE = regexp.MustCompile(tomlStringPattern)
 
-// tomlCommentRE matches a line that ends in a comment. The group is what stands before it.
-var tomlCommentRE = regexp.MustCompile(`(?m)^((?:[^#"'\n]|` + tomlStringPattern + `)*)#.*$`)
-
-// stripTomlComments removes the comments. A string of several lines can hold a # that starts none, so a manifest with
-// such a string stays as it is.
+// stripTomlComments removes the comments, and knows the strings that can hold a #.
 func stripTomlComments(manifest string) string {
-	if strings.Contains(manifest, `"""`) || strings.Contains(manifest, "'''") {
-		return manifest
+	var out strings.Builder
+	out.Grow(len(manifest))
+	for i := 0; i < len(manifest); {
+		end := i + 1
+		switch c := manifest[i]; c {
+		case '#':
+			next := strings.IndexByte(manifest[i:], '\n')
+			if next < 0 {
+				return out.String()
+			}
+			i += next
+			continue
+		case '"', '\'':
+			delimiter := manifest[i:end]
+			if long := strings.Repeat(delimiter, 3); strings.HasPrefix(manifest[i:], long) {
+				delimiter = long
+			}
+			for end = i + len(delimiter); end < len(manifest) && !strings.HasPrefix(manifest[end:], delimiter); end++ {
+				if c == '"' && manifest[end] == '\\' {
+					end++
+				} else if len(delimiter) == 1 && manifest[end] == '\n' {
+					break
+				}
+			}
+			end = min(end+len(delimiter), len(manifest))
+		}
+		out.WriteString(manifest[i:end])
+		i = end
 	}
-	return tomlCommentRE.ReplaceAllString(manifest, "$1")
+	return out.String()
 }
 
 // anyCargoTarget is a pattern that leads into every directory.
 const anyCargoTarget = "**"
 
-// maxCargoTargets bounds the comparison with the excluded directories.
-const maxCargoTargets = 1000
+// maxCargoTargetBytes bounds the comparison with the excluded directories. A workspace of 1000 members fits.
+const maxCargoTargetBytes = 64 << 10
 
 // cargoListEntries returns the entries of the lists of workspace members and build scripts. An entry or a list that
 // cannot be read may lead anywhere.
 func cargoListEntries(manifest string) []string {
-	starts := len(cargoListStartRE.FindAllStringIndex(manifest, -1))
-	if starts == 0 {
-		return nil // most manifests have no such list
-	}
-	lists := cargoListRE.FindAllStringSubmatch(manifest, -1)
-	if len(lists) != starts {
-		return []string{anyCargoTarget}
+	var lists []string
+	end := 0
+	for _, start := range cargoListStartRE.FindAllStringIndex(manifest, -1) {
+		list := cargoListRE.FindStringSubmatch(manifest[start[0]:])
+		if start[0] < end || list == nil {
+			return []string{anyCargoTarget}
+		}
+		lists, end = append(lists, list[1]), start[0]+len(list[0])
 	}
 	var entries []string
 	for _, list := range lists {
-		for _, entry := range tomlStringRE.FindAllString(list[1], -1) {
+		for _, entry := range tomlStringRE.FindAllString(list, -1) {
 			if entry[0] == '"' && hasUnicodeEscape(entry) {
 				return []string{anyCargoTarget}
 			}
@@ -547,7 +572,13 @@ func cargoListEntries(manifest string) []string {
 func (a *scanAccumulator) addCargoTargets(dir string, entries []string) {
 	for _, entry := range entries {
 		target := path.Join(dir, entry)
-		if path.IsAbs(entry) || strings.HasPrefix(target, "../") || len(a.cargoTargets) >= maxCargoTargets {
+		if path.IsAbs(entry) || strings.HasPrefix(target, "../") || strings.Contains(entry, "**") && strings.Contains(entry, "..") {
+			target = anyCargoTarget
+		}
+		if a.cargoTargets[target] {
+			continue
+		}
+		if a.cargoTargetBytes += len(target); a.cargoTargetBytes > maxCargoTargetBytes {
 			target = anyCargoTarget
 		}
 		a.cargoTargets[target] = true
@@ -557,21 +588,27 @@ func (a *scanAccumulator) addCargoTargets(dir string, entries []string) {
 // cargoTargetIn reports whether target can lie in the excluded directory dir. A pattern takes dir itself only when dir
 // is a crate.
 func cargoTargetIn(target, dir string, crate bool) bool {
-	pattern, elements := strings.Split(target, "/"), strings.Split(dir, "/")
-	for i, element := range elements {
-		if i == len(pattern) {
+	exact := false
+	for more := true; more; {
+		if target == "" {
 			return false // the target is above dir
 		}
-		if pattern[i] == "**" {
+		var pattern, element string
+		pattern, target, _ = strings.Cut(target, "/")
+		element, dir, more = strings.Cut(dir, "/")
+		if pattern == "**" {
 			return true
 		}
+		exact = pattern == element
+		if exact || strings.Contains(pattern, "[^") { // Cargo takes this ^ for an ordinary character
+			continue
+		}
 		// Cargo negates a class with !, and path.Match with ^.
-		if match, err := path.Match(strings.ReplaceAll(pattern[i], "[!", "[^"), element); err == nil && !match {
+		if match, err := path.Match(strings.ReplaceAll(pattern, "[!", "[^"), element); err == nil && !match {
 			return false
 		}
 	}
-	last := len(elements) - 1
-	return len(pattern) > len(elements) || pattern[last] == elements[last] || crate
+	return target != "" || exact || crate
 }
 
 // hasUnicodeEscape reports whether text holds an escape that can stand for any character. The \x form is TOML 1.1.
