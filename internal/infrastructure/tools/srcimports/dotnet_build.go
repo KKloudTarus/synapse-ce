@@ -122,6 +122,7 @@ type msbuildReader struct {
 	work        int
 	sourceBytes int64
 	unclear     bool // a project can use code that is out of sight
+	evaluated   int  // characters of long conditions that spend has not charged yet
 }
 
 // msbuildProject is one project with everything it imports.
@@ -144,6 +145,7 @@ type msbuildProject struct {
 	noCentral   bool                    // whether the central versions can be off
 	early       *msbuildProject         // the project with all of its frameworks, when this one has a single one
 	falsehoods  map[*msbuildCondition]bool
+	evaluated   *int // of the reader
 }
 
 type projectReference struct {
@@ -170,7 +172,7 @@ type projectChange struct {
 func (b *msbuildReader) readProject(result *DotNetProject) {
 	p := result.Path
 	result.Packages, result.Asked = map[string]bool{}, map[string]AskedPackages{}
-	project := msbuildProject{packages: result.Packages, asked: result.Asked, expanded: map[string]string{}, dir: path.Dir(p), name: path.Base(p), files: map[string]bool{p: true}, unsure: map[string]bool{}, excluded: map[*msbuildReference]map[string]bool{}, importers: map[string][]string{}, removed: map[string]*msbuildFile{}, falsehoods: map[*msbuildCondition]bool{}}
+	project := msbuildProject{packages: result.Packages, asked: result.Asked, expanded: map[string]string{}, dir: path.Dir(p), name: path.Base(p), files: map[string]bool{p: true}, unsure: map[string]bool{}, excluded: map[*msbuildReference]map[string]bool{}, importers: map[string][]string{}, removed: map[string]*msbuildFile{}, falsehoods: map[*msbuildCondition]bool{}, evaluated: &b.evaluated}
 	open := []string{p}
 	add := func(file string) {
 		if !project.files[file] {
@@ -193,7 +195,7 @@ func (b *msbuildReader) readProject(result *DotNetProject) {
 		file      *msbuildFile
 	}
 	// Import conditions see the framework at the import site, not the final project settings.
-	discovery := msbuildProject{name: project.name, unknown: true, falsehoods: map[*msbuildCondition]bool{}}
+	discovery := msbuildProject{name: project.name, unknown: true, falsehoods: map[*msbuildCondition]bool{}, evaluated: &b.evaluated}
 	var waiting, resolved []pendingImport
 	last := false
 	for !b.unclear && len(open)+len(waiting) > 0 {
@@ -281,7 +283,7 @@ func (b *msbuildReader) frameworks(project *msbuildProject) map[string]struct{} 
 		files = files[:1]
 	}
 	frameworks := map[string]struct{}{}
-	independent := msbuildProject{name: project.name, unknown: true, falsehoods: map[*msbuildCondition]bool{}}
+	independent := msbuildProject{name: project.name, unknown: true, falsehoods: map[*msbuildCondition]bool{}, evaluated: &b.evaluated}
 	for _, file := range files {
 		for _, set := range file.frameworkSets {
 			if independent.never(set.condition) {
@@ -526,7 +528,8 @@ var (
 )
 
 func (b *msbuildReader) spend(n int) bool {
-	b.work += n
+	b.work += n + b.evaluated/charactersPerStep
+	b.evaluated %= charactersPerStep
 	b.unclear = b.unclear || b.work > maxMSBuildWork || b.cancelled()
 	return !b.unclear
 }
@@ -779,7 +782,7 @@ func (p *msbuildProject) always(condition *msbuildCondition) bool {
 			negated = strings.Replace(condition.text, "!=", "==", 1)
 		}
 		alternatives, ok := splitCondition(negated)
-		if !ok || negated == condition.text || len(alternatives) != 1 || len(alternatives[0]) != 1 || strings.HasPrefix(strings.TrimLeft(alternatives[0][0], "! "), "(") || !p.isFalse(negated, false) {
+		if !ok || negated == condition.text || len(alternatives) != 1 || len(alternatives[0]) != 1 || strings.HasPrefix(strings.TrimLeft(alternatives[0][0], "! "), "(") || !p.evaluate(negated, false) {
 			return false
 		}
 	}
@@ -1186,7 +1189,7 @@ func (p *msbuildProject) never(condition *msbuildCondition) bool {
 	}
 	never, known := p.falsehoods[condition]
 	if !known {
-		never = p.never(condition.parent) || len(condition.text) <= maxMSBuildCondition && p.isFalse(condition.text, condition.early)
+		never = p.never(condition.parent) || len(condition.text) <= maxMSBuildCondition && p.evaluate(condition.text, condition.early)
 		p.falsehoods[condition] = never
 	}
 	return never
@@ -1200,8 +1203,29 @@ var (
 	standardFrameworkRE = regexp.MustCompile(`^netstandard\d`)
 )
 
+// Each level of parentheses reads a condition again, and each comparison can look at all frameworks. What that takes
+// beyond a usual condition counts as work.
+const (
+	usualCondition         = 512 // characters
+	charactersPerStep      = 128
+	charactersPerTerm      = 32
+	charactersPerFramework = 64
+)
+
+// evaluate is isFalse with the work that it takes.
+func (p *msbuildProject) evaluate(text string, early bool) bool {
+	if p.evaluated == nil {
+		p.evaluated = new(int)
+	}
+	before := *p.evaluated
+	holdsNot := p.isFalse(text, early)
+	*p.evaluated = max(before, *p.evaluated-usualCondition)
+	return holdsNot
+}
+
 // isFalse reports whether text is known to be false. It knows the literal and the comparisons with the framework.
 func (p *msbuildProject) isFalse(text string, early bool) bool {
+	*p.evaluated += len(text)
 	alternatives, ok := splitCondition(text)
 	if !ok {
 		return false
@@ -1211,6 +1235,7 @@ func (p *msbuildProject) isFalse(text string, early bool) bool {
 			if strings.HasPrefix(term, "(") && strings.HasSuffix(term, ")") {
 				return p.isFalse(term[1:len(term)-1], early)
 			}
+			*p.evaluated += charactersPerTerm
 			return p.isFalseTerm(term, early)
 		}) {
 			return false
@@ -1277,6 +1302,7 @@ func (p *msbuildProject) isFalseTerm(term string, early bool) bool {
 	if m == nil {
 		return false
 	}
+	*p.evaluated += charactersPerFramework * len(p.frameworks)
 	want, equal := strings.ToLower(m[3]), m[2] == "=="
 	if early && !equal {
 		return false

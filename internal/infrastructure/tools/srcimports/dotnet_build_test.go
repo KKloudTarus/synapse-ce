@@ -611,6 +611,42 @@ func TestMSBuildCancelledDuringLookup(t *testing.T) {
 	}
 }
 
+// A long condition can take a multiple of its length to evaluate, and that has to count as work. A usual one is free.
+func TestMSBuildConditionsCostWork(t *testing.T) {
+	const framework = "'$(TargetFramework)' == 'net6.0'"
+	var many []string
+	for i := range 60 {
+		many = append(many, fmt.Sprintf("net8.0-windows%d", i))
+	}
+	for name, tc := range map[string]struct {
+		text       string
+		frameworks []string
+		never      bool
+		least      int
+		most       int
+	}{
+		"usual":              {framework + " And '$(MSBuildProjectName)' != 'web'", []string{"net8.0"}, true, 0, 0},
+		"some parentheses":   {strings.Repeat("(", 9) + framework + strings.Repeat(")", 9), []string{"net8.0"}, true, 0, 0},
+		"nested parentheses": {strings.Repeat("(", 480) + framework + strings.Repeat(")", 480), []string{"net8.0"}, true, 1_500, 5_000},
+		"many terms":         {strings.Repeat("x and ", 160) + "x", []string{"net8.0"}, false, 30, 100},
+		"many comparisons":   {strings.Repeat(framework+" or ", 25) + "false", many, true, 700, 2_000},
+	} {
+		b := msbuildReader{cancelled: func() bool { return false }}
+		project := msbuildProject{name: "app.csproj", frameworks: tc.frameworks, falsehoods: map[*msbuildCondition]bool{}, evaluated: &b.evaluated}
+		condition := &msbuildCondition{text: tc.text}
+		if got := project.never(condition); got != tc.never {
+			t.Errorf("%s: %v, want %v", name, got, tc.never)
+		}
+		if b.spend(0); b.work < tc.least || b.work > tc.most {
+			t.Errorf("%s: %d steps, want %d to %d", name, b.work, tc.least, tc.most)
+		}
+		work := b.work
+		if project.never(condition); !b.spend(0) || b.work != work {
+			t.Errorf("%s: a known condition must cost nothing", name)
+		}
+	}
+}
+
 func TestMSBuildPropertyWorkBudget(t *testing.T) {
 	dir := t.TempDir()
 	limits := defaultScanLimits()
