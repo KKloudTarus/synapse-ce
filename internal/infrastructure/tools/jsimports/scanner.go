@@ -365,7 +365,7 @@ func (sc *scanState) walk(ctx context.Context) error {
 		switch {
 		case assetExtensions[ext]:
 			sc.assetSet[p] = true
-			if isPage(ext) && !searchedPath(p) {
+			if isPage(ext) && !sc.searchedPath(p) {
 				sc.coverage.add(modulegraph.CoverageIssue{
 					Kind:   modulegraph.CoverageUnsupportedSyntax,
 					Path:   normalizeOrEmpty(p),
@@ -758,13 +758,13 @@ func (sc *scanState) resolveRelative(from, specifier string) (string, relativeOu
 // searched reports whether the search of pkgmentions reads the asset at p.
 func (sc *scanState) searched(p string) bool {
 	info, err := sc.rootDir.Lstat(p)
-	return err == nil && info.Mode().IsRegular() && searchedPath(p) && pkgmentions.Reads(p)
+	return err == nil && info.Mode().IsRegular() && sc.searchedPath(p) && pkgmentions.Reads(p)
 }
 
 // searchedPath reports whether the search of pkgmentions enters the directories above p.
-func searchedPath(p string) bool {
+func (sc *scanState) searchedPath(p string) bool {
 	for dir := path.Dir(p); dir != "."; dir = path.Dir(dir) {
-		if pkgmentions.SkipsDir(path.Base(dir)) {
+		if pkgmentions.SkipsDir(sc.rootDir, dir) {
 			return false
 		}
 	}
@@ -819,7 +819,7 @@ func (sc *scanState) directoryHasSource(dir string) bool {
 			return fs.SkipAll
 		}
 		ext := strings.ToLower(path.Ext(p))
-		if _, module := modulegraph.DialectForPath(p); module || codeCarryingExtensions[ext] || isPage(ext) && !searchedPath(p) ||
+		if _, module := modulegraph.DialectForPath(p); module || codeCarryingExtensions[ext] || isPage(ext) && !sc.searchedPath(p) ||
 			ext == "" && sc.hasShebang(p) {
 			found = true
 			return fs.SkipAll

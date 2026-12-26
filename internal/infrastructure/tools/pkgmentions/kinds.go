@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"path"
 	"strings"
+	"unicode"
 )
 
 // kind says which words of a file can name a package that runs.
@@ -66,21 +67,46 @@ var extensions = extensionKinds(map[kind]string{
 
 // hasScript reports whether a site generator can find an import in a Markdown file. An import in a code sample is none.
 func hasScript(content []byte) bool {
-	fence := ""
+	fence := "" // of the open code sample
 	for line := range bytes.Lines(content) {
 		text := strings.TrimSpace(string(line))
+		run, info := codeFence(string(line))
 		switch {
 		case fence != "":
-			if strings.HasPrefix(text, fence) {
+			if info == "" && strings.HasPrefix(run, fence) {
 				fence = ""
 			}
-		case strings.HasPrefix(text, "```"), strings.HasPrefix(text, "~~~"):
-			fence = text[:3]
-		case strings.Contains(strings.ToLower(text), "<script"), strings.HasPrefix(text, "import "), strings.HasPrefix(text, "export "):
+		case run != "":
+			fence = run
+		case strings.Contains(strings.ToLower(text), "<script"), startsModuleStatement(text):
 			return true
 		}
 	}
 	return fence != ""
+}
+
+// codeFence returns the backticks or tildes that start a line which can open or close a code sample, and the text after
+// them. The rules are those of CommonMark.
+func codeFence(line string) (run, info string) {
+	text := strings.TrimLeft(line, " ")
+	if len(line)-len(text) > 3 || text == "" || text[0] != '`' && text[0] != '~' {
+		return "", ""
+	}
+	info = strings.TrimLeft(text, text[:1])
+	run = text[:len(text)-len(info)]
+	if len(run) < 3 || run[0] == '`' && strings.Contains(info, "`") {
+		return "", ""
+	}
+	return run, strings.TrimSpace(info)
+}
+
+func startsModuleStatement(text string) bool {
+	for _, keyword := range []string{"import", "export"} {
+		if rest, ok := strings.CutPrefix(text, keyword); ok && strings.TrimLeftFunc(rest, unicode.IsSpace) != rest {
+			return true
+		}
+	}
+	return false
 }
 
 // isText reports whether the name of a file promises text that can load a package.
@@ -90,7 +116,8 @@ func isText(p string) bool {
 		return true
 	case config:
 		switch strings.ToLower(path.Ext(p)) {
-		case ".md", ".html", ".htm", ".svg", ".xml", ".json", ".yml", ".yaml", ".toml", ".ini", ".cfg", ".conf", ".service", ".txt", ".sh":
+		case ".md", ".html", ".htm", ".svg", ".xml", ".json", ".yml", ".yaml", ".toml", ".ini", ".cfg", ".conf", ".service", ".txt", ".sh",
+			".json5", ".jsonc", ".graphql", ".gql", ".proto", ".sql":
 			return true
 		}
 	}

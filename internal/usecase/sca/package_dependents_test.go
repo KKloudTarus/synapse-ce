@@ -552,6 +552,12 @@ func TestDocumentsAndStyleSheets(t *testing.T) {
 		"news with a script":       {"docs/news.md", "<script setup>\n" + pad + "\n</script>\n", "", ""},
 		"news with an import":      {"docs/news.md", pad + "\n", "", ""},
 		"news with a sample":       {"docs/news.md", "```js\n" + pad + "\n```\n", judgment.NotReachable, ""},
+		"news with a tab":          {"docs/news.md", "import\tpad from 'left-pad'\n", "", ""},
+		"news in UTF-16":           {"docs/news.md", "\xff\xfei\x00", "", ""},
+		"news with a null":         {"docs/news.md", "- x\x00\n", "", ""},
+		"page with a late null":    {"index.html", strings.Repeat(" ", 1<<16) + "\x00", "", ""},
+		"data with a null":         {"src/a.jsonc", "{}\x00", "", ""},
+		"page in an environment":   {"a.txt", "", "", "../.venv/page.html"},
 		"imported picture":         {"src/logo.svg", "<svg></svg>", judgment.NotReachable, ""},
 		"picture with a script":    {"src/logo.svg", `<svg><script href="/node_modules/left-pad/x.js"/></svg>`, "", ""},
 		"imported photo":           {"src/a.png", "\x89PNG\x00left-pad", judgment.NotReachable, ""},
@@ -571,6 +577,9 @@ func TestDocumentsAndStyleSheets(t *testing.T) {
 			}
 			if rest, ok := strings.CutPrefix(tc.file, "src/"); ok {
 				files["src/index.js"] = "import './" + rest + "';\n"
+			}
+			if name == "page in an environment" {
+				files[".venv/pyvenv.cfg"], files[".venv/page.html"] = "home = /usr/bin\n", `<script type="module">`+pad+`</script>`
 			}
 			if tc.imports != "" {
 				files["src/index.js"] = "import '" + tc.imports + "';\n"
