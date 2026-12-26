@@ -10,16 +10,16 @@ var rustModRE = regexp.MustCompile(`\bmod\s+(?:r#)?(\w+)`)
 // rustNames is what one file says about the names of crates.
 type rustNames struct {
 	// unknown are the names that the file uses as crates and does not explain itself, by a module or by an import. The
-	// value is true for one that a module of the project explains.
-	unknown map[string]bool
-	roots   []string // the first names of all paths, also those that the file explains
-	modules []string // that the file declares
+	// value is the path of the module of the project that an import brings in under this name, if it is a module.
+	unknown map[string]string
+	roots   []string        // the first names of all paths, also those that the file explains
+	modules map[string]bool // the paths of the modules that the file declares
 }
 
 // readRustNames reads source without comments. An import or a module counts for the block that it is in, as it does for
-// the compiler. The work is linear, however deep blocks and groups nest.
-func readRustNames(body string) rustNames {
-	r := rustNameReader{lexer: rustLexer{src: body}, names: rustNames{unknown: map[string]bool{}}, scopes: []rustScope{{module: true}}, local: map[string]bool{}}
+// the compiler. The work is linear, however deep blocks and groups nest. module is the path of the file, such as crate::a.
+func readRustNames(body, module string) rustNames {
+	r := rustNameReader{lexer: rustLexer{src: body}, names: rustNames{unknown: map[string]string{}, modules: map[string]bool{}}, scopes: []rustScope{{module: module}}, local: map[string]bool{}}
 	for _, m := range rustModRE.FindAllStringSubmatch(body, -1) {
 		r.local[m[1]] = true
 	}
@@ -32,10 +32,13 @@ func readRustNames(body string) rustNames {
 
 // rustScope is a block, or the body of a module.
 type rustScope struct {
-	declared map[string]bool // names that it brings into scope. True for one that is perhaps no module.
-	pending  map[string]bool // names that it uses, with the values of rustNames.unknown
-	module   bool            // names of the scopes above are not visible
-	above    bool            // unless it imports them
+	declared map[string]string // names that it brings into scope. One that is perhaps no module has the path of it.
+	pending  map[string]string // names that it uses, with the values of rustNames.unknown
+	types    map[string]string // the same for names with a capital letter
+	module   string            // the path of the module, or "?" if no path leads into it
+	block    bool              // in a module. Only a block sees the names of the scopes above,
+	above    bool              // and a module that imports them.
+	all      bool              // it imports all names of a module or a crate
 }
 
 type rustNameReader struct {
@@ -43,6 +46,7 @@ type rustNameReader struct {
 	names    rustNames
 	scopes   []rustScope
 	local    map[string]bool // the modules that the file declares anywhere
+	params   map[string]bool // the type parameters of the item that begins
 	previous rustToken
 	brackets int // open brackets of an attribute
 }
@@ -62,7 +66,13 @@ func (r *rustNameReader) read() {
 			r.previous = t
 			continue
 		case '{':
-			r.scopes = append(r.scopes, rustScope{})
+			scope := rustScope{module: r.scope().module, block: true}
+			for name := range r.params {
+				scope.declare(name, "")
+			}
+			r.scopes, r.params = append(r.scopes, scope), nil
+		case ';':
+			r.params = nil
 		case '}':
 			if len(r.scopes) > 1 {
 				r.close()
@@ -85,7 +95,7 @@ func (r *rustNameReader) read() {
 				continue
 			}
 			ahead := r.lexer
-			if afterPath || r.previous.kind == '.' || r.previous.kind == '$' || ahead.next().kind != rustSeparator || ahead.next().kind == '<' {
+			if afterPath || !t.raw && rustKeywords[t.text] || r.previous.kind == '.' || r.previous.kind == '$' || ahead.next().kind != rustSeparator || ahead.next().kind == '<' {
 				break // not the start of a path, or the type arguments of a function
 			}
 			r.uses(t.text, absolute, false)
@@ -104,20 +114,33 @@ func (r *rustNameReader) item(word string) bool {
 		if name.kind != rustName {
 			return false
 		}
-		r.declare(name.text, false)
+		r.scope().declare(name.text, "")
 		r.lexer = ahead
+		r.params = nil
+		r.typeParams(ahead)
 		return true
+	case "fn":
+		ahead.next()
+		r.typeParams(ahead)
+		return false
+	case "impl":
+		r.typeParams(ahead)
+		return false
 	case "mod":
 		name := ahead.next()
 		if name.kind != rustName {
 			return false
 		}
 		r.lexer = ahead
-		r.names.modules = append(r.names.modules, strings.Clone(strings.ToLower(name.text)))
-		r.declare(name.text, false)
+		path := "?"
+		if scope := r.scope(); !scope.block {
+			path = rustModulePath(scope.module, name.text)
+		}
+		r.names.modules[path] = true
+		r.scope().declare(name.text, "")
 		if ahead.next().kind == '{' {
 			r.lexer = ahead
-			r.scopes = append(r.scopes, rustScope{module: true})
+			r.scopes = append(r.scopes, rustScope{module: path})
 		}
 		return true
 	case "extern":
@@ -130,11 +153,11 @@ func (r *rustNameReader) item(word string) bool {
 		case "self", "std", "core", "alloc", "proc_macro", "test": // of the project or the toolchain
 		default: // always a crate, also with the name of a type
 			r.names.roots = append(r.names.roots, name.text)
-			r.names.unknown[name.text] = false
+			r.names.unknown[name.text] = ""
 		}
 		if as, alias := ahead.next(), ahead.next(); as.kind == rustName && as.text == "as" && alias.kind == rustName {
 			r.lexer = ahead
-			r.declare(alias.text, false)
+			r.scope().declare(alias.text, "")
 		}
 		return true
 	case "use":
@@ -150,6 +173,7 @@ func (r *rustNameReader) item(word string) bool {
 // rustPath is the part of a use tree that is read.
 type rustPath struct {
 	first, last string
+	text        string // of the whole path
 	parts       int
 	absolute    bool // it begins with ::
 	itself      bool // it ends with self, which stands for the module before
@@ -200,6 +224,11 @@ func (r *rustNameReader) use() {
 				path.itself = true
 			} else {
 				path.last = name
+				if path.parts == 1 {
+					path.text = name
+				} else {
+					path.text = rustModulePath(path.text, name)
+				}
 			}
 		case '{':
 			groups = append(groups, path)
@@ -223,9 +252,10 @@ func (r *rustNameReader) use() {
 // imports records one name of a use statement.
 func (r *rustNameReader) imports(path rustPath, alias string) {
 	r.uses(path.first, path.absolute, true)
-	scope := &r.scopes[len(r.scopes)-1]
+	scope := r.scope()
 	if path.last == "*" {
 		scope.above = scope.above || path.first == "super" && path.parts == 2
+		scope.all = true
 		return
 	}
 	name := path.last
@@ -235,24 +265,86 @@ func (r *rustNameReader) imports(path rustPath, alias string) {
 	if name == path.first || name == "_" {
 		return // use md5::md5 brings in md5, and still names the crate md5
 	}
-	// What a module of the project has can be a function, which hides no crate.
+	// What a module of the project has can be a function, which hides no crate. With a capital letter it is a type.
 	local := path.first == "crate" || path.first == "self" || path.first == "super" || r.local[path.first]
-	r.declare(name, local && !path.itself)
+	if !local || path.itself || startsUpper(path.last) {
+		scope.declare(name, "")
+	} else {
+		scope.declare(name, r.absolute(path.text))
+	}
 }
 
-func (r *rustNameReader) declare(name string, unsure bool) {
-	scope := &r.scopes[len(r.scopes)-1]
-	if scope.declared == nil {
-		scope.declared = map[string]bool{}
+// absolute returns the path from the root of the crate, or "?" if it is not known.
+func (r *rustNameReader) absolute(path string) string {
+	if strings.HasPrefix(path, "crate::") {
+		return path
 	}
-	if known, ok := scope.declared[name]; !ok || known {
-		scope.declared[name] = unsure
+	module := r.scope().module
+	if rest, ok := strings.CutPrefix(path, "self::"); ok {
+		return rustModulePath(module, rest)
+	}
+	for {
+		rest, ok := strings.CutPrefix(path, "super::")
+		if !ok {
+			return rustModulePath(module, path)
+		}
+		if path = rest; !strings.Contains(module, "::") {
+			return "?"
+		}
+		module = module[:strings.LastIndex(module, "::")]
+	}
+}
+
+// rustModulePath returns "?" for a path that is not known, or longer than source has, so that the work stays linear.
+func rustModulePath(module, name string) string {
+	if module == "?" || name == "?" || len(module)+len(name) > 512 {
+		return "?"
+	}
+	return module + "::" + name
+}
+
+func (r *rustNameReader) scope() *rustScope { return &r.scopes[len(r.scopes)-1] }
+
+func (s *rustScope) declare(name, module string) {
+	if s.declared == nil {
+		s.declared = map[string]string{}
+	}
+	if known, ok := s.declared[name]; !ok || known != "" {
+		s.declared[name] = module
+	}
+}
+
+// typeParams notes the names of the type parameters that begin at l. The reader still reads their bounds.
+func (r *rustNameReader) typeParams(l rustLexer) {
+	if l.next().kind != '<' {
+		return
+	}
+	r.params = nil
+	first := true // a parameter can begin here
+	for depth, tokens := 1, 0; depth > 0 && tokens < 256; tokens++ {
+		t := l.next()
+		switch t.kind {
+		case rustEnd, '{', '}', ';':
+			return
+		case '<', '(', '[':
+			depth++
+		case '>', ')', ']':
+			depth--
+		case rustName:
+			if first && depth == 1 && t.text != "const" {
+				if r.params == nil {
+					r.params = map[string]bool{}
+				}
+				r.params[t.text] = true
+			}
+		}
+		first = t.kind == ','
 	}
 }
 
 // uses records that a path starts with name. An absolute one starts with a crate, whatever is in scope.
 func (r *rustNameReader) uses(name string, absolute, imported bool) {
-	if name == "" || rustBuiltin[name] {
+	if name == "" || rustToolchain[name] || !absolute && !imported && (rustBuiltin[name] || r.params[name]) {
 		return
 	}
 	// Uppercase expressions may name a type. Retain uncertainty without asserting a crate match.
@@ -260,43 +352,56 @@ func (r *rustNameReader) uses(name string, absolute, imported bool) {
 		r.names.roots = append(r.names.roots, name)
 	}
 	if absolute {
-		r.names.unknown[name] = false
+		r.names.unknown[name] = ""
 		return
 	}
-	scope := &r.scopes[len(r.scopes)-1]
-	if scope.pending == nil {
-		scope.pending = map[string]bool{}
+	scope := r.scope()
+	names := &scope.pending
+	if startsUpper(name) && !imported {
+		names = &scope.types
 	}
-	scope.pending[name] = false
+	if *names == nil {
+		*names = map[string]string{}
+	}
+	(*names)[name] = ""
 }
 
 // close ends the current scope. What it does not explain goes to the one above, or to the result.
 func (r *rustNameReader) close() {
-	scope := r.scopes[len(r.scopes)-1]
+	scope := *r.scope()
 	r.scopes = r.scopes[:len(r.scopes)-1]
-	for name, unsure := range scope.declared {
-		if _, used := scope.pending[name]; used && unsure {
-			scope.pending[name] = true
-		} else if used {
-			delete(scope.pending, name)
+	if scope.all {
+		scope.types = nil // a type of the module, because crates have small letters
+	}
+	for name, module := range scope.declared {
+		for _, names := range []map[string]string{scope.pending, scope.types} {
+			if _, used := names[name]; used && module != "" {
+				names[name] = module
+			} else if used {
+				delete(names, name)
+			}
 		}
 	}
-	above := &r.names.unknown
-	if len(r.scopes) > 0 && (!scope.module || scope.above) {
-		above = &r.scopes[len(r.scopes)-1].pending
+	if len(r.scopes) == 0 || !scope.block && !scope.above {
+		r.names.unknown = mergeRustNames(mergeRustNames(r.names.unknown, scope.pending), scope.types)
+		return
 	}
-	// Moving the smaller set keeps the work low in deep nests.
-	small, large := scope.pending, *above
-	if len(small) > len(large) {
-		small, large = large, small
+	above := r.scope()
+	above.pending, above.types = mergeRustNames(above.pending, scope.pending), mergeRustNames(above.types, scope.types)
+}
+
+// mergeRustNames moves the smaller set, which keeps the work low in deep nests.
+func mergeRustNames(a, b map[string]string) map[string]string {
+	if len(a) < len(b) {
+		a, b = b, a
 	}
-	for name, module := range small {
-		other, ok := large[name]
-		large[name] = module && (!ok || other)
+	for name, module := range b {
+		if other, ok := a[name]; ok && other != module {
+			module = ""
+		}
+		a[name] = module
 	}
-	if large != nil {
-		*above = large
-	}
+	return a
 }
 
 // rustKeywords are the words that can stand before a path that begins with ::.

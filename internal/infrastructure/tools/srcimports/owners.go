@@ -87,6 +87,7 @@ type rustCrate struct {
 	build   map[string]bool // the same for the build script
 	own     map[string]bool // the package and its library
 	library bool            // the manifest has a library. One at the default place can do without.
+	script  string          // the path of the build script
 	keys    []string        // the dependencies
 	renamed []string        // packages that a dependency has another name for
 }
@@ -95,12 +96,13 @@ var (
 	cargoTableRE   = regexp.MustCompile(`^\[+\s*([^\]]*?)\s*\]+`)
 	cargoRenameRE  = regexp.MustCompile(`\bpackage["']?\s*=\s*["']([^"']+)["']`)
 	cargoNameRE    = regexp.MustCompile(`^name\s*=\s*["']([^"']+)["']`)
+	cargoBuildRE   = regexp.MustCompile(`^build\s*=\s*["']([^"']+)["']`)
 	rustCrateNames = strings.NewReplacer("-", "_", `"`, "", "'", "")
 )
 
 // readRustCrate reads a manifest without comments.
 func readRustCrate(manifest string) rustCrate {
-	c := rustCrate{names: map[string]bool{}, build: map[string]bool{}, own: map[string]bool{}}
+	c := rustCrate{names: map[string]bool{}, build: map[string]bool{}, own: map[string]bool{}, script: "build.rs"}
 	table, text := "", ""
 	add := func(table, key string) {
 		key = strings.ToLower(strings.Trim(strings.TrimSpace(key), `"'`))
@@ -147,48 +149,86 @@ func readRustCrate(manifest string) rustCrate {
 			}
 		} else if m := cargoNameRE.FindStringSubmatch(line); m != nil && (table == "package" || table == "lib") {
 			c.own[rustCrateNames.Replace(strings.ToLower(m[1]))] = true
+		} else if m := cargoBuildRE.FindStringSubmatch(line); m != nil && table == "package" {
+			c.script = m[1]
 		}
 	}
 	return c
 }
 
-// rustBuiltin are the names that belong to no dependency: libraries of the language, tools and primitive types.
-var rustBuiltin = words(`crate self super std core alloc proc_macro test
-	rustfmt clippy rustdoc diagnostic miri rust_analyzer
-	bool char str u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize f16 f32 f64 f128`)
+// rustToolchain are the names of paths that lead to no dependency, also in an import.
+var rustToolchain = words(`crate self super std core alloc proc_macro test`)
+
+// rustBuiltin are the other names that need no import: tools, primitive types, and the types and traits of the prelude.
+var rustBuiltin = words(`rustfmt clippy rustdoc diagnostic miri rust_analyzer
+	bool char str u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize f16 f32 f64 f128
+	Self Option Some None Result Ok Err Box String Vec ToString ToOwned Clone Copy Send Sized Sync Unpin Drop
+	Fn FnMut FnOnce AsyncFn AsyncFnMut AsyncFnOnce AsMut AsRef From Into TryFrom TryInto FromIterator Iterator IntoIterator
+	DoubleEndedIterator ExactSizeIterator Extend Default Eq PartialEq Ord PartialOrd Future IntoFuture`)
 
 // rustOwners collects over all files what tells to which package an import belongs.
 type rustOwners struct {
-	unknown   map[string]map[string]bool // rustNames.unknown by the directory of the file, or by the path of a build.rs
+	files     map[string]rustFile        // by path, only those with unknown names
+	modules   map[string]map[string]bool // the paths of the modules of each target
 	libraries map[string]bool            // the directories with a src/lib.rs
 }
 
+type rustFile struct {
+	target  string
+	unknown map[string]string // of rustNames
+}
+
 func newRustOwners() *rustOwners {
-	return &rustOwners{unknown: map[string]map[string]bool{}, libraries: map[string]bool{}}
+	return &rustOwners{files: map[string]rustFile{}, modules: map[string]map[string]bool{}, libraries: map[string]bool{}}
+}
+
+// rustModule returns the target that a file belongs to, and the path of its module there. A target is the directory of
+// its main.rs or lib.rs, or the only file of it.
+func rustModule(file string) (target, module string) {
+	dir, name := path.Dir(file), strings.TrimSuffix(path.Base(file), ".rs")
+	switch path.Base(dir) {
+	case "bin", "tests", "examples", "benches":
+		return file, "crate"
+	}
+	var inner []string
+	if at := strings.LastIndex("/"+dir+"/", "/src/"); at >= 0 {
+		inner = strings.FieldsFunc(dir[min(at+3, len(dir)):], func(r rune) bool { return r == '/' })
+		dir = dir[:at+3]
+		if len(inner) > 1 && inner[0] == "bin" {
+			dir, inner = path.Join(dir, "bin", inner[1]), inner[2:]
+		}
+	}
+	if name != "mod" && (len(inner) > 0 || name != "main" && name != "lib") {
+		inner = append(inner, name)
+	}
+	return dir, strings.Join(append([]string{"crate"}, inner...), "::")
 }
 
 func (o *rustOwners) add(file string, names rustNames) {
-	in := path.Dir(file)
-	// Even files in the same package can belong to separate binary targets.
-	modules := make(map[string]bool, len(names.modules))
-	for _, module := range names.modules {
-		modules[module] = true
+	target, module := rustModule(file)
+	if module == "crate" && path.Base(file) == "lib.rs" && path.Base(target) == "src" {
+		o.libraries[path.Dir(target)] = true
 	}
-	if path.Base(file) == "lib.rs" && path.Base(in) == "src" {
-		o.libraries[path.Dir(in)] = true
+	if o.modules[target] == nil {
+		o.modules[target] = map[string]bool{}
 	}
-	if path.Base(file) == "build.rs" {
-		in = file
+	delete(names.modules, "?")
+	for name := range names.modules {
+		o.modules[target][strings.Clone(name)] = true
 	}
-	for name, module := range names.unknown {
-		if module && modules[name] {
+	unknown := map[string]string{}
+	for name, imported := range names.unknown {
+		if names.modules[imported] {
 			continue
 		}
-		if o.unknown[in] == nil {
-			o.unknown[in] = map[string]bool{}
+		// What main.rs and lib.rs declare at the top is only in themselves.
+		if imported == "?" || module == "crate" && strings.Count(imported, "::") == 1 {
+			imported = ""
 		}
-		name = strings.ToLower(name)
-		o.unknown[in][strings.Clone(name)] = true
+		unknown[strings.Clone(strings.ToLower(name))] = strings.Clone(imported)
+	}
+	if len(unknown) > 0 {
+		o.files[file] = rustFile{target, unknown}
 	}
 }
 
@@ -200,8 +240,8 @@ func (o *rustOwners) packages(crates map[string]rustCrate) (names []string, all 
 		names = append(names, crate.renamed...)
 	}
 	added := map[string]bool{}
-	for in, imports := range o.unknown {
-		dir := in
+	for name, file := range o.files {
+		dir := path.Dir(name)
 		crate, ok := crates[dir]
 		for !ok && dir != "." {
 			dir = path.Dir(dir)
@@ -214,12 +254,12 @@ func (o *rustOwners) packages(crates map[string]rustCrate) (names []string, all 
 			continue
 		}
 		declared := crate.names
-		if in == path.Join(dir, "build.rs") {
+		if name == path.Join(dir, crate.script) {
 			declared = crate.build
 		}
 		library := crate.library || o.libraries[dir]
-		for name := range imports {
-			if !declared[name] && !(library && crate.own[name]) {
+		for name, module := range file.unknown {
+			if !declared[name] && !(library && crate.own[name]) && !o.modules[file.target][module] {
 				names = append(names, crate.keys...)
 				added[dir] = true
 				break

@@ -107,6 +107,26 @@ func TestRustPossiblePackages(t *testing.T) {
 		"public import":           {"pub(crate) use md5::Md5;\n", true},
 		"import of all":           {"use md5::*;\n", true},
 		"tool attribute":          {"#[rustfmt::skip]\nfn main() { std::mem::drop(a) }\n", false},
+		"root after a keyword":    {"fn main() { if ::std::fs::a() { return ::core::b() } }\n", false},
+		"prelude":                 {"struct A;\nimpl A { fn a() -> Self { Self::b(Vec::new(), String::new(), Default::default()) } }\n", false},
+		"import like the prelude": {"use Vec::a;\n", true},
+		"type parameter":          {"fn a<'a, T: B<C>, const N: usize, U>() -> T { T::default(); { U::new() } }\nimpl<V> A<V> { fn b() { V::c() } }\n", false},
+		"in the bounds":           {"fn a<T: B<T::C>>(b: impl D) -> T::E where T::F: G { b }\n", false},
+		"crate in the bounds":     {"fn a<T: md5::Digest>() {}\n", true},
+		"parameter of another":    {"fn a<MD5>() {}\nfn b() { MD5::compute(c); }\n", true},
+		"bound with a capital":    {"fn a<T: MD5>() { MD5::compute(c); }\n", true},
+		"type of a module":        {"mod a;\nuse a::{Config, b::Mode as M};\nuse crate::Error;\nfn main() { Config::new(); M::A; Error::b(); }\n", false},
+		"type from all names":     {"use super::*;\nfn main() { { Config::new(); } }\n", false},
+		"in a module without it":  {"use log::*;\nmod a { fn b() { MD5::compute(c); } }\n", true},
+		"module in a block":       {"use crate::hash::md5;\nfn main() { { mod md5 {} } md5::Md5::new(); }\nmod hash { pub fn md5() {} }\n", true},
+		"function and block":      {"fn md5() { mod md5 {} }\nmod a { use crate::md5; fn b() { md5::c(); } }\n", true},
+		"module of the root":      {"mod md5;\nmod a { use crate::md5; fn b() { md5::c(); } }\n", false},
+		"unknown and block":       {"use super::super::md5;\nfn main() { { mod x {} } md5::a() }\n", true},
+		"another module's module": {"mod a { pub mod md5 {} }\nmod b { pub fn md5() {} }\nuse b::md5;\nfn main() { md5::Md5::new(); }\n", true},
+		"module by self":          {"mod a { pub mod md5 {} pub mod b { use super::md5; fn c() { md5::d() } } use self::b as e; fn f() { e::g() } }\n", false},
+		"above the root":          {"use super::super::md5;\nfn main() { md5::a() }\n", true},
+		"primitive as a crate":    {"use f128 as quad;\n", true},
+		"such an absolute one":    {"use ::f128 as quad;\n", true},
 	} {
 		dir := t.TempDir()
 		writeFile(t, filepath.Join(dir, "Cargo.toml"), manifest)
@@ -173,6 +193,15 @@ func TestRustPossiblePackagesByTheKindOfFile(t *testing.T) {
 		"target-specific dependency": {map[string]string{"Cargo.toml": "[package]\nname = \"app\"\n[dependencies]\nmd-5 = \"1\"\n[target.'cfg(windows)'.dependencies]\nmd5 = \"1\"\n", "src/main.rs": "use md5::Md5;\n"}, true},
 		"independent binary":         {map[string]string{"Cargo.toml": manifest, "src/main.rs": "mod util {pub fn md5(){}} use util::md5; fn main(){md5(); md5::Md5::new();}", "src/bin/example.rs": "mod md5 {}"}, true},
 		"other source":               {map[string]string{"Cargo.toml": manifest, "src/main.rs": "use md5::Md5;\n"}, true},
+		"other build script":         {map[string]string{"Cargo.toml": strings.Replace(manifest, "\n[dep", "\nbuild = \"./build/main.rs\"\n[dep", 1), "build/main.rs": "use md5::Md5;\n"}, false},
+		"not the build script":       {map[string]string{"Cargo.toml": strings.Replace(manifest, "\n[dep", "\nbuild = \"a.rs\"\n[dep", 1), "build.rs": "use md5::Md5;\n"}, true},
+		"module in another file":     {map[string]string{"Cargo.toml": manifest, "src/main.rs": "mod util;\nmod a;\n", "src/util.rs": "pub mod md5;\n", "src/a/mod.rs": "use crate::util::md5;\nfn b() { md5::c(); }\n"}, false},
+		"module of the library":      {map[string]string{"Cargo.toml": manifest, "src/lib.rs": "pub mod md5;\n", "src/a/b.rs": "use crate::md5;\nfn b() { md5::c(); }\n"}, false},
+		"only of the library":        {map[string]string{"Cargo.toml": manifest, "src/lib.rs": "pub mod md5;\n", "src/main.rs": "fn md5() {}\nmod a { use crate::md5; fn b() { md5::c(); } }\n"}, true},
+		"module of a binary":         {map[string]string{"Cargo.toml": manifest, "src/bin/a/main.rs": "mod md5;\nmod b;\n", "src/bin/a/b.rs": "use crate::md5;\nfn b() { md5::c(); }\n"}, false},
+		"not in one binary":          {map[string]string{"Cargo.toml": manifest, "src/main.rs": "mod md5;\n", "src/bin/a.rs": "fn md5() {}\nmod a { use crate::md5; fn b() { md5::c(); } }\n"}, true},
+		"module of another binary":   {map[string]string{"Cargo.toml": manifest, "src/bin/a/main.rs": "mod md5;\n", "src/bin/b/main.rs": "mod c;\n", "src/bin/b/c.rs": "use crate::md5;\nfn b() { md5::c(); }\n"}, true},
+		"sibling of the module":      {map[string]string{"Cargo.toml": manifest, "src/main.rs": "mod a;\n", "src/a.rs": "mod md5;\nmod b;\n", "src/a/b.rs": "use super::md5;\nfn b() { md5::c(); }\n"}, false},
 		"library":                    {map[string]string{"Cargo.toml": manifest, "src/lib.rs": "", "tests/a.rs": "use my_app::A;\n"}, false},
 		"library in the manifest":    {map[string]string{"Cargo.toml": manifest + "[lib]\npath = \"a.rs\"\n", "a.rs": "use my_app::A;\n"}, false},
 	} {
@@ -205,10 +234,14 @@ func TestReadRustNamesTakesLinearTime(t *testing.T) {
 		"modules": strings.Repeat("mod a { use super::*; b::c;", n) + names + strings.Repeat("}", n),
 		"one use": "use " + strings.Repeat("{", 5*n) + "b" + strings.Repeat("}", 5*n) + ";",
 		"open":    strings.Repeat("use a::{", n),
+		"params":  strings.Repeat("fn a<T, U: B<", n),
+		"nested":  strings.Repeat("mod abc { use self::d; d::e();", n),
+		"paths":   "use crate::" + strings.Repeat("abc::", n) + "d;",
+		"types":   strings.Repeat("{ use a::*; B::c;", n) + strings.Repeat("}", n),
 		"quotes":  strings.Repeat("r#\"", n) + strings.Repeat("'\\", n),
 	} {
 		start := time.Now()
-		readRustNames(body)
+		readRustNames(body, "crate")
 		if d := time.Since(start); d > 5*time.Second {
 			t.Errorf("%s took %v", name, d)
 		}
