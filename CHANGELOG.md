@@ -326,6 +326,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **When two advisory records claim the same alias for different CVEs, the catalog keeps a stable winner (#2358).**
+  The record that sorts first by source id and then record id stays current, whatever order the records are
+  imported in, and the other record is withheld and disclosed on scans of the packages it names. Re-importing
+  the withheld record after the conflict is removed lets it merge and clears its notice. The bulk import, the
+  scheduled vulnerability sync and the in-memory store all keep the same winner and withheld record.
+
 - **A Go module replaced in `go.work` no longer keeps the checksum of the original module (#2175).** The SBOM
   took the content checksum of a Go dependency from `go.sum` by the replace directives of `go.mod` only, so a
   replacement declared in the workspace file left the checksum of the module it replaces. A `go.work` above a
@@ -649,6 +655,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   or a few agents behind one proxy, got 429 and sent telemetry up to half a minute late. A request that
   authenticates now counts only against the limit of its agent, 120 per minute. Certificate renewals have a separate
   limit of the same size.
+
+- **A C/C++ scan has a limit on the calls it remembers.** Every distinct call that the scan could not tie to a library
+  was kept in memory, so a repository of generated names could exhaust the server. A long alias had the same
+  effect, because its text went into every name that used it. A scan now keeps 250,000 such calls, 250,000 qualified
+  references and names of up to 256 bytes. Beyond that it counts as partial, and rules out no symbol.
 
 - **A judgment that a separate worker confirms now has its DAST finding.** `synapse-worker` confirmed
   judgments through runtime probes but recorded no finding, so the findings list and every report left
