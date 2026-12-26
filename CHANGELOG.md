@@ -399,6 +399,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   print the same warning on stderr, including for an oversized generated file or a file under `deps`. The exit
   code does not change, stdout stays untouched, and a tree without such files prints nothing new.
 
+- **The Python import scan reads what follows a `#` in a string.** `if line[0] != "#": exec(line)` was cut at the `#`,
+  and a comment that ends in a backslash swallowed the next line. Imports there were lost without a notice, and their
+  package could become `not_reachable`. A file with a byte order mark or with lone carriage returns is read too. A
+  source encoding such as cp932, in which half of a character can look like a quote, makes the scan incomplete.
+
 - **Container images that carry `synapse-ast` now ship `LICENSE` and `NOTICE` (#2555).** The `full` and
   `production` targets of `deploy/Dockerfile` copied `synapse-ast` and the Liberation Sans font license but
   left out `LICENSE` and `NOTICE`, and `Dockerfile.cli` copied `NOTICE` without `LICENSE`. Both `deploy/Dockerfile`

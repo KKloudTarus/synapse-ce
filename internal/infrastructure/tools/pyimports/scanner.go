@@ -391,10 +391,10 @@ func (s *Scanner) ScanImports(ctx context.Context, dir string) (ports.PyImportGr
 				firstParty[top] = true
 			}
 		}
-		if !tree.scanFile(path, s.maxFileLen, imported, dynamicModules, &dynamicUnknown) {
+		if !tree.scanFile(ctx, path, s.maxFileLen, imported, dynamicModules, &dynamicUnknown) {
 			degraded = true // the file was unreadable or byte-truncated: an import past the cut is unseen
 		}
-		return nil
+		return ctx.Err()
 	})
 	if err != nil {
 		return ports.PyImportGraph{}, fmt.Errorf("scan python imports: %w", err)
@@ -422,7 +422,7 @@ var activationTextRE = regexp.MustCompile(`\A(?:\s*(?:#.*)?\n)*\s*"""[^"\\]*"""|
 // counted — a MISSED import is the dangerous direction (it can yield a false "not imported"). It returns
 // false when the file could not be FULLY observed (unreadable, or truncated at the per-file byte cap), so the
 // caller can mark the whole scan coverage-degraded and refuse a not-reachable verdict.
-func (t *tree) scanFile(path string, maxLen int64, imported, dynamicModules map[string]bool, dynamicUnknown *bool) (fullyRead bool) {
+func (t *tree) scanFile(ctx context.Context, path string, maxLen int64, imported, dynamicModules map[string]bool, dynamicUnknown *bool) (fullyRead bool) {
 	f, err := t.openRegular(path)
 	if err != nil {
 		return false // unreadable: its imports are unseen
@@ -438,32 +438,54 @@ func (t *tree) scanFile(path string, maxLen int64, imported, dynamicModules map[
 	}
 	sc := bufio.NewScanner(source)
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	sc.Split(scanPythonLines)
 	var read int64
-	var cont string // accumulates a backslash-continued logical line
+	checkSecondLine := false
+	var joined, joinedCode strings.Builder // the lines before this one that a backslash continues
+	var lexer pythonLexer
 	constants := map[string]string{}
 	dynamicState := newPythonDynamicState()
-	process := func(logical string) {
-		for _, stmt := range strings.Split(logical, ";") { // compound statements: import a; import b
-			scanStmt(stmt, imported, dynamicModules, dynamicUnknown, constants, dynamicState)
+	process := func(logical, code string) {
+		start := 0
+		for i := 0; i <= len(code); i++ {
+			if i == len(code) || code[i] == ';' {
+				scanStmt(logical[start:i], imported, dynamicModules, dynamicUnknown, constants, dynamicState)
+				start = i + 1
+			}
 		}
-		scanInlineImports(logical, imported)
+		scanInlineImports(code, imported)
 	}
-	for sc.Scan() {
+	for lines := 1; sc.Scan(); lines++ {
 		line := sc.Text()
+		if lines == 1 {
+			line = strings.TrimPrefix(line, "\ufeff")
+			first := strings.TrimLeft(line, " \t\f")
+			checkSecondLine = first == "" || strings.HasPrefix(first, "#") && !encodingRE.MatchString(line)
+		}
+		if (lines == 1 || lines == 2 && checkSecondLine) && !readableEncoding(line) {
+			return false
+		}
 		read += int64(len(line)) + 1
 		if read > maxLen {
 			return false // truncated at the byte cap: an import past the cut would be missed
 		}
-		joined := cont + line
-		if t := strings.TrimRight(joined, " \t"); strings.HasSuffix(t, "\\") {
-			cont = strings.TrimSuffix(t, "\\") + " " // continuation → accumulate, defer processing
+		if ctx.Err() != nil {
+			return false
+		}
+		line, code := lexer.withoutComment(line)
+		if t := strings.TrimRight(line, " \t"); strings.HasSuffix(t, "\\") {
+			joined.WriteString(strings.TrimSuffix(t, "\\") + " ")
+			joinedCode.WriteString(code[:len(t)-1] + " ")
 			continue
 		}
-		cont = ""
-		process(joined)
+		joined.WriteString(line)
+		joinedCode.WriteString(code)
+		process(joined.String(), joinedCode.String())
+		joined.Reset()
+		joinedCode.Reset()
 	}
-	if cont != "" {
-		process(cont) // a trailing dangling continuation
+	if joined.Len() > 0 {
+		process(joined.String(), joinedCode.String()) // a trailing dangling continuation
 	}
 	if sc.Err() != nil {
 		return false // a line longer than the 1 MiB buffer (or a read error) left the rest of the file unseen
@@ -473,8 +495,7 @@ func (t *tree) scanFile(path string, maxLen int64, imported, dynamicModules map[
 
 // scanStmt extracts the top-level imported modules from ONE statement (already split off a logical line).
 // A plain constant dynamic target is an affirmative observation for that module; unrecognized dynamic forms
-// are explicitly marked unknown. Comment content is stripped first so a `# importlib` note does not affect
-// coverage and an inline `# comment` never pollutes a module name.
+// are explicitly marked unknown. The comment is already removed, so a `# importlib` note does not affect coverage.
 func scanStmt(
 	stmt string,
 	imported, dynamicModules map[string]bool,
@@ -482,7 +503,6 @@ func scanStmt(
 	constants map[string]string,
 	dynamicState *pythonDynamicState,
 ) {
-	stmt = stripComment(stmt)
 	trimmed := strings.TrimSpace(stmt)
 	if trimmed == "" {
 		return
@@ -499,13 +519,8 @@ func scanStmt(
 // scanInlineImports adds the modules of the imports that follow a colon. It takes the whole line, because the head of
 // the statement can hold a ";" in a string, or have begun on an earlier line.
 func scanInlineImports(line string, imported map[string]bool) {
-	line = stripComment(line)
 	if !inlineImportRE.MatchString(line) {
 		return
-	}
-	// The line can end a string that began before it, and then its quotes do not pair up. Text can look like code then.
-	if !strings.Contains(line, `"""`) && !strings.Contains(line, "'''") {
-		line = pythonCodeOnly(line)
 	}
 	matches := inlineImportRE.FindAllStringIndex(line, -1)
 	for i, match := range matches {
@@ -724,7 +739,15 @@ func normalizePythonReference(value string) string {
 	}, value)
 }
 
+// maxCallArgument limits what is read of the argument of a loader. The name of a module is far shorter.
+const maxCallArgument = 4096
+
+// pythonFirstCallArgument returns the first argument of the call that value starts in, or "" when it is too long.
 func pythonFirstCallArgument(value string) string {
+	long := len(value) > maxCallArgument
+	if long {
+		value = value[:maxCallArgument]
+	}
 	var quote byte
 	escaped := false
 	depth := 0
@@ -763,6 +786,9 @@ func pythonFirstCallArgument(value string) string {
 				return value[:i]
 			}
 		}
+	}
+	if long {
+		return ""
 	}
 	return value
 }
@@ -844,16 +870,6 @@ func pythonDynamicTopLevel(argument string, constants map[string]string) (string
 	}
 	top := topLevelOfModule(value)
 	return top, top != ""
-}
-
-// stripComment removes a trailing `# ...` comment. Heuristic (a "#" inside a string literal cuts early),
-// but that only ever REMOVES text from an import/dynamic check, and import statements never carry a
-// meaningful "#" before the module list, so it cannot cause a missed import.
-func stripComment(s string) string {
-	if i := strings.IndexByte(s, '#'); i >= 0 {
-		return s[:i]
-	}
-	return s
 }
 
 // topLevelOfModule returns the top-level package of a (possibly dotted) module name, or "" for a relative
