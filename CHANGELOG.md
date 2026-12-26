@@ -592,6 +592,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   the observation orders that verify commands dispatched before the halt. A halt stays in force: there is no
   way yet to allow new response actions after it.
 
+- **A C/C++ scan has a limit on the calls it remembers.** Every distinct call that the scan could not tie to a library
+  was kept in memory, so a repository of generated names could exhaust the server. A long alias had the same
+  effect, because its text went into every name that used it. A scan now keeps 250,000 such calls, 250,000 qualified
+  references and names of up to 256 bytes. Beyond that it counts as partial, and rules out no symbol.
+
 - **A judgment that a separate worker confirms now has its DAST finding.** `synapse-worker` confirmed
   judgments through runtime probes but recorded no finding, so the findings list and every report left
   out the confirmed endpoint. The worker now records it. The promotion reconciliation, which runs when
