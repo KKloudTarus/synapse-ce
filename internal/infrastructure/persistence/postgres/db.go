@@ -242,7 +242,13 @@ func MigrateLocked(ctx context.Context, dsn string) error {
 		defer cancel()
 		_, _ = db.ExecContext(releaseCtx, "SELECT pg_advisory_unlock($1)", migrationLockKey())
 	}()
-	return migrate(ctx, db)
+	if err := migrate(ctx, db); err != nil {
+		return err
+	}
+	if err := backfillProjectLists(ctx, dsn); err != nil {
+		return err
+	}
+	return nil
 }
 
 // migrationLockPoll is how often a waiting migrator retries the migration lock.
@@ -306,7 +312,17 @@ func checkDatabaseReady(ctx context.Context, queryer readinessQueryer) error {
 // CheckMigrationsReady verifies the latest state of every embedded migration is applied. Goose
 // retains down records, so the query considers only the newest row for each migration version.
 func CheckMigrationsReady(ctx context.Context, pool *pgxpool.Pool) error {
-	return checkMigrationsReady(ctx, pool)
+	if err := checkMigrationsReady(ctx, pool); err != nil {
+		return err
+	}
+	var ready bool
+	if err := pool.QueryRow(ctx, `SELECT ready FROM project_list_backfill WHERE singleton`).Scan(&ready); err != nil {
+		return fmt.Errorf("project list backfill readiness: %w", err)
+	}
+	if !ready {
+		return fmt.Errorf("project list backfill is incomplete")
+	}
+	return nil
 }
 
 type migrationReadinessQueryer interface {
@@ -564,6 +580,13 @@ func GrantRuntimePrivileges(ctx context.Context, adminDSN, runtimeDSN string, ha
 	var capturePolicyInstalled bool
 	if err := adminDB.QueryRowContext(ctx, "SELECT to_regclass('public.notification_capture_policy') IS NOT NULL").Scan(&capturePolicyInstalled); err != nil {
 		return fmt.Errorf("inspect notification capture policy: %w", err)
+	}
+	var projectListInstalled bool
+	if err := adminDB.QueryRowContext(ctx, "SELECT to_regclass('public.project_list_backfill') IS NOT NULL").Scan(&projectListInstalled); err != nil {
+		return fmt.Errorf("inspect project list backfill: %w", err)
+	}
+	if projectListInstalled {
+		statements = append(statements, "REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE project_list_backfill FROM "+quotedRole)
 	}
 	if capturePolicyInstalled {
 		statements = append(statements,

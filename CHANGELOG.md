@@ -333,6 +333,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   recorded as `malformed`, and a bare, redacted or unrecognized header token reads as `unassessable`
   rather than weak. Merging responses for one endpoint keeps those states, and repeated serialization
   of sealed HEAD, session and scan policy evidence keeps them without storing raw header or cookie values.
+- **Project and branch issue lists stay fast with many issues (#2554).** The project list reads a compact
+  analysis summary and maintained issue-type totals instead of every issue row, and a branch issue page
+  filters, counts and pages in PostgreSQL from an indexed per-analysis projection instead of loading the whole
+  analysis into memory. The first read of an older branch analysis builds its index. Stores without
+  these indexes keep the previous read path.
 - **Kubernetes scanning evaluates ephemeral containers on pod-bearing manifests (#2005).**
   Ephemeral containers keep their class, name and field line on Pods,
   workload controllers, CronJobs, core `v1` `PodTemplate`s and legacy `EphemeralContainers` objects,
