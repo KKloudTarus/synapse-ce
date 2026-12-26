@@ -9,6 +9,7 @@
 // prior tier stands) when the target has no Python source, or uses an unresolved DYNAMIC import target under
 // which a package could be imported invisibly. It leaves out a queried package that is NOT a declared direct
 // dependency and is not imported (a transitive package is loaded by its parent, so the scan cannot prove it unused).
+// It also leaves out each package that an import of an unknown module can belong to.
 // Candidate import names are generous (a package matches on any plausible name), biasing an uncertain case
 // toward the safe "reachable".
 package pyreach
@@ -36,11 +37,15 @@ type importScanner interface {
 // result or none.
 type DirectDependencyReader func(ctx context.Context, dir string) (map[string]bool, bool)
 
+// LockedPackageReader returns the names of the distributions that the lock files of a project install.
+type LockedPackageReader func(ctx context.Context, dir string) map[string]bool
+
 // Analyzer implements the reachproof analyzer contract (Analyze → *reachability.Analysis) over a Python
 // import scan. Injected into reachproof.NewCoordinatorForTier(..., Tier1) from the composition root.
 type Analyzer struct {
 	scanner    importScanner
 	directDeps DirectDependencyReader
+	locked     LockedPackageReader
 }
 
 // New validates and returns the analyzer. directDeps guards Tier-1 answers to DIRECT dependencies only,
@@ -54,6 +59,13 @@ func New(s importScanner, directDeps DirectDependencyReader) (*Analyzer, error) 
 		return nil, fmt.Errorf("%w: pyreach analyzer needs a direct-dependency reader", shared.ErrValidation)
 	}
 	return &Analyzer{scanner: s, directDeps: directDeps}, nil
+}
+
+// WithLocked makes the analyzer read the locked distributions. They can explain an import that the declared ones do not,
+// and such an import rules out every negative verdict.
+func (a *Analyzer) WithLocked(read LockedPackageReader) *Analyzer {
+	a.locked = read
+	return a
 }
 
 // Analyze scans dir's first-party Python imports once and resolves each queried PyPI DISTRIBUTION name to a
@@ -99,6 +111,11 @@ func (a *Analyzer) Analyze(ctx context.Context, dir string, symbols []string) (*
 	for _, m := range g.DynamicModules {
 		dynamic[strings.ToLower(m)] = true
 	}
+	var locked map[string]bool
+	if a.locked != nil {
+		locked = a.locked(ctx, dir)
+	}
+	owners := ownersOf(g.ExternalModules, direct, locked)
 	out := make([]reachability.Result, 0, len(symbols))
 	seen := map[string]bool{}
 	for _, sym := range symbols { // sym is the PyPI DISTRIBUTION name (from the SCA finding's component)
@@ -128,63 +145,10 @@ func (a *Analyzer) Analyze(ctx context.Context, dir string, symbols []string) (*
 		if !r.Reachable && !directNorm[normalizeDistribution(sym)] {
 			continue // its parent loads a transitive package, so the absence of an import proves nothing about it
 		}
+		if !r.Reachable && owners.canOwn(sym) {
+			continue // an import that this scan cannot tell apart can be the one of the package
+		}
 		out = append(out, r)
 	}
 	return &reachability.Analysis{Results: out, Entrypoints: g.FirstPartyModules}, nil
-}
-
-// curatedImports maps well-known PyPI DISTRIBUTION names to their real top-level IMPORT name, where the two
-// differ (the common cases static normalization alone would miss). Keys are lowercased distribution names.
-// A generous, additive table: a missing entry falls back to the normalized candidates, and over-inclusion
-// only biases toward the safe "reachable".
-var curatedImports = map[string][]string{
-	"pyyaml":                 {"yaml"},
-	"beautifulsoup4":         {"bs4"},
-	"scikit-learn":           {"sklearn"},
-	"pillow":                 {"pil"},
-	"python-dateutil":        {"dateutil"},
-	"opencv-python":          {"cv2"},
-	"opencv-python-headless": {"cv2"},
-	"msgpack-python":         {"msgpack"},
-	"protobuf":               {"google"},
-	"pycryptodome":           {"crypto"},
-	"pycryptodomex":          {"cryptodome"},
-	"python-jose":            {"jose"},
-	"pyjwt":                  {"jwt"},
-	"pymysql":                {"pymysql"},
-	"mysqlclient":            {"mysqldb"},
-	"psycopg2-binary":        {"psycopg2"},
-	"setuptools":             {"setuptools", "pkg_resources"},
-	"typing-extensions":      {"typing_extensions"},
-}
-
-// ImportCandidates returns the plausible top-level import names for a PyPI distribution name — the curated
-// mapping when known, always PLUS the normalized forms (lowercased; separators → "_" and separators
-// removed). Generous by design: matching on any candidate biases an uncertain package toward "reachable"
-// (safe), so a not-reachable verdict requires that NONE of these names is imported. Import names are
-// compared case-insensitively downstream via the lowercased scan set, so all candidates are lowercased.
-func ImportCandidates(dist string) []string {
-	d := strings.ToLower(strings.TrimSpace(dist))
-	if d == "" {
-		return nil
-	}
-	set := map[string]bool{}
-	add := func(s string) {
-		if s = strings.TrimSpace(s); s != "" {
-			set[s] = true
-		}
-	}
-	for _, c := range curatedImports[d] {
-		add(strings.ToLower(c))
-	}
-	// Normalized fallbacks: PyPI treats "-", "_", "." as equivalent in a distribution name.
-	repl := strings.NewReplacer("-", "_", ".", "_")
-	add(repl.Replace(d))                                           // foo-bar → foo_bar
-	add(strings.NewReplacer("-", "", ".", "", "_", "").Replace(d)) // foo-bar → foobar
-	add(d)                                                         // verbatim
-	out := make([]string, 0, len(set))
-	for c := range set {
-		out = append(out, c)
-	}
-	return out
 }

@@ -3576,6 +3576,9 @@ func main() {
 			log.Error("python reachability analyzer init failed", "err", perr)
 			os.Exit(1)
 		}
+		pyAnalyzer.WithLocked(func(ctx context.Context, dir string) map[string]bool {
+			return lockdeps.LockedNames(ctx, dir, "pypi")
+		})
 		pyCoord, cerr := reachproof.NewCoordinatorForTier(pyAnalyzer, judgmentSvc, auditLog, clock, judgment.Tier1)
 		if cerr != nil {
 			log.Error("python reachability coordinator init failed", "err", cerr)

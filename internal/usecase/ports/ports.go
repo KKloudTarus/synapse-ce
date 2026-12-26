@@ -2052,6 +2052,7 @@ type PyImportGraph struct {
 	ImportedModules   []string // top-level module names appearing in first-party absolute imports
 	DynamicModules    []string // top-level modules recovered from constant __import__/import_module calls
 	FirstPartyModules []string // the project's own top-level modules (import roots), for provenance
+	ExternalModules   []string // the imported and dynamic modules that the tree does not provide to an importing file
 	DynamicImports    bool     // an unresolved dynamic import or execution could load an unknown package
 	FilesScanned      int
 	// CoverageDegraded is true when some first-party source could not be fully observed (an unreadable entry,
