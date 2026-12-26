@@ -129,9 +129,9 @@ func TestCodeETagIncludesFullRepresentation(t *testing.T) {
 }
 
 func TestCodeFilesParamsAndHandlerAcceptDocumentedFilters(t *testing.T) {
-	req := httptest.NewRequest(http.MethodGet, "/code/files?include_generated=true&changed=false&has_findings=true&prefix=src&status=unchanged", nil)
+	req := httptest.NewRequest(http.MethodGet, "/code/files?include_generated=true&include_withheld=true&changed=false&has_findings=true&prefix=src&status=unchanged", nil)
 	filter, err := codeFilesParams(req)
-	if err != nil || !filter.IncludeGenerated || filter.Changed == nil || *filter.Changed || filter.HasFindings == nil || !*filter.HasFindings || filter.Prefix != "src" || filter.Status != "unchanged" {
+	if err != nil || !filter.IncludeGenerated || !filter.IncludeWithheld || filter.Changed == nil || *filter.Changed || filter.HasFindings == nil || !*filter.HasFindings || filter.Prefix != "src" || filter.Status != "unchanged" {
 		t.Fatalf("filter=%+v err=%v", filter, err)
 	}
 	for _, raw := range []string{"?prefix=src/&status=unchanged", "?status=bogus", "?changed=perhaps", "?extra=1"} {
@@ -148,6 +148,7 @@ func TestWriteCodeErrorMapsArtifactAvailability(t *testing.T) {
 	}{
 		{projectanalysis.ErrSourceIntegrity, http.StatusConflict},
 		{projectanalysis.ErrSourceNotRetained, http.StatusGone},
+		{projectanalysis.ErrSourceWithheld, http.StatusGone},
 		{projectanalysis.ErrSourceLimit, http.StatusRequestEntityTooLarge},
 		{projectanalysis.ErrSourceUnsupported, http.StatusUnsupportedMediaType},
 		{projectanalysis.ErrSourceTransient, http.StatusServiceUnavailable},

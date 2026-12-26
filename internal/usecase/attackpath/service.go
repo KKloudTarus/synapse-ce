@@ -189,7 +189,7 @@ func reachabilityInput(f finding.Finding, judgments []judgment.Judgment) ap.Find
 			continue
 		}
 		claim, ok := j.Claim.(judgment.ReachabilityClaim)
-		if !ok {
+		if !ok || claim.Reachable == judgment.ReachUnknown { // it decides nothing, so it must not move a path
 			continue
 		}
 		publishable := j.Publishable()

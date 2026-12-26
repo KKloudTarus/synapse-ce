@@ -1,20 +1,18 @@
 import {
   AlertTriangle,
-  ArrowRight,
   Check,
   Clock as CalendarClock,
   Copy01,
-  File02,
   LinkExternal02,
   ShieldTick,
   XClose as X,
 } from '@untitledui/icons'
 import { copyText } from '../../lib/clipboard'
-import { projectCodePath, projectCodeRoot } from '../../lib/projectCodeNavigation'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api, ApiError } from '../../lib/api'
 import { CanTransitionTo, type CurrentUser, type Hotspot, type HotspotReviewEvent, type HotspotStatus } from '../../lib/types'
+import { FindingLocation } from '../codequality/FindingLocation'
 import { Button, ErrorState, Spinner, cn } from '../ui'
 import { StatusIcon, formatHotspotStatus, parseDescription, severityBadgeStyle, statusBadgeStyle } from './hotspotHelpers'
 
@@ -152,8 +150,10 @@ export function HotspotSidePanel({
 
   if (loading && !hotspot) {
     return (
-      <div className="flex h-full items-center justify-center p-6">
+      <div className="flex h-full flex-col items-center gap-4 p-6 lg:justify-center">
         <Spinner className="size-6 text-brand" />
+        {/* On a narrow screen the inspector covers the list, so a slow answer must not trap the reader. */}
+        <Button variant="secondary" onClick={onClose} className="lg:hidden">Back to the list</Button>
       </div>
     )
   }
@@ -224,8 +224,7 @@ export function HotspotSidePanel({
         {/* Location chip row */}
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-secondary bg-secondary/30 px-3 py-2 text-xs">
           <div className="flex items-center gap-1.5 min-w-0 font-mono text-primary truncate">
-            <File02 className="size-3.5 text-tertiary shrink-0" aria-hidden="true" />
-            <span className="truncate">{hotspot.location}</span>
+            <FindingLocation projectKey={projectKey} finding={hotspot} branch={params.get('branch')} />
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <button
@@ -237,13 +236,6 @@ export function HotspotSidePanel({
               {copied ? <Check className="size-3 text-success-primary" /> : <Copy01 className="size-3" />}
               <span>{copied ? 'Copied' : 'Copy'}</span>
             </button>
-            <Link
-              to={import.meta.env.VITE_PLAYGROUND === '1' ? projectCodePath(projectKey, { analysisId: hotspot.lastSeenAnalysisId, path: hotspot.location.replace(/:\d+$/, ''), view: 'source', line: Number(hotspot.location.match(/:(\d+)$/)?.[1]) || null, findingId: hotspot.id }, demoBranch) : projectCodeRoot(projectKey, params.get('branch'))}
-              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-semibold text-brand-secondary hover:underline"
-            >
-              <span>View Code</span>
-              <ArrowRight className="size-3" aria-hidden="true" />
-            </Link>
           </div>
         </div>
 

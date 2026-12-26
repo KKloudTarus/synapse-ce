@@ -80,6 +80,10 @@ func (rt *Router) listFindings(w http.ResponseWriter, r *http.Request) {
 // subsystem is unavailable the item is omitted rather than synthesized (see below).
 func findingViews(list []finding.Finding, fp map[shared.ID]bool, judgments []judgment.Judgment, reachAvailable bool) []findingView {
 	views := make([]findingView, len(list))
+	byFinding := map[shared.ID][]judgment.Judgment{}
+	for _, j := range judgments {
+		byFinding[j.SubjectID] = append(byFinding[j.SubjectID], j)
+	}
 	for i, f := range list {
 		views[i] = findingView{
 			Finding:     f,
@@ -91,7 +95,7 @@ func findingViews(list []finding.Finding, fp map[shared.ID]bool, judgments []jud
 		// a transient unavailability never mislabels a genuinely reachable finding as un-analyzed. When the
 		// load succeeded, a finding with no reachability judgment correctly derives no_analysis.
 		if reachAvailable {
-			views[i].Reachability = export.DeriveReachabilityEvidence(judgments, f.ID.String())
+			views[i].Reachability = export.DeriveReachabilityEvidence(byFinding[f.ID], f.ID.String())
 		}
 	}
 	return views
