@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -149,5 +150,30 @@ func TestUnreadableWorkspaceChecksum(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestWorkspaceAbsoluteMember(t *testing.T) {
+	root := t.TempDir()
+	mod := "module app\nrequire example.org/dep v1.0.0\n"
+	app := filepath.Join(root, "app")
+	work := "go 1.22\nuse " + strconv.Quote(filepath.ToSlash(app)) + "\nreplace example.org/dep => ./local\n"
+	writeStamped(t, root, map[string]string{"go.work": work, "app/go.mod": mod, "app/go.sum": "example.org/dep v1.0.0 " + goSumA + "\n", "other/go.mod": mod, "other/go.sum": "example.org/dep v1.0.0 " + goSumA + "\n"})
+	for _, tc := range []struct{ dir, want string }{{"app", ""}, {"other", goSumA}} {
+		inputs := &inputRecorder{}
+		comps, _, err := (GoMod{}).Parse(t.Context(), ParseInput{Dir: filepath.Join(root, tc.dir), Root: root, Content: []byte(mod), inputs: inputs})
+		if err != nil || len(comps) != 1 || comps[0].GoModule.ContentH1 != tc.want {
+			t.Fatalf("%s: %+v %v", tc.dir, comps, err)
+		}
+		if !inputs.unkeyed {
+			t.Fatal("absolute membership must disable caching")
+		}
+	}
+	reg, err := DefaultRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, cacheable, err := reg.SBOMProducerIdentity(context.Background(), root); err != nil || cacheable {
+		t.Fatalf("cacheable %v err %v", cacheable, err)
 	}
 }

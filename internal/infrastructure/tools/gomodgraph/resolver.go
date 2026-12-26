@@ -179,7 +179,7 @@ func addSelected(doc *sbom.SBOM, dir string, selected map[string]selectedModule)
 	var work gosum.Replacements
 	workPath := filepath.Join(dir, "go.work")
 	if data, ok := readRegular(workPath); ok {
-		members, err := gosum.ParseWorkspace(data)
+		members, _, err := gosum.ParseWorkspace(data, dir)
 		if err != nil {
 			sums = nil
 		} else {

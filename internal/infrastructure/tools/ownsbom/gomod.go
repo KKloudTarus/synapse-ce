@@ -89,8 +89,9 @@ func appendModule(modules []sbom.Component, line, location, scope string) []sbom
 type goWorkspaces map[string]goWorkspace
 
 type goWorkspace struct {
-	members map[string]gosum.Replacements
-	unknown bool
+	members  map[string]gosum.Replacements
+	unknown  bool
+	absolute bool
 }
 
 func (in ParseInput) workspaceReplacements() (gosum.Replacements, bool) {
@@ -101,7 +102,7 @@ func (in ParseInput) workspaceReplacements() (gosum.Replacements, bool) {
 			path := filepath.Join(dir, "go.work")
 			if _, err := os.Lstat(path); err == nil {
 				if data, ok := readManifestFile(path); ok {
-					work.members, err = gosum.ParseWorkspace(data)
+					work.members, work.absolute, err = gosum.ParseWorkspace(data, dir)
 					work.unknown = err != nil
 				} else {
 					work.unknown = true
@@ -112,6 +113,9 @@ func (in ParseInput) workspaceReplacements() (gosum.Replacements, bool) {
 			if in.goWork != nil {
 				in.goWork[dir] = work
 			}
+		}
+		if work.absolute && in.inputs != nil {
+			in.inputs.unkeyed = true
 		}
 		if work.unknown {
 			if in.inputs != nil {

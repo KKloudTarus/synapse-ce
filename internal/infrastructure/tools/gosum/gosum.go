@@ -185,10 +185,10 @@ func localReplacementPath(path string) bool {
 
 // ParseWorkspace indexes one go.work's replacements by member directory relative
 // to the workspace. No path from the file is opened.
-func ParseWorkspace(data []byte) (map[string]Replacements, error) {
+func ParseWorkspace(data []byte, dir string) (map[string]Replacements, bool, error) {
 	work, err := modfile.ParseWork("go.work", data, nil)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	r := make(Replacements)
 	for _, rep := range work.Replace {
@@ -200,10 +200,23 @@ func ParseWorkspace(data []byte) (map[string]Replacements, error) {
 	if len(work.Use) == 0 {
 		members["."] = r
 	}
+	absolute := false
 	for _, use := range work.Use {
-		members[filepath.Clean(use.Path)] = r
+		member := filepath.Clean(use.Path)
+		if filepath.IsAbs(member) {
+			absolute = true
+			base, err := filepath.Abs(dir)
+			if err != nil {
+				return nil, true, err
+			}
+			member, err = filepath.Rel(base, member)
+			if err != nil {
+				return nil, true, err
+			}
+		}
+		members[member] = r
 	}
-	return members, nil
+	return members, absolute, nil
 }
 
 // Match returns the exact replacement if present, then the wildcard.

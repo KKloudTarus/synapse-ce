@@ -20,6 +20,7 @@ import (
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/gosum"
 	"github.com/KKloudTarus/synapse-ce/internal/platform/fssecurity"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
@@ -189,7 +190,18 @@ func (r *Registry) SBOMProducerIdentity(ctx context.Context, dir string) (string
 			return fs.SkipAll
 		}
 		return add('m', path)
-	}, func(path string) error { return add('c', path) })
+	}, func(path string) error {
+		if filepath.Base(path) == "go.work" {
+			if data, ok := readManifestFile(path); ok {
+				_, absolute, err := gosum.ParseWorkspace(data, filepath.Dir(path))
+				if absolute || err != nil {
+					cacheable = false
+					return fs.SkipAll
+				}
+			}
+		}
+		return add('c', path)
+	})
 	if err != nil || !cacheable || unreadable.Total != 0 {
 		return ownsbomVersion, false, err
 	}

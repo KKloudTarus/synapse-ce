@@ -3,6 +3,7 @@ package gomodgraph
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
@@ -82,5 +83,19 @@ func TestWorkspaceChecksumUnknown(t *testing.T) {
 				t.Fatalf("checksum = %q, want unknown", got)
 			}
 		})
+	}
+}
+
+func TestWorkspaceAbsoluteMemberSelected(t *testing.T) {
+	dir := t.TempDir()
+	writeModuleFiles(t, dir, "module app\nrequire example.org/a v1.0.0\n", "example.org/a v1.0.0 "+sumOld+"\n")
+	work := "go 1.22\nuse " + strconv.Quote(filepath.ToSlash(dir)) + "\nreplace example.org/a => ./local\n"
+	if err := os.WriteFile(filepath.Join(dir, "go.work"), []byte(work), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	doc := &sbom.SBOM{}
+	addSelected(doc, dir, map[string]selectedModule{"example.org/a": {version: "v1.0.0"}})
+	if len(doc.Components) != 1 || doc.Components[0].GoModule.ContentH1 != "" {
+		t.Fatalf("components: %+v", doc.Components)
 	}
 }
