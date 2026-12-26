@@ -1028,14 +1028,39 @@ func nugetDirectDependencies(ctx context.Context, dir string, limits scanLimits)
 	}
 	defer func() { _ = rootDir.Close() }()
 	deps := map[string]bool{}
-	files := 0
 	anyProject := false
+	walkNuGetManifests(ctx, rootDir, limits, func(p string) {
+		anyProject = true
+		content, ok := readThroughRoot(rootDir, p, limits.maxFileBytes)
+		if !ok {
+			return
+		}
+		for _, m := range nugetPackageRefRe.FindAllStringSubmatch(string(content), -1) {
+			if name := strings.ToLower(strings.TrimSpace(m[1])); name != "" {
+				deps[name] = true
+			}
+		}
+	})
+	if !anyProject {
+		return nil, false // no project file: the manifest is absent, so no direct-dependency coverage
+	}
+	return deps, true
+}
+
+// walkNuGetManifests calls visit for the NuGet manifests in the directories that the import scan reads. It returns false
+// when it could not see all of them.
+func walkNuGetManifests(ctx context.Context, rootDir *os.Root, limits scanLimits, visit func(p string)) (complete bool) {
+	complete = true
+	files, entries := 0, 0
 	output := newOutputFinder(dotnetSkip, rootDir.FS())
 	_ = fs.WalkDir(rootDir.FS(), ".", func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
+			complete = false
 			return fs.SkipDir
 		}
-		if ctx.Err() != nil {
+		entries++
+		if entries > limits.maxEntries || ctx.Err() != nil {
+			complete = false
 			return fs.SkipAll
 		}
 		if d != nil && d.IsDir() {
@@ -1048,26 +1073,15 @@ func nugetDirectDependencies(ctx context.Context, dir string, limits scanLimits)
 		if !d.Type().IsRegular() || !isNuGetManifest(d.Name()) {
 			return nil
 		}
-		anyProject = true
 		if files >= limits.maxFiles {
+			complete = false
 			return fs.SkipAll
 		}
 		files++
-		content, ok := readThroughRoot(rootDir, p, limits.maxFileBytes)
-		if !ok {
-			return nil
-		}
-		for _, m := range nugetPackageRefRe.FindAllStringSubmatch(string(content), -1) {
-			if name := strings.ToLower(strings.TrimSpace(m[1])); name != "" {
-				deps[name] = true
-			}
-		}
+		visit(p)
 		return nil
 	})
-	if !anyProject {
-		return nil, false // no project file: the manifest is absent, so no direct-dependency coverage
-	}
-	return deps, true
+	return complete
 }
 
 // isNuGetManifest reports whether a file name is an MSBuild project or a central-package-management props

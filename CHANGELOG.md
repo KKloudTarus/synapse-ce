@@ -551,6 +551,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   correlation has started, for example by one call of the correlate route. This can create many incidents
   and notifications at once.
 
+- **A NuGet package that another package uses is no longer reported as `not_reachable`.** The .NET analysis looked only
+  for references in first-party source, so a declared package whose code runs through another restored package looked
+  unused. Such a package now gets no verdict. No package counts as unused while a project with references is not
+  restored, or while a referenced project lies outside the scan.
+
 - **A detection with an unusable timeline event no longer blocks correlation for its engagement (#2520).** When a
   detection cited an event that the endpoint timeline did not hold, cited one event twice, or cited an event of
   another agent, every step refused the page, and no later detection of the engagement got an incident. One agent
