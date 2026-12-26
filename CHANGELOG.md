@@ -475,6 +475,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `SYNAPSE_SAST_MAX_FINDINGS_PER_FILE`, up to 2000, when a Project reaches them. A source file that does not parse
   completely, such as a test fixture with a syntax error, no longer makes the analysis incomplete.
 
+- **The JavaScript import scan finishes on a comparison that looks like an element.** In `x = <a>b < 3` the scan stopped
+  advancing at the second `<` and never returned. Minified files can hold such text. It now goes on and calls the graph
+  partial. The check for a generic arrow function also no longer copies the rest of the file at each `<`.
+
 - **A worker no longer claims scans with a sandbox that has no resource limits.** The worker's own sandbox
   runners tried once to enable the delegated cgroup controllers. When the self-check process was still
   exiting, the kernel refused, every analyzer was then refused too, and a Project analysis ended as
