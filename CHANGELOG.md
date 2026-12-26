@@ -333,6 +333,14 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   line. Removing `/metadata/namespace` now updates the resource's tracked namespace to `default`, JSON 6902
   patches that set or remove `/metadata/namespace` own `kubernetes-default-namespace` findings, and unpinned
   merge patches into container `resources` keep base `resources:` lines when the base already lacked the key.
+- **Terraform open-network attribution checks port bounds and keeps rule blocks separate (#2004).**
+  Rules missing one of `from_port`/`to_port` (or setting `null`), inverted or out-of-range ports, mixed literal
+  and unresolved port lists such as `["22", var.extra]`, and Azure `protocol = "*"` rules with a concrete port now
+  stay unclassified with the specific reason instead of claiming a service or falling back to `tcp port 0`, while
+  GCP `allow` blocks omitting `ports` report all ports (`0-65535`) as generic exposure. Nested `tags` maps, quoted
+  braces and inline comments no longer mix fields between rule blocks. Reports omit raw `for_each` keys.
+  Multiple instances of the same rule on one source line can still share a finding.
+
 - **Project and branch issue lists stay fast with many issues (#2554).** The project list reads a compact
   analysis summary and maintained issue-type totals instead of every issue row, and a branch issue page
   filters, counts and pages in PostgreSQL from an indexed per-analysis projection instead of loading the whole
