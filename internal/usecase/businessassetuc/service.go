@@ -369,8 +369,15 @@ func (s *Service) findingReachability(ctx context.Context, engagementID shared.I
 			Path: append([]string(nil), claim.Path...), Status: row.State, ObservedAt: row.Audit.CreatedAt,
 		}
 		projection.History = append(projection.History, evidence)
-		if selected == nil || claim.Supersedes(selectedClaim) {
+		// The history lists every claim. Only a confirmed one says what the finding's reachability is.
+		if row.Publishable() && (selected == nil || claim.Supersedes(selectedClaim)) {
 			selectedCopy := evidence
+			if claim.Reachable == judgment.NotReachable && !claim.SuppressesFinding() {
+				selectedCopy.State = judgment.ReachUnknown // it does not prove absence
+			}
+			if selectedCopy.State == judgment.ReachUnknown {
+				selectedCopy.Confidence = 0 // no verdict to be confident in, whichever claim came first
+			}
 			selected = &selectedCopy
 			selectedClaim = claim
 		}

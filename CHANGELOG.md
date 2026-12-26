@@ -468,6 +468,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   many incidents and notifications at once. A skipped timeline is no longer reported again by every later
   snapshot, also for a detection over its reference limit.
 
+- **Asset findings show only a confirmed reachability.** The findings of a Business Asset took the reachability from
+  the strongest claim, even when nobody had confirmed it or a reviewer had refuted it, so a proposal could replace
+  a proven result. The API still lists unconfirmed claims in the history with their status.
+
 - **A checksum that lockfiles disagree on stays out of the inventory for every lockfile type (#2481).**
   When two folders pinned one package version with different digests, the owned producer dropped the digest,
   and the step that fills in missing digests then took it from the first `package-lock.json`,
@@ -545,6 +549,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   typed list such as `DeploymentList` or a nested list now gives the findings it gives in its own document, on
   its own line. An item that cannot be read makes the `iac` coverage partial, and the warning names the file.
   Exported manifests can show new findings on the next scan.
+
+- **Asset findings no longer show an unproven `not_reachable` as a verdict.** A claim that hit reflection, left a
+  symbol unanswered or had no recorded entry points proves no absence. It now reads as `unknown`, as in the
+  exports, and a finding recorded as `reachable` stays so. The API schema of the asset findings also lists
+  `conditionally_reachable` and `tier-runtime`.
 
 - **A Kubernetes manifest that repeats itself through YAML aliases no longer holds up a scan.** The work on
   objects that use aliases is limited in proportion to the size of the file. An object that passes the limit is

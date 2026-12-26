@@ -4,9 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/assessmentcycle"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/asset"
@@ -245,6 +250,7 @@ func TestFindingsPreserveImportedProvenanceAndReachabilityTiers(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		row.State, row.EvidenceScore = judgment.StateConfirmed, 90
 		if err := judgments.Save(ctx, row); err != nil {
 			t.Fatal(err)
 		}
@@ -473,6 +479,142 @@ func TestUndecidedJudgmentKeepsTheFindingLabel(t *testing.T) {
 		got, err := service.findingReachability(context.Background(), "e1", finding.Finding{ID: "f1", Reachability: label})
 		if err != nil || got.State != want || len(got.History) != 1 || (len(got.Reasons) == 1) != (want == judgment.ReachUnknown) {
 			t.Fatalf("label %q: %+v, err %v", label, got, err)
+		}
+	}
+}
+
+// What nobody confirmed is listed in the history, but it does not say what the reachability is.
+func TestOnlyAConfirmedJudgmentDecidesTheReachability(t *testing.T) {
+	reachable := judgment.ReachabilityClaim{Reachable: judgment.Reachable, Tier: judgment.Tier1, Confidence: 70}
+	for unconfirmed, evidenceScore := range map[judgment.State]int{judgment.StateProposed: 0, judgment.StateRefuted: 40, judgment.StateConfirmed: 50} { // 50 is below the evidence bar
+		for _, tier := range []judgment.ReachabilityTier{judgment.Tier0, judgment.Tier1, judgment.Tier1_5, judgment.Tier2} {
+			for _, claimed := range []judgment.ReachabilityState{judgment.Reachable, judgment.NotReachable, judgment.ReachUnknown} {
+				for _, tc := range []struct {
+					name, label string
+					confirmed   bool
+					want        ReachabilityProjection
+				}{
+					{"nothing else", "", false, ReachabilityProjection{State: judgment.ReachUnknown, Tier: judgment.Tier0, Source: "none"}},
+					{"finding says reachable", "reachable", false, ReachabilityProjection{State: judgment.Reachable, Tier: judgment.Tier0, Source: "finding_metadata"}},
+					{"confirmed reachable", "", true, ReachabilityProjection{State: judgment.Reachable, Tier: judgment.Tier1, Confidence: 70, Status: judgment.StateConfirmed, Source: "judgment"}},
+				} {
+					t.Run(fmt.Sprintf("%s %s at %s, %s", unconfirmed, claimed, tier, tc.name), func(t *testing.T) {
+						service, _, _, _, _, judgments, clock := newBusinessAssetService(t)
+						save := func(id shared.ID, claim judgment.ReachabilityClaim, state judgment.State, score int) {
+							t.Helper()
+							row, err := judgment.New(id, "e1", judgment.CapReachability, judgment.SubjectFinding, "f1", claim, "agent", clock.now)
+							if err != nil {
+								t.Fatal(err)
+							}
+							row.State, row.EvidenceScore = state, score
+							if err := judgments.Save(context.Background(), row); err != nil {
+								t.Fatal(err)
+							}
+						}
+						history := 1
+						if tc.confirmed {
+							save("j1", reachable, judgment.StateConfirmed, 90)
+							history = 2
+						}
+						save("j2", judgment.ReachabilityClaim{Reachable: claimed, Tier: tier, Confidence: 100, EntrypointsPresent: true}, unconfirmed, evidenceScore)
+						got, err := service.findingReachability(context.Background(), "e1", finding.Finding{ID: "f1", Reachability: tc.label})
+						if err != nil || len(got.History) != history || got.History[history-1].Status != unconfirmed {
+							t.Fatalf("history = %+v, err %v", got.History, err)
+						}
+						got.History = nil
+						if !reflect.DeepEqual(got, tc.want) {
+							t.Fatalf("got %+v, want %+v", got, tc.want)
+						}
+					})
+				}
+			}
+		}
+	}
+}
+
+// A not_reachable that does not prove absence decides nothing. The history shows it as it was recorded.
+func TestAnUnprovenNegativeIsNoVerdict(t *testing.T) {
+	unproven := map[string]judgment.ReachabilityClaim{
+		"blind construct":  {Reachable: judgment.NotReachable, Tier: judgment.Tier2, Confidence: 90, EntrypointsPresent: true, BlindConstructs: []string{"reflection"}},
+		"unknown symbol":   {Reachable: judgment.NotReachable, Tier: judgment.Tier1, Confidence: 90, UnknownSymbols: []string{"dep.vuln"}},
+		"no entry points":  {Reachable: judgment.NotReachable, Tier: judgment.Tier2, Confidence: 90},
+		"bounded analysis": {Reachable: judgment.NotReachable, Tier: judgment.Tier1_5, Confidence: 90},
+	}
+	undecided := judgment.ReachabilityClaim{Reachable: judgment.ReachUnknown, Tier: judgment.Tier1, Confidence: 40, BlindConstructs: []string{"cpp:unresolved_reference:chained_member"}}
+	proven := judgment.ReachabilityClaim{Reachable: judgment.NotReachable, Tier: judgment.Tier2, Confidence: 90, EntrypointsPresent: true}
+	reachable := judgment.ReachabilityClaim{Reachable: judgment.Reachable, Tier: judgment.Tier1, Confidence: 70}
+	for name, claim := range unproven {
+		for _, tc := range []struct {
+			name, label string
+			claims      []judgment.ReachabilityClaim
+			want        judgment.ReachabilityState
+			confidence  int
+			reasons     int
+		}{
+			{"alone", "", []judgment.ReachabilityClaim{claim}, judgment.ReachUnknown, 0, 0},
+			{"finding says reachable", "reachable", []judgment.ReachabilityClaim{claim}, judgment.Reachable, 0, 0},
+			{"before an undecided claim", "", []judgment.ReachabilityClaim{claim, undecided}, judgment.ReachUnknown, 0, 1},
+			{"after an undecided claim", "", []judgment.ReachabilityClaim{undecided, claim}, judgment.ReachUnknown, 0, 1},
+			{"before a proven negative", "", []judgment.ReachabilityClaim{claim, proven}, judgment.NotReachable, 90, 0},
+			{"after a proven negative", "", []judgment.ReachabilityClaim{proven, claim}, judgment.NotReachable, 90, 0},
+			{"before a reachable claim", "", []judgment.ReachabilityClaim{claim, reachable}, judgment.Reachable, 70, 0},
+			{"after a reachable claim", "", []judgment.ReachabilityClaim{reachable, claim}, judgment.Reachable, 70, 0},
+		} {
+			t.Run(name+"/"+tc.name, func(t *testing.T) {
+				service, _, _, _, _, judgments, clock := newBusinessAssetService(t)
+				for i, c := range tc.claims {
+					row, err := judgment.New(shared.ID(fmt.Sprintf("j%d", i)), "e1", judgment.CapReachability, judgment.SubjectFinding, "f1", c, "agent", clock.now.Add(time.Duration(i)*time.Second))
+					if err != nil {
+						t.Fatal(err)
+					}
+					row.State, row.EvidenceScore = judgment.StateConfirmed, 90
+					if err := judgments.Save(context.Background(), row); err != nil {
+						t.Fatal(err)
+					}
+				}
+				got, err := service.findingReachability(context.Background(), "e1", finding.Finding{ID: "f1", Reachability: tc.label})
+				if err != nil || got.State != tc.want || got.Confidence != tc.confidence || len(got.Reasons) != tc.reasons || len(got.History) != len(tc.claims) {
+					t.Fatalf("got %+v, %v, want %s at %d with %d reasons", got, err, tc.want, tc.confidence, tc.reasons)
+				}
+				for i, c := range tc.claims {
+					if h := got.History[i]; h.State != c.Reachable || h.Tier != c.Tier || h.Confidence != c.Confidence {
+						t.Fatalf("history %d = %+v, want %+v as recorded", i, h, c)
+					}
+				}
+			})
+		}
+	}
+}
+
+// The schema of the endpoint names every state and tier that a claim can have.
+func TestTheAssetSchemaListsEveryReachabilityValue(t *testing.T) {
+	spec, err := os.ReadFile(filepath.Join("..", "..", "..", "api", "openapi.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Components struct {
+			Schemas map[string]struct {
+				Properties map[string]struct {
+					Type any
+					Enum []string
+				}
+			}
+		}
+	}
+	if err := yaml.Unmarshal(spec, &doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"BusinessAssetReachability", "BusinessAssetReachabilityEvidence"} {
+		schema := doc.Components.Schemas[name]
+		for property, values := range map[string][]string{
+			"state": {string(judgment.Reachable), string(judgment.ConditionallyReachable), string(judgment.NotReachable), string(judgment.ReachUnknown)},
+			"tier":  {string(judgment.Tier0), string(judgment.Tier1), string(judgment.Tier1_5), string(judgment.Tier2), string(judgment.TierRuntime)},
+		} {
+			got := schema.Properties[property]
+			if got.Type != "string" || !reflect.DeepEqual(got.Enum, values) {
+				t.Errorf("%s.%s = %v, want string enum %v", name, property, got, values)
+			}
 		}
 	}
 }

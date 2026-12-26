@@ -12482,8 +12482,8 @@ components:
       required: [judgment_id, state, tier, confidence, status, observed_at]
       properties:
         judgment_id: {type: string}
-        state: {type: string, enum: [reachable, not_reachable, unknown]}
-        tier: {type: string, enum: [tier-0, tier-1, tier-1.5, tier-2]}
+        state: {type: string, enum: [reachable, conditionally_reachable, not_reachable, unknown]}
+        tier: {type: string, enum: [tier-0, tier-1, tier-1.5, tier-2, tier-runtime]}
         confidence: {type: integer, minimum: 0, maximum: 100}
         path: {type: array, items: {type: string}}
         status: {type: string}
@@ -12492,8 +12492,8 @@ components:
       type: object
       required: [state, tier, confidence, source, history]
       properties:
-        state: {type: string, enum: [reachable, not_reachable, unknown]}
-        tier: {type: string, enum: [tier-0, tier-1, tier-1.5, tier-2]}
+        state: {type: string, enum: [reachable, conditionally_reachable, not_reachable, unknown]}
+        tier: {type: string, enum: [tier-0, tier-1, tier-1.5, tier-2, tier-runtime]}
         confidence: {type: integer, minimum: 0, maximum: 100}
         path: {type: array, items: {type: string}}
         status: {type: string}
