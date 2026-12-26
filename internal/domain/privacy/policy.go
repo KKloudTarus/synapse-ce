@@ -9,6 +9,7 @@ package privacy
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 )
@@ -42,19 +43,19 @@ func (d FieldDisposition) Valid() bool {
 // without coupling to concrete struct layouts.
 type FieldCategory string
 
-func (c FieldCategory) Valid() bool {
-	switch c {
-	case CategoryProcessArg,
+func (c FieldCategory) Valid() bool { return slices.Contains(FieldCategories(), c) }
+
+// FieldCategories lists every category a policy can name. The API specification repeats this list.
+func FieldCategories() []FieldCategory {
+	return []FieldCategory{
+		CategoryProcessArg,
 		CategoryProcessPath,
 		CategoryProcessComm,
 		CategoryProcessEnv,
 		CategoryFilePath,
 		CategoryFileComm,
 		CategoryNetworkComm,
-		CategoryPrivilegeComm:
-		return true
-	default:
-		return false
+		CategoryPrivilegeComm,
 	}
 }
 
