@@ -1100,7 +1100,7 @@ func indexReachability(judgments []judgment.Judgment) map[shared.ID]reachInfo {
 			continue
 		}
 		rc, ok := j.Claim.(judgment.ReachabilityClaim)
-		if !ok {
+		if !ok || rc.Reachable == judgment.ReachUnknown { // it decides nothing, so it must not renew a proposal
 			continue
 		}
 		existing, exists := out[j.SubjectID]

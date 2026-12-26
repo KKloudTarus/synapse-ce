@@ -447,3 +447,17 @@ func TestPDFWrapsUnreadablePathSuffixesAcrossPages(t *testing.T) {
 		t.Fatal("missing engine header after multipage warning")
 	}
 }
+
+func TestRenderPDFIncludesUndecidedReachability(t *testing.T) {
+	findings := sampleFindings()
+	findings[0].ID = "finding-1"
+	const reason = "Reachability: undecided (the source calls this name without naming its library)"
+	insight := ports.ReportInsight{UndecidedReachability: map[string]string{"finding-1": reason}}
+	pdf, err := NewRenderer().Render(context.Background(), sampleEngagement(), findings, insight, pdfTextAt, "v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := drawnText(t, pdf); !strings.Contains(got, reason) {
+		t.Fatalf("PDF missing reason: %s", got)
+	}
+}

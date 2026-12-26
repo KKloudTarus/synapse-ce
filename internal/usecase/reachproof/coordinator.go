@@ -17,10 +17,16 @@
 package reachproof
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"math/rand/v2"
+	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/judgment"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
@@ -138,14 +144,15 @@ type recorder interface {
 // Tier-1 (the vulnerable package is/ isn't imported by first-party code) — a weaker but still deterministic
 // signal. The tier is honest per analyzer; it is NOT inflated to Tier-2 for an import-level proof.
 type Coordinator struct {
-	analyzer   analyzer
-	recorder   recorder
-	audit      ports.AuditLogger
-	clock      ports.Clock
-	tier       judgment.ReachabilityTier
-	proposer   string // reserved proposer identity (tier-specific, audit accuracy)
-	verifier   string // reserved verifier identity (distinct from proposer → never self-confirms)
-	proofLabel string // tier-appropriate prefix for the sealed proof rationale
+	observationLock ports.RunLocker
+	analyzer        analyzer
+	recorder        recorder
+	audit           ports.AuditLogger
+	clock           ports.Clock
+	tier            judgment.ReachabilityTier
+	proposer        string // reserved proposer identity (tier-specific, audit accuracy)
+	verifier        string // reserved verifier identity (distinct from proposer → never self-confirms)
+	proofLabel      string // tier-appropriate prefix for the sealed proof rationale
 	// skipUnresolvedSubjects makes a subject whose symbols the analyzer returned NO result for leave the
 	// prior tier standing (mint nothing) instead of defaulting to not-reachable. A build-aware analyzer that
 	// distinguishes "proven unreachable" from "unknown" (it omits unknown subjects from its results) needs
@@ -225,6 +232,42 @@ func (c *Coordinator) WithRaiseOnly() *Coordinator {
 	return c
 }
 
+// WithObservationLock serializes observations that can withdraw earlier explanations.
+// The lock spans observation through verification so a stale partial result cannot restore them.
+func (c *Coordinator) WithObservationLock(lock ports.RunLocker) *Coordinator {
+	c.observationLock = lock
+	return c
+}
+
+func (c *Coordinator) lockObservation(ctx context.Context, engagementID shared.ID) (context.Context, func(), error) {
+	key := "reachability:" + c.proposer + ":" + engagementID.String()
+	for delay := 100 * time.Millisecond; ; delay = min(delay*2, 2*time.Second) {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		var release func()
+		var ok bool
+		var err error
+		leaseCtx := ctx
+		if locker, leased := c.observationLock.(ports.LeaseRunLocker); leased {
+			leaseCtx, release, ok, err = locker.TryLockLeased(ctx, key)
+		} else {
+			release, ok, err = c.observationLock.TryLock(ctx, key)
+		}
+		if err != nil {
+			return nil, nil, fmt.Errorf("lock reachability observation: %w", err)
+		}
+		if ok {
+			return leaseCtx, release, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		case <-time.After(delay + rand.N(delay/2)): // #nosec G404 -- retry jitter only, no security decision.
+		}
+	}
+}
+
 // WithCache attaches a read-through whole-graph Analysis cache. fingerprinter supplies the per-target source
 // hash + environment fingerprint (called once per Record on targetRef); analyzerVersion and coverageModel are
 // the coordinator's static key inputs. The cache is consulted only when the fingerprint succeeds AND the
@@ -266,7 +309,12 @@ func (c *Coordinator) RecordVerdicts(ctx context.Context, engagementID shared.ID
 		return 0, err
 	}
 	minted := 0
+	var failed []error
 	for _, v := range verdicts {
+		if err := ctx.Err(); err != nil {
+			failed = append(failed, err)
+			break
+		}
 		if v.FindingID.IsZero() {
 			continue
 		}
@@ -277,15 +325,18 @@ func (c *Coordinator) RecordVerdicts(ctx context.Context, engagementID shared.ID
 			continue
 		}
 		claim := judgment.ReachabilityClaim{Reachable: state, Tier: c.tier, Confidence: deterministicClaimConfidence}
-		if p, ok := prior[v.FindingID]; ok && !claim.Supersedes(p.claim) {
+		if p := prior[v.FindingID]; !p.id.IsZero() && !claim.Supersedes(p.claim) {
 			continue // a same-or-stronger prior reachability judgment stands - don't churn
 		}
 		if err := c.mint(ctx, engagementID, v.FindingID, claim, prior[v.FindingID]); err != nil {
-			return minted, err
+			if failed = append(failed, err); ctx.Err() != nil {
+				break
+			}
+			continue
 		}
 		minted++
 	}
-	return minted, nil
+	return minted, errors.Join(failed...)
 }
 
 // Record runs the analyzer over the engagement target ONCE and mints a deterministic reachability judgment
@@ -297,6 +348,14 @@ func (c *Coordinator) RecordVerdicts(ctx context.Context, engagementID shared.ID
 func (c *Coordinator) Record(ctx context.Context, engagementID shared.ID, targetRef string, subjects []ports.ReachabilitySubject) (int, error) {
 	if engagementID.IsZero() {
 		return 0, fmt.Errorf("%w: engagement id is required", shared.ErrValidation)
+	}
+	if c.observationLock != nil {
+		leased, release, err := c.lockObservation(ctx, engagementID)
+		if err != nil {
+			return 0, err
+		}
+		defer release()
+		ctx = leased
 	}
 	// One build for the whole engagement: the union of every subject's affected symbols.
 	var allSymbols []string
@@ -340,7 +399,12 @@ func (c *Coordinator) Record(ctx context.Context, engagementID shared.ID, target
 		return 0, err
 	}
 	minted := 0
+	var failed []error
 	for _, sub := range subjects {
+		if err := ctx.Err(); err != nil {
+			failed = append(failed, err)
+			break
+		}
 		if sub.FindingID.IsZero() {
 			continue
 		}
@@ -348,7 +412,31 @@ func (c *Coordinator) Record(ctx context.Context, engagementID shared.ID, target
 		claim.EntrypointsPresent = entrypointsPresent
 		if !reachable {
 			if c.raiseOnly {
-				continue // raise-only: never mint a not-reachable (suppressing) claim; prior tier stands
+				// raise-only: never mint a not-reachable (suppressing) claim; prior tier stands. A reference that the
+				// source alone cannot resolve is recorded as undecided, again only when the reasons change. A
+				// partial scan can add a reason but not take one back.
+				undecided := claim.Undecided()
+				var last priorJudgment
+				if p := prior[sub.FindingID]; p.decided {
+					continue
+				} else if p.undecided != nil {
+					last = *p.undecided
+				}
+				if !analysis.SourceComplete {
+					undecided.BlindConstructs = mergeSorted(undecided.BlindConstructs, last.claim.Undecided().BlindConstructs)
+				}
+				if slices.Equal(last.claim.UnresolvedReasons(), undecided.UnresolvedReasons()) {
+					continue
+				}
+				last.unconfirmed = prior[sub.FindingID].unconfirmed
+				if err := c.mint(ctx, engagementID, sub.FindingID, undecided, last); err != nil {
+					if failed = append(failed, err); ctx.Err() != nil {
+						break
+					}
+					continue
+				}
+				minted++
+				continue
 			}
 			if c.tier == judgment.Tier2 && !entrypointsPresent {
 				// A Tier-2 call-graph "not reachable" with NO entry points is soft no-coverage, not a proof
@@ -366,15 +454,18 @@ func (c *Coordinator) Record(ctx context.Context, engagementID shared.ID, target
 				continue
 			}
 		}
-		if p, ok := prior[sub.FindingID]; ok && !claim.Supersedes(p.claim) {
+		if p := prior[sub.FindingID]; !p.id.IsZero() && !claim.Supersedes(p.claim) {
 			continue // a same-or-stronger prior reachability judgment stands – don't churn
 		}
 		if err := c.mint(ctx, engagementID, sub.FindingID, claim, prior[sub.FindingID]); err != nil {
-			return minted, err
+			if failed = append(failed, err); ctx.Err() != nil {
+				break
+			}
+			continue
 		}
 		minted++
 	}
-	return minted, nil
+	return minted, errors.Join(failed...)
 }
 
 // cacheFingerprint returns the content-addressed cache key for this run, or "" when caching must be skipped
@@ -475,13 +566,25 @@ func (s *stringSet) sorted() []string {
 // priorJudgment pairs a stored reachability judgment with its decoded claim (append-only supersession
 // never touches the prior row, so only its id + tier + claim are needed).
 type priorJudgment struct {
-	id    shared.ID
-	tier  judgment.ReachabilityTier
-	claim judgment.ReachabilityClaim
+	id        shared.ID
+	tier      judgment.ReachabilityTier
+	claim     judgment.ReachabilityClaim
+	decided   bool           // a publishable verdict exists
+	undecided *priorJudgment // what this coordinator recorded last as undecided
+	// unconfirmed holds this coordinator's own proposals whose confirmation failed.
+	unconfirmed []judgment.Judgment
 }
 
-// priorReachability indexes the latest reachability judgment per finding subject (highest tier wins, so
-// the supersession check compares against the strongest existing proof).
+// mergeSorted returns the distinct values of both lists in order.
+func mergeSorted(a, b []string) []string {
+	out := slices.Concat(a, b)
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// priorReachability indexes the strongest confirmed reachability judgment per finding subject. A proposal that
+// nobody confirmed and a refuted one prove nothing, so they never hold a new result back. An undecided judgment is
+// no proof, so any verdict wins over it.
 func (c *Coordinator) priorReachability(ctx context.Context, engagementID shared.ID) (map[shared.ID]priorJudgment, error) {
 	js, err := c.recorder.List(ctx, engagementID)
 	if err != nil {
@@ -489,27 +592,71 @@ func (c *Coordinator) priorReachability(ctx context.Context, engagementID shared
 	}
 	out := map[shared.ID]priorJudgment{}
 	for _, j := range js {
-		if j.Capability != judgment.CapReachability || j.SubjectKind != judgment.SubjectFinding {
+		if j.Capability != judgment.CapReachability || j.SubjectKind != judgment.SubjectFinding || !j.Publishable() {
 			continue
 		}
 		rc, ok := j.Claim.(judgment.ReachabilityClaim)
 		if !ok {
 			continue
 		}
-		if cur, seen := out[j.SubjectID]; seen && cur.tier.Rank() >= rc.Tier.Rank() {
-			continue // keep the strongest prior
+		if cur, seen := out[j.SubjectID]; seen && !rc.Supersedes(cur.claim) &&
+			(cur.claim.Reachable != judgment.ReachUnknown || rc.Reachable != judgment.ReachUnknown) {
+			continue // keep the strongest prior, by the order that decides whether a new claim supersedes it
 		}
 		out[j.SubjectID] = priorJudgment{id: j.ID, tier: rc.Tier, claim: rc}
 	}
+	winners := judgment.WinningReachabilityClaims(js)
+	for id, p := range out {
+		p.decided = winners[id.String()].Decided()
+		out[id] = p
+	}
+	for _, j := range js { // oldest first, so the last one stays
+		claim, ok := j.Claim.(judgment.ReachabilityClaim)
+		if !ok || j.ProposedBy != c.proposer || j.SubjectKind != judgment.SubjectFinding {
+			continue
+		}
+		p := out[j.SubjectID]
+		switch {
+		case j.State == judgment.StateProposed:
+			p.unconfirmed = append(p.unconfirmed, j)
+		case claim.Reachable == judgment.ReachUnknown && j.Publishable():
+			p.undecided = &priorJudgment{id: j.ID, tier: claim.Tier, claim: claim}
+			p.unconfirmed = nil // the last undecided judgment counts, so an older proposal must not follow it
+		}
+		out[j.SubjectID] = p
+	}
 	return out, nil
+}
+
+// Compare the stored form so a claim survives a JSON round trip.
+func (p priorJudgment) matchingProposal(claim judgment.ReachabilityClaim) int {
+	if len(p.unconfirmed) == 0 {
+		return -1
+	}
+	want, err := json.Marshal(claim)
+	if err != nil {
+		return -1
+	}
+	return slices.IndexFunc(p.unconfirmed, func(j judgment.Judgment) bool {
+		got, err := json.Marshal(j.Claim)
+		return err == nil && bytes.Equal(got, want)
+	})
 }
 
 // mint records the deterministic judgment via the audited propose→verify gate (tier-specific reserved
 // identities, deterministic score, clean rationale) and, when it superseded a prior judgment, audits BOTH sides.
 func (c *Coordinator) mint(ctx context.Context, engagementID, findingID shared.ID, claim judgment.ReachabilityClaim, prior priorJudgment) error {
-	proposed, err := c.recorder.Propose(ctx, c.proposer, engagementID, judgment.CapReachability, judgment.SubjectFinding, findingID, claim)
-	if err != nil {
-		return fmt.Errorf("propose reachability judgment: %w", err)
+	// A proposal that this coordinator could not confirm earlier is confirmed now, not proposed a second time.
+	// Judgments are append-only, so a confirmation that keeps failing would otherwise add a row in every scan.
+	i := prior.matchingProposal(claim)
+	var proposed judgment.Judgment
+	if i >= 0 {
+		proposed = prior.unconfirmed[i]
+	} else {
+		var err error
+		if proposed, err = c.recorder.Propose(ctx, c.proposer, engagementID, judgment.CapReachability, judgment.SubjectFinding, findingID, claim); err != nil {
+			return fmt.Errorf("propose reachability judgment: %w", err)
+		}
 	}
 	if _, err := c.recorder.Verify(ctx, c.verifier, engagementID, proposed.ID, verdict.DeterministicProofScore, c.proofRationale(claim), proposed.Version); err != nil {
 		return fmt.Errorf("verify reachability judgment: %w", err)
@@ -537,7 +684,8 @@ func (c *Coordinator) mint(ctx context.Context, engagementID, findingID shared.I
 func (c *Coordinator) proofRationale(claim judgment.ReachabilityClaim) string {
 	if claim.Reachable == judgment.Reachable {
 		if len(claim.Path) > 0 {
-			text := c.proofLabel + ": reachable via " + strings.Join(claim.Path, " → ")
+			// A path can hold file names in any encoding, and a store may refuse text that is not UTF-8.
+			text := strings.ToValidUTF8(c.proofLabel+": reachable via "+strings.Join(claim.Path, " → "), "\uFFFD")
 			if len(text) > verdict.MaxRationaleBytes {
 				// The claim keeps the full path; an over-long rationale would make the verdict invalid.
 				text = strings.ToValidUTF8(text[:verdict.MaxRationaleBytes-len("...")], "") + "..."
@@ -545,6 +693,12 @@ func (c *Coordinator) proofRationale(claim judgment.ReachabilityClaim) string {
 			return text
 		}
 		return c.proofLabel + ": the analyzed target references the dependency"
+	}
+	if claim.Reachable == judgment.ReachUnknown {
+		if reasons := claim.UnresolvedReasons(); len(reasons) > 0 {
+			return c.proofLabel + ": undecided, unresolved reference (" + strings.Join(reasons, ", ") + ")"
+		}
+		return c.proofLabel + ": undecided, a complete scan found no unresolved reference"
 	}
 	return c.proofLabel + ": no entrypoint reaches the affected symbol(s)"
 }

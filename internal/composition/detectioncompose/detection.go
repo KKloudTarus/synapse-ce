@@ -14,6 +14,8 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/domain/correlation"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/riskassessment"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/memory"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/postgres"
 	"github.com/KKloudTarus/synapse-ce/internal/platform/config"
 	evidenceuc "github.com/KKloudTarus/synapse-ce/internal/usecase/evidence"
 	baselineuc "github.com/KKloudTarus/synapse-ce/internal/usecase/fleet/baselineuc"
@@ -126,7 +128,24 @@ func NewCorrelator(cfg config.Config, d CorrelatorDeps) (*correlationuc.Service,
 	if d.Reassessor != nil {
 		reassessor = d.Reassessor
 	}
-	corr, err := correlationuc.NewService(d.Detections, d.Provenance, d.Timeline, d.State, d.Incidents, reassessor, correlation.Config{
+	var probe ports.CorrelationLateProbe
+	switch state := d.State.(type) {
+	case *memory.CorrelationStateStore:
+		records, ok := d.Detections.(*memory.DetectionRecordStore)
+		if !ok || state == nil || records == nil {
+			return nil, fmt.Errorf("%w: incompatible correlation source and state", shared.ErrValidation)
+		}
+		probe = memory.NewCorrelationLateProbe(records, state)
+	case *postgres.CorrelationStateRepository:
+		records, ok := d.Detections.(*postgres.DetectionRecordRepository)
+		if !ok || !state.MatchesDetectionSource(records) {
+			return nil, fmt.Errorf("%w: incompatible correlation source and state", shared.ErrValidation)
+		}
+		probe = state
+	default:
+		return nil, fmt.Errorf("%w: correlation late detection probe is required", shared.ErrValidation)
+	}
+	corr, err := correlationuc.NewService(d.Detections, d.Provenance, d.Timeline, d.State, probe, d.Incidents, reassessor, correlation.Config{
 		Window:                      cfg.FleetCorrelationWindow,
 		AllowedLateness:             cfg.FleetCorrelationAllowedLateness,
 		MaxPerIncident:              cfg.FleetCorrelationMaxPerIncident,
