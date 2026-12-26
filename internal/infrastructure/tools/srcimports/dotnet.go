@@ -153,8 +153,9 @@ func (o *ownPackages) close() {
 
 // ownProject says whether a directory holds a project, and which package it builds, or "" when that is unclear.
 type ownProject struct {
-	found     bool
-	packageID string
+	found          bool
+	referencesNone bool // no package, project or file, as far as the project file and MSBuild's rules show
+	packageID      string
 }
 
 // packageOf returns the ID of the package that the project around the source file p builds, or "".
@@ -166,11 +167,7 @@ func (o *ownPackages) packageOf(p string) string {
 	}
 	for end := len(segments); end > first+1; end-- {
 		dir := strings.Join(segments[:end], "/")
-		project, known := o.projects[dir]
-		if !known {
-			project = o.project(dir)
-			o.projects[dir] = project
-		}
+		project := o.project(dir)
 		if project.found {
 			return project.packageID
 		}
@@ -178,8 +175,17 @@ func (o *ownPackages) packageOf(p string) string {
 	return ""
 }
 
-// project reads the <PackageId> of the only project file in dir.
 func (o *ownPackages) project(dir string) ownProject {
+	project, known := o.projects[dir]
+	if !known {
+		project = o.readProject(dir)
+		o.projects[dir] = project
+	}
+	return project
+}
+
+// readProject reads the <PackageId> of the only project file in dir.
+func (o *ownPackages) readProject(dir string) ownProject {
 	entries, err := fs.ReadDir(o.root.FS(), dir)
 	if err != nil {
 		return ownProject{}
@@ -194,7 +200,7 @@ func (o *ownPackages) project(dir string) ownProject {
 	content, ok := readThroughRoot(o.root, path.Join(dir, files[0].Name()), o.limits.maxFileBytes)
 	body := xmlCommentRe.ReplaceAllString(string(content), "")
 	ids := dotnetPackageIDRe.FindAllStringSubmatch(body, -1)
-	if !ok || len(ids) != 1 || dotnetReferenceRe.MatchString(body) {
+	if !ok || dotnetReferenceRe.MatchString(body) {
 		return ownProject{found: true}
 	}
 	for _, sdk := range dotnetSdkRe.FindAllStringSubmatch(body, -1) {
@@ -204,7 +210,11 @@ func (o *ownPackages) project(dir string) ownProject {
 			}
 		}
 	}
-	return ownProject{found: true, packageID: strings.TrimSpace(ids[0][1])}
+	project := ownProject{found: true, referencesNone: true}
+	if len(ids) == 1 {
+		project.packageID = strings.TrimSpace(ids[0][1])
+	}
+	return project
 }
 
 // inheritsMSBuild reports whether a Directory.* file that MSBuild applies on its own can add references to a
@@ -218,6 +228,29 @@ func (o *ownPackages) inheritsMSBuild(dir string) bool {
 		o.inherits[dir] = inherits
 	}
 	return inherits
+}
+
+// DotNetProject is a C#, VB or F# project that the import scan covers.
+type DotNetProject struct {
+	Path           string // of the project file, relative to the scan root and with slashes
+	ReferencesNone bool   // no package, project or file. False when that is unclear.
+}
+
+// DotNetProjects lists the projects below dir, without those in directories that the import scan leaves out. complete is
+// false when some may be missing.
+func DotNetProjects(ctx context.Context, dir string) (projects []DotNetProject, complete bool) {
+	limits := defaultScanLimits()
+	own := newOwnPackages(dir, limits)
+	defer own.close()
+	if own.root == nil {
+		return nil, false
+	}
+	complete = walkNuGetManifests(ctx, own.root, limits, func(p string) {
+		if dotnetSkip.manifest(path.Base(p)) {
+			projects = append(projects, DotNetProject{Path: p, ReferencesNone: own.project(path.Dir(p)).referencesNone})
+		}
+	})
+	return projects, complete
 }
 
 // holdsFile reports whether entries has one of the names, in any case, as MSBuild finds them on Windows.

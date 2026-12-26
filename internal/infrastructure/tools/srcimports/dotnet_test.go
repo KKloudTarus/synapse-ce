@@ -552,3 +552,19 @@ func TestDotNetUnresolvedMSBuildFormsBlockConclusion(t *testing.T) {
 		})
 	}
 }
+
+func TestNuGetManifestWalkCountsOtherFiles(t *testing.T) {
+	dir := t.TempDir()
+	writeDotNetFile(t, dir, "a.txt", "")
+	writeDotNetFile(t, dir, "b.csproj", "<Project />")
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	limits := defaultScanLimits()
+	limits.maxEntries = 2 // root and a.txt
+	if walkNuGetManifests(t.Context(), root, limits, func(string) { t.Error("visited past entry limit") }) {
+		t.Fatal("truncated walk reported complete")
+	}
+}

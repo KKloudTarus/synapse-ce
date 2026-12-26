@@ -464,6 +464,7 @@ func TestCargoReferencesIntoOutputMakeTheScanPartial(t *testing.T) {
 		"member of a member":        {"tools/Cargo.toml", "[workspace]\nmembers = [\"../vendor/foo\"]\n", true},
 		"bracket in a comment":      {"Cargo.toml", pkg + "description = \"\"\"\nAn app # one\n\"\"\"\n[workspace]\nmembers = [\n  \"app\", # it's own [code]\n  \"vendor/foo\",\n]\n", true},
 		"quote before the end":      {"Cargo.toml", pkg + "[dependencies]\nx = { a = \"\"\"b\"\"\"\", c = \"#\", path = \"vendor/foo\" }\n", true},
+		"bracket in long member":    {"Cargo.toml", "[workspace]\nmembers = [\"\"\"crates/a\"]b\"\"\", \"vendor/foo\"]\n", true},
 		"list in a string":          {"Cargo.toml", "[workspace]\nmembers = [\"members = [\", \"vendor/foo\"]\n", true},
 		"parent of every directory": {"Cargo.toml", "[workspace]\nmembers = [\"a/**/../vendor/foo\"]\n", true},
 		"class with a caret":        {"Cargo.toml", "[workspace]\nmembers = [\"[^v]endor/foo\"]\n", true},
@@ -540,6 +541,17 @@ func TestCargoReferencesStartAtTheirFile(t *testing.T) {
 				t.Fatalf("partial = %t, want %t: %v", partial, tc.partial, graph.CoverageReasons)
 			}
 		})
+	}
+}
+
+func TestRustInlineModulePathCanEndInRS(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "src", "main.rs"), `use serde::Value; #[path = "../other.rs"] mod up { pub mod vendor; }`)
+	writeFile(t, filepath.Join(root, "other.rs", "Cargo.toml"), "[package]\nname = 'other'\n")
+	writeFile(t, filepath.Join(root, "other.rs", "vendor", "mod.rs"), "use openssl::ssl;\n")
+	graph, err := NewRustScanner().ScanImports(t.Context(), root)
+	if err != nil || graph.Complete() {
+		t.Fatalf("unobserved inline module: %+v, %v", graph, err)
 	}
 }
 
