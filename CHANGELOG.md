@@ -583,7 +583,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   PyPI, npm, Cargo, Composer and RubyGems looked only at first-party source. A pinned `urllib3` beside `requests` could
   become `not_reachable`, and OpenVEX `not_affected`. The lock files now decide: a package that another one depends on
   gets no such verdict. Neither does any package of an ecosystem when a lock file is missing, cannot be read or does
-  not name every package that the scan found. Projects with only a `requirements.txt` lose their negative verdicts.
+  not name every package that the scan found. Projects with only a `requirements.txt` lose their negative verdicts,
+  and so do those with a lock file of Yarn 1 or npm 6, which leaves out peer dependencies. A `not_reachable` verdict
+  from an earlier scan stays in its engagement.
 
 - **A signal at the wrong moment no longer fails a sandbox run or a response action.** Very rarely, the
   egress broker refused an approved, in-scope run although its sandbox was fine, and the host agent recorded

@@ -5,6 +5,7 @@ package ports
 import (
 	"context"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/accuracy"
@@ -1960,9 +1961,14 @@ type PackageDependents interface {
 // DependentPackages is what the lock files of a project say about one ecosystem.
 type DependentPackages struct {
 	Normalize func(name string) string // gives the form of a name that the sets use
-	Locked    map[string]bool          // every package of a lock file
+	Locked    map[string]bool          // every package of a lock file, by LockedPackage
 	Depended  map[string]bool          // the packages that another package depends on
 	Complete  bool                     // false when a lock file could not be read
+}
+
+// LockedPackage is the key of DependentPackages.Locked for a normalized name. A leading v is no part of the version.
+func LockedPackage(name, version string) string {
+	return name + "@" + strings.TrimPrefix(strings.ToLower(strings.TrimSpace(version)), "v")
 }
 
 // ReachabilityRecorder runs deterministic reachability over a target and records the resulting Tier-2

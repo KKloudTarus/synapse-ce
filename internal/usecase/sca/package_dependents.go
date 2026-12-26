@@ -27,21 +27,24 @@ func (s *Service) recordsImportReachability() bool {
 
 // packageUse answers for one scan whether another package can use the package of a finding.
 type packageUse struct {
-	purls map[shared.ID]string // by finding
-	used  map[string]bool      // by package URL
+	purls   map[shared.ID]string // by finding
+	used    map[string]bool      // by package URL
+	unknown map[shared.ID]bool   // the findings whose package is not known exactly
 }
 
 func (s *Service) packageUseIn(ctx context.Context, dir string, findings []finding.Finding, vulns []vulnerability.Vulnerability, doc *sbom.SBOM) packageUse {
-	use := packageUse{purls: map[shared.ID]string{}, used: map[string]bool{}}
+	use := packageUse{purls: map[shared.ID]string{}, used: map[string]bool{}, unknown: map[shared.ID]bool{}}
 	if doc == nil {
 		return use
 	}
 	type identity struct{ name, version string }
 	purls := map[identity][]string{}
+	names := map[string]bool{}
 	for _, c := range doc.Components {
 		if importReachabilityEcosystems[importEcosystem(c.PURL)] {
 			key := identity{strings.ToLower(c.Name), c.Version}
 			purls[key] = append(purls[key], c.PURL)
+			names[key.name] = true
 		}
 	}
 	byDedup := make(map[string]vulnerability.Vulnerability, len(vulns))
@@ -57,6 +60,9 @@ func (s *Service) packageUseIn(ctx context.Context, dir string, findings []findi
 		candidates := purls[identity{strings.ToLower(v.Component), v.Version}]
 		if v.PackagePURL != "" {
 			candidates = append([]string{v.PackagePURL}, candidates...)
+		}
+		if len(candidates) == 0 && names[strings.ToLower(v.Component)] {
+			use.unknown[f.ID] = true // the recorders match a component by its name alone
 		}
 		for _, purl := range candidates {
 			ecosystem := importEcosystem(purl)
@@ -88,7 +94,7 @@ func (s *Service) readDependents(ctx context.Context, dir, ecosystem string, doc
 		return ports.DependentPackages{}
 	}
 	for _, c := range doc.Components {
-		if importEcosystem(c.PURL) == ecosystem && !c.FirstParty && !packages.Locked[packages.Normalize(c.Name)] {
+		if importEcosystem(c.PURL) == ecosystem && !c.FirstParty && !packages.Locked[ports.LockedPackage(packages.Normalize(c.Name), c.Version)] {
 			packages.Complete = false
 			break
 		}
@@ -99,7 +105,8 @@ func (s *Service) readDependents(ctx context.Context, dir, ecosystem string, doc
 // mark returns the subjects with UsedByPackages set where it applies.
 func (u packageUse) mark(subjects []ports.ReachabilitySubject) []ports.ReachabilitySubject {
 	for i := range subjects {
-		subjects[i].UsedByPackages = u.used[u.purls[subjects[i].FindingID]]
+		id := subjects[i].FindingID
+		subjects[i].UsedByPackages = u.unknown[id] || u.used[u.purls[id]]
 	}
 	return subjects
 }

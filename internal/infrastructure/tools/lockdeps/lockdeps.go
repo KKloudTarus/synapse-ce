@@ -10,15 +10,20 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"slices"
 	"strings"
+	"syscall"
 
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/tools/ownsbom"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
 const (
-	maxLockBytes = 32 << 20
-	maxLockFiles = 1000
-	maxEntries   = 500_000 // directory entries the walk visits
+	maxLockBytes  = 32 << 20  // for one file
+	maxTotalBytes = 128 << 20 // for all of them
+	maxLockFiles  = 10_000
+	maxEntries    = 500_000 // directory entries the walk visits
+	maxLocalPaths = 10_000  // paths that are looked up in the tree
 )
 
 // Reader implements ports.PackageDependents.
@@ -29,32 +34,61 @@ var _ ports.PackageDependents = Reader{}
 // found collects what the lock files of one ecosystem say.
 type found struct {
 	name     func(string) string // normalizes a package name
-	locked   map[string]bool
+	locked   map[string]bool     // by name and version
 	depended map[string]bool
+	aliases  map[string][]string // the packages that are installed under another name
+	crates   map[string]bool     // the names in the Cargo manifests of the tree
+	unplaced []tomlPackage       // the packages that Cargo.lock gives no source for
 }
 
-func (f *found) lock(name string) { f.locked[f.name(name)] = true }
+func (f *found) lock(name, version string) {
+	f.locked[ports.LockedPackage(f.name(name), version)] = true
+}
 
 func (f *found) depend(name string) { f.depended[f.name(name)] = true }
 
-// lockFormat reads one lock file. local reports whether a path, relative to the directory of the lock file, lies in the
-// scanned tree. It returns false when the file cannot be read completely.
+// alias records that the package target is installed as name.
+func (f *found) alias(name, target string) {
+	if name, target = f.name(name), f.name(target); name != target && target != "" {
+		f.aliases[name] = append(f.aliases[name], target)
+	}
+}
+
+// finish adds what is known only after the last file.
+func (f *found) finish() {
+	for _, p := range f.unplaced {
+		if !f.crates[f.name(p.name)] {
+			p.listedRequirements(f.depend) // a path outside the tree, or a submodule that is not checked out
+		}
+	}
+	for name, targets := range f.aliases {
+		if f.depended[name] {
+			for _, target := range targets {
+				f.depended[target] = true
+			}
+		}
+	}
+}
+
+// lockFormat reads one lock file. local reports whether a path, relative to the directory of the lock file, leads to a
+// package in the scanned tree. It returns false when the file cannot be read completely.
 type lockFormat func(content []byte, local func(rel string) bool, out *found) bool
 
 type ecosystem struct {
-	name  func(string) string
-	locks map[string]lockFormat
+	name      func(string) string
+	locks     map[string]lockFormat
+	manifests []string // the names, or their ends, of the file that a package has in its directory
 }
 
 var ecosystems = map[string]ecosystem{
-	"cargo":    {dashed, map[string]lockFormat{"Cargo.lock": readCargo}},
-	"composer": {strings.ToLower, map[string]lockFormat{"composer.lock": readComposer}},
-	"gem":      {strings.ToLower, map[string]lockFormat{"Gemfile.lock": readGemfile, "gems.locked": readGemfile}},
-	"pypi":     {pythonName, map[string]lockFormat{"poetry.lock": readPoetry, "uv.lock": readUV, "pdm.lock": readPDM}},
+	"cargo":    {dashed, map[string]lockFormat{"Cargo.lock": readCargo, "Cargo.toml": readCrate}, nil},
+	"composer": {strings.ToLower, map[string]lockFormat{"composer.lock": readComposer}, nil},
+	"gem":      {strings.ToLower, map[string]lockFormat{"Gemfile.lock": readGemfile, "gems.locked": readGemfile}, []string{".gemspec"}},
+	"pypi":     {pythonName, map[string]lockFormat{"poetry.lock": readPoetry, "uv.lock": readUV, "pdm.lock": readPDM}, []string{"pyproject.toml", "setup.py", "setup.cfg"}},
 	"npm": {strings.ToLower, map[string]lockFormat{
 		"package-lock.json": readNPM, "npm-shrinkwrap.json": readNPM, "yarn.lock": readYarn, "pnpm-lock.yaml": readPnpm,
 		"bun.lock": readBun, "bun.lockb": unreadable,
-	}},
+	}, []string{"package.json"}},
 }
 
 func unreadable([]byte, func(string) bool, *found) bool { return false }
@@ -71,9 +105,11 @@ func (Reader) Dependents(ctx context.Context, dir, purlType string) (ports.Depen
 		return ports.DependentPackages{}, err
 	}
 	defer func() { _ = root.Close() }()
-	out := &found{name: eco.name, locked: map[string]bool{}, depended: map[string]bool{}}
+	out := &found{name: eco.name, locked: map[string]bool{}, depended: map[string]bool{}, aliases: map[string][]string{}, crates: map[string]bool{}}
 	complete := true
 	entries, files := 0, 0
+	remaining := int64(maxTotalBytes)
+	places := localPaths{root: root, manifests: eco.manifests, known: map[string]bool{}}
 	err = fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, walkErr error) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -87,7 +123,7 @@ func (Reader) Dependents(ctx context.Context, dir, purlType string) (ports.Depen
 			return fs.SkipAll
 		}
 		if d.IsDir() {
-			if name := d.Name(); p != "." && (name == "node_modules" || name == "vendor" || strings.HasPrefix(name, ".")) {
+			if p != "." && ownsbom.SkipDir(d.Name()) { // the SBOM takes no components from there
 				return fs.SkipDir
 			}
 			return nil
@@ -96,12 +132,16 @@ func (Reader) Dependents(ctx context.Context, dir, purlType string) (ports.Depen
 		if !ok {
 			return nil
 		}
-		content, ok := readFile(root, p)
-		if files++; files > maxLockFiles || !ok {
+		if files++; files > maxLockFiles || !d.Type().IsRegular() {
 			complete = false
 			return nil
 		}
-		local := func(rel string) bool { return isLocal(root, path.Dir(p), rel) }
+		content, ok := readFile(root, p, min(maxLockBytes, remaining))
+		if remaining -= int64(len(content)); !ok {
+			complete = false
+			return nil
+		}
+		local := func(rel string) bool { return places.has(path.Dir(p), rel) }
 		if bytes.Contains(content, []byte("<<<<<<< ")) || !read(content, local, out) { // a merge conflict
 			complete = false
 		}
@@ -110,11 +150,18 @@ func (Reader) Dependents(ctx context.Context, dir, purlType string) (ports.Depen
 	if err != nil {
 		return ports.DependentPackages{}, err
 	}
+	out.finish()
 	return ports.DependentPackages{Normalize: eco.name, Locked: out.locked, Depended: out.depended, Complete: complete}, nil
 }
 
-// isLocal reports whether rel leads from dir to a directory in the tree that the import scans read.
-func isLocal(root *os.Root, dir, rel string) bool {
+// localPaths answers whether a path leads to a package whose source the import scans read.
+type localPaths struct {
+	root      *os.Root
+	manifests []string
+	known     map[string]bool
+}
+
+func (l localPaths) has(dir, rel string) bool {
 	rel = strings.ReplaceAll(rel, `\`, "/")
 	if rel == "" || path.IsAbs(rel) || strings.Contains(rel, ":") {
 		return false
@@ -125,12 +172,32 @@ func isLocal(root *os.Root, dir, rel string) bool {
 			return false
 		}
 	}
-	info, err := root.Stat(p)
-	return err == nil && info.IsDir()
+	found, ok := l.known[p]
+	if !ok && len(l.known) < maxLocalPaths {
+		found = l.hasManifest(p)
+		l.known[p] = found
+	}
+	return found
 }
 
-func readFile(root *os.Root, p string) ([]byte, bool) {
-	f, err := root.Open(p)
+// hasManifest reports whether a package lies in dir. The directory of a submodule that is not checked out is empty.
+func (l localPaths) hasManifest(dir string) bool {
+	f, err := l.root.OpenFile(dir, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	names, _ := f.Readdirnames(maxManifestEntries)
+	return slices.ContainsFunc(names, func(name string) bool {
+		return slices.ContainsFunc(l.manifests, func(manifest string) bool { return strings.HasSuffix(name, manifest) })
+	})
+}
+
+// maxManifestEntries bounds the entries of one directory in which a manifest is searched.
+const maxManifestEntries = 10_000
+
+func readFile(root *os.Root, p string, limit int64) ([]byte, bool) {
+	f, err := root.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, false
 	}
@@ -138,8 +205,8 @@ func readFile(root *os.Root, p string) ([]byte, bool) {
 	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
 		return nil, false
 	}
-	content, err := io.ReadAll(io.LimitReader(f, maxLockBytes+1))
-	return content, err == nil && len(content) <= maxLockBytes
+	content, err := io.ReadAll(io.LimitReader(f, limit+1))
+	return content, err == nil && int64(len(content)) <= limit
 }
 
 func dashed(name string) string { return strings.ReplaceAll(strings.ToLower(name), "_", "-") }

@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -30,20 +32,26 @@ import (
 )
 
 // everyComponent reports one vulnerability for each component except the project itself.
-type everyComponent struct{}
+type everyComponent struct {
+	version string // instead of the one of the component, and then without a package URL
+}
 
 func (everyComponent) Name() string { return "every-component" }
 
-func (everyComponent) Scan(_ context.Context, doc *sbom.SBOM) ([]vulnerability.RawFinding, error) {
+func (e everyComponent) Scan(_ context.Context, doc *sbom.SBOM) ([]vulnerability.RawFinding, error) {
 	var out []vulnerability.RawFinding
 	for i, c := range doc.Components {
 		if c.Name == "app" {
 			continue
 		}
-		out = append(out, vulnerability.RawFinding{
+		raw := vulnerability.RawFinding{
 			Source: "every-component", AdvisoryID: fmt.Sprintf("CVE-2026-%04d", i), Component: c.Name, Version: c.Version,
-			PackagePURL: c.PURL, Severity: shared.SeverityHigh,
-		})
+			PackagePURL: c.PURL, Severity: shared.SeverityHigh, AffectedSymbols: []string{c.Name + ".run"},
+		}
+		if e.version != "" {
+			raw.Version, raw.PackagePURL = e.version, ""
+		}
+		out = append(out, raw)
 	}
 	return out, nil
 }
@@ -72,8 +80,8 @@ func (failingDependents) Dependents(context.Context, string, string) (ports.Depe
 	return ports.DependentPackages{}, errors.New("unreadable")
 }
 
-// importVerdicts scans files with the production provers, and returns the verdict of each package.
-func importVerdicts(t *testing.T, files map[string]string, dependents ports.PackageDependents) map[string]judgment.ReachabilityState {
+// dependentsService returns a service that scans files.
+func dependentsService(t *testing.T, files map[string]string, dependents ports.PackageDependents, source ports.DetectionSource) *Service {
 	t.Helper()
 	dir := t.TempDir()
 	for name, body := range files {
@@ -85,6 +93,24 @@ func importVerdicts(t *testing.T, files map[string]string, dependents ports.Pack
 			t.Fatal(err)
 		}
 	}
+	registry, err := ownsbom.DefaultRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(
+		&fakeEngRepo{eng: engagementWithScope(t, "myrepo")}, nil, nil, nil, nil, nil, nil, nil,
+		ports.Provenance{}, fakeClock{t: time.Unix(1_700_000_000, 0).UTC()}, &fakeAudit{}, shared.SeverityHigh, 0,
+		&fakeAcquirer{dir: dir}, &fakeDetector{}, registry, []ports.DetectionSource{source}, nil, fakeLic{}, nil,
+	)
+	if dependents != nil {
+		svc.SetPackageDependents(dependents)
+	}
+	return svc
+}
+
+// importVerdicts scans files with the production provers, and returns the verdict of each package.
+func importVerdicts(t *testing.T, files map[string]string, dependents ports.PackageDependents) map[string]judgment.ReachabilityState {
+	t.Helper()
 	must := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -95,16 +121,7 @@ func importVerdicts(t *testing.T, files map[string]string, dependents ports.Pack
 	store := memory.NewJudgmentStore()
 	judgments, err := analysis.NewService(store, dependentsSealer{}, dependentsAudit{}, clock, &dependentsIDs{})
 	must(err)
-	registry, err := ownsbom.DefaultRegistry()
-	must(err)
-	svc := NewService(
-		&fakeEngRepo{eng: engagementWithScope(t, "myrepo")}, nil, nil, nil, nil, nil, nil, nil,
-		ports.Provenance{}, clock, &fakeAudit{}, shared.SeverityHigh, 0,
-		&fakeAcquirer{dir: dir}, &fakeDetector{}, registry, []ports.DetectionSource{everyComponent{}}, nil, fakeLic{}, nil,
-	)
-	if dependents != nil {
-		svc.SetPackageDependents(dependents)
-	}
+	svc := dependentsService(t, files, dependents, everyComponent{})
 	direct := func(ecosystem string) func(context.Context, string) (map[string]bool, bool) {
 		return func(ctx context.Context, dir string) (map[string]bool, bool) {
 			return srcimports.DirectDependencies(ctx, dir, ecosystem)
@@ -155,6 +172,10 @@ func importVerdicts(t *testing.T, files map[string]string, dependents ports.Pack
 	return verdicts
 }
 
+func yarnEntry(name, rest string) string {
+	return fmt.Sprintf("\"%s@npm:1.0.0\":\n  version: 1.0.0\n  resolution: \"%s@npm:1.0.0\"\n%s  languageName: node\n  linkType: hard\n\n", name, name, rest)
+}
+
 // Each project declares three packages: parent, which its source imports, child, which parent depends on, and unused.
 func TestADeclaredPackageThatAnotherPackageUses(t *testing.T) {
 	const integrity = `"integrity": "sha512-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="`
@@ -180,6 +201,17 @@ func TestADeclaredPackageThatAnotherPackageUses(t *testing.T) {
 "node_modules/child": {"version": "1.0.0", ` + integrity + `},
 "node_modules/unused": {"version": "1.0.0", ` + integrity + `}}}`,
 		}, "index.js", "import parent from 'parent'\nimport child from 'child'\nparent(child)\n", [3]string{"parent", "child", "unused"}, nil},
+		"yarn berry": {map[string]string{
+			"web/package.json": `{"name": "app", "version": "1.0.0", "dependencies": {"parent": "1.0.0", "child": "1.0.0", "unused": "1.0.0"}}`,
+			"web/index.js":     "import parent from 'parent'\nparent()\n",
+			"web/yarn.lock": "__metadata:\n  version: 8\n\n\"app@workspace:.\":\n  version: 0.0.0-use.local\n  resolution: \"app@workspace:.\"\n  dependencies:\n    child: \"npm:1.0.0\"\n    parent: \"npm:1.0.0\"\n    unused: \"npm:1.0.0\"\n  languageName: unknown\n  linkType: soft\n\n" +
+				yarnEntry("child", "") + yarnEntry("parent", "  peerDependencies:\n    child: \"*\"\n") + yarnEntry("unused", ""),
+		}, "web/index.js", "import parent from 'parent'\nimport child from 'child'\nparent(child)\n", [3]string{"parent", "child", "unused"}, nil},
+		"yarn classic": {map[string]string{
+			"web/package.json": `{"name": "app", "version": "1.0.0", "dependencies": {"parent": "1.0.0", "child": "1.0.0", "unused": "1.0.0"}}`,
+			"web/index.js":     "import parent from 'parent'\nparent()\n",
+			"web/yarn.lock":    "# yarn lockfile v1\n\nchild@1.0.0:\n  version \"1.0.0\"\n\nparent@1.0.0:\n  version \"1.0.0\"\n\nunused@1.0.0:\n  version \"1.0.0\"\n",
+		}, "web/index.js", "import parent from 'parent'\nimport child from 'child'\nparent(child)\n", [3]string{"parent", "child", "unused"}, nil},
 		"cargo": {map[string]string{
 			"Cargo.toml":  "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nparent = \"1\"\nchild = \"1\"\nunused = \"1\"\n",
 			"src/main.rs": "use parent::Value;\nfn main() {}\n",
@@ -204,6 +236,10 @@ func TestADeclaredPackageThatAnotherPackageUses(t *testing.T) {
 		}, "app.rb", "require 'parent'\nrequire 'child'\n", [3]string{"parent", "child", "unused"}, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
+			unused := judgment.NotReachable
+			if name == "yarn classic" {
+				unused = "" // the file does not say which peers a package has
+			}
 			check := func(step string, dependents ports.PackageDependents, want ...judgment.ReachabilityState) {
 				t.Helper()
 				got := importVerdicts(t, tc.files, dependents)
@@ -213,11 +249,11 @@ func TestADeclaredPackageThatAnotherPackageUses(t *testing.T) {
 					}
 				}
 			}
-			check("with the lock file", lockdeps.Reader{}, judgment.Reachable, "", judgment.NotReachable)
+			check("with the lock file", lockdeps.Reader{}, judgment.Reachable, "", unused)
 			check("without a reader", nil, judgment.Reachable, "", "")
 			check("with a failing reader", failingDependents{}, judgment.Reachable, "", "")
 			tc.files[tc.source] = tc.imports
-			check("with an import of child", lockdeps.Reader{}, judgment.Reachable, judgment.Reachable, judgment.NotReachable)
+			check("with an import of child", lockdeps.Reader{}, judgment.Reachable, judgment.Reachable, unused)
 			if tc.without != nil {
 				for file, body := range tc.without {
 					if tc.files[file] = body; body == "" {
@@ -225,6 +261,78 @@ func TestADeclaredPackageThatAnotherPackageUses(t *testing.T) {
 					}
 				}
 				check("without edges", lockdeps.Reader{}, judgment.Reachable, judgment.Reachable, "")
+			}
+		})
+	}
+}
+
+// subjectRecorder keeps the subjects that a scan hands to a recorder.
+type subjectRecorder struct{ subjects []ports.ReachabilitySubject }
+
+func (r *subjectRecorder) Record(_ context.Context, _ shared.ID, _ string, subjects []ports.ReachabilitySubject) (int, error) {
+	r.subjects = append(r.subjects, subjects...)
+	return 0, nil
+}
+
+func (r *subjectRecorder) RecordWithSBOM(ctx context.Context, engagementID shared.ID, dir string, _ *sbom.SBOM, subjects []ports.ReachabilitySubject) (int, error) {
+	return r.Record(ctx, engagementID, dir, subjects)
+}
+
+// Every recorder that can give a negative verdict has to know which packages others use.
+func TestRecordersKnowWhichPackagesOthersUse(t *testing.T) {
+	const python = "[[package]]\nname = \"parent\"\nversion = \"1.0\"\nsource = { registry = \"x\" }\ndependencies = [\n    { name = \"child\" },\n]\n\n" +
+		"[[package]]\nname = \"child\"\nversion = \"1.0\"\nsource = { registry = \"x\" }\n\n[[package]]\nname = \"unused\"\nversion = \"1.0\"\nsource = { registry = \"x\" }\n"
+	const javascript = `{"lockfileVersion": 3, "packages": {"": {},
+"node_modules/parent": {"version": "1.0.0", "dependencies": {"child": "1.0.0"}},
+"node_modules/child": {"version": "1.0.0"}, "node_modules/unused": {"version": "1.0.0"}}}`
+	pypi := map[string]string{"pyproject.toml": "[project]\nname = \"app\"\n", "uv.lock": python}
+	npm := map[string]string{"package.json": `{"name": "app"}`, "package-lock.json": javascript}
+	for name, tc := range map[string]struct {
+		files  map[string]string
+		source everyComponent
+		set    func(*Service, *subjectRecorder)
+		used   []string
+	}{
+		"python tier 1":     {pypi, everyComponent{}, func(s *Service, r *subjectRecorder) { s.SetPyReachability(r) }, []string{"child"}},
+		"python tier 2":     {pypi, everyComponent{}, func(s *Service, r *subjectRecorder) { s.SetPySymbolReachability(r) }, []string{"child"}},
+		"javascript tier 1": {npm, everyComponent{}, func(s *Service, r *subjectRecorder) { s.SetJSReachability(r) }, []string{"child"}},
+		"javascript tier 2": {npm, everyComponent{}, func(s *Service, r *subjectRecorder) { s.SetJSSymbolReachability(r) }, []string{"child"}},
+		"call graph":        {npm, everyComponent{}, func(s *Service, r *subjectRecorder) { s.SetReachability(r) }, []string{"child"}},
+		"other version": {pypi, everyComponent{version: "v1.0"}, func(s *Service, r *subjectRecorder) { s.SetPyReachability(r) },
+			[]string{"child", "parent", "unused"}},
+		"version that is not locked": {map[string]string{"pyproject.toml": "[project]\nname = \"app\"\n", "uv.lock": python, "deploy/requirements.txt": "parent==2.0\n"},
+			everyComponent{}, func(s *Service, r *subjectRecorder) { s.SetPyReachability(r) }, []string{"child", "parent", "unused"}},
+		"locked version in another file": {map[string]string{"pyproject.toml": "[project]\nname = \"app\"\n", "uv.lock": python, "deploy/requirements.txt": "parent==1.0\n"},
+			everyComponent{}, func(s *Service, r *subjectRecorder) { s.SetPyReachability(r) }, []string{"child"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			recorder := &subjectRecorder{}
+			svc := dependentsService(t, tc.files, lockdeps.Reader{}, tc.source)
+			tc.set(svc, recorder)
+			scan, err := svc.ScanWithOptions(t.Context(), "operator", "e1", ports.AcquireRequest{Kind: "local", Value: "myrepo"}, ScanOptions{Mode: ScanModeVulnerabilities})
+			if err != nil {
+				t.Fatal(err)
+			}
+			names := map[shared.ID]string{}
+			for _, f := range scan.Findings {
+				for _, v := range scan.Vulnerabilities {
+					if vulnDedupKey(v) == f.DedupKey {
+						names[f.ID] = v.Component
+					}
+				}
+			}
+			used, seen := map[string]bool{}, map[string]bool{}
+			for _, subject := range recorder.subjects {
+				seen[names[subject.FindingID]] = true
+				if subject.UsedByPackages {
+					used[names[subject.FindingID]] = true
+				}
+			}
+			if len(seen) != 3 {
+				t.Fatalf("subjects = %v, want three packages", seen)
+			}
+			if got := slices.Sorted(maps.Keys(used)); !slices.Equal(got, tc.used) {
+				t.Fatalf("used = %q, want %q", got, tc.used)
 			}
 		})
 	}
