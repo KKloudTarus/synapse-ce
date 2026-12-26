@@ -24,17 +24,18 @@ type pythonScope struct {
 // belongs to a word.
 var formattedPrefixRE = regexp.MustCompile(`(?i)(?:^|\W)(?:[ft]r?|r[ft])$`)
 
-// formattedStringRE matches the start of an f-string or a t-string.
-var formattedStringRE = regexp.MustCompile(`(?i)\b(?:[ft]r?|r[ft])["']`)
-
 // withoutComment returns the next line without its comment. A "#" in a string starts none. In a string that began on
 // an earlier line and holds no code, the text from a "#" on is left out too, because prose often names a loader there.
-func (l *pythonLexer) withoutComment(line string) string {
+func (l *pythonLexer) withoutComment(line string) (string, string) {
+	code := bytes.Repeat([]byte(" "), len(line))
 	text := len(l.open) == 1 && l.open[0].quote != "" && !l.open[0].formatted
 	hash := -1         // the first "#" of that text
 	continued := false // a backslash precedes the end of the line
 	for i := 0; i < len(line); i++ {
 		char := line[i]
+		if len(l.open) == 0 && char != '"' && char != '\'' {
+			code[i] = char
+		}
 		var top *pythonScope
 		if len(l.open) > 0 {
 			top = &l.open[len(l.open)-1]
@@ -57,6 +58,7 @@ func (l *pythonLexer) withoutComment(line string) string {
 				}
 				l.close()
 				if text && hash >= 0 {
+					code = append(code[:hash], code[i+1:]...)
 					line, i = line[:hash]+line[i+1:], hash-1
 				}
 				text = false
@@ -72,7 +74,7 @@ func (l *pythonLexer) withoutComment(line string) string {
 				l.close()
 			}
 		case char == '#':
-			return line[:i]
+			return line[:i], string(code[:i])
 		case char == '"' || char == '\'':
 			scope := pythonScope{quote: line[i : i+1], formatted: formattedPrefixRE.MatchString(line[max(i-3, 0):i])}
 			if triple := strings.Repeat(scope.quote, 3); strings.HasPrefix(line[i:], triple) {
@@ -97,9 +99,9 @@ func (l *pythonLexer) withoutComment(line string) string {
 		l.endLine()
 	}
 	if text && hash >= 0 {
-		return line[:hash]
+		return line[:hash], string(code[:hash])
 	}
-	return line
+	return line, string(code)
 }
 
 func (l *pythonLexer) close() { l.open = l.open[:len(l.open)-1] }

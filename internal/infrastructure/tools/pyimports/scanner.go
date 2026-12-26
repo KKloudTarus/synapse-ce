@@ -440,15 +440,19 @@ func (t *tree) scanFile(ctx context.Context, path string, maxLen int64, imported
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	sc.Split(scanPythonLines)
 	var read int64
-	var joined strings.Builder // the lines before this one that a backslash continues
+	var joined, joinedCode strings.Builder // the lines before this one that a backslash continues
 	var lexer pythonLexer
 	constants := map[string]string{}
 	dynamicState := newPythonDynamicState()
-	process := func(logical string) {
-		for _, stmt := range strings.Split(logical, ";") { // compound statements: import a; import b
-			scanStmt(stmt, imported, dynamicModules, dynamicUnknown, constants, dynamicState)
+	process := func(logical, code string) {
+		start := 0
+		for i := 0; i <= len(code); i++ {
+			if i == len(code) || code[i] == ';' {
+				scanStmt(logical[start:i], imported, dynamicModules, dynamicUnknown, constants, dynamicState)
+				start = i + 1
+			}
 		}
-		scanInlineImports(logical, imported)
+		scanInlineImports(code, imported)
 	}
 	for lines := 1; sc.Scan(); lines++ {
 		line := sc.Text()
@@ -465,17 +469,20 @@ func (t *tree) scanFile(ctx context.Context, path string, maxLen int64, imported
 		if ctx.Err() != nil {
 			return false
 		}
-		line = lexer.withoutComment(line)
+		line, code := lexer.withoutComment(line)
 		if t := strings.TrimRight(line, " \t"); strings.HasSuffix(t, "\\") {
 			joined.WriteString(strings.TrimSuffix(t, "\\") + " ")
+			joinedCode.WriteString(code[:len(t)-1] + " ")
 			continue
 		}
 		joined.WriteString(line)
-		process(joined.String())
+		joinedCode.WriteString(code)
+		process(joined.String(), joinedCode.String())
 		joined.Reset()
+		joinedCode.Reset()
 	}
 	if joined.Len() > 0 {
-		process(joined.String()) // a trailing dangling continuation
+		process(joined.String(), joinedCode.String()) // a trailing dangling continuation
 	}
 	if sc.Err() != nil {
 		return false // a line longer than the 1 MiB buffer (or a read error) left the rest of the file unseen
@@ -511,11 +518,6 @@ func scanStmt(
 func scanInlineImports(line string, imported map[string]bool) {
 	if !inlineImportRE.MatchString(line) {
 		return
-	}
-	// The quotes do not pair up when the line ends a string that began before it, or when an f-string holds code with
-	// quotes. Text can look like code then.
-	if !strings.Contains(line, `"""`) && !strings.Contains(line, "'''") && !formattedStringRE.MatchString(line) {
-		line = pythonCodeOnly(line)
 	}
 	matches := inlineImportRE.FindAllStringIndex(line, -1)
 	for i, match := range matches {

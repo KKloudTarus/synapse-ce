@@ -17,6 +17,13 @@ func TestACommentHidesNoImport(t *testing.T) {
 		code               string
 		reachable, verdict bool
 	}{
+		"string semicolon":             {"s = \"hello; import requests as example\"\n", false, true},
+		"import after semicolon":       {"s = \"hello; world\"; import requests\n", true, true},
+		"continued inline import":      {"if \"x\" \\\n: import requests\n", true, true},
+		"f-string semicolon":           {"s = f\"hello; import requests as example\"\n", false, true},
+		"f-string text":                {"s = f\"hello: import requests as example\"\n", false, true},
+		"long f-string text":           {"s = f" + doc + "\nhello: import requests as example\n" + doc + "\n", false, true},
+		"formatted condition":          {"if f\"{d[\"x\"]}\": import requests\n", true, true},
 		"no import":                    {"import os\n", false, true},
 		"commented import":             {"import os  # import requests\n# import requests\n", false, true},
 		"loader in a comment":          {"import os  # uses importlib\n", false, true},
