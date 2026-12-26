@@ -621,6 +621,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   recorded the same result again. One finding whose confirmation failed also kept the findings after it from
   being recorded.
 
+- **A Python package whose import name differs from its own is no longer reported as `not_reachable`.** `import attr`
+  comes from `attrs`, and the scan knew only 18 such pairs. It knows 108 now. When first-party source imports a module
+  that no declared package explains, the scan gives no negative verdict, because any declared package can
+  provide it. The scan also reads `lazy import` and `pytest.importorskip`.
+
 - **A directory that cannot be read no longer counts as one without source.** The Ruby, PHP, Rust and .NET import
   scans leave out hidden directories and build output. When such a directory could not be read, the scan still
   counted as complete, and a package that only its files import became `not_reachable`. The scan is now partial and

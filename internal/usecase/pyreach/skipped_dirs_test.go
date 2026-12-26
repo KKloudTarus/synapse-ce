@@ -18,7 +18,7 @@ func TestSkippedDirectoriesHideNoImport(t *testing.T) {
 	const use = "import requests\n"
 	project := func(t *testing.T, files map[string]string) string {
 		t.Helper()
-		tree := map[string]string{"pyproject.toml": "[project]\ndependencies = [\"requests\"]\n", "app/main.py": "import os\n"}
+		tree := map[string]string{"pyproject.toml": "[project]\ndependencies = [\"requests\", \"pip\"]\n", "app/main.py": "import os\n"}
 		for name, body := range files {
 			tree[name] = body
 		}
@@ -278,6 +278,9 @@ func analyzeRequests(t *testing.T, root string) (reachable, verdict bool) {
 	}
 	got, err := analyzer.Analyze(t.Context(), root, []string{"requests"})
 	if err != nil {
+		return false, false
+	}
+	if len(got.Results) == 0 {
 		return false, false
 	}
 	return got.Results[0].Reachable, true

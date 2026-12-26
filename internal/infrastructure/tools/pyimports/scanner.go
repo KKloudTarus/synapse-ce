@@ -120,6 +120,7 @@ const (
 
 // tree answers questions about the scanned directory that the walk asks for many entries.
 type tree struct {
+	shared bool // the last file lets other distributions add to its package
 	dir    string
 	root   *os.Root
 	dirs   map[string]dirState // per path relative to dir
@@ -272,14 +273,18 @@ func (t *tree) state(rel string) dirState {
 	return state
 }
 
-// importRE matches an `import a.b, c as d` statement, capturing the module list after `import`.
-var importRE = regexp.MustCompile(`^\s*import\s+(.+)$`)
+// importRE matches an `import a.b, c as d` statement, capturing the module list after `import`. Python 3.15 has lazy
+// imports.
+var importRE = regexp.MustCompile(`^\s*(?:lazy\s+)?import\s+(.+)$`)
 
-// fromRE matches a `from a.b.c import ...` statement, capturing the (possibly dotted/relative) module.
-var fromRE = regexp.MustCompile(`^\s*from\s+(\.*[A-Za-z0-9_.]*)\s+import\b`)
+// fromRE matches a `from a.b.c import d, e` statement, capturing the (possibly dotted/relative) module and the names.
+var fromRE = regexp.MustCompile(`^\s*(?:lazy\s+)?from\b\s*([\w.\s]+?)\s*\bimport\b\s*(.*)$`)
+
+// dotRE matches a dot with the spaces that Python allows around it.
+var dotRE = regexp.MustCompile(`\s*\.\s*`)
 
 // inlineImportRE matches where an import follows the head of a compound statement: `try: import a`.
-var inlineImportRE = regexp.MustCompile(`:\s*(?:import|from)\b`)
+var inlineImportRE = regexp.MustCompile(`:\s*(?:lazy\s+)?(?:import|from)\b`)
 
 // Dynamic calls with a simple literal or constant module name provide affirmative
 // evidence for that module only. Every other dynamic loader remains a global
@@ -323,6 +328,7 @@ func (s *Scanner) ScanImports(ctx context.Context, dir string) (ports.PyImportGr
 	imported := map[string]bool{}
 	dynamicModules := map[string]bool{}
 	firstParty := map[string]bool{}
+	modules := newLocalModules()
 	dynamicUnknown := false
 	files := 0
 	degraded := false // some first-party source could not be fully observed → refuse a not-reachable verdict
@@ -386,13 +392,31 @@ func (s *Scanner) ScanImports(ctx context.Context, dir string) (ports.PyImportGr
 		files++
 		// The file's own module path (pkg/sub/mod.py → top-level "pkg") marks first-party roots.
 		// A script cannot be imported by its name.
-		if rel, rerr := filepath.Rel(dir, path); rerr == nil && !script {
+		rel, rerr := filepath.Rel(dir, path)
+		if rerr != nil {
+			return rerr
+		}
+		rel = filepath.ToSlash(rel)
+		if !script {
 			if top := topLevelOfPath(rel); top != "" {
 				firstParty[top] = true
 			}
 		}
-		if !tree.scanFile(ctx, path, s.maxFileLen, imported, dynamicModules, &dynamicUnknown) {
+		statements, constants := map[string]bool{}, map[string]bool{}
+		if !tree.scanFile(ctx, path, s.maxFileLen, statements, constants, &dynamicUnknown) {
 			degraded = true // the file was unreadable or byte-truncated: an import past the cut is unseen
+		}
+		for name := range statements {
+			imported[strings.Clone(name)] = true
+		}
+		for name := range constants {
+			dynamicModules[strings.Clone(name)] = true
+			statements[name] = true
+		}
+		modules.add(rel, statements, tree.shared)
+		if modules.remaining < 0 {
+			degraded = true
+			return fs.SkipAll
 		}
 		return ctx.Err()
 	})
@@ -402,15 +426,23 @@ func (s *Scanner) ScanImports(ctx context.Context, dir string) (ports.PyImportGr
 	if files == 0 {
 		return ports.PyImportGraph{}, fmt.Errorf("%w: no python source under target (no coverage)", shared.ErrNotFound)
 	}
+	external, err := modules.external(ctx)
+	if err != nil {
+		return ports.PyImportGraph{}, fmt.Errorf("find the python modules of the project: %w", err)
+	}
 	return ports.PyImportGraph{
 		ImportedModules:   sortedKeys(imported),
 		DynamicModules:    sortedKeys(dynamicModules),
 		FirstPartyModules: sortedKeys(firstParty),
+		ExternalModules:   sortedKeys(external),
 		DynamicImports:    dynamicUnknown,
 		FilesScanned:      files,
 		CoverageDegraded:  degraded,
 	}, nil
 }
+
+// sharedPackageRE matches the calls with which the __init__.py of a package lets other distributions add to it.
+var sharedPackageRE = regexp.MustCompile(`\b(?:extend_path|declare_namespace)\s*\(`)
 
 // activationTextRE matches the text with which the activate_this.py of virtualenv says how to run it: the docstring,
 // which only comments can precede, and the message of an error. Neither can hold code.
@@ -445,11 +477,14 @@ func (t *tree) scanFile(ctx context.Context, path string, maxLen int64, imported
 	var lexer pythonLexer
 	constants := map[string]string{}
 	dynamicState := newPythonDynamicState()
+	t.shared = false
 	process := func(logical, code string) {
+		t.shared = t.shared || sharedPackageRE.MatchString(code)
 		start := 0
 		for i := 0; i <= len(code); i++ {
 			if i == len(code) || code[i] == ';' {
-				scanStmt(logical[start:i], imported, dynamicModules, dynamicUnknown, constants, dynamicState)
+				scanImport(code[start:i], imported)
+				scanStmt(logical[start:i], dynamicModules, dynamicUnknown, constants, dynamicState)
 				start = i + 1
 			}
 		}
@@ -498,7 +533,7 @@ func (t *tree) scanFile(ctx context.Context, path string, maxLen int64, imported
 // are explicitly marked unknown. The comment is already removed, so a `# importlib` note does not affect coverage.
 func scanStmt(
 	stmt string,
-	imported, dynamicModules map[string]bool,
+	dynamicModules map[string]bool,
 	dynamicUnknown *bool,
 	constants map[string]string,
 	dynamicState *pythonDynamicState,
@@ -513,7 +548,6 @@ func scanStmt(
 	if pythonDynamicSurfaceRE.MatchString(pythonCodeOnly(trimmed)) && !bindingHandled && !callHandled {
 		*dynamicUnknown = true
 	}
-	scanImport(stmt, imported)
 }
 
 // scanInlineImports adds the modules of the imports that follow a colon. It takes the whole line, because the head of
@@ -533,22 +567,20 @@ func scanInlineImports(line string, imported map[string]bool) {
 	}
 }
 
-// scanImport adds the modules of one import statement.
+// scanImport only needs the module prefix, even for multiline from-lists.
 func scanImport(stmt string, imported map[string]bool) {
 	if m := fromRE.FindStringSubmatch(stmt); m != nil {
-		if top := topLevelOfModule(m[1]); top != "" {
+		if top := topLevelOfModule(dotRE.ReplaceAllString(m[1], ".")); top != "" {
 			imported[top] = true
 		}
 		return
 	}
 	if m := importRE.FindStringSubmatch(stmt); m != nil {
-		for _, part := range strings.Split(m[1], ",") {
-			part = strings.TrimSpace(part)
-			if i := strings.Index(part, " as "); i >= 0 {
-				part = part[:i] // drop an `as alias`
-			}
-			if top := topLevelOfModule(strings.TrimSpace(part)); top != "" {
-				imported[top] = true
+		for part := range strings.SplitSeq(dotRE.ReplaceAllString(m[1], "."), ",") {
+			if fields := strings.Fields(part); len(fields) == 1 || len(fields) == 3 && fields[1] == "as" {
+				if top := topLevelOfModule(fields[0]); top != "" {
+					imported[top] = true
+				}
 			}
 		}
 	}
@@ -612,6 +644,9 @@ func (s *pythonDynamicState) bindingForReference(reference string) (pythonDynami
 			kind, known = pythonDynamicCallableImport, true
 		case "exec", "eval":
 			kind, known = pythonDynamicCallableOpaque, true
+		}
+		if parts[len(parts)-1] == "importorskip" { // of pytest
+			return pythonDynamicCallableImport, true
 		}
 	}
 	if !known || len(parts) == 1 {

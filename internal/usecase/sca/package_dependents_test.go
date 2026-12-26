@@ -504,13 +504,10 @@ func TestAPackageThatACommandOrASettingNames(t *testing.T) {
 		"django setting":     {poetry("django-cors-headers"), "settings.py", "INSTALLED_APPS = [\"corsheaders\"]\n", "django-cors-headers"},
 		"django image field": {poetry("pillow"), "", "", "pillow"},
 		"django hasher":      {poetry("argon2-cffi"), "settings.py", "PASSWORD_HASHERS = [\"django.contrib.auth.hashers.Argon2PasswordHasher\"]\n", "argon2-cffi"},
-		"import name":        {poetry("python-slugify"), "app.py", "from slugify import slugify\n", "python-slugify"},
 		"celery setting":     {poetry("django-celery-beat"), "app/celery.py", "SCHEDULER = \"django_celery_beat.schedulers:DatabaseScheduler\"\n", "django-celery-beat"},
 		"pytest plugin":      {poetry("pytest-asyncio"), "", "", "pytest-asyncio"},
 		"ci command":         {poetry("uvicorn"), ".github/workflows/test.yml", "run: uvicorn app:app\n", "uvicorn"},
 		"logging class":      {poetry("python-json-logger"), "logging.py", "CLASS = 'pythonjsonlogger.jsonlogger.JsonFormatter'\n", "python-json-logger"},
-		"attrs alias":        {poetry("attrs"), "app.py", "import attr\n", "attrs"},
-		"git alias":          {poetry("gitpython"), "app.py", "from git import Repo\n", "gitpython"},
 		"escaped command":    {npm("next", `{"next":"next"}`, `{"start":"n\u0065xt start"}`), "", "", "next"},
 		"npm serve":          {npm("pm2", `{"pm2":"bin/pm2"}`, `{"serve":"pm2 start app.js"}`), "", "", "pm2"},
 		"scoped cli":         {npm("@angular/cli", `{"ng":"bin/ng"}`, `{"build":"ng build"}`), "", "", "@angular/cli"},
@@ -733,6 +730,87 @@ func TestALaterScanWithdrawsANegative(t *testing.T) {
 	}
 }
 
+func TestSharedPythonImportPreservesBothPossibleOwners(t *testing.T) {
+	files := map[string]string{
+		"pyproject.toml": "[project]\nname = \"app\"\nversion = \"1\"\ndependencies = [\"serial\", \"pyserial\"]\n",
+		"app.py":         "import serial\n",
+		"poetry.lock": "[[package]]\nname = \"serial\"\nversion = \"1.0\"\n\n[package.dependencies]\ndeep = \"*\"\n\n" +
+			"[[package]]\nname = \"deep\"\nversion = \"1.0\"\n\n[[package]]\nname = \"pyserial\"\nversion = \"1.0\"\n",
+	}
+	got := importVerdicts(t, files, lockdeps.Reader{})
+	if got["pyserial"] != judgment.Reachable || got["serial"] != judgment.Reachable || got["deep"] != "" {
+		t.Fatalf("ambiguous module with a transitive dependency: %v", got)
+	}
+}
+
+// quiet is declared, and nothing names it.
+func TestAPythonImportWithAnUnknownOwner(t *testing.T) {
+	const quiet = judgment.NotReachable
+	for name, tc := range map[string]struct {
+		dist, file, source string
+		more               string // another module of the project
+		want, quiet        judgment.ReachabilityState
+	}{
+		"known name":                {"attrs", "app.py", "import attr\n", "", judgment.Reachable, quiet},
+		"another known name":        {"GitPython", "app.py", "from git import Repo\n", "", judgment.Reachable, quiet},
+		"unknown name":              {"odd-dist", "app.py", "import surprise\n", "", "", ""},
+		"dynamic unknown name":      {"odd-dist", "app.py", "import importlib\nimportlib.import_module('surprise')\n", "", "", ""},
+		"name without python":       {"python-surprise", "app.py", "import surprise\n", "", "", quiet},
+		"shared namespace":          {"google-cloud-surprise", "app.py", "from google.cloud import surprise\n", "", "", quiet},
+		"legacy module":             {"odd-dist", "app.py", "import urllib2\n", "", "", ""},
+		"recent module":             {"odd-dist", "app.py", "import tomllib\n", "", "", ""},
+		"case sensitive":            {"odd-dist", "app.py", "import OS\n", "", "", ""},
+		"standard library":          {"odd-dist", "app.py", "import os, sys, json\nfrom __future__ import annotations\n", "", quiet, quiet},
+		"namespace caller":          {"python-surprise", "app/main.py", "import surprise\n", "app/surprise.py", "", quiet},
+		"module of the project":     {"odd-dist", "app.py", "import surprise\n", "surprise/__init__.py", quiet, quiet},
+		"ancestor outside package":  {"python-surprise", "app/main.py", "import surprise\n", "surprise.py", "", quiet},
+		"ancestor outside script":   {"python-surprise", "app/main.py", "import surprise\n", "surprise.py", "", quiet},
+		"unconfigured src":          {"odd-dist", "main.py", "import surprise\n", "src/surprise/__init__.py", "", ""},
+		"module elsewhere":          {"odd-dist", "svc/app.py", "import surprise\n", "tools/surprise.py", "", ""},
+		"same name in the package":  {"odd-dist", "app/main.py", "import surprise\n", "app/surprise.py", "", ""},
+		"example in a docstring":    {"odd-dist", "app.py", "\"\"\"\nimport surprise\n\"\"\"\nimport os\n", "", quiet, quiet},
+		"undeclared and well known": {"odd-dist", "app.py", "import tomli\n", "", "", ""},
+		"sibling lock":              {"odd-dist", "app.py", "import sibling\n", "", "", ""},
+		"locked":                    {"odd-dist", "app.py", "import lib\n", "", "", ""},
+		"known name, other owner":   {"odd-dist", "app.py", "import cv2\n", "", "", ""},
+		"variant of a known owner":  {"opencv-contrib-python-headless", "app.py", "import cv2\n", "", judgment.Reachable, quiet},
+		"part of the old library":   {"setuptools", "app.py", "from distutils.util import strtobool\n", "", "", ""},
+		"directory of the name":     {"odd-dist", "surprise/train.py", "from surprise import SVD\n", "", "", ""},
+		"lazy import":               {"odd-dist", "app.py", "lazy import surprise\n", "", "", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lock := ""
+			for _, dist := range []string{tc.dist, "quiet"} {
+				lock += "[[package]]\nname = \"" + dist + "\"\nversion = \"1.0\"\n\n[package.dependencies]\nlib = \"*\"\n\n"
+			}
+			files := map[string]string{
+				"pyproject.toml": "[project]\nname = \"app\"\nversion = \"1\"\ndependencies = [\"" + tc.dist + "\", \"quiet\"]\n",
+				"poetry.lock":    lock + "[[package]]\nname = \"lib\"\nversion = \"1.0\"\n",
+				tc.file:          tc.source,
+			}
+			if tc.more != "" {
+				files[tc.more] = ""
+			}
+			if name == "sibling lock" {
+				files["other/poetry.lock"] = "[[package]]\nname = \"sibling\"\nversion = \"1.0\"\n"
+			}
+			if name == "same name in the package" || name == "ancestor outside package" {
+				files["app/__init__.py"] = ""
+			}
+			got := importVerdicts(t, files, lockdeps.Reader{})
+			var verdict judgment.ReachabilityState
+			for dist, state := range got {
+				if strings.EqualFold(dist, tc.dist) {
+					verdict = state
+				}
+			}
+			if verdict != tc.want || got["quiet"] != tc.quiet {
+				t.Errorf("%s is %q and quiet is %q, want %q and %q", tc.dist, verdict, got["quiet"], tc.want, tc.quiet)
+			}
+		})
+	}
+}
+
 func TestSymbolSubjectsRejectDifferentKnownEcosystem(t *testing.T) {
 	doc := &sbom.SBOM{}
 	for _, eco := range []string{"pypi", "npm", "cargo", "composer", "gem"} {
@@ -851,4 +929,23 @@ type toolDependents struct{}
 
 func (toolDependents) Dependents(context.Context, string, string, *int64) (ports.DependentPackages, error) {
 	return ports.DependentPackages{Normalize: func(s string) string { return s }, Complete: true, Locked: map[string]bool{"tool@1": true}}, nil
+}
+
+// The name of the project in its own lock file explains no import.
+func TestAProjectWithTheNameOfAModule(t *testing.T) {
+	for _, name := range []string{"surprise", "svc"} {
+		entry := func(name, rest string) string {
+			return "[[package]]\nname = \"" + name + "\"\nversion = \"1.0\"\n" + rest + "\n"
+		}
+		const registry = "source = { registry = \"https://pypi.org/simple\" }\n"
+		got := importVerdicts(t, map[string]string{
+			"pyproject.toml": "[project]\nname = \"" + name + "\"\nversion = \"1.0\"\ndependencies = [\"scikit-odd\", \"quiet\"]\n",
+			"uv.lock": "version = 1\n\n" + entry(name, "source = { virtual = \".\" }\ndependencies = [\n    { name = \"scikit-odd\" },\n    { name = \"quiet\" },\n]\n") +
+				entry("scikit-odd", registry+"dependencies = [\n    { name = \"lib\" },\n]\n") + entry("quiet", registry) + entry("lib", registry),
+			"main.py": "import surprise\n",
+		}, lockdeps.Reader{})
+		if got["scikit-odd"] != "" || got["quiet"] != "" {
+			t.Errorf("project %s: verdicts = %v, want none", name, got)
+		}
+	}
 }
