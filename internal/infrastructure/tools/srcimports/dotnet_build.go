@@ -47,9 +47,12 @@ type DotNetBuild struct {
 	OtherCode bool
 }
 
-// AskedPackages are the packages that a project asks for when it builds for one framework.
+// AskedPackages are the packages and projects that a project asks for when it builds for one framework.
 type AskedPackages struct {
 	Packages map[string]AskedVersion // by lowercased id
+	// Projects has the references to scanned projects that take part in the restore. Each has the lowercased paths that it
+	// can name, which are several when a property is not known, or none when it is not certain what the project references.
+	Projects [][]string
 }
 
 // AskedVersion is the version that a project asks for of a package.
@@ -126,11 +129,15 @@ type msbuildProject struct {
 	dir, name   string // of the project file
 	packages    map[string]bool
 	asked       map[string]AskedPackages
+	references  []projectReference
+	changes     []projectChange
 	expanded    map[string]string // the versions that expressions stand for
 	lateImports bool
 	files       map[string]bool
 	unsure      map[string]bool // those that MSBuild may leave out
 	read        []*msbuildFile
+	excluded    map[*msbuildReference]map[string]bool
+	importers   map[string][]string     // the files that import a file, by path
 	removed     map[string]*msbuildFile // the file that takes a package away again
 	frameworks  []string                // lowercased
 	unknown     bool                    // whether an expression can name another framework
@@ -139,11 +146,31 @@ type msbuildProject struct {
 	falsehoods  map[*msbuildCondition]bool
 }
 
+type projectReference struct {
+	paths     []string // lowercased: the scanned projects of which it names one
+	condition *msbuildCondition
+	file      *msbuildFile
+	settings  msbuildReference
+	phase     int
+}
+
+// projectChange is an element that removes or updates the references to projects.
+type projectChange struct {
+	paths     map[string]bool // lowercased
+	all       bool
+	certain   bool // whether it names exactly these
+	condition *msbuildCondition
+	file      *msbuildFile
+	following int // the index of the first reference after it, when that is in the same file
+	settings  *msbuildReference
+	phase     int
+}
+
 // readProject adds what the project at p references to the build.
 func (b *msbuildReader) readProject(result *DotNetProject) {
 	p := result.Path
 	result.Packages, result.Asked = map[string]bool{}, map[string]AskedPackages{}
-	project := msbuildProject{packages: result.Packages, asked: result.Asked, expanded: map[string]string{}, dir: path.Dir(p), name: path.Base(p), files: map[string]bool{p: true}, unsure: map[string]bool{}, removed: map[string]*msbuildFile{}, falsehoods: map[*msbuildCondition]bool{}}
+	project := msbuildProject{packages: result.Packages, asked: result.Asked, expanded: map[string]string{}, dir: path.Dir(p), name: path.Base(p), files: map[string]bool{p: true}, unsure: map[string]bool{}, excluded: map[*msbuildReference]map[string]bool{}, importers: map[string][]string{}, removed: map[string]*msbuildFile{}, falsehoods: map[*msbuildCondition]bool{}}
 	open := []string{p}
 	add := func(file string) {
 		if !project.files[file] {
@@ -166,7 +193,7 @@ func (b *msbuildReader) readProject(result *DotNetProject) {
 		file      *msbuildFile
 	}
 	// Import conditions see the framework at the import site, not the final project settings.
-	discovery := msbuildProject{unknown: true, falsehoods: map[*msbuildCondition]bool{}}
+	discovery := msbuildProject{name: project.name, unknown: true, falsehoods: map[*msbuildCondition]bool{}}
 	var waiting, resolved []pendingImport
 	last := false
 	for !b.unclear && len(open)+len(waiting) > 0 {
@@ -180,6 +207,7 @@ func (b *msbuildReader) readProject(result *DotNetProject) {
 				unsure := !b.surelyImported(pending.reference, pending.file, &project)
 				for _, imported := range b.imported(pending.reference, pending.file, &project) {
 					project.unsure[imported] = unsure && (!project.files[imported] || project.unsure[imported])
+					project.importers[imported] = append(project.importers[imported], pending.file.path())
 					add(imported)
 				}
 				resolved = append(resolved, pending)
@@ -253,7 +281,7 @@ func (b *msbuildReader) frameworks(project *msbuildProject) map[string]struct{} 
 		files = files[:1]
 	}
 	frameworks := map[string]struct{}{}
-	independent := msbuildProject{unknown: true, falsehoods: map[*msbuildCondition]bool{}}
+	independent := msbuildProject{name: project.name, unknown: true, falsehoods: map[*msbuildCondition]bool{}}
 	for _, file := range files {
 		for _, set := range file.frameworkSets {
 			if independent.never(set.condition) {
@@ -366,6 +394,7 @@ func (b *msbuildReader) addAsked(project *msbuildProject) {
 		pins = pins || !only(file, "centralpackagetransitivepinningenabled", "false")
 		project.noCentral = project.noCentral || !only(file, "managepackageversionscentrally", "true")
 	}
+	b.orderChanges(project)
 	frameworks := b.frameworks(project)
 	if b.unclear {
 		return
@@ -401,7 +430,24 @@ func (b *msbuildReader) addAsked(project *msbuildProject) {
 				packages[id] = version
 			}
 		}
-		project.asked[framework] = AskedPackages{Packages: packages}
+		asked := AskedPackages{Packages: packages}
+		references := b.changedReferences(project, &one)
+		if b.unclear {
+			return
+		}
+		for _, reference := range references {
+			cost := 1
+			if reference.condition != nil {
+				cost += len(reference.condition.text) / 16
+			}
+			if !b.spend(cost) {
+				return
+			}
+			if !one.never(reference.condition) {
+				asked.Projects = append(asked.Projects, reference.paths)
+			}
+		}
+		project.asked[framework] = asked
 	}
 }
 
@@ -498,6 +544,24 @@ func (b *msbuildReader) apply(item msbuildItem, file *msbuildFile, project *msbu
 		project.packages[item.value] = true
 	case msbuildProjectFile:
 		b.unclear = b.unclear || !b.scanned(item.value, file, project)
+		if !b.unclear {
+			b.addReference(item, file, project)
+		}
+	case msbuildProjectChange:
+		change := projectChange{file: file, following: len(project.references), settings: item.reference}
+		change.all = strings.EqualFold(item.value, "@(ProjectReference)")
+		change.certain = change.all
+		if !change.all {
+			var paths []string
+			paths, change.certain = b.referencedProjects(item.value, file, project)
+			change.all = !change.certain && len(paths) == 0
+			change.paths = make(map[string]bool, len(paths))
+			for _, p := range paths {
+				change.paths[p] = true
+			}
+		}
+		change.condition = item.condition
+		project.changes = append(project.changes, change)
 	case msbuildSource:
 		// A property that nothing sets is the output of the build in most cases.
 		p, known := b.resolve(item.value, file, project, project.dir)
@@ -538,7 +602,10 @@ func (b *msbuildReader) findsBinary(pattern string, file *msbuildFile, project *
 			return true
 		}
 	}
-	expression := globRE(p)
+	expression := b.glob(p)
+	if expression == nil {
+		return true
+	}
 	return slices.ContainsFunc(b.binaries, func(binary string) bool {
 		return !b.spend(1+len(p)*len(binary)/128) || expression.MatchString(binary)
 	})
@@ -614,6 +681,242 @@ func (b *msbuildReader) endingWith(value string) []string {
 
 func afterProperties(value string) string { return value[strings.LastIndex(value, ")")+1:] }
 
+// excludedProjects returns the projects that the element surely excludes.
+func (b *msbuildReader) excludedProjects(reference *msbuildReference, file *msbuildFile, project *msbuildProject) map[string]bool {
+	excluded, known := project.excluded[reference]
+	if known {
+		return excluded
+	}
+	excluded = map[string]bool{}
+	project.excluded[reference] = excluded
+	for value := range strings.SplitSeq(reference.exclude, ";") {
+		if !b.spend(1 + len(value)/32) {
+			break
+		}
+		if len(value) > maxMSBuildValue {
+			continue
+		}
+		if value = msbuildText(value); value == "" {
+			continue
+		}
+		if paths, certain := b.referencedProjects(value, file, project); certain {
+			for _, p := range paths {
+				excluded[p] = true
+			}
+		}
+	}
+	return excluded
+}
+
+// addReference adds the scanned projects that item references. Those outside the scan have no restore graph to compare.
+func (b *msbuildReader) addReference(item msbuildItem, file *msbuildFile, project *msbuildProject) {
+	paths, certain := b.referencedProjects(item.value, file, project)
+	if certain && item.reference.exclude != "" {
+		excluded := b.excludedProjects(item.reference, file, project)
+		paths = slices.DeleteFunc(paths, func(p string) bool { return excluded[p] })
+	}
+	if !b.spend(4 * len(paths)) {
+		return
+	}
+	reference := projectReference{paths: paths, condition: item.condition, file: file, settings: *item.reference}
+	if !certain && len(paths) > 0 {
+		project.references = append(project.references, reference)
+		return
+	}
+	for i := range paths {
+		reference.paths = paths[i : i+1]
+		project.references = append(project.references, reference)
+	}
+}
+
+const unknownPhase = 3
+
+// phases returns when MSBuild reads the files of the project, by path: 0 for those before the project file, 1 for the
+// project file, and 2 for those after it. The order of the other files is not known.
+func (b *msbuildReader) phases(project *msbuildProject) map[string]int {
+	root := project.read[0].path()
+	phases := map[string]int{root: 1}
+	ownSDK := slices.ContainsFunc(project.read, func(file *msbuildFile) bool { return file.ownSDK })
+	for name, phase := range map[string]int{"directory.build.props": 0, "directory.build.targets": 2} {
+		off := slices.ContainsFunc(project.read, func(file *msbuildFile) bool {
+			return len(file.properties["import"+strings.ReplaceAll(name, ".", "")]) > 0
+		})
+		if p := b.above(name, project.dir); p != "" && !off && !ownSDK {
+			phases[p] = phase
+		}
+	}
+	for _, file := range project.read[1:] {
+		p := file.path()
+		phase, known := phases[p]
+		for _, importer := range project.importers[p] {
+			by, read := phases[importer]
+			if !read || by == 1 || known && by != phase {
+				by = unknownPhase
+			}
+			phase, known = by, true
+		}
+		if known {
+			phases[p] = phase
+		}
+	}
+	return phases
+}
+
+// always reports whether the condition surely holds. It knows conditions with one comparison.
+func (p *msbuildProject) always(condition *msbuildCondition) bool {
+	if condition != nil && condition.depth > 8 {
+		return false
+	}
+	for ; condition != nil; condition = condition.parent {
+		if condition.early || len(condition.text) > maxMSBuildCondition {
+			return false
+		}
+		if holds, known := p.nameTerm(condition.text); known && holds {
+			continue
+		}
+		negated := strings.Replace(condition.text, "==", "!=", 1)
+		if negated == condition.text {
+			negated = strings.Replace(condition.text, "!=", "==", 1)
+		}
+		alternatives, ok := splitCondition(negated)
+		if !ok || negated == condition.text || len(alternatives) != 1 || len(alternatives[0]) != 1 || strings.HasPrefix(strings.TrimLeft(alternatives[0][0], "! "), "(") || !p.isFalse(negated, false) {
+			return false
+		}
+	}
+	return true
+}
+
+// orderChanges sorts the changes by the time at which MSBuild reads them.
+func (b *msbuildReader) orderChanges(project *msbuildProject) {
+	if len(project.changes) == 0 {
+		return
+	}
+	phases := map[*msbuildFile]int{}
+	byPath := b.phases(project)
+	for _, file := range project.read {
+		phase, known := byPath[file.path()]
+		if !known {
+			phase = unknownPhase
+		}
+		phases[file] = phase
+	}
+	for i := range project.references {
+		project.references[i].phase = phases[project.references[i].file]
+	}
+	for i := range project.changes {
+		project.changes[i].phase = phases[project.changes[i].file]
+	}
+	slices.SortStableFunc(project.changes, func(x, y projectChange) int { return cmp.Compare(x.phase, y.phase) })
+}
+
+// changedReferences applies the elements that remove or update references for one framework, and drops the references
+// that NuGet leaves out because the build does not use their output. A reference that a change can concern, but not
+// surely, has no paths.
+func (b *msbuildReader) changedReferences(project, one *msbuildProject) []projectReference {
+	// The SDK for the host of an Aspire application leaves the output of the projects out that it starts.
+	aspire := slices.ContainsFunc(project.read, func(file *msbuildFile) bool { return file.aspire && !project.unsure[file.path()] })
+	if len(project.changes) == 0 && !aspire && !slices.ContainsFunc(project.references, func(r projectReference) bool { return r.settings.output != "" }) {
+		return project.references
+	}
+	leftOut := func(settings msbuildReference) bool {
+		started := aspire && settings.output == "" && (settings.resource == "" || strings.EqualFold(settings.resource, "true"))
+		return started || strings.EqualFold(settings.output, "false")
+	}
+	references := slices.Clone(project.references)
+	names := 1
+	for _, reference := range references {
+		names += len(reference.paths)
+	}
+	dropped, unsure := make([]bool, len(references)), make([]bool, len(references))
+	var added []projectReference
+	for _, change := range project.changes {
+		cost := names
+		for condition, depth := change.condition, 0; condition != nil && depth < 9; condition, depth = condition.parent, depth+1 {
+			cost += len(condition.text) / 16
+		}
+		if !b.spend(cost) {
+			return nil
+		}
+		settings := change.settings
+		if one.never(change.condition) || !settings.removes && !settings.adds && settings.output == "" && settings.resource == "" {
+			continue
+		}
+		if settings.adds {
+			if change.all || len(change.paths) > 0 {
+				added = append(added, projectReference{condition: change.condition})
+			}
+			continue
+		}
+		sure := change.certain && one.always(change.condition)
+		for i := range references {
+			reference := &references[i]
+			known := reference.phase != unknownPhase && change.phase != unknownPhase
+			before, after := known && reference.phase < change.phase, known && reference.phase > change.phase
+			if reference.file == change.file {
+				before, after = i < change.following, i >= change.following
+			}
+			if after || !change.all && !slices.ContainsFunc(reference.paths, func(p string) bool { return change.paths[p] }) {
+				continue
+			}
+			sure := sure && before && (change.all || len(reference.paths) == 1)
+			if settings.removes {
+				dropped[i], unsure[i] = dropped[i] || sure, unsure[i] || !sure
+				continue
+			}
+			changed := reference.settings
+			changed.output, changed.resource = cmp.Or(settings.output, changed.output), cmp.Or(settings.resource, changed.resource)
+			if !sure {
+				unsure[i] = unsure[i] || leftOut(changed) != leftOut(reference.settings)
+				continue
+			}
+			reference.settings = changed
+		}
+	}
+	kept := references[:0]
+	for i, reference := range references {
+		if unsure[i] && !dropped[i] {
+			reference.paths = nil
+		} else if dropped[i] || leftOut(reference.settings) {
+			continue
+		}
+		kept = append(kept, reference)
+	}
+	return append(kept, added...)
+}
+
+// referencedProjects returns the lowercased paths of the scanned projects that value names. When it is not certain, value
+// names one of them, but not which.
+func (b *msbuildReader) referencedProjects(value string, file *msbuildFile, project *msbuildProject) (paths []string, certain bool) {
+	p, known := b.resolve(value, file, project, project.dir)
+	switch {
+	case known == pathUnset:
+		for _, lower := range b.endingWith(value) {
+			if dotnetSkip.manifest(path.Base(lower)) {
+				paths = append(paths, lower)
+			}
+		}
+		return paths, false
+	case known != pathKnown:
+		return nil, false
+	case strings.ContainsAny(p, "*?"):
+		pattern := b.glob(p)
+		if pattern == nil {
+			return nil, false
+		}
+		for lower := range b.paths {
+			if !b.spend(1 + len(p)*len(lower)/128) {
+				break
+			}
+			if dotnetSkip.manifest(path.Base(lower)) && pattern.MatchString(lower) {
+				paths = append(paths, lower)
+			}
+		}
+	case b.paths[strings.ToLower(p)] != "":
+		paths = append(paths, strings.ToLower(p))
+	}
+	return paths, true
+}
+
 // scanned reports whether the import scan covers the projects that value names.
 func (b *msbuildReader) scanned(value string, file *msbuildFile, project *msbuildProject) bool {
 	switch path.Ext(strings.ToLower(value)) {
@@ -665,7 +968,10 @@ func (b *msbuildReader) imported(reference msbuildItem, file *msbuildFile, proje
 		if strings.Contains("/"+p, "/.") {
 			break
 		}
-		pattern := globRE(p)
+		pattern := b.glob(p)
+		if pattern == nil {
+			return nil
+		}
 		for lower, file := range b.paths {
 			if !b.spend(1 + len(p)*len(lower)/128) {
 				break
@@ -816,21 +1122,34 @@ func (b *msbuildReader) searchAbove(name, start string, file *msbuildFile, proje
 
 func outside(p string) bool { return p == ".." || strings.HasPrefix(p, "../") }
 
-// globRE matches the lowercased paths that the MSBuild pattern p names.
-func globRE(p string) *regexp.Regexp {
+// glob matches the lowercased paths that the MSBuild pattern p names. It is nil, and the build unclear, for a pattern that
+// is too large.
+func (b *msbuildReader) glob(p string) *regexp.Regexp {
+	if len(p) > 2*maxMSBuildValue {
+		b.unclear = true
+	}
+	if !b.spend(1 + len(p)/2) {
+		return nil
+	}
 	expression := regexp.QuoteMeta(strings.ToLower(p))
 	expression = strings.NewReplacer(`\*\*/`, `(?:.*/)?`, `\*\*`, `.*`, `\*\.\*`, `[^/]*`, `\*`, `[^/]*`, `\?`, `[^/]`).Replace(expression)
-	return regexp.MustCompile(`^` + expression + `$`)
+	pattern, err := regexp.Compile(`^` + expression + `$`)
+	if err != nil {
+		b.unclear = true
+		return nil
+	}
+	return pattern
 }
 
 type msbuildKind int
 
 const (
-	msbuildBinary      msbuildKind = iota
-	msbuildPackage                 // value is the lowercased id
-	msbuildProjectFile             // value is a path, as in all others
-	msbuildSource                  // source, when it can lie outside the scan
-	msbuildGlob                    // files that can be binaries
+	msbuildBinary        msbuildKind = iota
+	msbuildPackage                   // value is the lowercased id
+	msbuildProjectFile               // value is a path, as in all others
+	msbuildSource                    // source, when it can lie outside the scan
+	msbuildGlob                      // files that can be binaries
+	msbuildProjectChange             // value is what a reference to a project removes or updates
 	msbuildImport
 )
 
@@ -838,6 +1157,16 @@ type msbuildItem struct {
 	kind      msbuildKind
 	value     string
 	condition *msbuildCondition // nil when there is none
+	reference *msbuildReference // of a project, or of a change to one
+}
+
+// msbuildReference has the metadata of a ProjectReference element.
+type msbuildReference struct {
+	removes  bool
+	adds     bool // in a target, which can run before the restore
+	exclude  string
+	output   string // ReferenceOutputAssembly, or "?" when a condition decides
+	resource string // IsAspireProjectResource, likewise
 }
 
 // msbuildCondition is a condition within another one.
@@ -932,6 +1261,9 @@ func (p *msbuildProject) isFalseTerm(term string, early bool) bool {
 	if strings.EqualFold(strings.Trim(term, "'"), "false") {
 		return true
 	}
+	if holds, known := p.nameTerm(term); known {
+		return !holds
+	}
 	if early && p.early != nil {
 		p = p.early
 	}
@@ -966,6 +1298,43 @@ func (p *msbuildProject) isFalseTerm(term string, early bool) bool {
 	})
 }
 
+var (
+	projectNameRE   = regexp.MustCompile(`(?i)^\s*'?\$\(MSBuildProjectName\)'?\s*(==|!=)\s*'([^'$%@]*)'\s*$`)
+	projectNameIsRE = regexp.MustCompile(`(?i)^\s*(!?)\s*'?\$\(MSBuildProjectName\.(Contains|StartsWith|EndsWith|Equals)\(\s*['"` + "`" + `]([^'"` + "`" + `$%@]+)['"` + "`" + `]\s*\)\)'?\s*(?:==\s*'?(true|false)'?\s*)?$`)
+)
+
+// looseValueRE matches what MSBuild can compare as a number or a boolean, such as 7 and 07.
+var looseValueRE = regexp.MustCompile(`(?i)^(?:[+\-.]?\d.*|true|false|on|off|yes|no|!.*)$`)
+
+// nameTerm evaluates a comparison with the name of the project.
+func (p *msbuildProject) nameTerm(term string) (holds, known bool) {
+	name := strings.TrimSuffix(p.name, path.Ext(p.name))
+	if name == "" {
+		return false, false
+	}
+	if m := projectNameRE.FindStringSubmatch(term); m != nil {
+		if looseValueRE.MatchString(name) && looseValueRE.MatchString(m[2]) {
+			return false, false
+		}
+		return strings.EqualFold(name, m[2]) == (m[1] == "=="), true
+	}
+	m := projectNameIsRE.FindStringSubmatch(term)
+	if m == nil {
+		return false, false
+	}
+	switch strings.ToLower(m[2]) {
+	case "equals":
+		holds = name == m[3]
+	case "contains":
+		holds = strings.Contains(name, m[3])
+	case "startswith":
+		holds = strings.HasPrefix(name, m[3])
+	default:
+		holds = strings.HasSuffix(name, m[3])
+	}
+	return holds != (m[1] == "!") != strings.EqualFold(m[4], "false"), true
+}
+
 // msbuildVersion is an element that can set the version of a package.
 type msbuildVersion struct {
 	central   bool     // it names no reference
@@ -994,6 +1363,8 @@ type msbuildFile struct {
 	frameworks       []string // lowercased
 	unknownFramework bool
 	frameworkSets    []frameworkSet
+	ownSDK           bool                         // whether it says when the files of the SDK are read
+	aspire           bool                         // whether it is for the host of an Aspire application
 	addedByTargets   []string                     // lowercased package ids
 	setsFramework    string                       // the lowercased name of the property that sets them, or anything else when that is not certain
 	properties       map[string][]string          // by lowercased name, with slashes
@@ -1018,6 +1389,7 @@ func readMSBuildFile(content []byte, p string, limit int) *msbuildFile {
 		condition *msbuildCondition
 		inTarget  bool            // it runs after the restore
 		version   *msbuildVersion // when it can set one
+		reference *msbuildReference
 	}
 	var open []openElement
 	var text []byte  // of the open property
@@ -1067,9 +1439,12 @@ func readMSBuildFile(content []byte, p string, limit int) *msbuildFile {
 			}
 			if property == 0 && len(open) > 1 {
 				parent := open[len(open)-2]
-				if parent.name == "propertygroup" || parent.version != nil && (element.name == "version" || element.name == "versionoverride") {
+				if parent.name == "propertygroup" || parent.reference != nil && (element.name == "referenceoutputassembly" || element.name == "isaspireprojectresource") || parent.version != nil && (element.name == "version" || element.name == "versionoverride") {
 					property, text = len(open), nil
 				}
+			}
+			if sdk := strings.ToLower(attribute(token, "Sdk")); element.name == "import" && sdk != "" && !strings.HasPrefix(sdk, "aspire.") {
+				file.ownSDK = true
 			}
 			if element.name == "import" && attribute(token, "Sdk") == "" {
 				clear(file.removed)
@@ -1083,7 +1458,39 @@ func readMSBuildFile(content []byte, p string, limit int) *msbuildFile {
 					file.removed[strings.TrimSpace(id)] = true
 				}
 			}
+			first := len(file.items)
 			file.item(element.name, attribute(token, "Include"), element.condition, element.inTarget)
+			if element.name == "projectreference" && element.inTarget {
+				for value := range strings.SplitSeq(attribute(token, "Include"), ";") {
+					if value = strings.TrimSpace(value); value != "" && !strings.EqualFold(value, "@(ProjectReference)") {
+						file.add(msbuildProjectChange, value, element.condition)
+					}
+				}
+				for i := first; i < len(file.items); i++ {
+					file.items[i].reference = &msbuildReference{adds: true}
+				}
+			}
+			if element.name == "projectreference" && !element.inTarget {
+				removed := attribute(token, "Remove")
+				for value := range strings.SplitSeq(cmp.Or(removed, attribute(token, "Update")), ";") {
+					if strings.TrimSpace(value) != "" {
+						file.add(msbuildProjectChange, value, element.condition)
+					}
+				}
+				reference := &msbuildReference{
+					removes:  removed != "",
+					exclude:  attribute(token, "Exclude"),
+					output:   metadata(token, "ReferenceOutputAssembly"),
+					resource: metadata(token, "IsAspireProjectResource"),
+				}
+				for i := first; i < len(file.items); i++ {
+					file.items[i].reference = reference
+				}
+				open[len(open)-1].reference = reference
+			}
+			if element.condition == nil && !element.inTarget {
+				file.aspire = file.aspire || strings.Contains(strings.ToLower(attribute(token, "Sdk")), "aspire.apphost.sdk") || element.name == "sdk" && strings.EqualFold(attribute(token, "Name"), "Aspire.AppHost.Sdk")
+			}
 		case xml.CharData:
 			if property > 0 {
 				text = append(text, token...)
@@ -1091,7 +1498,17 @@ func readMSBuildFile(content []byte, p string, limit int) *msbuildFile {
 		case xml.EndElement:
 			if property == len(open) {
 				element, parent := open[property-1], open[property-2]
-				if parent.version == nil {
+				if parent.reference != nil {
+					value := cmp.Or(strings.TrimSpace(string(text)), "?")
+					if element.condition != parent.condition {
+						value = "?"
+					}
+					if element.name == "referenceoutputassembly" {
+						parent.reference.output = value
+					} else {
+						parent.reference.resource = value
+					}
+				} else if parent.version == nil {
 					file.property(element.name, string(text), element.condition, element.inTarget)
 				} else {
 					parent.version.add(string(text))
@@ -1269,6 +1686,16 @@ func (f *msbuildFile) item(name, include string, condition *msbuildCondition, in
 			}
 		}
 	}
+}
+
+// metadata returns the value of an attribute that sets metadata, and "?" for an empty one, which clears it.
+func metadata(element xml.StartElement, name string) string {
+	for _, a := range element.Attr {
+		if strings.EqualFold(a.Name.Local, name) {
+			return cmp.Or(strings.TrimSpace(a.Value), "?")
+		}
+	}
+	return ""
 }
 
 func attribute(element xml.StartElement, name string) string {
