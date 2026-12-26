@@ -326,6 +326,18 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **`gate` and `rating` report the files static analysis skipped (#2560).** A vendored, minified or generated
+  file is left out by pattern SAST, and `scan` already warned how many were skipped. `gate` and `rating` now
+  print the same warning on stderr, including for an oversized generated file or a file under `deps`. The exit
+  code does not change, stdout stays untouched, and a tree without such files prints nothing new.
+
+- **Container images that carry `synapse-ast` now ship `LICENSE` and `NOTICE` (#2555).** The `full` and
+  `production` targets of `deploy/Dockerfile` copied `synapse-ast` and the Liberation Sans font license but
+  left out `LICENSE` and `NOTICE`, and `Dockerfile.cli` copied `NOTICE` without `LICENSE`. Both `deploy/Dockerfile`
+  stages and `Dockerfile.cli` now install `LICENSE` and `NOTICE` in `/usr/share/licenses/synapse-ce/` next to
+  `LiberationSans-LICENSE.txt`, and `NOTICE` names all seventeen tree-sitter grammars linked into `synapse-ast`,
+  including `TSX` alongside `TypeScript`. The `api` and `control` targets do not carry `synapse-ast` and are
+  unchanged.
 - **The Detections tab says that correlation runs by itself.** It said that correlation never runs without a
   click, although every batch that seals new detections starts it when `SYNAPSE_FLEET_CORRELATION_ENABLED` is
   set. The note now says when correlation runs and what the button adds. The audit entry of a run that failed
