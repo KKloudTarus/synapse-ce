@@ -358,3 +358,40 @@ func TestVirtualenvDoesNotHideFirstPartyBinScript(t *testing.T) {
 		t.Fatalf("graph = %+v, err = %v", g, err)
 	}
 }
+
+func TestExtensionlessAliasOfScannedScriptKeepsCoverage(t *testing.T) {
+	dir := writeTree(t, map[string]string{"main": "#!/usr/bin/env python3\nimport requests\n"})
+	if err := os.MkdirAll(filepath.Join(dir, "bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../main", filepath.Join(dir, "bin", "tool")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	g, err := New().ScanImports(t.Context(), dir)
+	if err != nil || g.CoverageDegraded || !has(g.ImportedModules, "requests") {
+		t.Fatalf("graph = %+v, err = %v", g, err)
+	}
+}
+
+func TestVersionedPythonScriptAlias(t *testing.T) {
+	dir := writeTree(t, map[string]string{"bin/pydoc3.12": "#!/usr/bin/python3\nimport pydoc\n", "main.py": "import os\n"})
+	if err := os.Symlink("pydoc3.12", filepath.Join(dir, "bin", "pydoc")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	g, err := New().ScanImports(t.Context(), dir)
+	if err != nil || g.CoverageDegraded || !has(g.ImportedModules, "pydoc") {
+		t.Fatalf("graph = %+v, err = %v", g, err)
+	}
+}
+
+func TestActivationHelpDoesNotMaskExecutableCalls(t *testing.T) {
+	const help = "\"\"\"Activation instructions\nimport runpy; runpy.run_path(this_file)\n\"\"\"\n" +
+		"msg = \"You must use import runpy; runpy.run_path(this_file)\" # usage\n"
+	for _, tail := range []string{"", "import runpy\nrunpy.run_path(this_file)\n", "import importlib\nimportlib.import_module(plugin)\n"} {
+		dir := writeTree(t, map[string]string{"bin/activate_this.py": help + tail})
+		g, err := New().ScanImports(t.Context(), dir)
+		if err != nil || g.DynamicImports != (tail != "") {
+			t.Fatalf("tail %q: %+v, %v", tail, g, err)
+		}
+	}
+}

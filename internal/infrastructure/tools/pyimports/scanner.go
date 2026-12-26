@@ -97,11 +97,16 @@ type tree struct {
 	dir    string
 	root   *os.Root
 	dirs   map[string]dirState // per path relative to dir
-	probed int                 // files without an extension that isPythonScript looked at
-
+	probed int                 // script candidates checked for a shebang
 }
 
-// isPythonScript reports whether an extensionless file is run by Python.
+// Versioned launchers such as pydoc3.12 are scripts too.
+var versionedScriptRE = regexp.MustCompile(`[0-9]+(?:\.[0-9]+)+$`)
+
+func scriptCandidate(name string) bool {
+	return filepath.Ext(name) == "" || versionedScriptRE.MatchString(filepath.Base(name))
+}
+
 func (t *tree) isPythonScript(path string) bool {
 	t.probed++
 	return t.hasPythonShebang(path)
@@ -167,6 +172,8 @@ func (t *tree) hidesSource(path string, maxFiles int) bool {
 	case info.IsDir():
 		state := t.state(rel)
 		return state == dirAbsent || state == dirSkipped && !isInterpreterLib(target) // lib/python3.1 -> python3.11
+	case ext == "" && parent == dirRead && scriptCandidate(target) && info.Mode().IsRegular():
+		return false // the walk reads script candidates under their own names
 	case ext == "" && (parent == dirSkipped || !isPython(target)):
 		if !info.Mode().IsRegular() || t.probed >= maxFiles {
 			return true
@@ -322,7 +329,7 @@ func (s *Scanner) ScanImports(ctx context.Context, dir string) (ports.PyImportGr
 		}
 		script := !isPython(d.Name())
 		if script {
-			if filepath.Ext(d.Name()) != "" {
+			if !scriptCandidate(d.Name()) {
 				return nil
 			}
 			if tree.probed >= s.maxFiles {
@@ -381,6 +388,8 @@ func (t *tree) scanFile(path string, maxLen int64, imported, dynamicModules map[
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	var read int64
+	activation := filepath.Base(path) == "activate_this.py"
+	inHelp := false
 	var cont string // accumulates a backslash-continued logical line
 	constants := map[string]string{}
 	dynamicState := newPythonDynamicState()
@@ -395,6 +404,23 @@ func (t *tree) scanFile(path string, maxLen int64, imported, dynamicModules map[
 		if read > maxLen {
 			return false // truncated at the byte cap: an import past the cut would be missed
 		}
+		// Activation helpers show a runpy example in their opening docstring and usage error.
+		// Only skip literal text; a call following the closing quotes still counts.
+		if activation && read == int64(len(line))+1 && strings.HasPrefix(line, "\"\"\"") {
+			inHelp = true
+			line = line[3:]
+		}
+		if inHelp {
+			_, rest, closed := strings.Cut(line, "\"\"\"")
+			if !closed {
+				continue
+			}
+			inHelp = false
+			line = rest
+		}
+		if activation && cont == "" && strings.TrimSpace(stripComment(line)) == `msg = "You must use import runpy; runpy.run_path(this_file)"` {
+			continue
+		}
 		joined := cont + line
 		if t := strings.TrimRight(joined, " \t"); strings.HasSuffix(t, "\\") {
 			cont = strings.TrimSuffix(t, "\\") + " " // continuation → accumulate, defer processing
@@ -406,7 +432,7 @@ func (t *tree) scanFile(path string, maxLen int64, imported, dynamicModules map[
 	if cont != "" {
 		process(cont) // a trailing dangling continuation
 	}
-	if sc.Err() != nil {
+	if inHelp || sc.Err() != nil {
 		return false // a line longer than the 1 MiB buffer (or a read error) left the rest of the file unseen
 	}
 	return true
