@@ -991,8 +991,18 @@ func (a *kustomizeAttribution) resolveField(ctx context.Context, aggRel string) 
 			var writers []*k8sPatchLayer
 			var lines []int
 			for p := r.patches; p != nil; p = p.before {
+				found := false
 				for _, src := range sources {
 					if line, ok := p.touch(items, src); ok {
+						writers, lines, found = append(writers, p.k8sPatchLayer), append(lines, line), true
+						break
+					}
+				}
+				if found {
+					continue
+				}
+				for _, src := range sources {
+					if line, ok := p.touchRemove(items, src); ok {
 						writers, lines = append(writers, p.k8sPatchLayer), append(lines, line)
 						break
 					}
@@ -1002,6 +1012,8 @@ func (a *kustomizeAttribution) resolveField(ctx context.Context, aggRel string) 
 			for p := r.unpinned; p != nil; p = p.before {
 				for _, src := range sources {
 					if _, ok := p.touch(items, src); ok {
+						unpinned = true
+					} else if _, ok := p.touchRemove(items, src); ok {
 						unpinned = true
 					}
 				}
@@ -1099,12 +1111,21 @@ func (p *k8sPatchLayer) touch(items *k8sListItems, path []pathSeg) (int, bool) {
 	if line, _, ok := p.locate(items, path); ok {
 		return line, true
 	}
+	return p.touchOps(items, path, false)
+}
+
+// touchRemove reports whether a JSON 6902 remove operation deletes a field beneath path, and the line that does.
+func (p *k8sPatchLayer) touchRemove(items *k8sListItems, path []pathSeg) (int, bool) {
+	return p.touchOps(items, path, true)
+}
+
+func (p *k8sPatchLayer) touchOps(items *k8sListItems, path []pathSeg, remove bool) (int, bool) {
 	for i := len(p.ops) - 1; i >= 0; i-- {
 		op := p.ops[i]
 		if !items.steps.take(1) {
 			return 0, false
 		}
-		if len(op.path) <= len(path) || op.verb == "remove" {
+		if len(op.path) <= len(path) || (op.verb == "remove") != remove {
 			continue
 		}
 		matched := true
