@@ -39,6 +39,14 @@ export function mapImportedFinding(r: any): ImportedFinding {
     sourceDigest: r.source_digest ?? '',
     ingestedBy: r.ingested_by ?? '',
     ingestedAt: r.ingested_at ?? '',
+    image: r.image
+      ? {
+          platform: r.image.platform ?? '',
+          digest: r.image.digest ?? '',
+          indexDigest: r.image.index_digest ?? '',
+          indexPlatform: r.image.index_platform ?? '',
+        }
+      : null,
   }
 }
 

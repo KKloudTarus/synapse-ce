@@ -1,7 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { findingsApi, mapFinding } from './findings'
+import { findingsApi, mapFinding, mapImportedFinding } from './findings'
 
 afterEach(() => vi.restoreAllMocks())
+
+describe('mapImportedFinding', () => {
+  it('keeps what the document says about the image', () => {
+    const image = { platform: 'linux/arm64', digest: 'sha256:aa', index_digest: 'sha256:bb', index_platform: 'linux/amd64' }
+    expect(mapImportedFinding({ id: 'obs-1', image }).image).toEqual({ platform: 'linux/arm64', digest: 'sha256:aa', indexDigest: 'sha256:bb', indexPlatform: 'linux/amd64' })
+    expect(mapImportedFinding({ id: 'obs-1', image: { platform: 'linux/arm64' } }).image).toEqual({ platform: 'linux/arm64', digest: '', indexDigest: '', indexPlatform: '' })
+    expect(mapImportedFinding({ id: 'obs-1' }).image).toBeNull()
+  })
+})
 
 describe('mapFinding', () => {
   it('preserves Vulnerability Intelligence provenance from the API', () => {

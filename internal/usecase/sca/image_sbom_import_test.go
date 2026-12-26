@@ -66,7 +66,7 @@ func TestImportedImagePropertiesAreValidated(t *testing.T) {
 	digest := "sha256:" + strings.Repeat("a", 64)
 	for name, tc := range map[string]struct{ properties, want string }{
 		"other property": {`[{"name":"team","value":"x"}]`, ""},
-		"first value":    {`[{"name":"synapse:image:digest","value":"` + digest + `"},{"name":"synapse:image:digest","value":"b"}]`, digest},
+		"first value":    {`[{"name":"synapse:image:digest","value":"b"},{"name":"synapse:image:digest","value":"` + digest + `"},{"name":"synapse:image:digest","value":"sha256:` + strings.Repeat("c", 64) + `"}]`, digest},
 		"oversized":      {`[{"name":"synapse:image:digest","value":"` + strings.Repeat("a", 257) + `"}]`, ""},
 		"other type":     {`[{"name":"synapse:image:digest","value":1}]`, ""},
 		"odd entries":    {`[null,7,"x",{"name":1},{"name":"team","value":2},{"name":"synapse:image:digest","value":"` + digest + `"}]`, digest},

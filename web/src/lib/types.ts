@@ -2657,6 +2657,8 @@ export interface ImportedFinding {
   sourceDigest: string
   ingestedBy: string
   ingestedAt: string
+  /** The scanned image as the uploaded document states it. Null for any other target. */
+  image: { platform: string; digest: string; indexDigest: string; indexPlatform: string } | null
 }
 
 /** One version of an approved observation-to-finding binding (#1184). */

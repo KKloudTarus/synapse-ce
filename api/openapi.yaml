@@ -2239,6 +2239,22 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
 
+  /api/v1/engagements/{id}/imported-findings:
+    parameters:
+    - $ref: "#/components/parameters/EngagementId"
+    get:
+      tags: [findings]
+      operationId: listImportedFindings
+      summary: List the findings that uploaded documents contain
+      description: View permission. All values come from the uploaded documents and are not verified.
+      responses:
+        "200":
+          description: Imported findings of the engagement
+          content: {application/json: {schema: {type: array, items: {$ref: "#/components/schemas/ImportedFinding"}}}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+
   /api/v1/engagements/{id}/imported-findings/{observationId}/binding:
     parameters:
     - $ref: "#/components/parameters/EngagementId"
@@ -8742,6 +8758,41 @@ components:
           schema: {$ref: "#/components/schemas/Error"}
 
   schemas:
+    ImportedFinding:
+      type: object
+      required: [id, severity, title, message, suppressed_by_tool, external, can_self_promote, tool, tool_version, rule, source_digest, ingested_by, ingested_at, binding]
+      properties:
+        id: {type: string}
+        finding_id: {type: string, description: The linked canonical finding. Read binding for what the link means.}
+        severity: {type: string}
+        title: {type: string}
+        message: {type: string}
+        path: {type: string}
+        start_line: {type: integer}
+        start_column: {type: integer}
+        logical_name: {type: string}
+        suppressed_by_tool: {type: boolean}
+        fingerprint: {type: string}
+        external: {type: boolean}
+        can_self_promote: {type: boolean}
+        tool: {type: string}
+        tool_version: {type: string}
+        rule: {type: string}
+        source_digest: {type: string, description: SHA-256 digest of the uploaded document}
+        ingested_by: {type: string}
+        ingested_at: {type: string, format: date-time}
+        binding: {type: string, enum: [approved, candidate, none], description: "A recorded decision of a person, a location match, or no link"}
+        approved_finding_id: {type: string}
+        binding_version: {type: integer}
+        approved_observation_id: {type: string, description: The imported finding that the decision was made on}
+        image:
+          type: object
+          description: The container image that the document names for this result. Absent when it names none.
+          properties:
+            platform: {type: string, examples: [linux/arm64/v8]}
+            digest: {type: string, description: SHA-256 digest of the image manifest}
+            index_digest: {type: string, description: SHA-256 digest of the multi-platform index}
+            index_platform: {type: string, description: The platform as the index names it}
     IdentityConnection:
       type: object
       additionalProperties: false
