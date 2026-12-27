@@ -59,7 +59,8 @@ func JoinDocuments(stored, incoming Advisory) Advisory {
 		i, found := replaced[part.Document]
 		if !found {
 			parts = append(parts, part)
-		} else if released := parts[i].Released; !released.IsZero() && part.Released.After(released) {
+		} else if released := parts[i].Released; !released.IsZero() && part.Released.After(released) &&
+			(part.SignatureVerified || part.Advisory.hasDocumentContent()) {
 			// An older revision was read again. A newer one is known to list the advisory, so only one that is newer
 			// still can omit it.
 			parts[i].Released = part.Released
@@ -74,6 +75,11 @@ func JoinDocuments(stored, incoming Advisory) Advisory {
 // as verified only if the signature of every document in it was.
 func JoinObservation(stored, incoming Observation) Observation {
 	verified := incoming.SignatureVerified
+	// The unsigned omission date guards this write only. Retaining it on
+	// the empty record would date a later reimport of an older listing.
+	if incoming.Advisory.DocumentOmission && !verified {
+		incoming.Advisory.DocumentReleased = time.Time{}
+	}
 	incoming.Advisory = JoinDocuments(stored.Advisory, incoming.Advisory)
 	for i := range incoming.Advisory.Documents {
 		part := &incoming.Advisory.Documents[i]
