@@ -1938,6 +1938,14 @@ func tfRowKey(f ports.MisconfigRawFinding) string {
 	return fmt.Sprintf("%s|%s|%d|%s", f.RuleID, f.File, f.Line, f.ListItem)
 }
 
+// tfListPort says what a finding of a rule list opens, such as "ingress cidr_blocks tcp port 22", and in which list
+// of its file.
+type tfListPort struct{ list, name string }
+
+func (p tfListPort) key(f ports.MisconfigRawFinding) string {
+	return fmt.Sprintf("%s|%s|%s|%s", f.RuleID, f.File, p.list, p.name)
+}
+
 // scanWorkspace returns the findings for every Terraform file in the tree, plus the attributes evaluation
 // could not resolve. A module that carries manually selected variable files is also evaluated under each
 // of them, because each is a configuration an operator applies; the findings are unioned, never averaged.
@@ -1949,10 +1957,14 @@ func (ws *tfWorkspace) scanWorkspace(ctx context.Context) ([]ports.MisconfigRawF
 	var unresolved []string
 	seen := map[string]bool{}
 	// Two configurations can open different ports through one rule list, such as ingress = var.r. The findings
-	// share a line, so repeated keeps the later ones, and the ports that no other finding of the line reports are
-	// added at the end. The first finding keeps the plain identity of the line.
+	// share a line, so repeated keeps the later ones by tfListPort.key, and the ports that no other finding of the
+	// list reports are added at the end. The first finding keeps the plain identity of the line.
 	openPorts := map[string]bool{}
-	var repeated []ports.MisconfigRawFinding
+	type repeat struct {
+		key string
+		row ports.MisconfigRawFinding
+	}
+	var repeated []repeat
 	baseText := map[string]string{}
 	baseSpans := map[string]tfPolicySpans{}
 	baseRecorded := map[string]bool{}
@@ -1974,7 +1986,7 @@ func (ws *tfWorkspace) scanWorkspace(ctx context.Context) ([]ports.MisconfigRawF
 			}
 			m := ws.modules[dir]
 			var facts tfBucketFacts
-			listPorts := map[string]string{}
+			listPorts := map[string]tfListPort{}
 			var batch []ports.MisconfigRawFinding
 			// Policy documents are assessed as statements, not as lines. The spans they occupy are kept so
 			// the line rules do not report the same wildcard tokens under weaker reasoning.
@@ -2038,16 +2050,19 @@ func (ws *tfWorkspace) scanWorkspace(ctx context.Context) ([]ports.MisconfigRawF
 				}
 			}
 			for _, f := range batch {
-				key, row := tfRowKey(f), f
-				row.ListItem = listPorts[key]
+				key := tfRowKey(f)
+				port, listed := listPorts[key]
 				if seen[key] {
-					if row.ListItem != "" {
-						repeated = append(repeated, row)
+					if listed {
+						f.ListItem = port.name
+						repeated = append(repeated, repeat{port.key(f), f})
 					}
 					continue
 				}
 				seen[key] = true
-				openPorts[tfRowKey(row)] = true
+				if listed {
+					openPorts[port.key(f)] = true
+				}
 				out = append(out, f)
 			}
 		}
@@ -2135,12 +2150,13 @@ func (ws *tfWorkspace) scanWorkspace(ctx context.Context) ([]ports.MisconfigRawF
 			return nil, nil, 0, err
 		}
 	}
-	for _, row := range repeated {
-		if key := tfRowKey(row); !openPorts[key] {
-			openPorts[key] = true
-			out = append(out, row)
+	for _, r := range repeated {
+		if !openPorts[r.key] {
+			openPorts[r.key] = true
+			out = append(out, r.row)
 		}
 	}
+	out = ws.dropForwardedRules(out)
 	for _, f := range ws.raw {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, 0, err

@@ -348,30 +348,105 @@ func TestTerraformCallersOpenDifferentPorts(t *testing.T) {
 	}
 }
 
-// The same ports in another order or form are the same ports, so they do not add a finding.
+// The same Azure ports in another order or form add no finding, and the rule is reported where it is used, not on the
+// input of the call.
 func TestTerraformCallersOpenTheSamePortsInAnotherOrder(t *testing.T) {
 	call := func(name, ports string) string {
 		return "module \"" + name + "\" {\n  source = \"./sg\"\n  r = [{ access = \"Allow\", direction = \"Inbound\", protocol = \"Tcp\", destination_port_ranges = [" + ports + "], source_address_prefix = \"*\" }]\n}\n"
 	}
-	var fs []ports.MisconfigRawFinding
-	for _, f := range scan(t, map[string]string{
+	got := openPlaces(scan(t, map[string]string{
 		"main.tf":    call("a", `"443"`) + call("b", `"22", "3389"`) + call("c", `"3389", "22"`) + call("d", `"3389-3389", "22", "22-22"`) + call("e", `"20-25", "26-30"`) + call("f", `"22-30", "20-24"`),
 		"sg/main.tf": "variable \"r\" {}\nresource \"azurerm_network_security_group\" \"l\" {\n  security_rule = var.r\n}\n",
-	}) {
-		if f.File == "sg/main.tf" {
-			fs = append(fs, f)
-		}
-	}
-	var got []string
-	for _, f := range fs {
-		if f.RuleID == "terraform-azure-nsg-open" {
-			got = append(got, f.ListItem)
-		}
-	}
-	slices.Sort(got)
-	want := []string{"", "security_rule source_address_prefix tcp port 20-30", "security_rule source_address_prefix tcp port 22, 3389"}
+	}))
+	want := []string{"sg/main.tf:3 ", "sg/main.tf:3 security_rule source_address_prefix tcp port 20-30", "sg/main.tf:3 security_rule source_address_prefix tcp port 22, 3389"}
 	if !slices.Equal(got, want) {
-		t.Errorf("list items = %q, want %q", got, want)
+		t.Errorf("open rules = %q, want %q", got, want)
+	}
+}
+
+// openPlaces lists the open-network findings as "file:line list item".
+func openPlaces(fs []ports.MisconfigRawFinding) []string {
+	var out []string
+	for _, f := range fs {
+		switch f.RuleID {
+		case "terraform-open-cidr", "terraform-open-egress", "terraform-azure-nsg-open":
+			out = append(out, fmt.Sprintf("%s:%d %s", f.File, f.Line, f.ListItem))
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// The input of a module call keeps its finding unless a rule list of the called module reports the rule.
+func TestTerraformCallInputIsReportedOnce(t *testing.T) {
+	const rule = `[{ access = "Allow", direction = "Inbound", protocol = "Tcp", destination_port_range = "22", source_address_prefix = "*" }]`
+	call := func(source, input string) string {
+		return "module \"m\" {\n  source = \"" + source + "\"\n  r = " + input + "\n}\n"
+	}
+	const group = "resource \"azurerm_network_security_group\" \"l\" {\n"
+	const list = "variable \"r\" {}\n" + group + "  security_rule = var.r\n}\n"
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  []string
+	}{
+		{name: "rule list", files: map[string]string{"main.tf": call("./sg", rule), "sg/main.tf": list}, want: []string{"sg/main.tf:3 "}},
+		{name: "through another module", files: map[string]string{"main.tf": call("./mid", rule), "mid/main.tf": "variable \"r\" {}\n" + call("../sg", "var.r"), "sg/main.tf": list}, want: []string{"sg/main.tf:3 "}},
+		{name: "module outside the workspace", files: map[string]string{"main.tf": call("example/nsg/azurerm", rule)}, want: []string{"main.tf:3 "}},
+		{name: "input that is not used", files: map[string]string{"main.tf": call("./sg", rule), "sg/main.tf": "variable \"r\" {}\n" + group + "}\n"}, want: []string{"main.tf:3 "}},
+		{name: "another list is open", files: map[string]string{"main.tf": call("./sg", rule), "sg/main.tf": "variable \"r\" {}\n" + group + "  security_rule = " + rule + "\n}\n"}, want: []string{"main.tf:3 ", "sg/main.tf:3 "}},
+		{name: "dynamic block", files: map[string]string{"main.tf": call("./sg", rule), "sg/main.tf": "variable \"r\" {}\n" + group + "  dynamic \"security_rule\" {\n    for_each = var.r\n    content {\n      access = \"Allow\"\n      source_address_prefix = security_rule.value.source_address_prefix\n    }\n  }\n}\n"}, want: []string{"main.tf:3 ", "sg/main.tf:4 "}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := openPlaces(scan(t, tc.files)); !slices.Equal(got, tc.want) {
+				t.Errorf("open rules = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A rule list in a .tf.json resource reports the ports of every caller too, in both directions.
+func TestTerraformJSONCallersOpenDifferentPorts(t *testing.T) {
+	rules := func(ports ...string) string {
+		var out []string
+		for _, p := range ports {
+			out = append(out, `{ from_port = `+p+`, to_port = `+p+`, protocol = "tcp", cidr_blocks = ["0.0.0.0/0"] }`)
+		}
+		return "[" + strings.Join(out, ", ") + "]"
+	}
+	for list, rule := range map[string]string{"ingress": "open-cidr", "egress": "open-egress"} {
+		for _, tc := range []struct {
+			name  string
+			calls []string
+			want  []string // port and list item
+		}{
+			{name: "different ports", calls: []string{rules("22"), rules("3389")}, want: []string{"tcp port 22|", "tcp port 3389|" + list + " cidr_blocks tcp port 3389"}},
+			{name: "same ports", calls: []string{rules("22"), rules("22")}, want: []string{"tcp port 22|"}},
+			{name: "same ports in another order", calls: []string{rules("22", "3389"), rules("3389", "22")}, want: []string{"tcp port 22|", "tcp port 3389|"}},
+		} {
+			t.Run(list+" "+tc.name, func(t *testing.T) {
+				var root strings.Builder
+				for i, value := range tc.calls {
+					fmt.Fprintf(&root, "module \"m%d\" {\n  source = \"./sg\"\n  r = %s\n}\n", i, value)
+				}
+				var got []string
+				for _, row := range openRules(scan(t, map[string]string{
+					"main.tf":         root.String(),
+					"sg/main.tf.json": "{\n  \"variable\": { \"r\": {} },\n  \"resource\": { \"aws_security_group\": { \"l\": {\n    \"" + list + "\": \"${var.r}\"\n  } } }\n}\n",
+				})) {
+					if !strings.Contains(row, " "+rule+"|") {
+						t.Errorf("rule of %q, want %s", row, rule)
+					}
+					_, fact, _ := strings.Cut(row, "|v4 ")
+					port, _, _ := strings.Cut(fact, ";")
+					got = append(got, port+row[strings.LastIndex(row, "|"):])
+				}
+				slices.Sort(got)
+				if !slices.Equal(got, tc.want) {
+					t.Errorf("open rules = %q, want %q", got, tc.want)
+				}
+			})
+		}
 	}
 }
 

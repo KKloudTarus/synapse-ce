@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
@@ -235,8 +236,9 @@ func scanTerraform(ctx context.Context, rel string, data []byte) ([]ports.Miscon
 // lowerTFSource, in which every attribute whose value could be evaluated carries that value instead of its
 // source spelling, with the original line numbering intact. A file that did not parse is passed through
 // unchanged, so a syntax error degrades to literal matching rather than to no scan at all. listPorts, when not nil,
-// receives what each finding of a folded rule list opens, as tfRowKey -> "ingress cidr_blocks tcp port 22".
-func scanTerraformText(rel, text string, parsed bool, facts *tfBucketFacts, policySpans tfPolicySpans, listPorts map[string]string) []ports.MisconfigRawFinding {
+// receives what each finding of a rule list opens, by tfRowKey.
+func scanTerraformText(rel, text string, parsed bool, facts *tfBucketFacts, policySpans tfPolicySpans, listPorts map[string]tfListPort) []ports.MisconfigRawFinding {
+	fromJSON := strings.HasSuffix(strings.ToLower(rel), ".tf.json")
 	source := strings.Split(text, "\n")
 	lines, places := tfUnfoldRuleLists(source, parsed)
 	var out []ports.MisconfigRawFinding
@@ -333,7 +335,16 @@ func scanTerraformText(rel, text string, parsed bool, facts *tfBucketFacts, poli
 				}
 				openOnLine[key] = true
 				if opened := net.specs[0].opened(); opened != "" && listPorts != nil {
-					listPorts[tfRowKey(found[j])] = fmt.Sprintf("%s %s %s", place.list, cidrAttr, opened)
+					listPorts[tfRowKey(found[j])] = tfListPort{list: strconv.Itoa(place.line), name: fmt.Sprintf("%s %s %s", place.list, cidrAttr, opened)}
+				}
+			}
+		}
+		if net != nil && fromJSON && listPorts != nil && subBlock != "" && !strings.HasPrefix(curType, "module:") {
+			// A JSON list is rendered as blocks on lines of their own. The names in a JSON object are unique, so the
+			// resource and the name of the list identify it wherever its objects land.
+			if opened := net.specs[0].opened(); opened != "" {
+				for _, f := range found {
+					listPorts[tfRowKey(f)] = tfListPort{list: curType + "." + curName, name: fmt.Sprintf("%s %s %s", subBlock, cidrAttr, opened)}
 				}
 			}
 		}

@@ -404,6 +404,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   through one list, such as `ingress = var.r`, each port now has a finding that names it; before, only the first
   was reported. Existing findings keep their identity, except an `egress` list in a one-line resource that was
   reported as open ingress and is now open egress. Blocks and `for_each` instances share a finding as before.
+  An open Azure rule passed to a module is no longer reported a second time on the input of the call when a rule
+  list of the module reports it.
 
 - **Project and branch issue lists stay fast with many issues (#2554).** The project list reads a compact
   analysis summary and maintained issue-type totals instead of every issue row, and a branch issue page

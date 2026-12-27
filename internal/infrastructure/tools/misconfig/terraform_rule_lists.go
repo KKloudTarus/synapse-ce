@@ -2,10 +2,13 @@ package misconfig
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
 // tfRuleListNames are the network rule blocks that a provider also accepts as an attribute, a list of
@@ -43,6 +46,100 @@ func tfRuleObjects(attr *hclsyntax.Attribute) []hclsyntax.Expression {
 		}
 	}
 	return values
+}
+
+// tfReportedList returns the resource and the rule list that an open-network finding names, as "type.name|ingress".
+func tfReportedList(f ports.MisconfigRawFinding) (string, bool) {
+	switch f.RuleID {
+	case "terraform-open-cidr", "terraform-open-egress", "terraform-azure-nsg-open":
+	default:
+		return "", false
+	}
+	resource, rest, _ := strings.Cut(strings.TrimPrefix(f.Resource, "Terraform "), ", ")
+	list, _, ok := strings.Cut(rest, " block at line ")
+	return resource + "|" + list, ok
+}
+
+// dropForwardedRules removes the open-network findings on an input of a module call if a rule list of the called
+// module takes that input and is reported itself. Any other input keeps its finding, because nothing else would show
+// the open rule: a module outside the workspace, for example, or one that reads the input in a dynamic block.
+func (ws *tfWorkspace) dropForwardedRules(in []ports.MisconfigRawFinding) []ports.MisconfigRawFinding {
+	if len(ws.skippedCallSites) > 0 {
+		return in // a caller was not evaluated, so its rules may be reported nowhere else
+	}
+	reported := map[string]bool{}
+	for _, f := range in {
+		if list, ok := tfReportedList(f); ok {
+			reported[f.File+"|"+list] = true
+		}
+	}
+	forwarded := map[string][]tfLineSpan{}
+	for _, m := range ws.modules {
+		for _, call := range m.calls {
+			child, ok := ws.localCallTarget(m, call)
+			if !ok {
+				continue
+			}
+			for name, attr := range call.Body.Attributes {
+				if ws.reportsInput(child, name, reported, map[string]bool{}) {
+					r := attr.Range()
+					forwarded[r.Filename] = append(forwarded[r.Filename], tfLineSpan{r.Start.Line, r.End.Line})
+				}
+			}
+		}
+	}
+	return slices.DeleteFunc(in, func(f ports.MisconfigRawFinding) bool {
+		switch f.RuleID {
+		case "terraform-open-cidr", "terraform-open-egress", "terraform-azure-nsg-open":
+			return slices.ContainsFunc(forwarded[f.File], func(s tfLineSpan) bool { return f.Line >= s.start && f.Line <= s.end })
+		}
+		return false
+	})
+}
+
+// reportsInput says whether a reported rule list takes the input name of the module dir, directly or through the
+// modules it calls.
+func (ws *tfWorkspace) reportsInput(dir, name string, reported, seen map[string]bool) bool {
+	if seen[dir+"|"+name] {
+		return false
+	}
+	seen[dir+"|"+name] = true
+	reads := func(expr hcl.Expression) bool {
+		return slices.ContainsFunc(expr.Variables(), func(t hcl.Traversal) bool {
+			if len(t) < 2 || t.RootName() != "var" {
+				return false
+			}
+			attr, ok := t[1].(hcl.TraverseAttr)
+			return ok && attr.Name == name
+		})
+	}
+	m := ws.modules[dir]
+	for _, src := range m.sources {
+		content, _, _ := src.file.Body.PartialContent(tfRootSchema)
+		for _, blk := range content.Blocks {
+			if blk.Type != "resource" || len(blk.Labels) != 2 {
+				continue
+			}
+			attrs, _ := blk.Body.JustAttributes()
+			for list, attr := range attrs {
+				if tfRuleListNames[list] && reported[src.rel+"|"+blk.Labels[0]+"."+blk.Labels[1]+"|"+list] && reads(attr.Expr) {
+					return true
+				}
+			}
+		}
+	}
+	for _, call := range m.calls {
+		child, ok := ws.localCallTarget(m, call)
+		if !ok {
+			continue
+		}
+		for input, attr := range call.Body.Attributes {
+			if reads(attr.Expr) && ws.reportsInput(child, input, reported, seen) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // tfPlace says where a piece of text that the line rules read comes from.
