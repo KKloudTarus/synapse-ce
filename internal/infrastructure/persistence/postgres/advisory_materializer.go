@@ -192,42 +192,6 @@ func (r *AdvisoryMaterializer) materializeOnce(ctx context.Context, records []ad
 	return result, nil
 }
 
-// lockRecordIdentities locks the records, and then the ids that they name now or named before in one sorted order. The
-// record lock keeps two writers of one record apart when they name different ids.
-func lockRecordIdentities(ctx context.Context, tx pgx.Tx, records []advisory.ObservationRecord, identityIDs []string) error {
-	sources, recordIDs, keys := make([]string, 0, len(records)), make([]string, 0, len(records)), make([]string, 0, len(records))
-	for _, record := range records {
-		sources = append(sources, record.Observation.SourceID)
-		recordIDs = append(recordIDs, record.Observation.RecordID)
-		keys = append(keys, "record/"+record.Observation.SourceID+"/"+record.Observation.RecordID)
-	}
-	sort.Strings(keys)
-	ids := append([]string{}, identityIDs...)
-	var batch pgx.Batch
-	batch.Queue(lockIdentities, keys)
-	batch.Queue(`SELECT o.identity_ids FROM advisory_observations o
-		JOIN unnest($1::text[], $2::text[]) AS k(source_id, record_id) ON o.source_id=k.source_id AND o.record_id=k.record_id
-		WHERE o.is_current`, sources, recordIDs).Query(func(rows pgx.Rows) error {
-		var stored []string
-		_, err := pgx.ForEachRow(rows, []any{&stored}, func() error {
-			ids = append(ids, stored...)
-			return nil
-		})
-		return err
-	})
-	if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
-		return fmt.Errorf("lock advisory records: %w", err)
-	}
-	sort.Strings(ids)
-	if _, err := tx.Exec(ctx, lockIdentities, slices.Compact(ids)); err != nil {
-		return fmt.Errorf("lock advisory identities: %w", err)
-	}
-	return nil
-}
-
-// lockIdentities takes the locks in the order of the array.
-const lockIdentities = `SELECT pg_advisory_xact_lock(hashtextextended(id, 0)) FROM unnest($1::text[]) AS id`
-
 // MaterializeSourceSnapshot atomically publishes one complete source view. Independent
 // records are materialized separately inside one transaction because they need not
 // share identities, while any error rolls the full source change back.
@@ -1435,6 +1399,42 @@ func (r *AdvisoryMaterializer) upsertObservation(ctx context.Context, tx pgx.Tx,
 	return statements.execute(ctx, tx)
 }
 
+// lockRecordIdentities locks the records, and then the ids that they name now or named before in one sorted order. The
+// record lock keeps two writers of one record apart when they name different ids.
+func lockRecordIdentities(ctx context.Context, tx pgx.Tx, records []advisory.ObservationRecord, identityIDs []string) error {
+	sources, recordIDs, keys := make([]string, 0, len(records)), make([]string, 0, len(records)), make([]string, 0, len(records))
+	for _, record := range records {
+		sources = append(sources, record.Observation.SourceID)
+		recordIDs = append(recordIDs, record.Observation.RecordID)
+		keys = append(keys, "record/"+record.Observation.SourceID+"/"+record.Observation.RecordID)
+	}
+	sort.Strings(keys)
+	ids := append([]string{}, identityIDs...)
+	var batch pgx.Batch
+	batch.Queue(lockIdentities, keys)
+	batch.Queue(`SELECT o.identity_ids FROM advisory_observations o
+		JOIN unnest($1::text[], $2::text[]) AS k(source_id, record_id) ON o.source_id=k.source_id AND o.record_id=k.record_id
+		WHERE o.is_current`, sources, recordIDs).Query(func(rows pgx.Rows) error {
+		var stored []string
+		_, err := pgx.ForEachRow(rows, []any{&stored}, func() error {
+			ids = append(ids, stored...)
+			return nil
+		})
+		return err
+	})
+	if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
+		return fmt.Errorf("lock advisory records: %w", err)
+	}
+	sort.Strings(ids)
+	if _, err := tx.Exec(ctx, lockIdentities, slices.Compact(ids)); err != nil {
+		return fmt.Errorf("lock advisory identities: %w", err)
+	}
+	return nil
+}
+
+// lockIdentities takes the locks in the order of the array.
+const lockIdentities = `SELECT pg_advisory_xact_lock(hashtextextended(id, 0)) FROM unnest($1::text[]) AS id`
+
 // followStoredRecord adds what other documents contributed to the current observation of the record. It also returns the
 // ids that the current observation has and the record no longer has. The caller holds the lock of the advisory identity,
 // so two documents of one advisory cannot read the same state. The row lock covers a displacement by a record that
@@ -1459,15 +1459,24 @@ func followStoredRecord(ctx context.Context, tx pgx.Tx, record advisory.Observat
 		return advisory.ObservationRecord{}, nil, fmt.Errorf("load current observation %s: %w", recordID, err)
 	}
 	if hasDocument {
-		var stored advisory.Observation
-		if payload != nil {
-			if err := json.Unmarshal(payload, &stored); err != nil {
-				return advisory.ObservationRecord{}, nil, fmt.Errorf("decode current observation %s: %w", recordID, err)
-			}
+		var err error
+		record, err = joinStoredDocuments(ctx, tx, record, payload)
+		if err != nil {
+			return advisory.ObservationRecord{}, nil, err
 		}
-		record.Observation = advisory.JoinObservation(stored, record.Observation)
 	}
 	return record, advisory.LostIDs(ids, record.IdentityIDs()), nil
+}
+
+func joinStoredDocuments(ctx context.Context, tx pgx.Tx, record advisory.ObservationRecord, payload []byte) (advisory.ObservationRecord, error) {
+	var stored advisory.Observation
+	if payload != nil {
+		if err := json.Unmarshal(payload, &stored); err != nil {
+			return advisory.ObservationRecord{}, fmt.Errorf("decode current observation %s: %w", record.Observation.RecordID, err)
+		}
+	}
+	record.Observation = advisory.JoinObservation(stored, record.Observation)
+	return record, nil
 }
 
 func observationID(sourceID, recordID, hash string) string {

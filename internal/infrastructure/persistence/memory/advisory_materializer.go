@@ -400,15 +400,16 @@ func (m *AdvisoryMaterializer) materializeLocked(tenantID shared.ID, records []a
 
 	var lost []string
 	for _, record := range normalized {
-		if !snapshot { // a snapshot already has every document, and its records have a single id
+		if !snapshot && record.Observation.Advisory.Document != "" { // a snapshot already has every document
 			sourceID, recordID := record.Observation.SourceID, record.Observation.RecordID
 			stored := m.observations[recordKey(sourceID, recordID, m.current[sourceID+"\x00"+recordID])]
-			if record.Observation.Advisory.Document != "" {
-				record.Observation = advisory.JoinObservation(stored.Observation, record.Observation)
-			}
-			lost = append(lost, advisory.LostIDs(stored.IdentityIDs(), record.IdentityIDs())...)
+			record.Observation = advisory.JoinObservation(stored.Observation, record.Observation)
 		}
-		if err := m.replaceCurrentObservation(record); err != nil {
+		if snapshot {
+			if err := m.replaceCurrentObservation(record); err != nil {
+				return advisory.MaterializationResult{}, err
+			}
+		} else if err := m.replaceAndTrackLostIDs(record, &lost); err != nil {
 			return advisory.MaterializationResult{}, err
 		}
 	}
@@ -720,6 +721,10 @@ func recordKey(sourceID, recordID, hash string) string {
 }
 
 func (m *AdvisoryMaterializer) replaceCurrentObservation(record advisory.ObservationRecord) error {
+	return m.replaceAndTrackLostIDs(record, nil)
+}
+
+func (m *AdvisoryMaterializer) replaceAndTrackLostIDs(record advisory.ObservationRecord, lost *[]string) error {
 	hash, err := record.ContentHash()
 	if err != nil {
 		return fmt.Errorf("hash observation: %w", err)
@@ -730,6 +735,9 @@ func (m *AdvisoryMaterializer) replaceCurrentObservation(record advisory.Observa
 			return nil
 		}
 		if previous, ok := m.observations[recordKey(record.Observation.SourceID, record.Observation.RecordID, oldHash)]; ok {
+			if lost != nil {
+				*lost = append(*lost, advisory.LostIDs(previous.IdentityIDs(), record.IdentityIDs())...)
+			}
 			m.unindexObservation(currentKey, previous)
 		}
 	}
