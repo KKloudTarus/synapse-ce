@@ -331,6 +331,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A hardware platform in a CSAF document is no longer read as a RHEL release (#2671).** The coverage warning
+  lists its packages.
 - **A scan keeps the warning about a refused advisory revision (#2669).** When another record displaced the
   accepted revision, that older revision replaced the warning.
 - **A value that PostgreSQL refuses no longer ends an advisory import (#2667, #2675).** A NUL character or invalid UTF-8

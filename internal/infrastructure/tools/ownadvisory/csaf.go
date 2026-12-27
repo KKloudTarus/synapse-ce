@@ -1222,7 +1222,10 @@ func rhelMajorFromCPE(cpe string) (major string, ok bool) {
 	if len(parts) < 4 {
 		return "", false
 	}
-	vendor, product, version := parts[1], parts[2], parts[3]
+	part, vendor, product, version := parts[0], parts[1], parts[2], parts[3]
+	if strings.EqualFold(part, "h") {
+		return "", false // hardware is no platform for an RPM package
+	}
 	if vendor != "redhat" || product != "enterprise_linux" || version == "" {
 		return "", false
 	}
