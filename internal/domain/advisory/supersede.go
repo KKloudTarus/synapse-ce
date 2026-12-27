@@ -3,6 +3,7 @@ package advisory
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -44,6 +45,18 @@ func Supersede(previous Canonical, successorID string) Canonical {
 		Sources:      uniqueSorted(previous.Sources),
 		SupersededBy: normalizeID(successorID),
 	}
+}
+
+// LostIDs returns, sorted, the identities a record had and no longer has. Another record that was joined to it only
+// through one of them needs a canonical of its own.
+func LostIDs(previous, current []string) []string {
+	var lost []string
+	for _, id := range previous {
+		if !slices.Contains(current, id) {
+			lost = append(lost, id)
+		}
+	}
+	return uniqueSorted(lost)
 }
 
 // Displace returns the retirement revision for a canonical that lost a shared-alias conflict to a

@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -170,10 +172,8 @@ func (r *AdvisoryMaterializer) materializeOnce(ctx context.Context, records []ad
 		}
 	}
 
-	for _, identityID := range identityIDs {
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, identityID); err != nil {
-			return advisory.MaterializationResult{}, fmt.Errorf("lock advisory identity: %w", err)
-		}
+	if err := lockRecordIdentities(ctx, tx, normalized, identityIDs); err != nil {
+		return advisory.MaterializationResult{}, err
 	}
 	result, links, err := r.materializeConnected(ctx, tx, normalized, identityIDs, false)
 	if err != nil {
@@ -191,6 +191,42 @@ func (r *AdvisoryMaterializer) materializeOnce(ctx context.Context, records []ad
 	}
 	return result, nil
 }
+
+// lockRecordIdentities locks the records, and then the ids that they name now or named before in one sorted order. The
+// record lock keeps two writers of one record apart when they name different ids.
+func lockRecordIdentities(ctx context.Context, tx pgx.Tx, records []advisory.ObservationRecord, identityIDs []string) error {
+	sources, recordIDs, keys := make([]string, 0, len(records)), make([]string, 0, len(records)), make([]string, 0, len(records))
+	for _, record := range records {
+		sources = append(sources, record.Observation.SourceID)
+		recordIDs = append(recordIDs, record.Observation.RecordID)
+		keys = append(keys, "record/"+record.Observation.SourceID+"/"+record.Observation.RecordID)
+	}
+	sort.Strings(keys)
+	ids := append([]string{}, identityIDs...)
+	var batch pgx.Batch
+	batch.Queue(lockIdentities, keys)
+	batch.Queue(`SELECT o.identity_ids FROM advisory_observations o
+		JOIN unnest($1::text[], $2::text[]) AS k(source_id, record_id) ON o.source_id=k.source_id AND o.record_id=k.record_id
+		WHERE o.is_current`, sources, recordIDs).Query(func(rows pgx.Rows) error {
+		var stored []string
+		_, err := pgx.ForEachRow(rows, []any{&stored}, func() error {
+			ids = append(ids, stored...)
+			return nil
+		})
+		return err
+	})
+	if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
+		return fmt.Errorf("lock advisory records: %w", err)
+	}
+	sort.Strings(ids)
+	if _, err := tx.Exec(ctx, lockIdentities, slices.Compact(ids)); err != nil {
+		return fmt.Errorf("lock advisory identities: %w", err)
+	}
+	return nil
+}
+
+// lockIdentities takes the locks in the order of the array.
+const lockIdentities = `SELECT pg_advisory_xact_lock(hashtextextended(id, 0)) FROM unnest($1::text[]) AS id`
 
 // MaterializeSourceSnapshot atomically publishes one complete source view. Independent
 // records are materialized separately inside one transaction because they need not
@@ -521,7 +557,7 @@ func materializationSyncRunLinks(result advisory.MaterializationResult, runIDs [
 	if len(runIDs) == 0 {
 		return nil
 	}
-	links := make([]advisoryRevisionSyncRunLink, 0, (len(result.Superseded)+1)*len(runIDs))
+	links := make([]advisoryRevisionSyncRunLink, 0, (len(result.Superseded)+len(result.Split)+1)*len(runIDs))
 	for _, retired := range result.Superseded {
 		if !retired.CreatedRevision {
 			continue
@@ -533,6 +569,9 @@ func materializationSyncRunLinks(result advisory.MaterializationResult, runIDs [
 				SyncRunID:  runID,
 			})
 		}
+	}
+	for _, split := range result.Split {
+		links = append(links, materializationSyncRunLinks(split, runIDs)...)
 	}
 	if result.CreatedRevision {
 		for _, runID := range runIDs {
@@ -547,23 +586,100 @@ func materializationSyncRunLinks(result advisory.MaterializationResult, runIDs [
 }
 
 func (r *AdvisoryMaterializer) materializeConnectedResult(ctx context.Context, tx pgx.Tx, normalized []advisory.ObservationRecord, identityIDs []string, snapshot bool) (advisory.MaterializationResult, error) {
+	var lost []string
 	for _, record := range normalized {
-		if !snapshot { // a snapshot already has every document of its source
-			joined, err := joinStoredDocuments(ctx, tx, record)
+		if !snapshot { // a snapshot already has every document of its source, and its records have a single id
+			followed, dropped, err := followStoredRecord(ctx, tx, record)
 			if err != nil {
 				return advisory.MaterializationResult{}, err
 			}
-			record = joined
+			record, lost = followed, append(lost, dropped...)
 		}
 		if err := r.upsertObservation(ctx, tx, record); err != nil {
 			return advisory.MaterializationResult{}, err
 		}
 	}
-	observations, err := r.loadConnectedObservations(ctx, tx, identityIDs, !snapshot)
+	return r.writeGroups(ctx, tx, normalized, identityIDs, lost, snapshot)
+}
+
+// writeGroups writes the canonical of the records, and the canonical of every other group that the change separates from
+// it, see advisory.ConnectedGroups. A canonical that no record names any more is withdrawn. It keeps its packages, so that
+// a reconciliation closes the findings under its id.
+func (r *AdvisoryMaterializer) writeGroups(ctx context.Context, tx pgx.Tx, normalized []advisory.ObservationRecord, identityIDs, lost []string, snapshot bool) (advisory.MaterializationResult, error) {
+	locked := true // the caller holds the locks of its ids, which are read first
+	observations := func(ids []string) ([]advisory.Observation, error) {
+		if !locked {
+			if _, err := tx.Exec(ctx, lockIdentities, ids); err != nil {
+				return nil, fmt.Errorf("lock connected advisory: %w", err)
+			}
+		}
+		locked = false
+		return r.loadConnectedObservations(ctx, tx, ids, !snapshot)
+	}
+	owners := func(ids []string) (map[string]string, error) { return loadAliasOwners(ctx, tx, ids) }
+	if snapshot {
+		connected, err := observations(identityIDs)
+		if err != nil {
+			return advisory.MaterializationResult{}, err
+		}
+		var ids []string
+		for _, observation := range connected {
+			ids = append(ids, observationIDs(observation)...)
+		}
+		held, err := owners(ids)
+		if err != nil {
+			return advisory.MaterializationResult{}, err
+		}
+		return r.writeGroup(ctx, tx, normalized, advisory.ConnectedGroup{Observations: connected, Owners: held}, snapshot)
+	}
+	groups, abandoned, err := advisory.ConnectedGroups(identityIDs, lost, observations, owners)
 	if err != nil {
 		return advisory.MaterializationResult{}, err
 	}
-	canonical, displaced, err := advisory.MergeImport(observations, normalized, snapshot)
+	var statements advisoryStatementBatch
+	var retired []advisory.MaterializationResult
+	for _, id := range abandoned {
+		result, err := queueRetirement(ctx, tx, &statements, id, func(previous advisory.Canonical) advisory.Canonical {
+			return advisory.Supersede(previous, "")
+		})
+		if err != nil {
+			return advisory.MaterializationResult{}, err
+		}
+		if result.CreatedRevision {
+			retired = append(retired, result)
+		}
+	}
+	for _, group := range groups {
+		if len(group.Released) > 0 {
+			statements.queue("release advisory aliases", `DELETE FROM advisory_aliases WHERE alias_id = ANY($1::text[])`, group.Released)
+		}
+	}
+	if len(retired) > 0 || len(groups) > 1 {
+		if err := statements.execute(ctx, tx); err != nil {
+			return advisory.MaterializationResult{}, err
+		}
+	}
+	var result advisory.MaterializationResult
+	for i, group := range groups {
+		if i == 0 {
+			if result, err = r.writeGroup(ctx, tx, normalized, group, false); err != nil {
+				return advisory.MaterializationResult{}, err
+			}
+			continue
+		}
+		split, err := r.writeGroup(ctx, tx, nil, group, false)
+		if err != nil {
+			return advisory.MaterializationResult{}, fmt.Errorf("split advisory: %w", err)
+		}
+		result.Split = append(result.Split, split)
+	}
+	result.Superseded = append(retired, result.Superseded...)
+	return result, nil
+}
+
+// writeGroup writes the canonical of one group. normalized are the records that caused the write.
+func (r *AdvisoryMaterializer) writeGroup(ctx context.Context, tx pgx.Tx, normalized []advisory.ObservationRecord, group advisory.ConnectedGroup, snapshot bool) (advisory.MaterializationResult, error) {
+	canonical, displaced, err := advisory.MergeImport(group.Observations, normalized, snapshot)
 	if err != nil {
 		return advisory.MaterializationResult{}, fmt.Errorf("merge advisory observations: %w", err)
 	}
@@ -577,24 +693,9 @@ func (r *AdvisoryMaterializer) materializeConnectedResult(ctx context.Context, t
 		if _, err := tx.Exec(ctx, `DELETE FROM advisory_aliases WHERE canonical_id=$1`, displaced.CanonicalID); err != nil {
 			return advisory.MaterializationResult{}, fmt.Errorf("release displaced advisory aliases: %w", err)
 		}
-		previous, previousHash, previousRevision, err := loadPreviousCanonical(ctx, tx, displaced.CanonicalID)
+		maps.DeleteFunc(group.Owners, func(_, owner string) bool { return owner == displaced.CanonicalID })
+		retiredResult, err := queueRetirement(ctx, tx, &statements, displaced.CanonicalID, advisory.Displace)
 		if err != nil {
-			return advisory.MaterializationResult{}, err
-		}
-		if previousHash == "" {
-			return advisory.MaterializationResult{}, fmt.Errorf("displaced advisory %s: %w", displaced.CanonicalID, shared.ErrNotFound)
-		}
-		retiredCanonical := advisory.Displace(previous)
-		retiredHash, err := retiredCanonical.ContentHash()
-		if err != nil {
-			return advisory.MaterializationResult{}, fmt.Errorf("hash displaced advisory: %w", err)
-		}
-		retiredResult := advisory.MaterializationResult{Canonical: retiredCanonical, ContentHash: retiredHash, Revision: previousRevision, ChangedFields: advisory.Diff(previous, retiredCanonical)}
-		if previousHash != retiredHash {
-			retiredResult.Revision = previousRevision + 1
-			retiredResult.CreatedRevision = true
-		}
-		if err := queueCanonicalWrite(&statements, retiredCanonical, retiredResult, retiredHash, false); err != nil {
 			return advisory.MaterializationResult{}, err
 		}
 		if retiredResult.CreatedRevision {
@@ -612,28 +713,17 @@ func (r *AdvisoryMaterializer) materializeConnectedResult(ctx context.Context, t
 		}
 	}
 	canonicalIDs := append([]string{canonical.Advisory.ID}, canonical.Advisory.Aliases...)
-	subsumed, err := r.validateAliases(ctx, tx, canonical, canonicalIDs)
+	subsumed, err := subsumedOwners(canonical, canonicalIDs, group.Owners)
 	if err != nil {
 		return advisory.MaterializationResult{}, err
 	}
 	for _, id := range subsumed {
 		// Retirements are queued before the successor's write: they release the alias rows the
 		// successor is about to claim.
-		previous, previousHash, previousRevision, err := loadPreviousCanonical(ctx, tx, id)
+		retiredResult, err := queueRetirement(ctx, tx, &statements, id, func(previous advisory.Canonical) advisory.Canonical {
+			return advisory.Supersede(previous, canonical.Advisory.ID)
+		})
 		if err != nil {
-			return advisory.MaterializationResult{}, err
-		}
-		retiredCanonical := advisory.Supersede(previous, canonical.Advisory.ID)
-		retiredHash, err := retiredCanonical.ContentHash()
-		if err != nil {
-			return advisory.MaterializationResult{}, fmt.Errorf("hash superseded advisory: %w", err)
-		}
-		retiredResult := advisory.MaterializationResult{Canonical: retiredCanonical, ContentHash: retiredHash, Revision: previousRevision, ChangedFields: advisory.Diff(previous, retiredCanonical)}
-		if previousHash != retiredHash {
-			retiredResult.Revision = previousRevision + 1
-			retiredResult.CreatedRevision = true
-		}
-		if err := queueCanonicalWrite(&statements, retiredCanonical, retiredResult, retiredHash, false); err != nil {
 			return advisory.MaterializationResult{}, err
 		}
 		if retiredResult.CreatedRevision {
@@ -666,6 +756,28 @@ func (r *AdvisoryMaterializer) materializeConnectedResult(ctx context.Context, t
 		return advisory.MaterializationResult{}, err
 	}
 	return result, nil
+}
+
+// queueRetirement queues the revision that withdraws the canonical and releases its aliases.
+func queueRetirement(ctx context.Context, tx pgx.Tx, statements *advisoryStatementBatch, id string, retire func(advisory.Canonical) advisory.Canonical) (advisory.MaterializationResult, error) {
+	previous, previousHash, previousRevision, err := loadPreviousCanonical(ctx, tx, id)
+	if err != nil {
+		return advisory.MaterializationResult{}, err
+	}
+	if previousHash == "" {
+		return advisory.MaterializationResult{}, fmt.Errorf("retired advisory %s: %w", id, shared.ErrNotFound)
+	}
+	canonical := retire(previous)
+	hash, err := canonical.ContentHash()
+	if err != nil {
+		return advisory.MaterializationResult{}, fmt.Errorf("hash retired advisory: %w", err)
+	}
+	result := advisory.MaterializationResult{Canonical: canonical, ContentHash: hash, Revision: previousRevision, ChangedFields: advisory.Diff(previous, canonical)}
+	if previousHash != hash {
+		result.Revision = previousRevision + 1
+		result.CreatedRevision = true
+	}
+	return result, queueCanonicalWrite(statements, canonical, result, hash, false)
 }
 
 // queueCanonicalWrite queues the full canonical write set for one advisory: projection upsert, affect
@@ -1316,40 +1428,39 @@ func (r *AdvisoryMaterializer) upsertObservation(ctx context.Context, tx pgx.Tx,
 	return statements.execute(ctx, tx)
 }
 
-// joinStoredDocuments adds what other documents contributed to the current observation of the record. The caller holds
-// the lock of the advisory identity, so two documents of one advisory cannot read the same state. The row lock covers a
-// displacement by a record that shares only an alias.
-func joinStoredDocuments(ctx context.Context, tx pgx.Tx, record advisory.ObservationRecord) (advisory.ObservationRecord, error) {
-	if record.Observation.Advisory.Document == "" {
-		return record, nil
-	}
-	if err := lockObservationsForWrite(ctx, tx); err != nil {
-		return advisory.ObservationRecord{}, err
-	}
-	var stored advisory.Observation
+// followStoredRecord adds what other documents contributed to the current observation of the record. It also returns the
+// ids that the current observation has and the record no longer has. The caller holds the lock of the advisory identity,
+// so two documents of one advisory cannot read the same state. The row lock covers a displacement by a record that
+// shares only an alias.
+//
+// The table lock of the later write comes before the row lock. A snapshot holds a stronger table lock while it writes the
+// rows, so a row lock taken first would leave both waiting for each other.
+func followStoredRecord(ctx context.Context, tx pgx.Tx, record advisory.ObservationRecord) (advisory.ObservationRecord, []string, error) {
+	recordID, hasDocument := record.Observation.RecordID, record.Observation.Advisory.Document != ""
+	var ids []string
 	var payload []byte
-	err := tx.QueryRow(ctx, `SELECT normalized_payload FROM advisory_observations WHERE source_id=$1 AND record_id=$2 AND is_current FOR UPDATE`,
-		record.Observation.SourceID, record.Observation.RecordID).Scan(&payload)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-	case err != nil:
-		return advisory.ObservationRecord{}, fmt.Errorf("load current observation %s: %w", record.Observation.RecordID, err)
-	default:
-		if err := json.Unmarshal(payload, &stored); err != nil {
-			return advisory.ObservationRecord{}, fmt.Errorf("decode current observation %s: %w", record.Observation.RecordID, err)
+	var batch pgx.Batch
+	batch.Queue(`LOCK TABLE advisory_observations IN ROW EXCLUSIVE MODE`)
+	batch.Queue(`SELECT identity_ids, CASE WHEN $3 THEN normalized_payload END FROM advisory_observations WHERE source_id=$1 AND record_id=$2 AND is_current FOR UPDATE`,
+		record.Observation.SourceID, recordID, hasDocument).QueryRow(func(row pgx.Row) error {
+		if err := row.Scan(&ids, &payload); !errors.Is(err, pgx.ErrNoRows) {
+			return err
 		}
+		return nil
+	})
+	if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
+		return advisory.ObservationRecord{}, nil, fmt.Errorf("load current observation %s: %w", recordID, err)
 	}
-	record.Observation = advisory.JoinObservation(stored, record.Observation)
-	return record, nil
-}
-
-// lockObservationsForWrite takes the table lock of a later write before a row lock. A snapshot holds a stronger table lock
-// while it writes the rows, so a row lock taken first would leave both waiting for each other.
-func lockObservationsForWrite(ctx context.Context, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, `LOCK TABLE advisory_observations IN ROW EXCLUSIVE MODE`); err != nil {
-		return fmt.Errorf("lock advisory observations: %w", err)
+	if hasDocument {
+		var stored advisory.Observation
+		if payload != nil {
+			if err := json.Unmarshal(payload, &stored); err != nil {
+				return advisory.ObservationRecord{}, nil, fmt.Errorf("decode current observation %s: %w", recordID, err)
+			}
+		}
+		record.Observation = advisory.JoinObservation(stored, record.Observation)
 	}
-	return nil
+	return record, advisory.LostIDs(ids, record.IdentityIDs()), nil
 }
 
 func observationID(sourceID, recordID, hash string) string {
@@ -1430,38 +1541,44 @@ func observationIDs(observation advisory.Observation) []string {
 	return out
 }
 
-// validateAliases locks the alias rows the canonical claims and returns, sorted, the existing canonicals the
-// merge subsumes (their id is now one of the merged canonical's identities). An alias owned by any other
-// canonical is a conflict.
-func (r *AdvisoryMaterializer) validateAliases(ctx context.Context, tx pgx.Tx, canonical advisory.Canonical, ids []string) ([]string, error) {
-	rows, err := tx.Query(ctx, `SELECT alias_id, canonical_id FROM advisory_aliases WHERE alias_id = ANY($1::text[]) ORDER BY alias_id FOR UPDATE`, ids)
-	if err != nil {
+// loadAliasOwners returns the canonical of each id, and every other id that these canonicals hold. It locks only the alias
+// rows of the ids. The lock of another id must come before the lock of its row, as in every other write.
+func loadAliasOwners(ctx context.Context, tx pgx.Tx, ids []string) (map[string]string, error) {
+	owners := map[string]string{}
+	collect := func(rows pgx.Rows) error {
+		var aliasID, owner string
+		_, err := pgx.ForEachRow(rows, []any{&aliasID, &owner}, func() error {
+			owners[aliasID] = owner
+			return nil
+		})
+		return err
+	}
+	var batch pgx.Batch
+	batch.Queue(`SELECT alias_id, canonical_id FROM advisory_aliases WHERE alias_id = ANY($1::text[]) ORDER BY alias_id FOR UPDATE`, ids).Query(collect)
+	batch.Queue(`SELECT alias_id, canonical_id FROM advisory_aliases WHERE canonical_id IN (
+		SELECT canonical_id FROM advisory_aliases WHERE alias_id = ANY($1::text[]))`, ids).Query(collect)
+	if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
 		return nil, fmt.Errorf("load advisory aliases: %w", err)
 	}
-	defer rows.Close()
-	subsumed := map[string]struct{}{}
-	for rows.Next() {
-		var aliasID, existingCanonical string
-		if err := rows.Scan(&aliasID, &existingCanonical); err != nil {
-			return nil, fmt.Errorf("scan advisory alias: %w", err)
-		}
-		if existingCanonical == canonical.Advisory.ID {
+	return owners, nil
+}
+
+// subsumedOwners returns, sorted, the existing canonicals that the merge subsumes (their id is now one of the merged
+// canonical's identities). An id that any other canonical owns is a conflict.
+func subsumedOwners(canonical advisory.Canonical, ids []string, owners map[string]string) ([]string, error) {
+	var subsumed []string
+	for _, id := range ids {
+		owner, owned := owners[id]
+		if !owned || owner == canonical.Advisory.ID {
 			continue
 		}
-		if !advisory.Subsumes(canonical, existingCanonical) {
-			return nil, advisory.NewConflictError(advisory.ConflictAliasOwned, fmt.Sprintf("alias %s maps to %s", aliasID, existingCanonical), aliasID, existingCanonical, canonical.Advisory.ID)
+		if !advisory.Subsumes(canonical, owner) {
+			return nil, advisory.NewConflictError(advisory.ConflictAliasOwned, fmt.Sprintf("alias %s maps to %s", id, owner), id, owner, canonical.Advisory.ID)
 		}
-		subsumed[existingCanonical] = struct{}{}
+		subsumed = append(subsumed, owner)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	out := make([]string, 0, len(subsumed))
-	for id := range subsumed {
-		out = append(out, id)
-	}
-	sort.Strings(out)
-	return out, nil
+	sort.Strings(subsumed)
+	return slices.Compact(subsumed), nil
 }
 
 func loadPreviousCanonical(ctx context.Context, tx pgx.Tx, id string) (advisory.Canonical, string, int64, error) {
