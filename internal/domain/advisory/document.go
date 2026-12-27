@@ -11,6 +11,7 @@ type DocumentAdvisory struct {
 	Document          string
 	Released          time.Time `json:",omitzero"` // of the revision that contributed, zero if unknown
 	SignatureVerified bool      `json:",omitempty"`
+	SignedBefore      time.Time `json:",omitzero"` // prior signed release for an unsigned or undated contribution
 	Advisory          *Advisory `json:",omitempty"`
 }
 
@@ -62,7 +63,17 @@ func joinDocuments(stored, incoming Advisory, parts []DocumentAdvisory) Advisory
 		i, found := replaced[part.Document]
 		if !found {
 			parts = append(parts, part)
-		} else if released := parts[i].Released; !released.IsZero() && part.Released.After(released) &&
+			continue
+		}
+		// Unsigned or undated replacements do not establish a new verified
+		// release. Keep the previous date separately from the current one.
+		if (!parts[i].SignatureVerified || parts[i].Released.IsZero()) && !incoming.DocumentOmission {
+			parts[i].SignedBefore = latest(parts[i].SignedBefore, part.SignedBefore)
+			if part.SignatureVerified {
+				parts[i].SignedBefore = latest(parts[i].SignedBefore, part.Released)
+			}
+		}
+		if released := parts[i].Released; !released.IsZero() && part.Released.After(released) &&
 			(part.SignatureVerified || !parts[i].SignatureVerified && part.Advisory.hasDocumentContent()) {
 			// Preserve the later listing for omission checks, but never attach an
 			// unsigned date to a verified revision.

@@ -13,8 +13,7 @@ type DocumentRecord struct {
 	ID       string
 	Released time.Time
 	Verified bool
-	// SignedBefore is when the newest signed revision was released, if an unsigned one that is later or undated counts for
-	// Released.
+	// SignedBefore retains the latest verified release when an unsigned or undated revision supplies the content.
 	SignedBefore time.Time
 	Retracted    bool // A signed empty revision blocks stale listings without contributing packages.
 }
@@ -33,9 +32,11 @@ func (records DocumentRecords) Add(recordID string, a Advisory, withheld bool) {
 		if contribution == nil && len(a.Documents) == 1 {
 			contribution = &a
 		}
-		retracted := !withheld && (contribution == nil || !contribution.hasDocumentContent())
+		// Only listings carry an earlier verified date. An otherwise empty
+		// listing with that evidence is not an omission.
+		retracted := !withheld && (contribution == nil || part.SignedBefore.IsZero() && !contribution.hasDocumentContent())
 		if !retracted || (contribution != nil && part.SignatureVerified && !part.Released.IsZero()) {
-			records[part.Document] = append(records[part.Document], DocumentRecord{ID: recordID, Released: part.Released, Verified: part.SignatureVerified, Retracted: retracted})
+			records[part.Document] = append(records[part.Document], DocumentRecord{ID: recordID, Released: part.Released, Verified: part.SignatureVerified, SignedBefore: part.SignedBefore, Retracted: retracted})
 		}
 	}
 }
@@ -50,9 +51,16 @@ func (a *Advisory) hasDocumentContent() bool {
 
 // Outdates reports whether a signed revision that contributed is newer than released, so a signed revision of that date
 // must not replace it.
-func (r DocumentRecord) Outdates(released time.Time) bool { return r.signed().After(released) }
+func (r DocumentRecord) Outdates(released time.Time) bool { return r.SignedRelease().After(released) }
 
-func (r DocumentRecord) signed() time.Time {
+// AllowsOmission requires a known contribution date and an omission newer
+// than both that contribution and any verified date it carries.
+func (r DocumentRecord) AllowsOmission(released time.Time) bool {
+	return !r.Released.IsZero() && released.After(latest(r.Released, r.SignedBefore))
+}
+
+// SignedRelease returns the latest verified date, independently of unsigned revisions.
+func (r DocumentRecord) SignedRelease() time.Time {
 	if r.Verified {
 		return latest(r.Released, r.SignedBefore)
 	}
@@ -80,7 +88,7 @@ func (records DocumentRecords) Sorted() DocumentRecords {
 			}
 			stored := &joined[last]
 			retracted := stored.Retracted && entry.Retracted
-			signed := latest(stored.signed(), entry.signed())
+			signed := latest(stored.SignedRelease(), entry.SignedRelease())
 			switch {
 			case stored.Released.Equal(entry.Released):
 				stored.Verified = stored.Verified && entry.Verified
@@ -88,7 +96,7 @@ func (records DocumentRecords) Sorted() DocumentRecords {
 				*stored = entry
 			}
 			stored.Retracted = retracted
-			if stored.SignedBefore = (time.Time{}); signed.After(stored.signed()) {
+			if stored.SignedBefore = (time.Time{}); signed.After(stored.SignedRelease()) {
 				stored.SignedBefore = signed
 			}
 		}
@@ -114,8 +122,9 @@ func (a Advisory) BlocksOmission(incoming Advisory, withheld bool) bool {
 		if contribution == nil && len(a.Documents) == 1 {
 			contribution = &a
 		}
-		if withheld || (contribution != nil && (contribution.hasDocumentContent() || part.SignatureVerified && !part.Released.IsZero())) {
-			return part.Released.IsZero() || !incoming.DocumentReleased.After(part.Released)
+		if withheld || (contribution != nil && (contribution.hasDocumentContent() || !part.SignedBefore.IsZero() || part.SignatureVerified && !part.Released.IsZero())) {
+			record := DocumentRecord{Released: part.Released, SignedBefore: part.SignedBefore}
+			return !record.AllowsOmission(incoming.DocumentReleased)
 		}
 	}
 	return false
