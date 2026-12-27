@@ -50,6 +50,14 @@ func TestTerraformRuleListsAreRead(t *testing.T) {
 	const sshFacts = "v4 tcp port 22; service: SSH.|"
 	const webFacts = "v4 tcp port 443; service: unclassified: tcp port 443 has no service label.|"
 	group := func(body string) string { return "resource \"aws_security_group\" \"l\" {\n" + body + "}\n" }
+	const sg = "aws_security_group"
+	line := func(kind, attribute string) string { return "resource \"" + kind + "\" \"l\" { " + attribute + " }\n" }
+	first := func(object, text string) string {
+		return strings.Replace(object, "{ ", "{ description = "+text+", ", 1)
+	}
+	last := func(object, text string) string {
+		return strings.Replace(object, " }", ", description = "+text+" }", 1)
+	}
 	many := strings.TrimSuffix(strings.Repeat(`{ from_port = 3389, to_port = 3389, protocol = "tcp", cidr_blocks = ["10.0.0.0/8"], description = "office network" }, `, 20), ", ")
 
 	for _, tc := range []struct {
@@ -105,6 +113,31 @@ func TestTerraformRuleListsAreRead(t *testing.T) {
 			want: []string{"2 open-cidr|" + sshFacts}},
 		{name: "list in locals is reported where it is used", src: "locals {\n  ingress = [" + ssh + "]\n}\n" + group("  ingress = local.ingress\n"),
 			want: []string{"5 open-cidr|" + sshFacts}},
+		{name: "resource on one line", src: line(sg, "ingress = ["+ssh+"]"), want: []string{"1 open-cidr|" + sshFacts}},
+		{name: "resource on one line with several objects", src: line(sg, "ingress = ["+private+", "+ssh+", "+web+"]"),
+			want: []string{"1 open-cidr|" + sshFacts, "1 open-cidr|" + webFacts + "ingress #3 cidr_blocks"}},
+		{name: "resource on one line with a list from a variable", src: "variable \"r\" {\n  default = [" + ssh + "]\n}\n" + line(sg, "ingress = var.r"),
+			want: []string{"4 open-cidr|" + sshFacts}},
+		{name: "resource on one line keeps the direction of a list over several lines", src: line(sg, "egress = [{\n  from_port = 22\n  to_port = 22\n  protocol = \"tcp\"\n  cidr_blocks = [\"0.0.0.0/0\"]\n}]"),
+			want: []string{"5 open-egress|" + sshFacts}},
+		{name: "resources on one line lend each other nothing", src: line(sg, "ingress = ["+private+"]") + line(sg, "egress = ["+web+"]") + line(sg, "ingress = ["+ssh+"]") + "resource \"aws_security_group_rule\" \"r\" {\n  cidr_blocks = [\"0.0.0.0/0\"]\n}\n",
+			want: []string{"2 open-egress|" + webFacts, "3 open-cidr|" + sshFacts, "5 open-cidr|v4 protocol not set; service: unclassified: the rule sets no protocol.|"}},
+		{name: "resource on one line with braces in text and in a comment", src: line(sg, "ingress = ["+strings.Replace(ssh, " }", `, description = "} a {b}" /* }] { */ }`, 1)+", "+web+"]"),
+			want: []string{"1 open-cidr|" + sshFacts, "1 open-cidr|" + webFacts + "ingress #2 cidr_blocks"}},
+		{name: "azure resource on one line", src: line("azurerm_network_security_group", `security_rule = [{ access = "Deny", protocol = "Tcp", destination_port_range = "3389", source_address_prefix = "*" }, { protocol = "Tcp", destination_port_range = "22", source_address_prefix = "*" }]`),
+			want: []string{"1 azure-nsg-open|" + sshFacts}},
+		{name: "text that ends in a backslash before the range", src: group("  ingress = [" + first(ssh, `"C:\\"`) + "]\n"),
+			want: []string{"2 open-cidr|" + sshFacts}},
+		{name: "text that ends in a backslash before the next object", src: group("  ingress = [" + last(ssh, `"C:\\"`) + ", " + private + ", " + web + "]\n"),
+			want: []string{"2 open-cidr|" + sshFacts, "2 open-cidr|" + webFacts + "ingress #3 cidr_blocks"}},
+		{name: "text that ends in a backslash before the next line", src: group("  ingress = [\n    " + last(ssh, `"C:\\"`) + ",\n    " + web + ",\n  ]\n"),
+			want: []string{"3 open-cidr|" + sshFacts, "4 open-cidr|" + webFacts}},
+		{name: "text that ends in a backslash in a variable", src: "variable \"r\" {\n  default = [" + last(ssh, `"C:\\"`) + "]\n}\n" + group("  ingress = var.r\n"),
+			want: []string{"5 open-cidr|" + sshFacts}},
+		{name: "escaped quote after a backslash", src: group("  ingress = [" + first(private, `"C:\\\" }, { "`) + ", " + first(ssh, `"\\\\"`) + "]\n"),
+			want: []string{"2 open-cidr|" + sshFacts}},
+		{name: "text that ends in a backslash before a comment", src: group("  ingress = [" + first(ssh, `"C:\\"`) + "] # }\n  egress = [" + web + "]\n"),
+			want: []string{"2 open-cidr|" + sshFacts, "3 open-egress|" + webFacts}},
 		{name: "azure list keeps its line", src: `resource "azurerm_network_security_group" "l" {
   security_rule = [{
     protocol               = "Tcp"
@@ -252,5 +285,81 @@ func TestTerraformRuleListKeepsBracketsInText(t *testing.T) {
 		if in, out := len(countRule(fs, "terraform-open-cidr")), len(countRule(fs, "terraform-open-egress")); in != 0 || out != 1 {
 			t.Errorf("%s: open ingress reported %d times and open egress %d times, want 0 and 1", name, in, out)
 		}
+	}
+}
+
+// Callers that open different ports through one rule list each get a finding, and the first one keeps the plain
+// identity of the line. The same ports, a block and the instances of a resource still share one.
+func TestTerraformCallersOpenDifferentPorts(t *testing.T) {
+	rule := func(port, protocol, cidrs string) string {
+		return `{ from_port = ` + port + `, to_port = ` + port + `, protocol = "` + protocol + `", cidr_blocks = ["` + cidrs + `"], description = "raw-text" }`
+	}
+	open := func(port string) string { return rule(port, "tcp", "0.0.0.0/0") }
+	const group = "variable \"r\" {}\nresource \"aws_security_group\" \"l\" {\n  ingress = var.r\n}\n"
+	const ssh = "3 open-cidr|v4 tcp port 22; service: SSH.|"
+	const rdp = "3 open-cidr|v4 tcp port 3389; service: RDP.|"
+	const postgres = "3 open-cidr|v4 tcp port 5432; service: PostgreSQL.|"
+	for _, tc := range []struct {
+		name, module string
+		calls        []string // the value of r in each call
+		want         []string
+	}{
+		{name: "different ports", module: group, calls: []string{"[" + open("22") + "]", "[" + open("3389") + "]"},
+			want: []string{ssh, rdp + "ingress cidr_blocks tcp port 3389"}},
+		{name: "same ports", module: group, calls: []string{"[" + open("22") + "]", "[" + rule("443", "tcp", "10.0.0.0/8") + ", " + open("22") + "]", "[" + open("22") + "]"},
+			want: []string{ssh}},
+		{name: "same ports in another order", module: group, calls: []string{"[" + open("22") + ", " + open("3389") + "]", "[" + open("3389") + ", " + open("22") + "]"},
+			want: []string{ssh, rdp + "ingress #2 cidr_blocks"}},
+		{name: "two callers add the same port", module: group, calls: []string{"[" + open("22") + "]", "[" + open("3389") + "]", "[" + rule("443", "tcp", "10.0.0.0/8") + ", " + open("3389") + "]"},
+			want: []string{ssh, rdp + "ingress cidr_blocks tcp port 3389"}},
+		{name: "a port that a later caller reports by its object", module: group, calls: []string{"[" + open("22") + "]", "[" + open("3389") + "]", "[" + open("22") + ", " + open("3389") + ", " + open("5432") + "]"},
+			want: []string{ssh, rdp + "ingress #2 cidr_blocks", postgres + "ingress #3 cidr_blocks"}},
+		{name: "private ports", module: group, calls: []string{"[" + open("22") + "]", "[" + rule("3389", "tcp", "10.0.0.0/8") + "]"},
+			want: []string{ssh}},
+		{name: "protocol and family", module: group, calls: []string{"[" + open("22") + "]", "[" + rule("161", "udp", "0.0.0.0/0") + "]", "[" + strings.Replace(rule("22", "tcp", "::/0"), "cidr_blocks", "ipv6_cidr_blocks", 1) + "]", "[" + rule("0", "-1", "0.0.0.0/0") + "]"},
+			want: []string{ssh, "3 open-cidr|v4 udp port 161; service: SNMP.|ingress cidr_blocks udp port 161", "3 open-cidr|v6 tcp port 22; service: SSH.|ingress ipv6_cidr_blocks tcp port 22", "3 open-cidr|v4 all protocols and ports; service: unclassified|ingress cidr_blocks all protocols and ports"}},
+		{name: "values that are no ports", module: group, calls: []string{"[" + open("22") + "]", "[" + rule("22", "raw-text", "0.0.0.0/0") + "]", "[" + rule("99999", "tcp", "0.0.0.0/0") + "]"},
+			want: []string{ssh}},
+		{name: "rule written in the list with the port of the caller", module: "variable \"r\" {}\nresource \"aws_security_group\" \"l\" {\n  ingress = [{ from_port = var.r, to_port = var.r, protocol = \"tcp\", cidr_blocks = [\"0.0.0.0/0\"] }]\n}\n", calls: []string{"22", "3389"},
+			want: []string{"3 open-cidr|v4 tcp, the port is not a literal value; service: unclassified: the port is not a literal value.|", ssh + "ingress cidr_blocks tcp port 22", rdp + "ingress cidr_blocks tcp port 3389"}},
+		{name: "block", module: "variable \"r\" {}\nresource \"aws_security_group\" \"l\" {\n  ingress {\n    from_port = var.r\n    to_port = var.r\n    protocol = \"tcp\"\n    cidr_blocks = [\"0.0.0.0/0\"]\n  }\n}\n", calls: []string{"22", "3389"},
+			want: []string{"7 open-cidr|v4 tcp, the port is not a literal value; service: unclassified: the port is not a literal value.|"}},
+		{name: "instances", module: "variable \"r\" {}\nresource \"aws_security_group\" \"l\" {\n  for_each = var.r\n  ingress = each.value\n}\n", calls: []string{"{ a = [" + open("22") + "], b = [" + open("3389") + "] }"},
+			want: []string{"4 open-cidr|v4 tcp port 22; service: SSH. (evaluated for_each instance)|"}},
+		{name: "resource that the caller does not create", module: "variable \"r\" {}\nresource \"aws_security_group\" \"l\" {\n  ingress = var.r\n  count = length(var.r) > 1 ? 0 : 1\n}\n", calls: []string{"[" + open("22") + "]", "[" + open("3389") + ", " + open("5432") + "]"},
+			want: []string{ssh}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var root strings.Builder
+			for i, value := range tc.calls {
+				fmt.Fprintf(&root, "module \"m%d\" {\n  source = \"./sg\"\n  r = %s\n}\n", i, value)
+			}
+			fs := scan(t, map[string]string{"main.tf": root.String(), "sg/main.tf": tc.module})
+			slices.Sort(tc.want)
+			if got := openRules(fs); !slices.Equal(got, tc.want) {
+				t.Errorf("open rules:\n got %s\nwant %s", strings.Join(got, "\n     "), strings.Join(tc.want, "\n     "))
+			}
+			for _, f := range fs {
+				if strings.Contains(fmt.Sprint(f), "raw-text") {
+					t.Errorf("a value of the caller is in the finding: %+v", f)
+				}
+			}
+		})
+	}
+}
+
+// A variable file that opens another port through a rule list is a configuration like another caller.
+func TestTerraformVariableFilesOpenDifferentPorts(t *testing.T) {
+	value := func(port string) string {
+		return `[{ from_port = ` + port + `, to_port = ` + port + `, protocol = "tcp", cidr_blocks = ["0.0.0.0/0"] }]`
+	}
+	fs := scan(t, map[string]string{
+		"main.tf":     "variable \"r\" {\n  default = " + value("22") + "\n}\nresource \"aws_security_group\" \"l\" {\n  ingress = var.r\n}\n",
+		"prod.tfvars": "r = " + value("3389") + "\n",
+		"test.tfvars": "r = " + value("22") + "\n",
+	})
+	want := []string{"5 open-cidr|v4 tcp port 22; service: SSH.|", "5 open-cidr|v4 tcp port 3389; service: RDP.|ingress cidr_blocks tcp port 3389"}
+	if got := openRules(fs); !slices.Equal(got, want) {
+		t.Errorf("open rules = %q, want %q", got, want)
 	}
 }

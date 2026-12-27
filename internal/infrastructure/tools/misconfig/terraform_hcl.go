@@ -1933,6 +1933,11 @@ func (ws *tfWorkspace) resolveAll(ctx context.Context, extra map[string]map[stri
 	return ctx.Err()
 }
 
+// tfRowKey is the identity under which the passes of a scan report a finding once.
+func tfRowKey(f ports.MisconfigRawFinding) string {
+	return fmt.Sprintf("%s|%s|%d|%s", f.RuleID, f.File, f.Line, f.ListItem)
+}
+
 // scanWorkspace returns the findings for every Terraform file in the tree, plus the attributes evaluation
 // could not resolve. A module that carries manually selected variable files is also evaluated under each
 // of them, because each is a configuration an operator applies; the findings are unioned, never averaged.
@@ -1943,6 +1948,11 @@ func (ws *tfWorkspace) scanWorkspace(ctx context.Context) ([]ports.MisconfigRawF
 	var out []ports.MisconfigRawFinding
 	var unresolved []string
 	seen := map[string]bool{}
+	// Two configurations can open different ports through one rule list, such as ingress = var.r. The findings
+	// share a line, so repeated keeps the later ones, and the ports that no other finding of the line reports are
+	// added at the end. The first finding keeps the plain identity of the line.
+	openPorts := map[string]bool{}
+	var repeated []ports.MisconfigRawFinding
 	baseText := map[string]string{}
 	baseSpans := map[string]tfPolicySpans{}
 	baseRecorded := map[string]bool{}
@@ -1964,6 +1974,7 @@ func (ws *tfWorkspace) scanWorkspace(ctx context.Context) ([]ports.MisconfigRawF
 			}
 			m := ws.modules[dir]
 			var facts tfBucketFacts
+			listPorts := map[string]string{}
 			var batch []ports.MisconfigRawFinding
 			// Policy documents are assessed as statements, not as lines. The spans they occupy are kept so
 			// the line rules do not report the same wildcard tokens under weaker reasoning.
@@ -2011,7 +2022,7 @@ func (ws *tfWorkspace) scanWorkspace(ctx context.Context) ([]ports.MisconfigRawF
 					if perFile && baseText[src.rel] == texts[i] {
 						continue
 					}
-					batch = append(batch, scanTerraformText(src.rel, texts[i], true, &facts, spans)...)
+					batch = append(batch, scanTerraformText(src.rel, texts[i], true, &facts, spans, listPorts)...)
 				}
 			}
 			batch = facts.apply(batch)
@@ -2027,11 +2038,16 @@ func (ws *tfWorkspace) scanWorkspace(ctx context.Context) ([]ports.MisconfigRawF
 				}
 			}
 			for _, f := range batch {
-				key := fmt.Sprintf("%s|%s|%d|%s", f.RuleID, f.File, f.Line, f.ListItem)
+				key, row := tfRowKey(f), f
+				row.ListItem = listPorts[key]
 				if seen[key] {
+					if row.ListItem != "" {
+						repeated = append(repeated, row)
+					}
 					continue
 				}
 				seen[key] = true
+				openPorts[tfRowKey(row)] = true
 				out = append(out, f)
 			}
 		}
@@ -2119,12 +2135,18 @@ func (ws *tfWorkspace) scanWorkspace(ctx context.Context) ([]ports.MisconfigRawF
 			return nil, nil, 0, err
 		}
 	}
+	for _, row := range repeated {
+		if key := tfRowKey(row); !openPorts[key] {
+			openPorts[key] = true
+			out = append(out, row)
+		}
+	}
 	for _, f := range ws.raw {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, 0, err
 		}
 		var facts tfBucketFacts
-		out = append(out, facts.apply(scanTerraformText(f.rel, string(f.data), false, &facts, nil))...)
+		out = append(out, facts.apply(scanTerraformText(f.rel, string(f.data), false, &facts, nil, nil))...)
 	}
 	out = dropEBSDefaultEncrypted(out, ebsCovered)
 	sort.Strings(unresolved)

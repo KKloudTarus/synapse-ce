@@ -2741,7 +2741,8 @@ type MisconfigRawFinding struct {
 	// List. Several items can share one File:Line in a compact file or a chart template, so storage keys on
 	// this and on Resource as well. Empty for an object declared in its own document.
 	// For a Terraform rule list with several findings of one rule on a line, it names the object and field of
-	// each finding after the first, as "ingress #2 cidr_blocks".
+	// each finding after the first, as "ingress #2 cidr_blocks". A port that only another module call or variable
+	// file opens through that list is named by its ports, as "ingress cidr_blocks tcp port 3389".
 	ListItem string
 }
 

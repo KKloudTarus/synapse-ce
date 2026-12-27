@@ -76,7 +76,9 @@ func tfUnfoldRuleLists(source []string, parsed bool) ([]string, []tfPlace) {
 		}
 		if list == "" {
 			inValues = inValues || tfValueBlockOpen.MatchString(trimmed)
-			m := tfRuleListOpen.FindStringSubmatch(trimmed)
+			// A resource written on one line holds its one attribute after the header.
+			attribute := strings.TrimSpace(trimmed[len(tfResourceOpen.FindString(trimmed)):])
+			m := tfRuleListOpen.FindStringSubmatch(attribute)
 			if m == nil || inValues || !parsed {
 				lines, places = append(lines, raw), append(places, tfPlace{line: i + 1, first: true})
 				continue
@@ -100,8 +102,12 @@ func tfUnfoldRuleLists(source []string, parsed bool) ([]string, []tfPlace) {
 				places = append(places, tfPlace{line: i + 1, first: len(lines) == from+1, list: list, object: object})
 			}
 		}
-		for j, c := range []byte(tfBraceMask(strings.ReplaceAll(line, "/*", "  "))) {
-			switch c {
+		if begin = len(tfResourceOpen.FindString(line)); begin > 0 {
+			lines, places = append(lines, line[:begin]), append(places, tfPlace{line: i + 1, first: true})
+		}
+		mask := tfBraceMask(strings.ReplaceAll(line, "/*", "  "))
+		for j := begin; j < len(mask); j++ {
+			switch c := mask[j]; c {
 			case '[', '(', '{':
 				open = append(open, c)
 				if c != '{' {

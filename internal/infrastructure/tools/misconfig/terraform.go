@@ -234,8 +234,9 @@ func scanTerraform(ctx context.Context, rel string, data []byte) ([]ports.Miscon
 // scanTerraformText runs the owned Terraform checks over one file's NORMALIZED source: the text produced by
 // lowerTFSource, in which every attribute whose value could be evaluated carries that value instead of its
 // source spelling, with the original line numbering intact. A file that did not parse is passed through
-// unchanged, so a syntax error degrades to literal matching rather than to no scan at all.
-func scanTerraformText(rel, text string, parsed bool, facts *tfBucketFacts, policySpans tfPolicySpans) []ports.MisconfigRawFinding {
+// unchanged, so a syntax error degrades to literal matching rather than to no scan at all. listPorts, when not nil,
+// receives what each finding of a folded rule list opens, as tfRowKey -> "ingress cidr_blocks tcp port 22".
+func scanTerraformText(rel, text string, parsed bool, facts *tfBucketFacts, policySpans tfPolicySpans, listPorts map[string]string) []ports.MisconfigRawFinding {
 	source := strings.Split(text, "\n")
 	lines, places := tfUnfoldRuleLists(source, parsed)
 	var out []ports.MisconfigRawFinding
@@ -331,6 +332,9 @@ func scanTerraformText(rel, text string, parsed bool, facts *tfBucketFacts, poli
 					found[j].ListItem = fmt.Sprintf("%s #%d %s", place.list, place.object, cidrAttr)
 				}
 				openOnLine[key] = true
+				if opened := net.specs[0].opened(); opened != "" && listPorts != nil {
+					listPorts[tfRowKey(found[j])] = fmt.Sprintf("%s %s %s", place.list, cidrAttr, opened)
+				}
 			}
 		}
 		out = append(out, found...)
@@ -656,7 +660,7 @@ func tfBraceMask(line string) string {
 				inC = false
 				i++
 			}
-		case b[i] == '"' && (i == 0 || line[i-1] != '\\'):
+		case tfQuoteAt(line, i):
 			inQ = !inQ
 		case inQ:
 			b[i] = ' '
@@ -889,13 +893,26 @@ func tfModuleRules(rel string, line int, body string) []ports.MisconfigRawFindin
 	return out
 }
 
+// tfQuoteAt reports whether s[i] is a quote that opens or closes a string. A quote after an odd number of
+// backslashes is part of the string; after an even number, as in "C:\\", it ends the string.
+func tfQuoteAt(s string, i int) bool {
+	if s[i] != '"' {
+		return false
+	}
+	from := i
+	for from > 0 && s[from-1] == '\\' {
+		from--
+	}
+	return (i-from)%2 == 0
+}
+
 // stripHCLComment removes a trailing line comment (# or //) that starts outside a quoted string, so
 // braces/values inside comments do not affect depth tracking or rule matching.
 func stripHCLComment(line string) string {
 	inQ := false
 	for i := 0; i < len(line); i++ {
 		c := line[i]
-		if c == '"' && (i == 0 || line[i-1] != '\\') {
+		if tfQuoteAt(line, i) {
 			inQ = !inQ
 			continue
 		}
@@ -947,7 +964,7 @@ func stripHCLBlockComments(body string) string {
 	inC := false
 	for i := 0; i < len(body); i++ {
 		c := body[i]
-		if !inC && c == '"' && (i == 0 || body[i-1] != '\\') {
+		if !inC && tfQuoteAt(body, i) {
 			inQ = !inQ
 			out.WriteByte(c)
 			continue

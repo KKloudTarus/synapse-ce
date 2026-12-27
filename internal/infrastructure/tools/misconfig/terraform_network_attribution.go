@@ -170,7 +170,7 @@ func tfOpenSquareBrackets(s string) int {
 	n, inQ := 0, false
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if c == '"' && (i == 0 || s[i-1] != '\\') {
+		if tfQuoteAt(s, i) {
 			inQ = !inQ
 			continue
 		}
@@ -329,6 +329,18 @@ func (s tfPortSpec) describe() (statement, service string) {
 		return statement, name
 	}
 	return statement, fmt.Sprintf("unclassified: %s port %d has no service label", proto, lo)
+}
+
+// opened names the protocol and ports the spec opens, or returns "" when a part of them is not a known protocol or
+// a valid port. The text becomes part of a finding's identity, so it never holds a value that is neither.
+func (s tfPortSpec) opened() string {
+	proto := tfNetProtocol(s.protocol)
+	_, ok, _ := s.portRanges()
+	if proto == "" || !ok && (proto == "tcp" || proto == "udp" || s.azurePort) {
+		return ""
+	}
+	statement, _ := s.describe()
+	return statement
 }
 
 // portRanges returns the literal port ranges the spec allows, or why they cannot be read.

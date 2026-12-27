@@ -74,6 +74,12 @@ below the pinned one takes its inputs only from callers inside that pass, so a m
 also reached directly from another root is still evaluated as part of the pinned caller's
 configuration, and a module the pinned caller does not instantiate is not scanned in its pass.
 
+A rule list that callers or variable files fill with different ports, such as `ingress = var.r`,
+gives a finding for each protocol and port they open. The first one keeps the identity of the
+line, and one that only another configuration opens names its ports, for example
+`ingress cidr_blocks tcp port 3389`. Configurations that open the same ports share a finding, and
+so do all callers of a rule written as a block.
+
 Callers that bind identical inputs share one pass. The passes are bounded by work rather than
 by number: each costs the size of the subtree it re-resolves, and the workspace may spend 32
 module evaluations per module it holds, at least 256. Three environments calling 25 modules
