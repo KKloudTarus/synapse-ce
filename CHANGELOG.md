@@ -331,6 +331,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A CSAF import that leaves packages out no longer reads as complete (#1988).** `sync-advisories --csaf` ended with
+  `status: complete` although packages of Red Hat Enterprise Linux did not reach the catalog. It now ends with
+  `status: partial`. The warning also covers affected packages without a version, packages that are not affected on
+  every architecture, RHEL 10 EUS platforms, and platforms or packages without an identity. It no longer lists packages that no
+  vulnerability names as affected or fixed. A vulnerability without a CVE counts as skipped. The exit code stays the
+  same.
 - **Advisory text can no longer add lines to the import output.** `sync-advisories` prints names from the documents
   without control and formatting characters.
 - **Engagement lists refresh while scans are waiting or executing.** Queued and retried scans now move

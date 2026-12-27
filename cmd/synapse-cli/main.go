@@ -1663,7 +1663,8 @@ func syncAdvisories(args []string) error {
 	if err != nil {
 		return fmt.Errorf("ingest from %s: %s", src, printable(err.Error())) // it can quote a document
 	}
-	fmt.Println(advisorySyncSummary(stats.Ingested-outcomes.skipped, stats.Skipped, outcomes.skipped, outcomes.displaced, src))
+	unassociated := isCSAF && !csafFeed.Coverage().Empty()
+	fmt.Println(advisorySyncSummary(stats.Ingested-outcomes.skipped, stats.Skipped, outcomes.skipped, outcomes.displaced, unassociated, src))
 	if isCSAF {
 		writeCSAFDeliverySummary(os.Stdout, csafFeed.Delivery(), outcomes)
 		writeCSAFCoverageWarning(os.Stderr, csafFeed.Coverage())

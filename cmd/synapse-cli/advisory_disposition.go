@@ -35,10 +35,11 @@ func advisoryDisposition(a advisory.Advisory, cause error) string {
 }
 
 // advisorySyncSummary reports the ingest totals. Any skipped or unresolved record makes the status
-// partial, so a run that dropped input never reads as a complete catalog.
-func advisorySyncSummary(ingested, unparseable, unresolved, displaced int, src string) string {
+// partial, so a run that dropped input never reads as a complete catalog. The same holds for unassociated:
+// a CSAF record listed Red Hat packages that did not reach the catalog.
+func advisorySyncSummary(ingested, unparseable, unresolved, displaced int, unassociated bool, src string) string {
 	status := "complete"
-	if unparseable > 0 || unresolved > 0 || displaced > 0 {
+	if unparseable > 0 || unresolved > 0 || displaced > 0 || unassociated {
 		status = "partial"
 	}
 	detail := ""

@@ -45,17 +45,30 @@ func rhelStreamFromCPE(cpe string) (major, minor, stream string, ok bool) {
 	return major, minor, stream, true
 }
 
-// rhelUnsupportedPlatformCPE reports whether a CPE names a Red Hat Enterprise Linux platform family that the
-// parser does not associate (for example a future "rhel_*" stream product). Those bindings are accounted for
-// in the coverage report instead of disappearing silently. Unrelated Red Hat products (OpenShift, Ansible, …)
-// are not RHEL platforms and are not reported.
-func rhelUnsupportedPlatformCPE(cpe string) bool {
-	parts, ok := splitPlatformCPE(cpe)
-	if !ok || parts[1] != "redhat" {
-		return false
+// platformCPEProduct returns the vendor and the product of a CPE, in lower case. It also reads a CPE that is too short
+// or too unusual to associate a package with.
+func platformCPEProduct(cpe string) (vendor, product string, ok bool) {
+	s := strings.ToLower(strings.TrimSpace(cpe))
+	rest, found := strings.CutPrefix(s, "cpe:2.3:")
+	if !found {
+		if rest, found = strings.CutPrefix(s, "cpe:/"); !found {
+			return "", "", false
+		}
 	}
-	product := parts[2]
-	return product == "enterprise_linux" || strings.HasPrefix(product, "rhel_") || product == "rhel"
+	parts := strings.Split(rest, ":")
+	if len(parts) < 3 || parts[1] == "" || parts[2] == "" {
+		return "", "", false
+	}
+	return parts[1], parts[2], true
+}
+
+// rhelPlatformProduct reports whether a CPE product is a Red Hat Enterprise Linux platform, such as "enterprise_linux",
+// "enterprise_linux_eus" or "rhel_els". A binding to one that the parser does not associate is accounted for in the
+// coverage report instead of disappearing silently. Unrelated Red Hat products (OpenShift, Ansible, …) are not RHEL
+// platforms and are not reported.
+func rhelPlatformProduct(vendor, product string) bool {
+	return vendor == "redhat" && (product == "enterprise_linux" || product == "rhel" ||
+		strings.HasPrefix(product, "enterprise_linux_") || strings.HasPrefix(product, "rhel_"))
 }
 
 // splitPlatformCPE strips the CPE 2.2 URI or 2.3 formatted-string prefix and returns the
@@ -111,6 +124,12 @@ const (
 	CSAFReasonStreamMinor         = "release stream does not name one minor release"
 	CSAFReasonModularPackage      = "modular package stream"
 	CSAFReasonReleaseMismatch     = "package release does not match the platform major"
+	CSAFReasonNoVersion           = "affected or fixed package without a usable version"
+	CSAFReasonNotAffectedVariant  = "package that is also listed as not affected"
+	CSAFReasonBlockedFix          = "package with another build whose fix has no usable version"
+	CSAFReasonRangeEnd            = "package listed as first or last affected"
+	CSAFReasonNoPlatformCPE       = "platform without a usable CPE"
+	CSAFReasonNoPURL              = "package without a usable package URL"
 )
 
 // Coverage bounds. A real vendor feed can name thousands of bindings, so the report keeps a bounded number of
@@ -122,9 +141,11 @@ const (
 	maxCSAFCoverageBindingsPerKey = 1024
 )
 
-// CSAFCoverage accounts for the Red Hat package bindings a CSAF input names but the parser could not turn
-// into a matchable (ecosystem, package) association. It counts DISTINCT bindings (composite product ids), so
-// replaying a document, or reading the same documents in another order, yields the same report.
+// CSAFCoverage accounts for the Red Hat package bindings that a vulnerability of a CSAF input lists as affected
+// or fixed, but that the parser could not turn into a matchable (ecosystem, package) association. Bindings to
+// platforms other than Red Hat Enterprise Linux are out of scope and not listed. It counts DISTINCT bindings
+// (composite product ids), so replaying a document, or reading the same documents in another order, yields the
+// same report.
 type CSAFCoverage struct {
 	Unresolved []CSAFUnresolvedPlatform
 	// EntriesTruncated is set once more than maxCSAFCoverageEntries distinct platform/reason entries were
@@ -180,8 +201,9 @@ func (h *bindingMaxHeap) Pop() any {
 	return last
 }
 
-// BindingCount is the number of distinct unresolved bindings across the retained entries. It is a
-// lower bound when Truncated reports true.
+// BindingCount is the number of unresolved bindings across the retained entries. A binding that different
+// vulnerabilities leave out for different reasons counts once for each. It is a lower bound when Truncated
+// reports true.
 func (c CSAFCoverage) BindingCount() int {
 	total := 0
 	for _, entry := range c.Unresolved {
@@ -306,25 +328,24 @@ func (c *CSAFCoverage) publish() {
 	c.Unresolved = out
 }
 
-// csafRPMCoverage walks a document's default_component_of relationships and records every Red Hat rpm binding
-// whose platform or package identity could not be associated, with the reason. Source products and bindings to
-// non-RHEL platforms are not coverage gaps and are not recorded.
-func csafRPMCoverage(cpeByProduct, purlByProduct, nameByProduct map[string]string, rels map[string]csafRel) CSAFCoverage {
-	var coverage CSAFCoverage
-	ids := make([]string, 0, len(rels))
-	for id := range rels {
-		ids = append(ids, id)
+// recordBinding records the binding with the composite product id, unless its package is of another type or vendor.
+// A platform and a package that the document both leaves without an identity could be anything, so they are not
+// recorded either.
+func (c *CSAFCoverage) recordBinding(productID, reason string, rels map[string]csafRel, cpeByProduct, purlByProduct map[string]string) {
+	rel := rels[productID]
+	purl, cpe := strings.ToLower(purlByProduct[rel.pkgRef]), strings.TrimSpace(cpeByProduct[rel.platformRef])
+	if purl == "" && cpe == "" {
+		return
 	}
-	sort.Strings(ids)
-	for _, id := range ids {
-		rel := rels[id]
-		if !strings.HasPrefix(purlByProduct[rel.pkgRef], "pkg:rpm/redhat/") {
-			continue
+	path, isPURL := strings.CutPrefix(purl, "pkg:")
+	if kind, name, ok := strings.Cut(strings.TrimLeft(path, "/"), "/"); ok && isPURL {
+		if end := strings.IndexAny(name, "@?#"); end >= 0 {
+			name = name[:end]
 		}
-		if _, reason := classifyRPMProduct(purlByProduct, cpeByProduct, nameByProduct, rels, id); reason != "" {
-			coverage.record(rel.platformRef, strings.TrimSpace(cpeByProduct[rel.platformRef]), reason, id)
+		vendor, _, hasVendor := strings.Cut(name, "/")
+		if kind != "rpm" || hasVendor && vendor != "redhat" {
+			return
 		}
 	}
-	coverage.publish()
-	return coverage
+	c.record(rel.platformRef, cpe, reason, productID)
 }

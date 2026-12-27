@@ -49,7 +49,8 @@ var _ ports.AdvisoryFeed = (*CSAFDirFeed)(nil)
 
 // Each walks the directory, parses every *.json CSAF document via ParseCSAF, and invokes fn for each
 // advisory that resolved to at least one matchable package and differs from the latest delivery of its id. It returns the total skipped
-// (unparseable/oversized/unreadable FILES + inert advisories with no resolvable package) and a fatal error.
+// (unparseable/oversized/unreadable FILES + vulnerabilities without a CVE + inert advisories with no resolvable
+// package) and a fatal error.
 func (f *CSAFDirFeed) Each(ctx context.Context, fn func(a advisory.Advisory) error) (int, error) {
 	f.coverage = CSAFCoverage{}
 	f.delivery = CSAFDelivery{}
@@ -60,10 +61,11 @@ func (f *CSAFDirFeed) Each(ctx context.Context, fn func(a advisory.Advisory) err
 	// which revision it accepts.
 	latest := map[string][sha256.Size]byte{}
 	parse := func(data []byte) ([]advisory.Advisory, error) {
-		advisories, coverage, err := ParseCSAFWithCoverage(data)
+		advisories, coverage, withoutCVE, err := parseCSAFDocument(data, false)
 		if err != nil {
 			return nil, err
 		}
+		inert += withoutCVE
 		f.coverage.Merge(coverage)
 		return advisories, nil
 	}

@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -34,24 +35,25 @@ func ParseCSAF(data []byte) ([]advisory.Advisory, error) {
 }
 
 // ParseCSAFWithCoverage is ParseCSAF plus an account of the Red Hat package bindings the document names but
-// the parser could not associate (an unsupported platform stream, a stream without one minor release, a
-// modular package, a release that contradicts its platform). The advisories are identical to ParseCSAF's.
+// the parser could not associate, see CSAFCoverage. The advisories are identical to ParseCSAF's.
 func ParseCSAFWithCoverage(data []byte) ([]advisory.Advisory, CSAFCoverage, error) {
-	return parseCSAFDocument(data, false)
+	advisories, coverage, _, err := parseCSAFDocument(data, false)
+	return advisories, coverage, err
 }
 
 // parseCSAF keeps unbounded Red Hat RPM product status scoped to a complete source snapshot. A streaming
 // document is not evidence that a later document will not close that range, so it must not emit one.
 func parseCSAF(data []byte, allowUnboundedRPM bool) ([]advisory.Advisory, error) {
-	advisories, _, err := parseCSAFDocument(data, allowUnboundedRPM)
+	advisories, _, _, err := parseCSAFDocument(data, allowUnboundedRPM)
 	return advisories, err
 }
 
-func parseCSAFDocument(data []byte, allowUnboundedRPM bool) ([]advisory.Advisory, CSAFCoverage, error) {
+// parseCSAFDocument also returns how many vulnerabilities it left out because they have no CVE.
+func parseCSAFDocument(data []byte, allowUnboundedRPM bool) (out []advisory.Advisory, coverage CSAFCoverage, withoutCVE int, err error) {
 	if len(data) > maxAdvisoryBytes {
 		// Self-protect even when called directly: the exported parser invites callers that bypass the feed's
 		// per-file cap (limits.go), so a single CSAF document must fit the same byte budget here too.
-		return nil, CSAFCoverage{}, fmt.Errorf("%w: CSAF document exceeds %d bytes", shared.ErrValidation, maxAdvisoryBytes)
+		return nil, CSAFCoverage{}, 0, fmt.Errorf("%w: CSAF document exceeds %d bytes", shared.ErrValidation, maxAdvisoryBytes)
 	}
 	// Decode-time recursion over the self-referential branches tree is bounded by encoding/json's internal
 	// nesting limit (Go >=1.19 returns an error rather than overflowing the stack); maxBranchDepth below
@@ -59,29 +61,30 @@ func parseCSAFDocument(data []byte, allowUnboundedRPM bool) ([]advisory.Advisory
 	// decode-depth bound, or this fail-closed property is lost.
 	var doc csafDoc
 	if err := json.Unmarshal(data, &doc); err != nil {
-		return nil, CSAFCoverage{}, fmt.Errorf("parse CSAF advisory: %w", err)
+		return nil, CSAFCoverage{}, 0, fmt.Errorf("parse CSAF advisory: %w", err)
 	}
 	cpeByProduct := doc.ProductTree.cpeByProductID()
 	purlByProduct := doc.ProductTree.purlByProductID()
 	nameByProduct := doc.ProductTree.nameByProductID()
 	rels := doc.ProductTree.relationshipsByProductID()
-	coverage := csafRPMCoverage(cpeByProduct, purlByProduct, nameByProduct, rels)
-	out := make([]advisory.Advisory, 0, len(doc.Vulnerabilities))
+	out = make([]advisory.Advisory, 0, len(doc.Vulnerabilities))
 	for _, v := range doc.Vulnerabilities {
 		id := strings.TrimSpace(v.CVE)
 		if id == "" {
+			withoutCVE++
 			continue // no CVE → no stable store key (slice 1; vuln.ids fallback is a later refinement)
 		}
 		adv := advisory.Advisory{
 			ID:       id,
 			Aliases:  v.aliases(),
 			Summary:  firstNonEmpty(v.Title, doc.Document.Title),
-			Affected: v.affected(cpeByProduct, purlByProduct, nameByProduct, rels, allowUnboundedRPM),
+			Affected: v.affected(cpeByProduct, purlByProduct, nameByProduct, rels, allowUnboundedRPM, &coverage),
 		}
 		adv.CVSSVector, adv.CVSSScore = v.cvss()
 		out = append(out, adv)
 	}
-	return out, coverage, nil
+	coverage.publish()
+	return out, coverage, withoutCVE, nil
 }
 
 var csafSnapshotCVEPattern = regexp.MustCompile(`^CVE-[0-9]{4}-[0-9]{4,}$`)
@@ -344,6 +347,8 @@ type csafVulnDoc struct {
 	} `json:"scores"`
 	ProductStatus struct {
 		KnownAffected    []string `json:"known_affected"`
+		FirstAffected    []string `json:"first_affected"`
+		LastAffected     []string `json:"last_affected"`
 		KnownNotAffected []string `json:"known_not_affected"`
 		Fixed            []string `json:"fixed"`
 		FirstFixed       []string `json:"first_fixed"`
@@ -427,8 +432,10 @@ type affectedAccum struct {
 //     variant-specific for that package, which the arch-less key cannot represent, so emitting any range would
 //     risk flagging the not-affected arch. Dropping is a miss on that (rare) package, never a false positive.
 //
+// Each Red Hat rpm binding that the vulnerability lists as affected or fixed ends up in the result or in coverage.
+//
 // Deterministic (sorted).
-func (v csafVulnDoc) affected(cpeByProduct, purlByProduct, nameByProduct map[string]string, rels map[string]csafRel, allowUnboundedRPM bool) []advisory.AffectedPackage {
+func (v csafVulnDoc) affected(cpeByProduct, purlByProduct, nameByProduct map[string]string, rels map[string]csafRel, allowUnboundedRPM bool, coverage *CSAFCoverage) []advisory.AffectedPackage {
 	groups := map[string]*affectedAccum{}
 	key := func(eco, pkg string) string { return eco + "\x00" + pkg }
 	getGroup := func(eco, pkg string, distro bool) *affectedAccum {
@@ -438,6 +445,28 @@ func (v csafVulnDoc) affected(cpeByProduct, purlByProduct, nameByProduct map[str
 			groups[key(eco, pkg)] = g
 		}
 		return g
+	}
+	type listedBinding struct{ productID, group, majorGroup, reason string }
+	var listed []listedBinding // accounted for once the result is known
+	// classify resolves a listed product and accounts for one that cannot contribute a range. The status is the
+	// reason if the product could, but its status does not.
+	classify := func(productID, status string) (rpmProductBinding, bool) {
+		binding, reason := classifyRPMProduct(purlByProduct, cpeByProduct, nameByProduct, rels, productID)
+		if reason != "" {
+			coverage.recordBinding(productID, reason, rels, cpeByProduct, purlByProduct)
+		} else if binding.kind != 0 {
+			switch {
+			case status != "":
+				reason = status
+			case binding.kind == rpmProductBounded:
+				reason = CSAFReasonBlockedFix
+			default:
+				reason = CSAFReasonNoVersion
+			}
+			listed = append(listed, listedBinding{productID, key(binding.ecosystem, binding.pkg),
+				key(rhelMajorEcosystem(binding.ecosystem), binding.pkg), reason})
+		}
+		return binding, binding.kind != 0
 	}
 	// Package-level matching cannot preserve architecture or repository variants. Any explicit negative for a
 	// resolved binary package therefore removes that coarse package binding rather than risking a false positive.
@@ -465,7 +494,7 @@ func (v csafVulnDoc) affected(cpeByProduct, purlByProduct, nameByProduct map[str
 			}
 			continue
 		}
-		if binding, ok := resolveRPMProduct(purlByProduct, cpeByProduct, nameByProduct, rels, pid); ok {
+		if binding, ok := classify(pid, ""); ok {
 			switch binding.kind {
 			case rpmProductOpen:
 				// Red Hat's binary-aware VEX deliberately omits the version for an affected binary product when no
@@ -492,6 +521,10 @@ func (v csafVulnDoc) affected(cpeByProduct, purlByProduct, nameByProduct map[str
 			getGroup(eco, pkg, false).versions[ver] = true
 		}
 	}
+	for _, pid := range append(slices.Clone(v.ProductStatus.FirstAffected), v.ProductStatus.LastAffected...) {
+		// These name one end of a range whose other end the document may not give, so they contribute none.
+		classify(pid, CSAFReasonRangeEnd)
+	}
 	for _, pid := range v.fixedProductIDs() {
 		if eco, pkg, ver, ok := resolveProductCPE(cpeByProduct, pid); ok {
 			if ver == "" || ver == "*" || ver == "-" {
@@ -502,7 +535,7 @@ func (v csafVulnDoc) affected(cpeByProduct, purlByProduct, nameByProduct map[str
 			}
 			continue
 		}
-		if binding, ok := resolveRPMProduct(purlByProduct, cpeByProduct, nameByProduct, rels, pid); ok {
+		if binding, ok := classify(pid, ""); ok {
 			if binding.kind != rpmProductBounded {
 				blockedFixed[key(binding.ecosystem, binding.pkg)] = true
 				continue
@@ -524,6 +557,7 @@ func (v csafVulnDoc) affected(cpeByProduct, purlByProduct, nameByProduct map[str
 	}
 
 	out := make([]advisory.AffectedPackage, 0, len(groups))
+	emitted := make(map[string]bool, len(groups))
 	for _, g := range groups {
 		groupKey := key(g.ecosystem, g.pkg)
 		majorKey := key(rhelMajorEcosystem(g.ecosystem), g.pkg)
@@ -560,6 +594,16 @@ func (v csafVulnDoc) affected(cpeByProduct, purlByProduct, nameByProduct map[str
 			continue
 		}
 		out = append(out, ap)
+		emitted[groupKey] = true
+	}
+	for _, binding := range listed {
+		switch {
+		case emitted[binding.group]:
+			continue
+		case notAffected[binding.group] || notAffected[binding.majorGroup]:
+			binding.reason = CSAFReasonNotAffectedVariant
+		}
+		coverage.recordBinding(binding.productID, binding.reason, rels, cpeByProduct, purlByProduct)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Ecosystem != out[j].Ecosystem {
@@ -616,12 +660,17 @@ func resolveRPMProduct(purlByProduct, cpeByProduct, nameByProduct map[string]str
 
 // classifyRPMProduct resolves a composite product_id like resolveRPMProduct and also explains a binding it
 // cannot use: a zero-kind binding was not associated at all, and a rpmProductUnsupportedVersion binding names
-// a package whose EVR cannot bound a range. The reason is empty when the binding is usable, or when it is not
-// a coverage gap (a source product, or a platform that is not Red Hat Enterprise Linux).
+// a package whose EVR cannot bound a range. The reason is empty when the binding is usable, when it is not a
+// coverage gap (a source product, or a platform that is not Red Hat Enterprise Linux), or when only the other
+// products of the vulnerability tell whether it is one (a package without a version).
 func classifyRPMProduct(purlByProduct, cpeByProduct, nameByProduct map[string]string, rels map[string]csafRel, productID string) (rpmProductBinding, string) {
 	rel, found := rels[productID]
 	if !found {
 		return rpmProductBinding{}, "" // only relationship-bound composites carry both package and platform
+	}
+	purl := purlByProduct[rel.pkgRef]
+	if sourceRPM(rel.pkgRef, purl) {
+		return rpmProductBinding{}, ""
 	}
 	platformCPE := cpeByProduct[rel.platformRef]
 	platformName := nameByProduct[rel.platformRef]
@@ -638,17 +687,21 @@ func classifyRPMProduct(purlByProduct, cpeByProduct, nameByProduct map[string]st
 		}
 		major, ecosystem, soundOpenScope = streamMajor, streamEcosystem, true
 	} else {
-		if rhelUnsupportedPlatformCPE(platformCPE) {
+		vendor, product, ok := platformCPEProduct(platformCPE)
+		if !ok {
+			return rpmProductBinding{}, CSAFReasonNoPlatformCPE
+		}
+		if rhelPlatformProduct(vendor, product) {
 			return rpmProductBinding{}, CSAFReasonUnsupportedPlatform
 		}
 		return rpmProductBinding{}, ""
 	}
-	name, evr, kind, ok := redHatRPMPurl(rel.pkgRef, purlByProduct[rel.pkgRef])
+	name, evr, kind, ok := redHatRPMPurl(rel.pkgRef, purl)
 	if !ok {
 		if strings.Contains(rel.pkgRef, "::") {
 			return rpmProductBinding{}, CSAFReasonModularPackage
 		}
-		return rpmProductBinding{}, ""
+		return rpmProductBinding{}, CSAFReasonNoPURL
 	}
 	reason := ""
 	if kind == rpmProductOpen && !soundOpenScope {
@@ -674,6 +727,15 @@ func classifyRPMProduct(purlByProduct, cpeByProduct, nameByProduct map[string]st
 		}
 	}
 	return rpmProductBinding{ecosystem: ecosystem, pkg: name, evr: evr, kind: kind}, reason
+}
+
+// sourceRPM reports whether a product is a source package, which describes no installed binary. The product id
+// decides only if the package URL does not name an architecture.
+func sourceRPM(productID, purl string) bool {
+	if arch := strings.TrimSpace(decodePURLSegment(purlQualifier(purl, "arch"))); arch != "" {
+		return strings.EqualFold(arch, "src")
+	}
+	return purlQualifier(purl, "upstream") == "" && strings.HasSuffix(strings.ToLower(strings.TrimSpace(productID)), ".src")
 }
 
 func redHatRPMPurl(productID, purl string) (name, evr string, kind rpmProductKind, ok bool) {
