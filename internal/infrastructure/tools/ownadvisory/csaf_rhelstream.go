@@ -7,16 +7,21 @@ import (
 )
 
 // rhelReleaseStreamProducts maps the Red Hat CPE products that name a fixed-minor support stream of RHEL to a
-// short stream label. Extended Update Support (rhel_eus), Advanced and Telecommunications Update Support
-// (rhel_aus, rhel_tus), Update Services for SAP Solutions (rhel_e4s) and EUS Long-Life (rhel_eus_long_life)
-// all keep shipping fixes for ONE minor release after the main line has moved on, so their package EVRs
-// ("...el9_4") belong to that minor and to no other.
+// short stream label. All of them keep shipping fixes for ONE minor release after the main line has moved on, so
+// their package EVRs ("...el9_4") belong to that minor and to no other. RHEL 10 has its own product names. The
+// list follows https://security.access.redhat.com/data/metrics/repository-to-cpe.json.
 var rhelReleaseStreamProducts = map[string]string{
-	"rhel_eus":           "EUS",
-	"rhel_aus":           "AUS",
-	"rhel_tus":           "TUS",
-	"rhel_e4s":           "E4S",
-	"rhel_eus_long_life": "EUS Long-Life",
+	"rhel_eus":             "EUS",
+	"rhel_aus":             "AUS",
+	"rhel_tus":             "TUS",
+	"rhel_e4s":             "E4S",
+	"rhel_e6s":             "E6S",
+	"rhel_eus_long_life":   "EUS Long-Life",
+	"enterprise_linux_eus": "EUS",
+	"enterprise_linux_aus": "AUS",
+	"enterprise_linux_e2s": "E2S",
+	"enterprise_linux_e4s": "E4S",
+	"enterprise_linux_e6s": "E6S",
 }
 
 // rhelStreamFromCPE recognises a Red Hat release-stream platform CPE ("cpe:/o:redhat:rhel_eus:9.4::baseos",
@@ -24,7 +29,7 @@ var rhelReleaseStreamProducts = map[string]string{
 // when the CPE carries only a major), and the stream label. Any other product returns ok=false.
 func rhelStreamFromCPE(cpe string) (major, minor, stream string, ok bool) {
 	parts, ok := splitPlatformCPE(cpe)
-	if !ok || parts[1] != "redhat" {
+	if !ok || (parts[0] != "o" && parts[0] != "a") || parts[1] != "redhat" {
 		return "", "", "", false
 	}
 	stream, known := rhelReleaseStreamProducts[parts[2]]
@@ -63,7 +68,7 @@ func platformCPEProduct(cpe string) (vendor, product string, ok bool) {
 }
 
 // rhelPlatformProduct reports whether a CPE product is a Red Hat Enterprise Linux platform, such as "enterprise_linux",
-// "enterprise_linux_eus" or "rhel_els". A binding to one that the parser does not associate is accounted for in the
+// "enterprise_linux_nvidia" or "rhel_els". A binding to one that the parser does not associate is accounted for in the
 // coverage report instead of disappearing silently. Unrelated Red Hat products (OpenShift, Ansible, …) are not RHEL
 // platforms and are not reported.
 func rhelPlatformProduct(vendor, product string) bool {

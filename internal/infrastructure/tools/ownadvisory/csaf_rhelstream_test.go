@@ -225,6 +225,53 @@ func TestScanRedHatEUSNeighbourStreamNeverInherits(t *testing.T) {
 	}
 }
 
+// The platforms carry the ids, names and CPEs that Red Hat publishes for RHEL 10. The EUS platform ids end in E2S.
+func TestScanRHEL10UpdateStreams(t *testing.T) {
+	advs, coverage, err := ParseCSAFWithCoverage([]byte(`{"product_tree":{"full_product_names":[
+		{"product_id":"AppStream-10.0.Z.E2S","name":"Red Hat Enterprise Linux AppStream EUS (v. 10.0)","product_identification_helper":{"cpe":"cpe:/o:redhat:enterprise_linux_eus:10.0"}},
+		{"product_id":"AppStream-10.2.Z.E2S","name":"Red Hat Enterprise Linux AppStream EUS (v.10.2)","product_identification_helper":{"cpe":"cpe:/o:redhat:enterprise_linux_eus:10.2"}},
+		{"product_id":"firefox-10.0","product_identification_helper":{"purl":"pkg:rpm/redhat/firefox@153.8.0-1.el10_0?arch=x86_64"}},
+		{"product_id":"firefox-10.2","product_identification_helper":{"purl":"pkg:rpm/redhat/firefox@153.7.0-1.el10_2?arch=x86_64"}}],
+		"relationships":[
+		{"category":"default_component_of","product_reference":"firefox-10.0","relates_to_product_reference":"AppStream-10.0.Z.E2S","full_product_name":{"product_id":"a"}},
+		{"category":"default_component_of","product_reference":"firefox-10.2","relates_to_product_reference":"AppStream-10.2.Z.E2S","full_product_name":{"product_id":"b"}}]},
+		"vulnerabilities":[{"cve":"CVE-2099-10010","product_status":{"fixed":["a","b"]}}]}`))
+	if err != nil || !coverage.Empty() {
+		t.Fatalf("coverage %+v, error %v", coverage.Unresolved, err)
+	}
+	if got, want := associationsOf(advs), []eusAssociation{
+		{cve: "CVE-2099-10010", ecosystem: "Red Hat:10.0", pkg: "firefox", fixed: "0:153.8.0-1.el10_0"},
+		{cve: "CVE-2099-10010", ecosystem: "Red Hat:10.2", pkg: "firefox", fixed: "0:153.7.0-1.el10_2"},
+	}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("associations:\n got %+v\nwant %+v", got, want)
+	}
+	store := memStore{byKey: map[string][]advisory.Advisory{}}
+	for _, affected := range advs[0].Affected {
+		store.byKey[affected.Ecosystem+"|"+affected.Package] = advs
+	}
+	for _, tc := range []struct{ release, version, fixed string }{
+		{release: "10.0", version: "153.7.0-1.el10_0", fixed: "0:153.8.0-1.el10_0"},
+		{release: "10.0", version: "153.8.0-1.el10_0"},
+		{release: "10.2", version: "153.6.0-1.el10_2", fixed: "0:153.7.0-1.el10_2"},
+		{release: "10.2", version: "153.7.0-1.el10_2"},
+		{release: "10.1", version: "153.6.0-1.el10_1"},
+		{release: "10.3", version: "153.6.0-1.el10_3"},
+	} {
+		component := sbom.Component{Name: "firefox", Version: tc.version, PURL: "pkg:rpm/rhel/firefox@" + tc.version + "?arch=x86_64&distro=rhel-" + tc.release}
+		raws, err := New(store).Scan(context.Background(), &sbom.SBOM{Components: []sbom.Component{component}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.fixed == "" {
+			if len(raws) != 0 {
+				t.Errorf("RHEL %s, %s: findings %+v, want none", tc.release, tc.version, raws)
+			}
+		} else if len(raws) != 1 || raws[0].FixedVersion != tc.fixed {
+			t.Errorf("RHEL %s, %s: findings %+v, want the fix %q", tc.release, tc.version, raws, tc.fixed)
+		}
+	}
+}
+
 // TestCSAFRedHatEUSReplayIsOrderAndDuplicateStable replays the EUS documents shuffled and duplicated, both as
 // a complete snapshot and through the directory feed, and checks identical associations, counts and coverage.
 // The feed run compares what it actually delivered, without deduplicating in the test. For identical copies
@@ -377,6 +424,24 @@ func TestCSAFDirFeedCoverageResetsBetweenRuns(t *testing.T) {
 	}
 }
 
+func TestRHELStreamRejectsHardware(t *testing.T) {
+	doc := releaseDocument("https://vendor.example", "RHSA-1", "10", "2", "1-1.el10_2")
+	for _, cpe := range []string{
+		"cpe:/h:redhat:enterprise_linux_eus:10.2",
+		"cpe:2.3:h:redhat:enterprise_linux_eus:10.2:*:*:*:*:*:*:*",
+	} {
+		data := strings.Replace(doc, "cpe:/o:redhat:rhel_eus:10.2::baseos", cpe, 1)
+		advs, coverage, err := ParseCSAFWithCoverage([]byte(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(advs) != 1 || len(advs[0].Affected) != 0 || coverage.BindingCount() != 1 ||
+			len(coverage.Unresolved) != 1 || coverage.Unresolved[0].Reason != CSAFReasonUnsupportedPlatform {
+			t.Errorf("%s: associations %v, unresolved %v", cpe, associationsOf(advs), coverage.Unresolved)
+		}
+	}
+}
+
 func TestRHELStreamFromCPE(t *testing.T) {
 	for _, tc := range []struct {
 		cpe, major, minor, stream string
@@ -389,6 +454,16 @@ func TestRHELStreamFromCPE(t *testing.T) {
 		{cpe: "cpe:/o:redhat:rhel_tus:8.8::baseos", major: "8", minor: "8", stream: "TUS", ok: true},
 		{cpe: "cpe:/o:redhat:rhel_eus_long_life:8.4::baseos", major: "8", minor: "4", stream: "EUS Long-Life", ok: true},
 		{cpe: "cpe:/o:redhat:rhel_eus:9::baseos", major: "9", stream: "EUS", ok: true},
+		{cpe: "cpe:/o:redhat:rhel_e6s:9.10::baseos", major: "9", minor: "10", stream: "E6S", ok: true},
+		{cpe: "cpe:/o:redhat:enterprise_linux_eus:10.0", major: "10", minor: "0", stream: "EUS", ok: true},
+		{cpe: "cpe:2.3:a:redhat:enterprise_linux_eus:10.2:*:appstream:*:*:*:*:*", major: "10", minor: "2", stream: "EUS", ok: true},
+		{cpe: "cpe:2.3:*:redhat:enterprise_linux_eus:10.2:*:*:*:*:*:*:*"},
+		{cpe: "cpe:/o:redhat:enterprise_linux_aus:10.2", major: "10", minor: "2", stream: "AUS", ok: true},
+		{cpe: "cpe:/o:redhat:enterprise_linux_e2s:10.4", major: "10", minor: "4", stream: "E2S", ok: true},
+		{cpe: "cpe:/o:redhat:enterprise_linux_e4s:10.2", major: "10", minor: "2", stream: "E4S", ok: true},
+		{cpe: "cpe:/o:redhat:enterprise_linux_e6s:10.4", major: "10", minor: "4", stream: "E6S", ok: true},
+		{cpe: "cpe:/a:redhat:enterprise_linux_ai:3.5::el9"},
+		{cpe: "cpe:/a:redhat:enterprise_linux_nvidia:10.2::el10"},
 		{cpe: "cpe:/o:redhat:enterprise_linux:9::baseos"},
 		{cpe: "cpe:/o:redhat:rhel_els:7"},
 		{cpe: "cpe:/o:redhat:rhel_eus:*::baseos"},

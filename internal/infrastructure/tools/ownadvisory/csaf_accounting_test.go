@@ -22,7 +22,7 @@ func writeAccountingDocument(t *testing.T, vulnerabilities map[string]csafStatus
 	platforms := map[string]string{
 		"BaseOS-9.4.0.Z.EUS":        "cpe:/o:redhat:rhel_eus:9.4::baseos",
 		"red_hat_linux_9":           "cpe:/o:redhat:enterprise_linux:9",
-		"BaseOS-10.0.Z.EUS":         "cpe:/o:redhat:enterprise_linux_eus:10.0",
+		"NVIDIA-10.2.Z":             "cpe:/a:redhat:enterprise_linux_nvidia:10.2::el10",
 		"red_hat_linux":             "cpe:/o:RedHat:enterprise_linux",
 		"7Server-ELS":               "cpe:/o:redhat:rhel_els:7",
 		"platform-with-a-bad-cpe":   "redhat 9",
@@ -165,7 +165,7 @@ func TestCSAFImportAccountsForEachListedPackage(t *testing.T) {
 			packages:        "openssl",
 		},
 		"platform of another stream": {
-			vulnerabilities: map[string]csafStatus{"CVE-2099-1": {"fixed": {openssl, "BaseOS-10.0.Z.EUS:libs-1-1.el9_4.x86_64"}}},
+			vulnerabilities: map[string]csafStatus{"CVE-2099-1": {"fixed": {openssl, "NVIDIA-10.2.Z:libs-1-1.el9_4.x86_64"}}},
 			packages:        "openssl", reasons: []string{CSAFReasonUnsupportedPlatform},
 		},
 		"platform without a version": {
