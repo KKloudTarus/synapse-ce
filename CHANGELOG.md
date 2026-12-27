@@ -331,6 +331,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A replaced vulnerability sync no longer writes to the catalog (#2674).** The scheduler replaces a run without
+  progress for `SYNAPSE_VULNERABILITY_SCHEDULER_STALE_AFTER`, but the worker of that run could still be active after a
+  long download. It could then write an older advisory over a newer one. PostgreSQL now refuses the records of
+  a streaming run that has ended. A run that is writing at that moment is not replaced.
 - **A CSAF import that leaves packages out no longer reads as complete (#1988).** `sync-advisories --csaf` ended with
   `status: complete` although packages of Red Hat Enterprise Linux did not reach the catalog. It now ends with
   `status: partial`. The warning also covers affected packages without a version, packages that are not affected on
