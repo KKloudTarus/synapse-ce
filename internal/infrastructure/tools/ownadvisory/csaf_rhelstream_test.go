@@ -424,6 +424,24 @@ func TestCSAFDirFeedCoverageResetsBetweenRuns(t *testing.T) {
 	}
 }
 
+func TestRHELStreamRejectsHardware(t *testing.T) {
+	doc := releaseDocument("https://vendor.example", "RHSA-1", "10", "2", "1-1.el10_2")
+	for _, cpe := range []string{
+		"cpe:/h:redhat:enterprise_linux_eus:10.2",
+		"cpe:2.3:h:redhat:enterprise_linux_eus:10.2:*:*:*:*:*:*:*",
+	} {
+		data := strings.Replace(doc, "cpe:/o:redhat:rhel_eus:10.2::baseos", cpe, 1)
+		advs, coverage, err := ParseCSAFWithCoverage([]byte(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(advs) != 1 || len(advs[0].Affected) != 0 || coverage.BindingCount() != 1 ||
+			len(coverage.Unresolved) != 1 || coverage.Unresolved[0].Reason != CSAFReasonUnsupportedPlatform {
+			t.Errorf("%s: associations %v, unresolved %v", cpe, associationsOf(advs), coverage.Unresolved)
+		}
+	}
+}
+
 func TestRHELStreamFromCPE(t *testing.T) {
 	for _, tc := range []struct {
 		cpe, major, minor, stream string
@@ -438,6 +456,8 @@ func TestRHELStreamFromCPE(t *testing.T) {
 		{cpe: "cpe:/o:redhat:rhel_eus:9::baseos", major: "9", stream: "EUS", ok: true},
 		{cpe: "cpe:/o:redhat:rhel_e6s:9.10::baseos", major: "9", minor: "10", stream: "E6S", ok: true},
 		{cpe: "cpe:/o:redhat:enterprise_linux_eus:10.0", major: "10", minor: "0", stream: "EUS", ok: true},
+		{cpe: "cpe:2.3:a:redhat:enterprise_linux_eus:10.2:*:appstream:*:*:*:*:*", major: "10", minor: "2", stream: "EUS", ok: true},
+		{cpe: "cpe:2.3:*:redhat:enterprise_linux_eus:10.2:*:*:*:*:*:*:*"},
 		{cpe: "cpe:/o:redhat:enterprise_linux_aus:10.2", major: "10", minor: "2", stream: "AUS", ok: true},
 		{cpe: "cpe:/o:redhat:enterprise_linux_e2s:10.4", major: "10", minor: "4", stream: "E2S", ok: true},
 		{cpe: "cpe:/o:redhat:enterprise_linux_e4s:10.2", major: "10", minor: "2", stream: "E4S", ok: true},

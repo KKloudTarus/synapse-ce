@@ -29,7 +29,7 @@ var rhelReleaseStreamProducts = map[string]string{
 // when the CPE carries only a major), and the stream label. Any other product returns ok=false.
 func rhelStreamFromCPE(cpe string) (major, minor, stream string, ok bool) {
 	parts, ok := splitPlatformCPE(cpe)
-	if !ok || parts[1] != "redhat" {
+	if !ok || (parts[0] != "o" && parts[0] != "a") || parts[1] != "redhat" {
 		return "", "", "", false
 	}
 	stream, known := rhelReleaseStreamProducts[parts[2]]
