@@ -331,6 +331,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A value that PostgreSQL refuses no longer ends an advisory import (#2667, #2675).** A NUL character or invalid UTF-8
+  in a title or a reference is replaced, and an alias that has one is left out. A record that has one in its id, a
+  package or a version is skipped and counted. So is a record with an id or an ecosystem over 512 bytes, a package name
+  over 1024 bytes, or a CPE over 2048 bytes, because no index can hold it. This applies to `sync-advisories` and to
+  API-managed sources. An authoritative snapshot with such a record is still refused as a whole.
 - **A CSAF document that lists a CVE twice keeps the packages of every entry (#2666).** The import kept only the last
   entry, and an entry without a usable package removed the others.
 - **A source snapshot no longer removes the packages of other sources (#2668).** When an OVAL or CSAF source published
