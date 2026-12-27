@@ -1,0 +1,13 @@
+{
+  "private": true,
+  "name": "app",
+  "version": "1.0.0",
+  "dependencies": {
+    "fixture-alpha": "1.1.0",
+    "fixture-host": "1.0.0",
+    "fixture-beta": "0.1.7",
+    "fixture-gamma": "3.4.4",
+    "fixture-delta": "0.9.0",
+    "fixture-clean": "1.0.0"
+  }
+}
