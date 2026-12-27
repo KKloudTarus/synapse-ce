@@ -331,6 +331,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A vulnerability source keeps its cadence after a partial sync (#2686).** The worker scheduler counted only succeeded
+  syncs, so a source that leaves out a record on every sync was downloaded again each hour.
 - **A source snapshot no longer removes the packages of other sources (#2668).** When an OVAL or CSAF source published
   its snapshot, an advisory that other sources also describe kept only the packages of the snapshot. It now keeps the
   packages of every source. **Action needed:** synchronize all advisory sources again, and repeat your imports with
