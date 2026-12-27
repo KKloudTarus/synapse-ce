@@ -1,7 +1,11 @@
 # Advisory catalog import and version order
 
-This record compares the catalog import and the version comparators at `8182c72e` with the revision
-that added this directory. Everything runs offline, on synthetic documents.
+The offline comparison uses the same synthetic documents at two revisions.
+
+| Measurement | Git commit |
+| --- | --- |
+| Baseline | `8182c72e08d762566b9170e543f4b4be976db6f8` |
+| Tested revision (Now) | `7d896b0b07b23c9197a345c8e29f3469f5003cf3` |
 
 ## Import
 
@@ -55,13 +59,31 @@ in each local build of its version, as a version specifier does.
 
 ## Check it again
 
+Run these commands from the root of the tested revision with Go dependencies cached. The CLI test needs a local
+PostgreSQL test server and a role that can create and drop its isolated database. Set `SYNAPSE_TEST_DB_DSN` in
+the environment first. Without it, the CLI test skips.
+
 ```sh
-go test ./docs -run TestVersionTableMatchesTheComparators
-SYNAPSE_TEST_DB_DSN=postgres://... go test ./cmd/synapse-cli -run TestAdvisoryCatalogEvidence
+go test -count=1 ./docs -run '^TestVersionTableMatchesTheComparators$'
+go test -count=1 ./internal/infrastructure/tools/ownadvisory -run '^TestCSAFRedHatEUSReconcilesLabeledAssociations$'
+go test -count=1 -v ./cmd/synapse-cli -run '^TestAdvisoryCatalogEvidence$'
 ```
 
-The first test decides each row of the table again. The second imports the documents above three times with
-the built CLI, once in the opposite order, and scans `npm-project`.
+The first test compares all 213 current decisions with the table. The second checks each CVE, release stream,
+package and version bound in the [expected associations](../../../internal/infrastructure/tools/ownadvisory/csaf_rhelstream_test.go).
+For RHEL 9.4, CVE-2099-10001 covers `openssl` and `openssl-libs`, CVE-2099-10002 covers `kernel`,
+CVE-2099-10003 covers `python3.11` and `python3.11-libs`, and CVE-2099-10004 covers `git`. The test checks
+the separate RHEL 9.2 `openssl` fix and the reasons for all three unresolved bindings as well.
+
+The third test imports each feed three times with the built CLI, once in the opposite order, and scans
+`npm-project`. It checks four withheld package versions across three conflicting records and one control finding.
+
+These commands exercise the tested revision only. To check the historical version decisions, use the same
+`versions.csv` and the baseline's `advisory.Affected` with the event construction in
+[the table test](../../docs_advisory_catalog_evidence_test.go). Compare the result with `at_8182c72e`.
+For the historical imports, give the baseline CLI the same two CSAF files in a directory of their own with
+`sync-advisories --csaf`, then import `npm-feed` with `sync-advisories` and scan `npm-project` against that
+catalog. Start with an empty migrated test database for each revision.
 
 ## Limits
 

@@ -81,3 +81,10 @@ func TestAdvisorySyncSummaryStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestAdvisorySyncSummarySourceStaysOnItsLine(t *testing.T) {
+	got := advisorySyncSummary(1, 0, 0, 0, true, "CSAF dir a\r\nb\u2028c")
+	if got != "synapse-cli: ingested 1 advisories, skipped 0 unparseable, 0 conflicting (from CSAF dir abc); status: partial" {
+		t.Errorf("summary: %q", got)
+	}
+}

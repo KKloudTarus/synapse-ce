@@ -47,7 +47,7 @@ func advisorySyncSummary(ingested, unparseable, unresolved, displaced int, unass
 		detail = fmt.Sprintf("; displaced %d previously stored", displaced)
 	}
 	return fmt.Sprintf("synapse-cli: ingested %d advisories, skipped %d unparseable, %d conflicting%s (from %s); status: %s",
-		ingested, unparseable, unresolved, detail, src, status)
+		ingested, unparseable, unresolved, detail, printable(src), status)
 }
 
 func recordIdentities(a advisory.Advisory) []string {

@@ -39,6 +39,9 @@ func writeAccountingDocument(t *testing.T, vulnerabilities map[string]csafStatus
 		"node-20-1.module+el9.4.0.x86_64": "pkg:rpm/redhat/node@20-1.module%2Bel9.4.0?arch=x86_64",
 		"package-without-identity":        "",
 		"package-with-empty-version":      "pkg:rpm/redhat/empty@?arch=x86_64",
+		"vendor-empty":                    "pkg:rpm//libs@1-1.el9_4?arch=x86_64",
+		"vendor-encoded":                  "pkg:rpm/%72edhat/libs@1-1.el9_4?arch=x86_64",
+		"vendor-foreign":                  "pkg:rpm/%73use/libs@1-1.el9_4?arch=x86_64",
 		"package-without-a-vendor":        "pkg:rpm/libs@1-1.el9_4?arch=x86_64",
 		"package-with-a-bad-url":          "libs-1-1.el9_4",
 		"package-with-slashes":            "pkg://rpm/redhat/libs@1-1.el9_4?arch=x86_64",
@@ -185,6 +188,14 @@ func TestCSAFImportAccountsForEachListedPackage(t *testing.T) {
 			vulnerabilities: map[string]csafStatus{"CVE-2099-1": {"fixed": {openssl, eus + "package-with-empty-version"}}},
 			packages:        "openssl", reasons: []string{CSAFReasonNoPURL},
 		},
+		"package URL with empty vendor": {
+			vulnerabilities: map[string]csafStatus{"CVE-2099-1": {"fixed": {openssl, eus + "vendor-empty"}}},
+			packages:        "openssl", reasons: []string{CSAFReasonNoPURL},
+		},
+		"package URL with encoded vendor": {
+			vulnerabilities: map[string]csafStatus{"CVE-2099-1": {"fixed": {openssl, eus + "vendor-encoded"}}},
+			packages:        "openssl", reasons: []string{CSAFReasonNoPURL},
+		},
 		"package URL without a vendor": {
 			vulnerabilities: map[string]csafStatus{"CVE-2099-1": {"fixed": {openssl, eus + "package-without-a-vendor"}}},
 			packages:        "openssl", reasons: []string{CSAFReasonNoPURL},
@@ -212,7 +223,7 @@ func TestCSAFImportAccountsForEachListedPackage(t *testing.T) {
 		},
 		"packages of others": {
 			vulnerabilities: map[string]csafStatus{"CVE-2099-1": {"fixed": {openssl, "9Base-RHOSE-4.16:libs-1-1.el9_4.x86_64",
-				eus + "package-of-another-vendor", "7Server-ELS:package-of-another-type", "platform-without-identity:package-without-identity"}}},
+				eus + "package-of-another-vendor", eus + "vendor-foreign", "7Server-ELS:package-of-another-type", "platform-without-identity:package-without-identity"}}},
 			packages: "openssl",
 		},
 		"vulnerability without a CVE": {

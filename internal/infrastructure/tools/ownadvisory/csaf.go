@@ -6,7 +6,6 @@ import (
 	"net/url"
 	"reflect"
 	"regexp"
-	"slices"
 	"sort"
 	"strings"
 
@@ -436,25 +435,56 @@ type affectedAccum struct {
 //
 // Deterministic (sorted).
 func (v csafVulnDoc) affected(cpeByProduct, purlByProduct, nameByProduct map[string]string, rels map[string]csafRel, allowUnboundedRPM bool, coverage *CSAFCoverage) []advisory.AffectedPackage {
-	groups := map[string]*affectedAccum{}
-	key := func(eco, pkg string) string { return eco + "\x00" + pkg }
+	// Keep references to the original strings instead of copying a potentially
+	// long package name into every key for the same group.
+	type packageKey struct{ ecosystem, pkg string }
+	groups := map[packageKey]*affectedAccum{}
 	getGroup := func(eco, pkg string, distro bool) *affectedAccum {
-		g := groups[key(eco, pkg)]
+		g := groups[packageKey{eco, pkg}]
 		if g == nil {
 			g = &affectedAccum{ecosystem: eco, pkg: pkg, versions: map[string]bool{}, distro: distro}
-			groups[key(eco, pkg)] = g
+			groups[packageKey{eco, pkg}] = g
 		}
 		return g
 	}
-	type listedBinding struct{ productID, group, majorGroup, reason string }
-	var listed []listedBinding // accounted for once the result is known
-	// classify resolves a listed product and accounts for one that cannot contribute a range. The status is the
-	// reason if the product could, but its status does not.
+	// Composite ids can share one relationship. Resolve it once, but retain
+	// each distinct id and reason for the coverage report.
+	type classification struct {
+		binding rpmProductBinding
+		reason  string
+	}
+	// Platforms can also share the same package. Decode the name and
+	// canonical EVR only once even when the relationship keys differ.
+	packages := map[string]csafRPMIdentity{}
+	resolved := map[csafRel]classification{}
+	resolve := func(id string) classification {
+		rel, ok := rels[id]
+		if !ok {
+			return classification{}
+		}
+		result, known := resolved[rel]
+		if !known {
+			pkg, ok := packages[rel.pkgRef]
+			if !ok {
+				purl := purlByProduct[rel.pkgRef]
+				pkg.source = sourceRPM(rel.pkgRef, purl)
+				if !pkg.source {
+					pkg.name, pkg.evr, pkg.kind, _ = redHatRPMPurl(rel.pkgRef, purl)
+					pkg.inScope = csafRPMInScope(purl)
+				}
+				packages[rel.pkgRef] = pkg
+			}
+			result.binding, result.reason = classifyRPMProduct(pkg, cpeByProduct, nameByProduct, rel)
+			resolved[rel] = result
+		}
+		return result
+	}
+	type listedBinding struct{ productID, reason string }
+	listed := map[listedBinding]bool{}
 	classify := func(productID, status string) (rpmProductBinding, bool) {
-		binding, reason := classifyRPMProduct(purlByProduct, cpeByProduct, nameByProduct, rels, productID)
-		if reason != "" {
-			coverage.recordBinding(productID, reason, rels, cpeByProduct, purlByProduct)
-		} else if binding.kind != 0 {
+		result := resolve(productID)
+		binding, reason := result.binding, result.reason
+		if reason == "" && binding.kind != 0 {
 			switch {
 			case status != "":
 				reason = status
@@ -463,22 +493,23 @@ func (v csafVulnDoc) affected(cpeByProduct, purlByProduct, nameByProduct map[str
 			default:
 				reason = CSAFReasonNoVersion
 			}
-			listed = append(listed, listedBinding{productID, key(binding.ecosystem, binding.pkg),
-				key(rhelMajorEcosystem(binding.ecosystem), binding.pkg), reason})
+		}
+		if reason != "" {
+			listed[listedBinding{productID, reason}] = true
 		}
 		return binding, binding.kind != 0
 	}
 	// Package-level matching cannot preserve architecture or repository variants. Any explicit negative for a
 	// resolved binary package therefore removes that coarse package binding rather than risking a false positive.
-	notAffected := map[string]bool{}
+	notAffected := map[packageKey]bool{}
 	for _, pid := range v.ProductStatus.KnownNotAffected {
-		if binding, ok := resolveRPMProduct(purlByProduct, cpeByProduct, nameByProduct, rels, pid); ok {
-			notAffected[key(binding.ecosystem, binding.pkg)] = true
+		if binding := resolve(pid).binding; binding.kind != 0 {
+			notAffected[packageKey{binding.ecosystem, binding.pkg}] = true
 		}
 	}
 	// A fixed state without a usable EVR still proves that an unbounded affected range is stale, but it cannot
 	// supply a sound replacement boundary. Drop that package binding rather than preserving the open range.
-	blockedFixed := map[string]bool{}
+	blockedFixed := map[packageKey]bool{}
 
 	for _, pid := range v.ProductStatus.KnownAffected {
 		if eco, pkg, ver, ok := resolveProductCPE(cpeByProduct, pid); ok {
@@ -521,23 +552,25 @@ func (v csafVulnDoc) affected(cpeByProduct, purlByProduct, nameByProduct map[str
 			getGroup(eco, pkg, false).versions[ver] = true
 		}
 	}
-	for _, pid := range append(slices.Clone(v.ProductStatus.FirstAffected), v.ProductStatus.LastAffected...) {
-		// These name one end of a range whose other end the document may not give, so they contribute none.
-		classify(pid, CSAFReasonRangeEnd)
+	for _, endpoints := range [][]string{v.ProductStatus.FirstAffected, v.ProductStatus.LastAffected} {
+		for _, pid := range endpoints {
+			// These name one end of a range whose other end the document may not give, so they contribute none.
+			classify(pid, CSAFReasonRangeEnd)
+		}
 	}
 	for _, pid := range v.fixedProductIDs() {
 		if eco, pkg, ver, ok := resolveProductCPE(cpeByProduct, pid); ok {
 			if ver == "" || ver == "*" || ver == "-" {
 				continue
 			}
-			if g := groups[key(eco, pkg)]; g != nil && g.fixed == "" {
+			if g := groups[packageKey{eco, pkg}]; g != nil && g.fixed == "" {
 				g.fixed = ver
 			}
 			continue
 		}
 		if binding, ok := classify(pid, ""); ok {
 			if binding.kind != rpmProductBounded {
-				blockedFixed[key(binding.ecosystem, binding.pkg)] = true
+				blockedFixed[packageKey{binding.ecosystem, binding.pkg}] = true
 				continue
 			}
 			g := getGroup(binding.ecosystem, binding.pkg, true) // a fixed-only product means "[0, fixed) affected"
@@ -550,17 +583,17 @@ func (v csafVulnDoc) affected(cpeByProduct, purlByProduct, nameByProduct map[str
 		}
 		if eco, pkg, ver, ok := resolveLanguagePURL(purlByProduct, pid); ok {
 			// The fixed version of a language-ecosystem product named by PURL (mirrors the CPE fixed path).
-			if g := groups[key(eco, pkg)]; g != nil && g.fixed == "" {
+			if g := groups[packageKey{eco, pkg}]; g != nil && g.fixed == "" {
 				g.fixed = ver
 			}
 		}
 	}
 
 	out := make([]advisory.AffectedPackage, 0, len(groups))
-	emitted := make(map[string]bool, len(groups))
+	emitted := make(map[packageKey]bool, len(groups))
 	for _, g := range groups {
-		groupKey := key(g.ecosystem, g.pkg)
-		majorKey := key(rhelMajorEcosystem(g.ecosystem), g.pkg)
+		groupKey := packageKey{g.ecosystem, g.pkg}
+		majorKey := packageKey{rhelMajorEcosystem(g.ecosystem), g.pkg}
 		if g.distro && (notAffected[groupKey] || notAffected[majorKey] || blockedFixed[groupKey] || blockedFixed[majorKey]) {
 			continue
 		}
@@ -596,14 +629,27 @@ func (v csafVulnDoc) affected(cpeByProduct, purlByProduct, nameByProduct map[str
 		out = append(out, ap)
 		emitted[groupKey] = true
 	}
-	for _, binding := range listed {
-		switch {
-		case emitted[binding.group]:
+	for item := range listed {
+		rel := rels[item.productID]
+		// When neither product has an identity the relationship could be anything.
+		cpe := strings.TrimSpace(cpeByProduct[rel.platformRef])
+		if !packages[rel.pkgRef].inScope || cpe == "" && purlByProduct[rel.pkgRef] == "" {
 			continue
-		case notAffected[binding.group] || notAffected[binding.majorGroup]:
-			binding.reason = CSAFReasonNotAffectedVariant
 		}
-		coverage.recordBinding(binding.productID, binding.reason, rels, cpeByProduct, purlByProduct)
+		result := resolved[rel]
+		// An unusable binding has its own reason even if a different build
+		// provided a range for the same package.
+		if result.reason == "" {
+			b := result.binding
+			group := packageKey{b.ecosystem, b.pkg}
+			if emitted[group] {
+				continue
+			}
+			if notAffected[group] || notAffected[packageKey{rhelMajorEcosystem(b.ecosystem), b.pkg}] {
+				item.reason = CSAFReasonNotAffectedVariant
+			}
+		}
+		coverage.record(rel.platformRef, cpe, item.reason, item.productID)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Ecosystem != out[j].Ecosystem {
@@ -653,23 +699,18 @@ type rpmProductBinding struct {
 	kind      rpmProductKind
 }
 
-func resolveRPMProduct(purlByProduct, cpeByProduct, nameByProduct map[string]string, rels map[string]csafRel, productID string) (rpmProductBinding, bool) {
-	binding, _ := classifyRPMProduct(purlByProduct, cpeByProduct, nameByProduct, rels, productID)
-	return binding, binding.kind != 0
+type csafRPMIdentity struct {
+	name, evr string
+	kind      rpmProductKind
+	source    bool
+	inScope   bool // eligible for coverage, independent of matching
 }
 
-// classifyRPMProduct resolves a composite product_id like resolveRPMProduct and also explains a binding it
-// cannot use: a zero-kind binding was not associated at all, and a rpmProductUnsupportedVersion binding names
-// a package whose EVR cannot bound a range. The reason is empty when the binding is usable, when it is not a
-// coverage gap (a source product, or a platform that is not Red Hat Enterprise Linux), or when only the other
-// products of the vulnerability tell whether it is one (a package without a version).
-func classifyRPMProduct(purlByProduct, cpeByProduct, nameByProduct map[string]string, rels map[string]csafRel, productID string) (rpmProductBinding, string) {
-	rel, found := rels[productID]
-	if !found {
-		return rpmProductBinding{}, "" // only relationship-bound composites carry both package and platform
-	}
-	purl := purlByProduct[rel.pkgRef]
-	if sourceRPM(rel.pkgRef, purl) {
+// classifyRPMProduct resolves one package/platform relationship. A zero kind
+// means there is no package association. The reason is empty for usable or
+// out-of-scope products and for gaps only apparent after grouping the builds.
+func classifyRPMProduct(pkg csafRPMIdentity, cpeByProduct, nameByProduct map[string]string, rel csafRel) (rpmProductBinding, string) {
+	if pkg.source {
 		return rpmProductBinding{}, ""
 	}
 	platformCPE := cpeByProduct[rel.platformRef]
@@ -696,8 +737,8 @@ func classifyRPMProduct(purlByProduct, cpeByProduct, nameByProduct map[string]st
 		}
 		return rpmProductBinding{}, ""
 	}
-	name, evr, kind, ok := redHatRPMPurl(rel.pkgRef, purl)
-	if !ok {
+	name, evr, kind := pkg.name, pkg.evr, pkg.kind
+	if kind == 0 {
 		if strings.Contains(rel.pkgRef, "::") {
 			return rpmProductBinding{}, CSAFReasonModularPackage
 		}

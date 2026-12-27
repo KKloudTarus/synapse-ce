@@ -257,7 +257,10 @@ func TestAdvisoryImportErrorStaysOnItsLine(t *testing.T) {
 		t.Skip("builds the CLI")
 	}
 	dsn := offlineScanDSN(t)
-	dir := t.TempDir()
+	dir := filepath.Join(t.TempDir(), "feed\u2028dir")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	document := `{"product_tree":{"full_product_names":[
 		{"product_id":"p","product_identification_helper":{"purl":"pkg:npm/fixture-alpha@1.0.0"}}]},
 		"vulnerabilities":[{"cve":"CVE-2099-1\nsynapse-cli: ingested 9 advisories; status: complete\nx","title":"a\u0000b",
@@ -270,6 +273,9 @@ func TestAdvisoryImportErrorStaysOnItsLine(t *testing.T) {
 		if strings.HasPrefix(line, "synapse-cli: ingested") {
 			t.Errorf("forged line: %q", line)
 		}
+	}
+	if strings.Contains(stderr, "\u2028") {
+		t.Errorf("source contains a line separator: %q", stderr)
 	}
 	if !strings.Contains(stderr, "CVE-2099-1") {
 		t.Errorf("the error does not name the record: %q", stderr)

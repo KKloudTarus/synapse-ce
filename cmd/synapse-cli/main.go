@@ -1661,7 +1661,7 @@ func syncAdvisories(args []string) error {
 	}
 	stats, err := ingest.Ingest(ctx)
 	if err != nil {
-		return fmt.Errorf("ingest from %s: %s", src, printable(err.Error())) // it can quote a document
+		return fmt.Errorf("ingest from %s: %s", printable(src), printable(err.Error())) // it can quote a document
 	}
 	unassociated := isCSAF && !csafFeed.Coverage().Empty()
 	fmt.Println(advisorySyncSummary(stats.Ingested-outcomes.skipped, stats.Skipped, outcomes.skipped, outcomes.displaced, unassociated, src))

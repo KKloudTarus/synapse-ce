@@ -328,24 +328,21 @@ func (c *CSAFCoverage) publish() {
 	c.Unresolved = out
 }
 
-// recordBinding records the binding with the composite product id, unless its package is of another type or vendor.
-// A platform and a package that the document both leaves without an identity could be anything, so they are not
-// recorded either.
-func (c *CSAFCoverage) recordBinding(productID, reason string, rels map[string]csafRel, cpeByProduct, purlByProduct map[string]string) {
-	rel := rels[productID]
-	purl, cpe := strings.ToLower(purlByProduct[rel.pkgRef]), strings.TrimSpace(cpeByProduct[rel.platformRef])
-	if purl == "" && cpe == "" {
-		return
-	}
-	path, isPURL := strings.CutPrefix(purl, "pkg:")
+// csafRPMInScope excludes known non-RPM packages and other vendors from
+// coverage. Missing or malformed package URLs can still describe RHEL builds.
+func csafRPMInScope(purl string) bool {
+	path, isPURL := strings.CutPrefix(strings.ToLower(purl), "pkg:")
 	if kind, name, ok := strings.Cut(strings.TrimLeft(path, "/"), "/"); ok && isPURL {
 		if end := strings.IndexAny(name, "@?#"); end >= 0 {
 			name = name[:end]
 		}
 		vendor, _, hasVendor := strings.Cut(name, "/")
-		if kind != "rpm" || hasVendor && vendor != "redhat" {
-			return
+		// Only a nonempty namespace identifies another vendor. Decoding it
+		// here affects the warning, not the packages accepted for matching.
+		vendor = strings.TrimSpace(decodePURLSegment(vendor))
+		if kind != "rpm" || hasVendor && vendor != "" && !strings.EqualFold(vendor, "redhat") {
+			return false
 		}
 	}
-	c.record(rel.platformRef, cpe, reason, productID)
+	return true
 }
