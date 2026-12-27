@@ -446,6 +446,70 @@ func TestTerraformCallInputIsReportedOnce(t *testing.T) {
 	}
 }
 
+// A rule on the input of a call is dropped only if the module reports what it opens, not if another rule of the same
+// list is open.
+func TestTerraformCallInputStaysWithoutItsOpening(t *testing.T) {
+	aws := func(port, cidr string) string {
+		return "[{\n    from_port = " + port + "\n    to_port = " + port + "\n    protocol = \"tcp\"\n    cidr_blocks = [\"" + cidr + "\"]\n  }]"
+	}
+	azure := func(direction, port string) string {
+		return `{ access = "Allow", direction = "` + direction + `", protocol = "Tcp", destination_port_range = "` + port + `", source_address_prefix = "*", destination_address_prefix = "*" }`
+	}
+	call := func(name, inputs string) string {
+		return "module \"" + name + "\" {\n  source = \"./sg\"\n  " + inputs + "\n}\n"
+	}
+	module := func(input, list string) string {
+		return "variable \"" + input + "\" {}\nresource \"aws_vpc\" \"main\" {}\nresource \"aws_security_group\" \"l\" {\n  " + list + "\n}\n"
+	}
+	const https = `{ from_port = 443, to_port = 443, protocol = "tcp", cidr_blocks = ["0.0.0.0/0"] }`
+	merged := func(input, list, description string) string {
+		return module(input, list+" = [merge(var."+input+"[0], { description = "+description+" }), "+https+"]")
+	}
+	const unresolved, literal = "aws_vpc.main.id", `"admins"`
+	nsg := func(list string) string {
+		return "variable \"r\" {}\nresource \"azurerm_network_security_group\" \"l\" {\n  security_rule = " + list + "\n}\n"
+	}
+	ranged := func(value string) string {
+		return module("cidr_blocks", "ingress = [{ from_port = 22, to_port = 22, protocol = \"tcp\", cidr_blocks = "+value+" }, "+https+"]")
+	}
+	for _, tc := range []struct {
+		name, root, module string
+		want               []string // file and what the finding opens
+	}{
+		{"entry that is not evaluated", call("m", "ingress = "+aws("22", "0.0.0.0/0")), merged("ingress", "ingress", unresolved), []string{"main.tf tcp port 22", "sg/main.tf tcp port 443"}},
+		{"entry that is evaluated", call("m", "ingress = "+aws("22", "0.0.0.0/0")), merged("ingress", "ingress", literal), []string{"sg/main.tf tcp port 22", "sg/main.tf tcp port 443"}},
+		{"input with another name", call("m", "r = "+aws("22", "0.0.0.0/0")), merged("r", "ingress", literal), []string{"sg/main.tf tcp port 22", "sg/main.tf tcp port 443"}},
+		{"egress list", call("m", "r = "+aws("22", "0.0.0.0/0")), merged("r", "egress", literal), []string{"sg/main.tf tcp port 22", "sg/main.tf tcp port 443"}},
+		{"another family", call("m", "ingress = "+aws("443", "::/0")), merged("ingress", "ingress", unresolved), []string{"main.tf tcp port 443", "sg/main.tf tcp port 443"}},
+		{"two callers", call("m", "r = "+aws("22", "0.0.0.0/0")) + call("n", "r = "+aws("3389", "0.0.0.0/0")), module("r", "ingress = var.r"), []string{"sg/main.tf tcp port 22", "sg/main.tf tcp port 3389"}},
+		{"instances", call("m", "r = "+aws("22", "0.0.0.0/0")), module("r", "for_each = { a = var.r }\n  ingress = each.value"), []string{"sg/main.tf tcp port 22"}},
+		{"azure rules on one line", call("m", "r = ["+azure("Inbound", "22")+", "+azure("Inbound", "3389")+"]"), nsg("var.r"), []string{"sg/main.tf tcp port 22", "sg/main.tf tcp port 3389"}},
+		{"one azure rule of two is not evaluated", call("m", "r = ["+azure("Inbound", "22")+", "+azure("Inbound", "3389")+"]"), nsg("[var.r[0], merge(var.r[1], { name = azurerm_x.y.id })]"), []string{"main.tf "}},
+		{"another resource takes the rest in a dynamic block", call("m", "r = ["+azure("Inbound", "22")+", "+azure("Inbound", "3389")+"]"),
+			nsg("[var.r[0]]") + "resource \"azurerm_network_security_group\" \"d\" {\n  dynamic \"security_rule\" {\n    for_each = { for i, rule in var.r : i => rule }\n    content {\n      source_address_prefix = security_rule.value.source_address_prefix\n    }\n  }\n}\n",
+			[]string{"main.tf ", "sg/main.tf tcp port 22"}},
+		{"azure rule beside an open one", call("m", "r = "+azure("Inbound", "22")), nsg("[merge(var.r, { name = \"a\" }), " + azure("Inbound", "443") + "]"), []string{"sg/main.tf tcp port 22", "sg/main.tf tcp port 443"}},
+		{"azure rule that the module closes", call("m", "r = "+azure("Inbound", "22")), nsg("[merge(var.r, { access = \"Deny\" }), " + azure("Outbound", "22") + "]"), []string{"main.tf ", "sg/main.tf tcp port 22"}},
+		{"range of a rule", call("m", "cidr_blocks = [\"0.0.0.0/0\"]"), ranged("var.cidr_blocks"), []string{"sg/main.tf tcp port 22", "sg/main.tf tcp port 443"}},
+		{"range that is not evaluated", call("m", "cidr_blocks = [\"0.0.0.0/0\"]"), ranged("concat(var.cidr_blocks, [aws_vpc.main.cidr_block])"), []string{"main.tf protocol not set", "sg/main.tf tcp port 443"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []string
+			for _, f := range scan(t, map[string]string{"main.tf": tc.root, "sg/main.tf": tc.module}) {
+				if strings.HasPrefix(f.RuleID, "terraform-open-") || f.RuleID == "terraform-azure-nsg-open" {
+					_, facts, _ := strings.Cut(f.Description, "; allows ")
+					facts, _, _ = strings.Cut(facts, ";")
+					got = append(got, f.File+" "+facts)
+				}
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("open rules = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // A rule list in a .tf.json resource reports the ports of every caller too, in both directions.
 func TestTerraformJSONCallersOpenDifferentPorts(t *testing.T) {
 	rules := func(ports ...string) string {

@@ -371,6 +371,16 @@ func (s tfPortSpec) opened() string {
 	return statement
 }
 
+// effect is opened, or for a spec without a known protocol or a valid port the reason why it has none. Neither holds
+// a value of the source.
+func (s tfPortSpec) effect() string {
+	if opened := s.opened(); opened != "" {
+		return opened
+	}
+	statement, _ := s.describe()
+	return statement
+}
+
 // tfNetMergeRanges sorts valid port ranges and joins those that overlap or touch.
 func tfNetMergeRanges(ports []string) []string {
 	var ranges [][2]int

@@ -166,6 +166,7 @@ func TestTerraformAzureRulesOnOneInputLine(t *testing.T) {
 		{"denied", rule("Inbound", "Deny", "*", "*"), nil},
 		{"the direction of a neighbour is not read", rule("Outbound", "Allow", "*", "10.0.0.0/8") + ", " + rule("Inbound", "Allow", "10.0.0.0/8", "*"), nil},
 		{"one open rule of two", rule("Outbound", "Allow", "*", "10.0.0.0/8") + ", " + rule("Inbound", "Allow", "*", "*"), []string{"terraform-azure-nsg-open"}},
+		{"lists before the direction", `{ destination_port_ranges = ["22", "3389"], source_address_prefix = "*", direction = "Outbound" }`, nil},
 		{"outbound to any", rule("Outbound", "Allow", "10.0.0.0/8", "*"), []string{"terraform-open-egress"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

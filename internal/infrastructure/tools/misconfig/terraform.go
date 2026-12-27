@@ -236,9 +236,9 @@ func scanTerraform(ctx context.Context, rel string, data []byte) ([]ports.Miscon
 // scanTerraformText runs the owned Terraform checks over one file's NORMALIZED source: the text produced by
 // lowerTFSource, in which every attribute whose value could be evaluated carries that value instead of its
 // source spelling, with the original line numbering intact. A file that did not parse is passed through
-// unchanged, so a syntax error degrades to literal matching rather than to no scan at all. listPorts, when not nil,
-// receives what each finding of a rule list opens, by tfRowKey.
-func scanTerraformText(rel, text string, parsed bool, facts *tfBucketFacts, policySpans tfPolicySpans, listPorts map[string]tfListPort) []ports.MisconfigRawFinding {
+// unchanged, so a syntax error degrades to literal matching rather than to no scan at all. record, when not nil,
+// receives what the open-network findings open.
+func scanTerraformText(rel, text string, parsed bool, facts *tfBucketFacts, policySpans tfPolicySpans, record *tfOpenRecord) []ports.MisconfigRawFinding {
 	fromJSON := strings.HasSuffix(strings.ToLower(rel), ".tf.json")
 	source := strings.Split(text, "\n")
 	lines, places := tfUnfoldRuleLists(source, parsed)
@@ -335,17 +335,22 @@ func scanTerraformText(rel, text string, parsed bool, facts *tfBucketFacts, poli
 					found[j].ListItem = fmt.Sprintf("%s #%d %s", place.list, place.object, cidrAttr)
 				}
 				openOnLine[key] = true
-				if opened := net.specs[0].opened(); opened != "" && listPorts != nil {
-					listPorts[tfRowKey(found[j])] = tfListPort{resource: curType + "." + curName, list: place.list, families: tfNetFamilies(trimmed), opened: opened}
+				if opened := net.specs[0].opened(); opened != "" && record != nil {
+					record.lists[tfRowKey(found[j])] = tfListPort{resource: curType + "." + curName, list: place.list, families: tfNetFamilies(trimmed), opened: opened}
 				}
 			}
 		}
-		if net != nil && fromJSON && listPorts != nil && subBlock != "" && !strings.HasPrefix(curType, "module:") {
+		if net != nil && fromJSON && record != nil && subBlock != "" && !strings.HasPrefix(curType, "module:") {
 			// A JSON list is rendered as blocks on lines of their own.
 			if opened := net.specs[0].opened(); opened != "" {
 				for _, f := range found {
-					listPorts[tfRowKey(f)] = tfListPort{resource: curType + "." + curName, list: subBlock, families: tfNetFamilies(trimmed), opened: opened}
+					record.lists[tfRowKey(f)] = tfListPort{resource: curType + "." + curName, list: subBlock, families: tfNetFamilies(trimmed), opened: opened}
 				}
+			}
+		}
+		if record != nil {
+			for _, f := range found {
+				record.note(f, trimmed, net)
 			}
 		}
 		out = append(out, found...)
@@ -721,23 +726,31 @@ func tfAzureOpen(text, dir, action string) (in, out bool) {
 		return from && dir != "egress" && action != "deny", to && dir == "egress" && action != "deny"
 	}
 	for _, fields := range objects {
-		block := append([]string{""}, fields...) // the walks start after the line that opens the block
-		if tfBlockAction(block, 0) == "deny" {
-			continue
-		}
-		if tfBlockDirection(block, 0) == "egress" {
-			out = out || slices.ContainsFunc(fields, tfAzureNsgOpenTo.MatchString)
-		} else {
-			in = in || slices.ContainsFunc(fields, tfAzureNsgOpen.MatchString)
+		if side, egress := tfInlineAzureSide(fields); side != "" {
+			in, out = in || !egress, out || egress
 		}
 	}
 	return in, out
+}
+
+// tfInlineAzureSide returns the field that opens a rule written as an object on one line, or "".
+func tfInlineAzureSide(fields []string) (side string, egress bool) {
+	block := append([]string{""}, fields...) // the walks start after the line that opens the block
+	open := tfAzureNsgOpen
+	if egress = tfBlockDirection(block, 0) == "egress"; egress {
+		open = tfAzureNsgOpenTo
+	}
+	if i := slices.IndexFunc(fields, open.MatchString); i >= 0 && tfBlockAction(block, 0) != "deny" {
+		return fields[i], egress
+	}
+	return "", egress
 }
 
 // tfInlineObjects returns the fields of each object that opens on the line, without those of the objects inside it.
 func tfInlineObjects(text string) [][]string {
 	type object struct {
 		begin  int
+		lists  int // the brackets open in the current field, whose commas do not end it
 		fields []string
 	}
 	var open []object
@@ -749,14 +762,29 @@ func tfInlineObjects(text string) [][]string {
 			field := tfRuleObjectKey.ReplaceAllString(strings.TrimSpace(text[o.begin:end]), "$1 = ")
 			o.fields = append(o.fields, field)
 		}
-		o.begin = end + 1
+		o.begin, o.lists = end+1, 0
 	}
 	for j := 0; j < len(mask); j++ {
 		if mask[j] == '{' {
 			open = append(open, object{begin: j + 1})
 			continue
 		}
-		if len(open) == 0 || mask[j] != ',' && mask[j] != '}' {
+		if len(open) == 0 {
+			continue
+		}
+		switch mask[j] {
+		case '[', '(':
+			open[len(open)-1].lists++
+			continue
+		case ']', ')':
+			open[len(open)-1].lists--
+			continue
+		case ',':
+			if open[len(open)-1].lists > 0 {
+				continue
+			}
+		case '}':
+		default:
 			continue
 		}
 		cut(j)

@@ -79,8 +79,9 @@ gives a finding for each protocol, port and address family they open. The first 
 identity of the line, and one that only another configuration opens is named by what it opens, for
 example `ingress IPv4 tcp port 3389`. Configurations that open the same ports share a finding,
 wherever the rule stands in the list, and so do all callers of a rule written as a block. The rule is
-reported where the module uses it. An open Azure rule on the input of the call is reported there only
-if no rule list of the module reports it. It is not reported at all if a module of the repository
+reported where the module uses it. An open rule on the input of the call is reported there only if no
+rule list of the module that takes the input reports the same protocol, ports and address family, for
+example because an entry of the list could not be evaluated. It is not reported at all if a module of the repository
 declares the input and never reads it. If a file of the module could not be read or parsed, the
 finding stays.
 

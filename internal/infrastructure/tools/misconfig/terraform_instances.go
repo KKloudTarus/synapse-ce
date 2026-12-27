@@ -99,7 +99,7 @@ func tfForEachInstances(src *tfSource, ctx *hcl.EvalContext) (out []tfInstance, 
 
 // scanInstances scans every for_each instance of src's blocks within the workspace budget. A block whose
 // collection is too large, or an instance past the budget, is counted as not evaluated.
-func (ws *tfWorkspace) scanInstances(src *tfSource, ctx *hcl.EvalContext, spans tfPolicySpans) []ports.MisconfigRawFinding {
+func (ws *tfWorkspace) scanInstances(src *tfSource, ctx *hcl.EvalContext, spans tfPolicySpans, record *tfOpenRecord) []ports.MisconfigRawFinding {
 	insts, tooMany := tfForEachInstances(src, ctx)
 	if ws.skippedInstances == nil {
 		ws.skippedInstances = map[string]bool{}
@@ -114,7 +114,7 @@ func (ws *tfWorkspace) scanInstances(src *tfSource, ctx *hcl.EvalContext, spans 
 			continue
 		}
 		ws.instancePasses++
-		out = append(out, scanTFInstance(src, inst, spans)...)
+		out = append(out, scanTFInstance(src, inst, spans, record)...)
 	}
 	return out
 }
@@ -122,7 +122,7 @@ func (ws *tfWorkspace) scanInstances(src *tfSource, ctx *hcl.EvalContext, spans 
 // scanTFInstance scans one instance: its block lowered under the instance context, every other line
 // blank so line numbers hold. S3 versioning is reconciled across a module's files by tfBucketFacts, which
 // an instance scan does not see, so that rule is left to the merged scan.
-func scanTFInstance(src *tfSource, inst tfInstance, spans tfPolicySpans) []ports.MisconfigRawFinding {
+func scanTFInstance(src *tfSource, inst tfInstance, spans tfPolicySpans, record *tfOpenRecord) []ports.MisconfigRawFinding {
 	text, _ := lowerTFSourceInstance(src, inst.ctx, inst.block, inst.ctx)
 	lines := strings.Split(text, "\n")
 	for i := range lines {
@@ -131,11 +131,14 @@ func scanTFInstance(src *tfSource, inst tfInstance, spans tfPolicySpans) []ports
 		}
 	}
 	var facts tfBucketFacts
-	found := scanTerraformText(src.rel, strings.Join(lines, "\n"), true, &facts, spans, nil)
+	own := newTFOpenRecord()
+	found := scanTerraformText(src.rel, strings.Join(lines, "\n"), true, &facts, spans, own)
 	out := found[:0]
 	for _, f := range found {
 		if f.RuleID != "terraform-s3-no-versioning" {
+			openings := own.openings[tfOpeningKey(f)]
 			f.Description += " (evaluated for_each instance)"
+			record.openings[tfOpeningKey(f)] = openings
 			out = append(out, f)
 		}
 	}

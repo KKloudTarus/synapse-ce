@@ -1,9 +1,11 @@
 package misconfig
 
 import (
+	"cmp"
 	"path"
 	"regexp"
 	"slices"
+	"sort"
 	"strings"
 
 	"github.com/hashicorp/hcl/v2"
@@ -61,58 +63,164 @@ func tfReportedList(f ports.MisconfigRawFinding) (string, bool) {
 	return resource + "|" + list, ok
 }
 
-// dropForwardedRules removes the open-network findings on an input of a module call if a rule list of the called
-// module takes that input and is reported itself, or if the module never reads the input. Any other input keeps its
-// finding, because nothing else would show the open rule: a module outside the workspace, for example, or one that
-// reads the input in a dynamic block.
-func (ws *tfWorkspace) dropForwardedRules(in []ports.MisconfigRawFinding) []ports.MisconfigRawFinding {
-	reported := map[string]bool{}
-	openLines := map[string][]int{}
-	for _, f := range in {
-		if list, ok := tfReportedList(f); ok {
-			reported[f.File+"|"+list] = true
-		}
-		switch f.RuleID {
-		case "terraform-open-cidr", "terraform-open-egress", "terraform-azure-nsg-open":
-			openLines[f.File] = append(openLines[f.File], f.Line)
+// tfOpenRecord receives what the open-network findings of one pass open.
+type tfOpenRecord struct {
+	lists    map[string]tfListPort // the findings of the rule lists, by tfRowKey
+	openings map[string][]string   // "family|protocol and ports" of every finding, by tfOpeningKey
+}
+
+func newTFOpenRecord() *tfOpenRecord {
+	return &tfOpenRecord{lists: map[string]tfListPort{}, openings: map[string][]string{}}
+}
+
+// tfOpeningKey tells apart the findings of a line that name different openings, such as those of two instances.
+func tfOpeningKey(f ports.MisconfigRawFinding) string { return tfRowKey(f) + "|" + f.Description }
+
+// note records what the finding f on text opens. A finding without an attribution stands for all rules of its kind
+// that are written as objects on the line.
+func (r *tfOpenRecord) note(f ports.MisconfigRawFinding, text string, net *tfNetAttribution) {
+	if !tfOpenNetworkRule(f.RuleID) {
+		return
+	}
+	var openings []string
+	add := func(line string, specs []tfPortSpec) {
+		for _, family := range tfNetFamilies(line) {
+			for _, spec := range specs {
+				openings = append(openings, family+"|"+spec.effect())
+			}
 		}
 	}
-	if len(ws.skippedCallSites) > 0 {
-		reported = nil // a caller was not evaluated, so its rules may be reported nowhere else
-	}
-	uses := map[string]*tfInputUses{}
-	forwarded := map[string][]tfLineSpan{}
-	for _, m := range ws.modules {
-		for _, call := range m.calls {
-			child, ok := ws.localCallTarget(m, call)
-			if !ok {
+	if net != nil {
+		add(text, net.specs)
+	} else {
+		for _, fields := range tfInlineObjects(text) {
+			side, egress := tfInlineAzureSide(fields)
+			if side == "" || egress != (f.RuleID == "terraform-open-egress") {
 				continue
 			}
-			for name, attr := range call.Body.Attributes {
-				r := attr.Range()
-				if !slices.ContainsFunc(openLines[r.Filename], func(line int) bool { return line >= r.Start.Line && line <= r.End.Line }) {
-					continue
-				}
-				if ws.reportsInput(child, name, reported, map[string]bool{}) || ws.ignoresInput(child, name, uses, map[string]bool{}) {
-					forwarded[r.Filename] = append(forwarded[r.Filename], tfLineSpan{r.Start.Line, r.End.Line})
+			var spec tfPortSpec
+			for _, field := range fields {
+				tfNetReadAttr(&spec, field)
+			}
+			add(side, []tfPortSpec{spec})
+		}
+	}
+	r.openings[tfOpeningKey(f)] = openings
+}
+
+func tfOpenNetworkRule(id string) bool {
+	return id == "terraform-open-cidr" || id == "terraform-open-egress" || id == "terraform-azure-nsg-open"
+}
+
+// tfOpened is what the open-network findings of all passes open: those that name a rule list by "file|type.name|list",
+// and every one by tfRowKey.
+type tfOpened struct{ lists, rows map[string]map[string]bool }
+
+// add records the openings of a finding. repeated says that an earlier finding has its row, so it is not reported
+// itself and its openings only add to what that row stands for.
+func (o tfOpened) add(f ports.MisconfigRawFinding, openings []string, repeated bool) {
+	if !tfOpenNetworkRule(f.RuleID) {
+		return
+	}
+	put := func(m map[string]map[string]bool, key, value string) {
+		if m[key] == nil {
+			m[key] = map[string]bool{}
+		}
+		m[key][value] = true
+	}
+	list, listed := tfReportedList(f)
+	for _, opening := range openings {
+		put(o.rows, tfRowKey(f), opening)
+		if listed && !repeated {
+			family, _, _ := strings.Cut(opening, "|")
+			put(o.lists, f.File+"|"+list, tfListRule(list, f.RuleID)+opening)
+			put(o.lists, f.File+"|"+list, tfListRule(list, f.RuleID)+family)
+		}
+	}
+}
+
+// tfListRule is the part of an opening that tells the directions of a list apart. The name of an ingress or egress
+// list has the direction, so a caller that does not state one still matches.
+func tfListRule(list, rule string) string {
+	if strings.HasSuffix(list, "|security_rule") {
+		return rule + "|"
+	}
+	return ""
+}
+
+// dropForwardedRules removes an open-network finding on an input of a module call if a rule list of the called module
+// takes that input and reports everything the finding opens, or if the module never reads the input. Any other finding
+// stays, because nothing else would show the open rule: a module outside the workspace, for example, one that reads
+// the input in a dynamic block, or a list with an entry that could not be evaluated.
+func (ws *tfWorkspace) dropForwardedRules(in []ports.MisconfigRawFinding, opened tfOpened) []ports.MisconfigRawFinding {
+	type input struct {
+		tfLineSpan
+		child, name string
+	}
+	inputs := map[string][]input{}
+	for _, m := range ws.modules {
+		for _, call := range m.calls {
+			if child, ok := ws.localCallTarget(m, call); ok {
+				for name, attr := range call.Body.Attributes {
+					r := attr.Range()
+					inputs[r.Filename] = append(inputs[r.Filename], input{tfLineSpan{r.Start.Line, r.End.Line}, child, name})
 				}
 			}
 		}
 	}
+	// The attributes of a file do not overlap, so one search finds the input a line lies in.
+	for _, file := range inputs {
+		slices.SortFunc(file, func(a, b input) int { return cmp.Or(a.start-b.start, a.end-b.end) })
+	}
+	uses := map[string]*tfInputUses{}
+	lists := map[[2]string][]tfInputList{}
 	return slices.DeleteFunc(in, func(f ports.MisconfigRawFinding) bool {
-		switch f.RuleID {
-		case "terraform-open-cidr", "terraform-open-egress", "terraform-azure-nsg-open":
-			return slices.ContainsFunc(forwarded[f.File], func(s tfLineSpan) bool { return f.Line >= s.start && f.Line <= s.end })
+		if !tfOpenNetworkRule(f.RuleID) {
+			return false
 		}
-		return false
+		file := inputs[f.File]
+		from := sort.Search(len(file), func(i int) bool { return file[i].end >= f.Line })
+		to := from
+		for to < len(file) && file[to].start <= f.Line {
+			to++
+		}
+		return slices.ContainsFunc(file[from:to], func(i input) bool {
+			if ws.ignoresInput(i.child, i.name, uses, map[string]bool{}) {
+				return true
+			}
+			if len(ws.skippedCallSites) > 0 {
+				return false // a caller was not evaluated, so its rules may be reported nowhere else
+			}
+			key := [2]string{i.child, i.name}
+			if _, ok := lists[key]; !ok {
+				lists[key] = ws.inputLists(i.child, i.name, tfCIDRAttrAssign.MatchString(i.name+" ="), map[string]bool{})
+			}
+			openings := opened.rows[tfRowKey(f)]
+			for opening := range openings {
+				family, _, _ := strings.Cut(opening, "|")
+				if !slices.ContainsFunc(lists[key], func(l tfInputList) bool {
+					reported, rule := opened.lists[l.key], tfListRule(l.key, f.RuleID)
+					return reported[rule+opening] || l.ranges && reported[rule+family]
+				}) {
+					return false
+				}
+			}
+			return len(openings) > 0
+		})
 	})
 }
 
-// reportsInput says whether a reported rule list takes the input name of the module dir, directly or through the
-// modules it calls.
-func (ws *tfWorkspace) reportsInput(dir, name string, reported, seen map[string]bool) bool {
+// tfInputList is a rule list that takes an input of a module, as "file|type.name|list". ranges says that the input is
+// only the range of its rules, whose protocol and ports the call does not know, and that every rule takes it as it is.
+type tfInputList struct {
+	key    string
+	ranges bool
+}
+
+// inputLists finds the rule lists that take the input name of the module dir, directly or through the modules it calls.
+func (ws *tfWorkspace) inputLists(dir, name string, ranges bool, seen map[string]bool) []tfInputList {
 	if seen[dir+"|"+name] {
-		return false
+		return nil
 	}
 	seen[dir+"|"+name] = true
 	reads := func(expr hcl.Expression) bool {
@@ -124,6 +232,32 @@ func (ws *tfWorkspace) reportsInput(dir, name string, reported, seen map[string]
 			return ok && attr.Name == name
 		})
 	}
+	// asIs says whether a value takes the input without a function that could leave it unresolved.
+	asIs := func(expr hcl.Expression) bool {
+		entries := []hclsyntax.Expression{}
+		if list, ok := expr.(*hclsyntax.TupleConsExpr); ok {
+			entries = list.Exprs
+		} else if value, ok := expr.(hclsyntax.Expression); ok {
+			entries = append(entries, value)
+		} else {
+			return false
+		}
+		return !slices.ContainsFunc(entries, func(e hclsyntax.Expression) bool {
+			_, plain := e.(*hclsyntax.ScopeTraversalExpr)
+			return !plain && reads(e)
+		})
+	}
+	rulesTakeItAsIs := func(expr hcl.Expression) bool {
+		list, ok := expr.(*hclsyntax.TupleConsExpr)
+		return ok && !slices.ContainsFunc(list.Exprs, func(e hclsyntax.Expression) bool {
+			if !reads(e) {
+				return false
+			}
+			object, ok := e.(*hclsyntax.ObjectConsExpr)
+			return !ok || slices.ContainsFunc(object.Items, func(i hclsyntax.ObjectConsItem) bool { return !asIs(i.ValueExpr) })
+		})
+	}
+	var out []tfInputList
 	m := ws.modules[dir]
 	for _, src := range m.sources {
 		content, _, _ := src.file.Body.PartialContent(tfRootSchema)
@@ -133,8 +267,8 @@ func (ws *tfWorkspace) reportsInput(dir, name string, reported, seen map[string]
 			}
 			attrs, _ := blk.Body.JustAttributes()
 			for list, attr := range attrs {
-				if tfRuleListNames[list] && reported[src.rel+"|"+blk.Labels[0]+"."+blk.Labels[1]+"|"+list] && reads(attr.Expr) {
-					return true
+				if tfRuleListNames[list] && reads(attr.Expr) {
+					out = append(out, tfInputList{src.rel + "|" + blk.Labels[0] + "." + blk.Labels[1] + "|" + list, ranges && rulesTakeItAsIs(attr.Expr)})
 				}
 			}
 		}
@@ -145,12 +279,12 @@ func (ws *tfWorkspace) reportsInput(dir, name string, reported, seen map[string]
 			continue
 		}
 		for input, attr := range call.Body.Attributes {
-			if reads(attr.Expr) && ws.reportsInput(child, input, reported, seen) {
-				return true
+			if reads(attr.Expr) {
+				out = append(out, ws.inputLists(child, input, ranges && asIs(attr.Expr), seen)...)
 			}
 		}
 	}
-	return false
+	return out
 }
 
 // tfInputUses says how a module uses its variables.

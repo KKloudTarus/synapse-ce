@@ -2021,6 +2021,7 @@ func (ws *tfWorkspace) scanWorkspace(ctx context.Context) ([]ports.MisconfigRawF
 	seen := map[string]bool{}
 	// Two configurations can open different ports through one rule list, such as ingress = var.r.
 	openPorts := tfOpenPorts{first: map[string]int{}, opens: map[string]int{}, lines: map[string]bool{}}
+	opened := tfOpened{lists: map[string]map[string]bool{}, rows: map[string]map[string]bool{}}
 	baseText := map[string]string{}
 	baseSpans := map[string]tfPolicySpans{}
 	baseRecorded := map[string]bool{}
@@ -2043,7 +2044,7 @@ func (ws *tfWorkspace) scanWorkspace(ctx context.Context) ([]ports.MisconfigRawF
 			}
 			m := ws.modules[dir]
 			var facts tfBucketFacts
-			listPorts := map[string]tfListPort{}
+			record := newTFOpenRecord()
 			var batch []ports.MisconfigRawFinding
 			// Policy documents are assessed as statements, not as lines. The spans they occupy are kept so
 			// the line rules do not report the same wildcard tokens under weaker reasoning.
@@ -2091,7 +2092,7 @@ func (ws *tfWorkspace) scanWorkspace(ctx context.Context) ([]ports.MisconfigRawF
 					if perFile && baseText[src.rel] == texts[i] {
 						continue
 					}
-					batch = append(batch, scanTerraformText(src.rel, texts[i], true, &facts, spans, listPorts)...)
+					batch = append(batch, scanTerraformText(src.rel, texts[i], true, &facts, spans, record)...)
 				}
 			}
 			batch = facts.apply(batch)
@@ -2099,7 +2100,7 @@ func (ws *tfWorkspace) scanWorkspace(ctx context.Context) ([]ports.MisconfigRawF
 			// context: an attribute mixing each with a caller's variable stays unresolved in the text
 			// while its instances resolve differently per caller.
 			for _, src := range m.sources {
-				batch = append(batch, ws.scanInstances(src, m.ctx, spans)...)
+				batch = append(batch, ws.scanInstances(src, m.ctx, spans, record)...)
 			}
 			if only != nil {
 				for _, src := range m.sources {
@@ -2107,8 +2108,13 @@ func (ws *tfWorkspace) scanWorkspace(ctx context.Context) ([]ports.MisconfigRawF
 				}
 			}
 			for _, f := range batch {
-				port, listed := listPorts[tfRowKey(f)]
-				if !openPorts.add(&f, port, listed) || seen[tfRowKey(f)] {
+				port, listed := record.lists[tfRowKey(f)]
+				openings := record.openings[tfOpeningKey(f)]
+				if !openPorts.add(&f, port, listed) {
+					continue
+				}
+				opened.add(f, openings, seen[tfRowKey(f)])
+				if seen[tfRowKey(f)] {
 					continue
 				}
 				seen[tfRowKey(f)] = true
@@ -2199,7 +2205,7 @@ func (ws *tfWorkspace) scanWorkspace(ctx context.Context) ([]ports.MisconfigRawF
 			return nil, nil, 0, err
 		}
 	}
-	out = ws.dropForwardedRules(out)
+	out = ws.dropForwardedRules(out, opened)
 	for _, f := range ws.raw {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, 0, err
