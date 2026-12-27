@@ -1,6 +1,7 @@
 package misconfig
 
 import (
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -61,18 +62,25 @@ func tfReportedList(f ports.MisconfigRawFinding) (string, bool) {
 }
 
 // dropForwardedRules removes the open-network findings on an input of a module call if a rule list of the called
-// module takes that input and is reported itself. Any other input keeps its finding, because nothing else would show
-// the open rule: a module outside the workspace, for example, or one that reads the input in a dynamic block.
+// module takes that input and is reported itself, or if the module never reads the input. Any other input keeps its
+// finding, because nothing else would show the open rule: a module outside the workspace, for example, or one that
+// reads the input in a dynamic block.
 func (ws *tfWorkspace) dropForwardedRules(in []ports.MisconfigRawFinding) []ports.MisconfigRawFinding {
-	if len(ws.skippedCallSites) > 0 {
-		return in // a caller was not evaluated, so its rules may be reported nowhere else
-	}
 	reported := map[string]bool{}
+	openLines := map[string][]int{}
 	for _, f := range in {
 		if list, ok := tfReportedList(f); ok {
 			reported[f.File+"|"+list] = true
 		}
+		switch f.RuleID {
+		case "terraform-open-cidr", "terraform-open-egress", "terraform-azure-nsg-open":
+			openLines[f.File] = append(openLines[f.File], f.Line)
+		}
 	}
+	if len(ws.skippedCallSites) > 0 {
+		reported = nil // a caller was not evaluated, so its rules may be reported nowhere else
+	}
+	uses := map[string]*tfInputUses{}
 	forwarded := map[string][]tfLineSpan{}
 	for _, m := range ws.modules {
 		for _, call := range m.calls {
@@ -81,8 +89,11 @@ func (ws *tfWorkspace) dropForwardedRules(in []ports.MisconfigRawFinding) []port
 				continue
 			}
 			for name, attr := range call.Body.Attributes {
-				if ws.reportsInput(child, name, reported, map[string]bool{}) {
-					r := attr.Range()
+				r := attr.Range()
+				if !slices.ContainsFunc(openLines[r.Filename], func(line int) bool { return line >= r.Start.Line && line <= r.End.Line }) {
+					continue
+				}
+				if ws.reportsInput(child, name, reported, map[string]bool{}) || ws.ignoresInput(child, name, uses, map[string]bool{}) {
 					forwarded[r.Filename] = append(forwarded[r.Filename], tfLineSpan{r.Start.Line, r.End.Line})
 				}
 			}
@@ -140,6 +151,91 @@ func (ws *tfWorkspace) reportsInput(dir, name string, reported, seen map[string]
 		}
 	}
 	return false
+}
+
+// tfInputUses says how a module uses its variables.
+type tfInputUses struct {
+	read    map[string]bool // the variables read anywhere but in the input of a local module
+	unknown bool            // some code of the module was not read, or it reads a variable that cannot be named
+	passed  map[string][]tfPassedInput
+}
+
+// tfPassedInput is an input of a local module that takes a variable of its caller.
+type tfPassedInput struct{ dir, name string }
+
+// ignoresInput says whether the module dir declares the input name and provably never reads it, directly or through
+// the modules it passes the input to.
+func (ws *tfWorkspace) ignoresInput(dir, name string, uses map[string]*tfInputUses, seen map[string]bool) bool {
+	if seen[dir+"|"+name] {
+		return true
+	}
+	seen[dir+"|"+name] = true
+	u, ok := uses[dir]
+	if !ok {
+		u = ws.inputUses(dir)
+		uses[dir] = u
+	}
+	if u.unknown || u.read[name] || !ws.modules[dir].declaredVars[name] {
+		return false
+	}
+	return !slices.ContainsFunc(u.passed[name], func(p tfPassedInput) bool { return !ws.ignoresInput(p.dir, p.name, uses, seen) })
+}
+
+// inputUses walks the code of a module once.
+func (ws *tfWorkspace) inputUses(dir string) *tfInputUses {
+	u := &tfInputUses{read: map[string]bool{}, passed: map[string][]tfPassedInput{}}
+	u.unknown = ws.truncated || ws.partial[dir] || slices.ContainsFunc(ws.raw, func(f tfInputFile) bool { return path.Dir(f.rel) == dir })
+	note := func(t hcl.Traversal, use func(name string)) {
+		if t.RootName() != "var" {
+			return
+		}
+		if len(t) > 1 {
+			if attr, ok := t[1].(hcl.TraverseAttr); ok {
+				use(attr.Name)
+				return
+			}
+		}
+		u.unknown = true
+	}
+	visit := func(node hclsyntax.Node, use func(name string)) {
+		_ = hclsyntax.VisitAll(node, func(n hclsyntax.Node) hcl.Diagnostics {
+			if ref, ok := n.(*hclsyntax.ScopeTraversalExpr); ok {
+				note(ref.Traversal, use)
+			}
+			return nil
+		})
+	}
+	read := func(name string) { u.read[name] = true }
+	m := ws.modules[dir]
+	for _, src := range m.sources {
+		body, ok := src.file.Body.(*hclsyntax.Body)
+		if !ok { // a .tf.json file
+			attrs, _ := src.file.Body.JustAttributes()
+			for _, attr := range attrs {
+				for _, t := range attr.Expr.Variables() {
+					note(t, read)
+				}
+			}
+			continue
+		}
+		for _, blk := range body.Blocks {
+			child, local := "", false
+			if blk.Type == "module" {
+				child, local = ws.localCallTarget(m, blk)
+			}
+			if !local {
+				visit(blk.Body, read)
+				continue
+			}
+			for input, attr := range blk.Body.Attributes {
+				visit(attr.Expr, func(name string) { u.passed[name] = append(u.passed[name], tfPassedInput{child, input}) })
+			}
+			for _, inner := range blk.Body.Blocks {
+				visit(inner.Body, read)
+			}
+		}
+	}
+	return u
 }
 
 // tfPlace says where a piece of text that the line rules read comes from.

@@ -1326,6 +1326,10 @@ type tfWorkspace struct {
 	modules map[string]*tfModule
 	// raw holds the files that did not parse; they are scanned as plain text, exactly as before.
 	raw []tfInputFile
+	// partial names the directories with a Terraform file that was not read, and truncated says that the walk
+	// stopped early, so any directory can lack a file.
+	partial   map[string]bool
+	truncated bool
 	// skippedCallSites counts call-site passes the call-site work budget refused. Each is a
 	// configuration that was not evaluated, so the scanner reports it as a coverage gap.
 	skippedCallSites []string

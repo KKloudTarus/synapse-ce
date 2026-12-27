@@ -298,6 +298,14 @@ func TestTerraformCallersOpenDifferentPorts(t *testing.T) {
 	const group = "variable \"r\" {}\nresource \"aws_security_group\" \"l\" {\n  ingress = var.r\n}\n"
 	const ssh = "3 open-cidr|v4 tcp port 22; service: SSH.|"
 	const rdp = "3 open-cidr|v4 tcp port 3389; service: RDP.|"
+	// overLines has the range of the first object on line 9 and that of the second on line 15.
+	overLines := func(ports ...string) string {
+		text := "variable \"r\" {}\nvariable \"a\" {}\nvariable \"b\" {}\nresource \"aws_security_group\" \"l\" {\n  ingress = ["
+		for _, p := range ports {
+			text += "{\n    from_port = var." + p + "\n    to_port = var." + p + "\n    protocol = \"tcp\"\n    cidr_blocks = [\"0.0.0.0/0\"]\n  },\n  "
+		}
+		return text + "]\n}\n"
+	}
 	unknown := func(line string) string {
 		return line + " open-cidr|v4 tcp, the port is not a literal value; service: unclassified: the port is not a literal value.|"
 	}
@@ -324,6 +332,12 @@ func TestTerraformCallersOpenDifferentPorts(t *testing.T) {
 		{name: "ports on lines of their own that change places", module: "variable \"a\" {}\nvariable \"b\" {}\n" + strings.Replace(group, "var.r", "[\n    "+rule("var.a", "tcp", "0.0.0.0/0")+",\n    "+rule("var.b", "tcp", "0.0.0.0/0")+",\n  ]", 1),
 			calls: []string{"0\n  a = 22\n  b = 3389", "0\n  a = 3389\n  b = 22"},
 			want:  []string{unknown("6"), unknown("7"), strings.Replace(ssh, "3", "6", 1) + "ingress IPv4 tcp port 22", strings.Replace(rdp, "3", "7", 1) + "ingress IPv4 tcp port 3389"}},
+		{name: "range on a line of its own", module: overLines("a"), calls: []string{"0\n  a = 22", "0\n  a = 3389", "0\n  a = 22"},
+			want: []string{unknown("9"), strings.Replace(ssh, "3", "9", 1) + "ingress IPv4 tcp port 22", strings.Replace(rdp, "3", "9", 1) + "ingress IPv4 tcp port 3389"}},
+		{name: "ranges on lines of their own that change places", module: overLines("a", "b"), calls: []string{"0\n  a = 22\n  b = 3389", "0\n  a = 3389\n  b = 22"},
+			want: []string{unknown("9"), unknown("15"), strings.Replace(ssh, "3", "9", 1) + "ingress IPv4 tcp port 22", strings.Replace(rdp, "3", "15", 1) + "ingress IPv4 tcp port 3389"}},
+		{name: "literal rules on lines of their own keep their findings", module: strings.NewReplacer("var.a", "22", "var.b", "22").Replace(overLines("a", "b")), calls: []string{"0", "1"},
+			want: []string{strings.Replace(ssh, "3", "9", 1), strings.Replace(ssh, "3", "15", 1)}},
 		{name: "both families cover one of them", module: group, calls: []string{"[" + rule("22", "tcp", `0.0.0.0/0", "::/0`) + "]", "[" + open("22") + "]"},
 			want: []string{"3 open-cidr|v6 tcp port 22; service: SSH.|"}},
 		{name: "private ports", module: group, calls: []string{"[" + open("22") + "]", "[" + rule("3389", "tcp", "10.0.0.0/8") + "]"},
@@ -389,7 +403,8 @@ func openPlaces(fs []ports.MisconfigRawFinding) []string {
 	return out
 }
 
-// The input of a module call keeps its finding unless a rule list of the called module reports the rule.
+// The input of a module call keeps its finding unless a rule list of the called module reports the rule or the module
+// provably never reads the input.
 func TestTerraformCallInputIsReportedOnce(t *testing.T) {
 	const rule = `[{ access = "Allow", direction = "Inbound", protocol = "Tcp", destination_port_range = "22", source_address_prefix = "*" }]`
 	call := func(source, input string) string {
@@ -397,6 +412,7 @@ func TestTerraformCallInputIsReportedOnce(t *testing.T) {
 	}
 	const group = "resource \"azurerm_network_security_group\" \"l\" {\n"
 	const list = "variable \"r\" {}\n" + group + "  security_rule = var.r\n}\n"
+	const unused = "variable \"r\" {}\n" + group + "}\n"
 	for _, tc := range []struct {
 		name  string
 		files map[string]string
@@ -405,8 +421,21 @@ func TestTerraformCallInputIsReportedOnce(t *testing.T) {
 		{name: "rule list", files: map[string]string{"main.tf": call("./sg", rule), "sg/main.tf": list}, want: []string{"sg/main.tf:3 "}},
 		{name: "through another module", files: map[string]string{"main.tf": call("./mid", rule), "mid/main.tf": "variable \"r\" {}\n" + call("../sg", "var.r"), "sg/main.tf": list}, want: []string{"sg/main.tf:3 "}},
 		{name: "module outside the workspace", files: map[string]string{"main.tf": call("example/nsg/azurerm", rule)}, want: []string{"main.tf:3 "}},
-		{name: "input that is not used", files: map[string]string{"main.tf": call("./sg", rule), "sg/main.tf": "variable \"r\" {}\n" + group + "}\n"}, want: []string{"main.tf:3 "}},
-		{name: "another list is open", files: map[string]string{"main.tf": call("./sg", rule), "sg/main.tf": "variable \"r\" {}\n" + group + "  security_rule = " + rule + "\n}\n"}, want: []string{"main.tf:3 ", "sg/main.tf:3 "}},
+		{name: "input that is not used", files: map[string]string{"main.tf": call("./sg", rule), "sg/main.tf": unused}, want: nil},
+		{name: "input that is not used by two callers", files: map[string]string{"main.tf": call("./sg", rule) + strings.Replace(call("./sg", rule), "\"m\"", "\"n\"", 1), "sg/main.tf": unused}, want: nil},
+		{name: "input that is not used through another module", files: map[string]string{"main.tf": call("./mid", rule), "mid/main.tf": "variable \"r\" {}\n" + call("../sg", "var.r"), "sg/main.tf": unused}, want: nil},
+		{name: "input over several lines that is not used", files: map[string]string{"main.tf": call("./sg", strings.NewReplacer("[{", "[{\n   ", ", ", "\n    ", "}]", "\n  }]").Replace(rule)), "sg/main.tf": unused}, want: nil},
+		{name: "input that is not used in JSON", files: map[string]string{"main.tf": call("./sg", rule), "sg/main.tf.json": `{ "variable": { "r": {} }, "output": { "o": { "value": "var.r" } } }`}, want: nil},
+		{name: "input read in JSON", files: map[string]string{"main.tf": call("./sg", rule), "sg/main.tf.json": `{ "variable": { "r": {} }, "output": { "o": { "value": ["${length(var.r)}"] } } }`}, want: []string{"main.tf:3 "}},
+		{name: "input that is not declared", files: map[string]string{"main.tf": call("./sg", rule), "sg/main.tf": group + "}\n"}, want: []string{"main.tf:3 "}},
+		{name: "input read in another file", files: map[string]string{"main.tf": call("./sg", rule), "sg/main.tf": unused, "sg/out.tf": "output \"o\" {\n  value = \"${jsonencode(var.r)}\"\n}\n"}, want: []string{"main.tf:3 "}},
+		{name: "input passed to a module outside the workspace", files: map[string]string{"main.tf": call("./mid", rule), "mid/main.tf": "variable \"r\" {}\n" + call("example/nsg/azurerm", "var.r")}, want: []string{"main.tf:3 ", "mid/main.tf:4 "}},
+		{name: "module with a file that does not parse", files: map[string]string{"main.tf": call("./sg", rule), "sg/main.tf": unused, "sg/bad.tf": "resource {{\n"}, want: []string{"main.tf:3 "}},
+		{name: "module with a file that is too large", files: map[string]string{"main.tf": call("./sg", rule), "sg/main.tf": unused, "sg/large.tf": strings.Repeat("# padding\n", maxFileBytes/10+1)}, want: []string{"main.tf:3 "}},
+		{name: "module with an OpenTofu file", files: map[string]string{"main.tf": call("./sg", rule), "sg/main.tf": unused, "sg/more.tofu": "output \"o\" {\n  value = var.r\n}\n"}, want: []string{"main.tf:3 "}},
+		{name: "module with an empty file", files: map[string]string{"main.tf": call("./sg", rule), "sg/main.tf": unused, "sg/empty.tf": ""}, want: nil},
+		{name: "another list is open", files: map[string]string{"main.tf": call("./sg", rule), "sg/main.tf": "variable \"r\" {}\n" + group + "  security_rule = " + rule + "\n}\noutput \"o\" {\n  value = length(var.r)\n}\n"}, want: []string{"main.tf:3 ", "sg/main.tf:3 "}},
+		{name: "input that is not used beside an open list", files: map[string]string{"main.tf": call("./sg", rule), "sg/main.tf": "variable \"r\" {}\n" + group + "  security_rule = " + rule + "\n}\n"}, want: []string{"sg/main.tf:3 "}},
 		{name: "dynamic block", files: map[string]string{"main.tf": call("./sg", rule), "sg/main.tf": "variable \"r\" {}\n" + group + "  dynamic \"security_rule\" {\n    for_each = var.r\n    content {\n      access = \"Allow\"\n      source_address_prefix = security_rule.value.source_address_prefix\n    }\n  }\n}\n"}, want: []string{"main.tf:3 ", "sg/main.tf:4 "}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

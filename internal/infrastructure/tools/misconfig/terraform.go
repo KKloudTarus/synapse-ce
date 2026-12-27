@@ -326,7 +326,7 @@ func scanTerraformText(rel, text string, parsed bool, facts *tfBucketFacts, poli
 			}
 		}
 		found := tfDropStructurallyAssessed(tfLineRules(rel, place.line, trimmed, curType, subBlock, cidrAttr, blockDir, blockAction, net), policySpans, rel, place.line)
-		if net != nil && place.folded {
+		if net != nil && place.list != "" {
 			for j := range found {
 				// Several rules can share this line. The first keeps the plain identity of the line, and each
 				// later one names its object and field, so it is not dropped as a repeat.

@@ -217,6 +217,8 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 	// the module block, not the root default). Deferring keeps the per-directory map complete regardless of
 	// walk order.
 	var tfConfigs, tfVarFiles []tfInputFile
+	// tfUnread holds the Terraform files that the walk saw and did not read, such as a link or a file that is too large.
+	tfUnread := map[string]bool{}
 	// kustomizationDirs lists the kustomizations the walk saw, by directory, for the disabled case.
 	var kustomizationDirs []string
 	// charts lists the Helm charts that rendered or that the report names as not rendered, by directory.
@@ -253,6 +255,11 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 				return filepath.SkipDir
 			}
 			return nil
+		}
+		if name := strings.ToLower(d.Name()); classifyName(name) == cfgTerraform || strings.HasSuffix(name, ".tofu") || strings.HasSuffix(name, ".tofu.json") {
+			if info, e := d.Info(); e != nil || !info.Mode().IsRegular() || info.Size() > 0 {
+				tfUnread[filepath.ToSlash(relUnder(root, path))] = true
+			}
 		}
 		// Only read regular files: never follow a symlink out of the (untrusted) workspace, so a planted
 		// link cannot pull an out-of-root file into the scan.
@@ -349,6 +356,7 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 			// Defer: Terraform is evaluated per module directory after the walk, so a child module sees the
 			// inputs its parent binds and a variable file is applied in Terraform's own precedence order.
 			tfConfigs = append(tfConfigs, tfInputFile{rel: rel, data: data})
+			delete(tfUnread, rel)
 		case cfgARM:
 			out = append(out, scanARM(rel, data)...)
 		case cfgBicep:
@@ -385,6 +393,11 @@ func (s *Scanner) ScanConfigsReport(ctx context.Context, root string) (ports.Mis
 	tfWorkspace, err := buildTFWorkspace(ctx, tfConfigs, tfVarFiles)
 	if err != nil {
 		return ports.MisconfigScanReport{Findings: out}, fmt.Errorf("misconfig scan: %w", err)
+	}
+	tfWorkspace.truncated = truncated
+	tfWorkspace.partial = map[string]bool{}
+	for rel := range tfUnread {
+		tfWorkspace.partial[filepath.ToSlash(filepath.Dir(rel))] = true
 	}
 	tfFindings, tfUnresolved, tfSkippedScenarios, err := tfWorkspace.scanWorkspace(ctx)
 	if err != nil {
