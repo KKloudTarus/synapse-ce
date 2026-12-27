@@ -949,14 +949,21 @@ what the document said before:
 
 - If the revision has no package for the catalog any more, the earlier packages are removed.
 - If a complete revision omits a CVE, it removes that document’s contribution for the CVE, even across imports.
-  An explicit `"vulnerabilities": []` removes every contribution from that document. A missing or null list,
-  a missing tracking ID, or a member without a valid CVE prevents removal by omission. Leaving out a file
-  keeps its contributions.
+  Its `current_release_date` must be later than the date of the revision that contributed.
+  An explicit `"vulnerabilities": []` removes every older contribution of that document to a valid CVE. The import
+  prints how many pairs of document and advisory id it removed.
+- A missing or null list, a missing publisher namespace or tracking ID, or a member without a valid CVE prevents
+  removal by omission. So does a release date that is missing, invalid or in the future, in either revision.
+  Leaving out a file keeps its contributions.
+- An older revision that is read last does not remove what a newer one lists. If both are in one import, nothing of
+  the older one is used after the newer one. If the older one is imported later and lists the CVE, it replaces what
+  the newer one said about it.
 - An exact repeat of the latest revision is not delivered again.
 - The writer may skip a delivery that conflicts with stored data and continue. When revision A was accepted and a
-  later revision B was skipped, A stays current.
-- A record that another advisory displaces is withheld with all its documents. Import the directory again to
-  restore the documents that have no conflict of their own.
+  later revision B was skipped, A stays current. At the end the import delivers the skipped records and those that
+  it displaced once more, because a later document can have removed the conflict. The counts have the final outcome.
+- A record that another advisory displaces is withheld with all its documents. If the conflict ends in a later import,
+  import the directory again to restore them.
 
 Earlier versions of Synapse did not store documents. The first document that describes an id replaces
 such a record, even if that document has no package for the catalog. Import the whole directory again after the

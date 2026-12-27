@@ -1648,6 +1648,9 @@ func syncAdvisories(args []string) error {
 			outcomes.markDisplaced(displaced)
 		} else {
 			outcomes.markSkipped()
+			if outcomes.retrying {
+				return // the first refusal was printed
+			}
 		}
 		fmt.Fprintf(os.Stderr, "synapse-cli: %s\n", advisoryDisposition(a, cause))
 	}
@@ -1669,7 +1672,8 @@ func syncAdvisories(args []string) error {
 			return nil
 		})
 	}
-	ingest, err := advisoryingest.NewService(feed, outcomeRecordingWriter{inner: writer, outcomes: outcomes})
+	recorder := outcomeRecordingWriter{inner: writer, outcomes: outcomes}
+	ingest, err := advisoryingest.NewService(feed, recorder)
 	if err != nil {
 		return err
 	}
@@ -1677,10 +1681,18 @@ func syncAdvisories(args []string) error {
 	if err != nil {
 		return fmt.Errorf("ingest from %s: %s", printable(src), printable(err.Error())) // it can quote a document
 	}
+	if isCSAF {
+		if err := recorder.retryRefused(ctx); err != nil {
+			return fmt.Errorf("deliver conflicting advisories again: %s", printable(err.Error()))
+		}
+	}
 	unassociated := isCSAF && !csafFeed.Coverage().Empty()
 	fmt.Println(advisorySyncSummary(stats.Ingested-outcomes.skipped, stats.Skipped, outcomes.skipped, outcomes.displaced, unassociated, src))
 	if isCSAF {
 		writeCSAFDeliverySummary(os.Stdout, csafFeed.Delivery(), outcomes)
+		if omitted := csafFeed.Delivery().Omitted; omitted > 0 {
+			fmt.Printf("synapse-cli: removed %d pairs of document and advisory id, because a newer revision of the document no longer lists the id\n", omitted)
+		}
 		writeCSAFCoverageWarning(os.Stderr, csafFeed.Coverage())
 	}
 	return nil

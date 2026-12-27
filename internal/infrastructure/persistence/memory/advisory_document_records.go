@@ -12,7 +12,7 @@ import (
 
 var _ ports.AdvisoryDocumentStore = (*AdvisoryMaterializer)(nil)
 
-func (m *AdvisoryMaterializer) AdvisoryDocumentRecords(ctx context.Context, sourceID string) (map[string][]string, error) {
+func (m *AdvisoryMaterializer) AdvisoryDocumentRecords(ctx context.Context, sourceID string) (advisory.DocumentRecords, error) {
 	sourceID = strings.TrimSpace(sourceID)
 	if sourceID == "" {
 		return nil, fmt.Errorf("%w: source id is required", shared.ErrValidation)

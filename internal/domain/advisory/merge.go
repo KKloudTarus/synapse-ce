@@ -30,6 +30,20 @@ type DisplacedObservation struct {
 	CanonicalID string
 	Advisory    Advisory
 	Identities  []string
+	// RawReference is where the record came from. The store sets it.
+	RawReference string
+}
+
+// Contributions returns what each document said about the displaced record, in the form in which it is delivered. The
+// record can be delivered again when the one that displaced it is gone.
+func (d DisplacedObservation) Contributions() []DocumentAdvisory {
+	parts := d.Advisory.contributions()
+	for i, part := range parts {
+		delivered := *part.Advisory
+		delivered.ID, delivered.Document, delivered.DocumentReleased = d.RecordID, part.Document, part.Released
+		parts[i].Advisory = &delivered
+	}
+	return parts
 }
 
 // MergeImport merges a batch against the connected current observations. A two-record conflict where

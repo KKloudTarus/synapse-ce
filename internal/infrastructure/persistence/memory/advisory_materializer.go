@@ -507,6 +507,7 @@ func (m *AdvisoryMaterializer) removeDisplacedObservation(displaced *advisory.Di
 	}
 	if record, ok := m.observations[recordKey(displaced.SourceID, displaced.RecordID, hash)]; ok {
 		m.unindexObservation(currentKey, record)
+		displaced.RawReference = record.RawReference
 	}
 	delete(m.current, currentKey)
 	return nil

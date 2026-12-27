@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,7 +25,7 @@ func TestCSAFEmptyRevisionAcrossCLIImports(t *testing.T) {
 	}
 	defer pool.Close()
 	repo := postgres.NewAdvisoryRepository(pool)
-	const header = `{"document":{"publisher":{"namespace":"https://a.example"},"tracking":{"id":"A"}},
+	const header = `{"document":{"publisher":{"namespace":"https://a.example"},"tracking":{"id":"A","current_release_date":"2019-01-01T00:00:00Z"}},
     "product_tree":{"full_product_names":[{"product_id":"P","product_identification_helper":{"cpe":"cpe:2.3:a:x:flask:1.0:*:*:*:*:python:*:*"}}]},
     "vulnerabilities":`
 	const first = header + `[{"cve":"CVE-2099-0001","product_status":{"known_affected":["P"]}}]}`
@@ -51,7 +52,7 @@ func TestCSAFEmptyRevisionAcrossCLIImports(t *testing.T) {
 		{first, "status: complete", 1},
 	} {
 		dir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(dir, "a.json"), []byte(step.data), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "a.json"), []byte(strings.Replace(step.data, "2019-01-01", fmt.Sprintf("2019-01-%02d", i+1), 1)), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		stdout, _ := runWithheldCLI(t, bin, t.TempDir(), dsn, 0, "sync-advisories", "--csaf", dir)

@@ -1,7 +1,10 @@
 package main
 
 import (
+	"cmp"
 	"context"
+	"maps"
+	"slices"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/advisory"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
@@ -18,8 +21,10 @@ import (
 type advisoryOutcomes struct {
 	persisted        int
 	skipped          int
-	accepted         map[documentAdvisory]bool // persisted deliveries still current in this run; nil unless tracking ids
-	lastSkipped      map[documentAdvisory]bool // whether the latest delivery in this run was skipped; nil unless tracking ids
+	accepted         map[documentAdvisory]bool            // persisted deliveries still current in this run; nil unless tracking ids
+	lastSkipped      map[documentAdvisory]bool            // whether the latest delivery in this run was skipped; nil unless tracking ids
+	refused          map[documentAdvisory]refusedAdvisory // the latest deliveries that were skipped or displaced; nil unless tracking ids
+	retrying         bool
 	pendingSkip      bool
 	pendingDisplaced *advisory.DisplacedObservation
 	displaced        int
@@ -29,13 +34,21 @@ type advisoryOutcomes struct {
 // documentAdvisory names what one document says about an advisory id.
 type documentAdvisory struct{ id, document string }
 
+// refusedAdvisory is the latest delivery that has no effect at the moment, with how often the ones of its key were skipped.
+// A displaced one was accepted before.
+type refusedAdvisory struct {
+	advisory  advisory.Advisory
+	skipped   int
+	displaced bool
+}
+
 // newAdvisoryOutcomes returns a recorder. trackIDs keeps the per-id state that finalSkipped reads; pass it
 // only for a feed whose summary reports per-id outcomes.
 func newAdvisoryOutcomes(trackIDs bool) *advisoryOutcomes {
 	if !trackIDs {
 		return &advisoryOutcomes{}
 	}
-	return &advisoryOutcomes{accepted: map[documentAdvisory]bool{}, lastSkipped: map[documentAdvisory]bool{}}
+	return &advisoryOutcomes{accepted: map[documentAdvisory]bool{}, lastSkipped: map[documentAdvisory]bool{}, refused: map[documentAdvisory]refusedAdvisory{}}
 }
 
 func (o *advisoryOutcomes) tracksIDs() bool { return o.lastSkipped != nil }
@@ -57,8 +70,15 @@ func (o *advisoryOutcomes) recordDisplacement(d *advisory.DisplacedObservation) 
 		return
 	}
 	delete(o.accepted, documentAdvisory{id: d.RecordID})
-	for _, part := range d.Advisory.Documents {
-		delete(o.accepted, documentAdvisory{id: d.RecordID, document: part.Document})
+	for _, part := range d.Contributions() {
+		key := documentAdvisory{id: d.RecordID, document: part.Document}
+		delete(o.accepted, key)
+		refused, newer := o.refused[key]
+		if !newer {
+			refused.advisory = *part.Advisory
+		}
+		refused.displaced = true
+		o.refused[key] = refused
 	}
 }
 
@@ -73,9 +93,13 @@ func (o *advisoryOutcomes) record(a advisory.Advisory, skipped bool) {
 	}
 	key := documentAdvisory{id: a.ID, document: a.Document}
 	o.lastSkipped[key] = skipped
-	if !skipped {
-		o.accepted[key] = true
+	if skipped {
+		earlier := o.refused[key]
+		o.refused[key] = refusedAdvisory{advisory: a, skipped: earlier.skipped + 1, displaced: earlier.displaced}
+		return
 	}
+	o.accepted[key] = true
+	delete(o.refused, key)
 }
 
 // A successful retraction ends the current contribution and its conflict, but
@@ -92,6 +116,7 @@ func (o *advisoryOutcomes) recordRetraction(id, document string) {
 	key := documentAdvisory{id: id, document: document}
 	delete(o.accepted, key)
 	delete(o.lastSkipped, key)
+	delete(o.refused, key)
 }
 
 // finalSkipped counts the advisories of a document whose last delivered revision was skipped, split by whether an
@@ -132,5 +157,40 @@ func (w outcomeRecordingWriter) Upsert(ctx context.Context, a advisory.Advisory)
 	w.outcomes.record(a, w.outcomes.pendingSkip)
 	w.outcomes.pendingSkip = false
 	w.outcomes.pendingDisplaced = nil
+	return nil
+}
+
+// retryRefused delivers the records again that the writer refused last or that were displaced. A later document can have removed what they were
+// in conflict with, for example when a revision replaces one CVE with another that has the same aliases. The outcome of
+// the second delivery replaces the one of the first.
+func (w outcomeRecordingWriter) retryRefused(ctx context.Context) error {
+	keys := slices.SortedFunc(maps.Keys(w.outcomes.refused), func(a, b documentAdvisory) int {
+		return cmp.Or(cmp.Compare(a.id, b.id), cmp.Compare(a.document, b.document))
+	})
+	w.outcomes.retrying = true
+	defer func() { w.outcomes.retrying = false }()
+	restored := map[string]bool{}
+	for _, key := range keys {
+		refused := w.outcomes.refused[key]
+		persisted := w.outcomes.persisted
+		if err := w.Upsert(ctx, refused.advisory); err != nil {
+			return err
+		}
+		if w.outcomes.persisted == persisted { // skipped again, which is counted
+			w.outcomes.skipped--
+			if refused.skipped == 0 {
+				delete(w.outcomes.lastSkipped, key)
+			}
+			continue
+		}
+		w.outcomes.skipped -= refused.skipped
+		if refused.skipped == 0 {
+			w.outcomes.persisted--
+		}
+		if refused.displaced && !restored[key.id] {
+			w.outcomes.displaced--
+			restored[key.id] = true
+		}
+	}
 	return nil
 }

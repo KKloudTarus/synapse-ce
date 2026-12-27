@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/advisory"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
@@ -67,6 +68,7 @@ func parseCSAFDocument(data []byte, allowUnboundedRPM bool) (out []advisory.Advi
 	if err != nil {
 		return nil, CSAFCoverage{}, 0, err
 	}
+	released := doc.Document.released(time.Now())
 	cpeByProduct := doc.ProductTree.cpeByProductID()
 	purlByProduct := doc.ProductTree.purlByProductID()
 	nameByProduct := doc.ProductTree.nameByProductID()
@@ -79,11 +81,12 @@ func parseCSAFDocument(data []byte, allowUnboundedRPM bool) (out []advisory.Advi
 			continue // no CVE → no stable store key (slice 1; vuln.ids fallback is a later refinement)
 		}
 		adv := advisory.Advisory{
-			ID:       id,
-			Document: identity,
-			Aliases:  v.aliases(),
-			Summary:  firstNonEmpty(v.Title, doc.Document.Title),
-			Affected: v.affected(cpeByProduct, purlByProduct, nameByProduct, rels, allowUnboundedRPM, &coverage),
+			ID:               id,
+			Document:         identity,
+			DocumentReleased: released,
+			Aliases:          v.aliases(),
+			Summary:          firstNonEmpty(v.Title, doc.Document.Title),
+			Affected:         v.affected(cpeByProduct, purlByProduct, nameByProduct, rels, allowUnboundedRPM, &coverage),
 		}
 		adv.CVSSVector, adv.CVSSScore = v.cvss()
 		out = append(out, adv)
@@ -140,6 +143,7 @@ func ParseCSAFSnapshot(documents [][]byte) ([]advisory.Advisory, error) {
 			}
 			advisoryRecord.ID = cve
 			advisoryRecord.Aliases = nil
+			advisoryRecord.DocumentReleased = time.Time{} // a snapshot replaces the records of the source as a whole
 			repeated := slices.IndexFunc(byCVE[cve], func(a advisory.Advisory) bool { return a.Document == advisoryRecord.Document })
 			if repeated < 0 {
 				byCVE[cve] = append(byCVE[cve], advisoryRecord)
@@ -183,7 +187,8 @@ type csafDocument struct {
 		Namespace string `json:"namespace"`
 	} `json:"publisher"`
 	Tracking struct {
-		ID string `json:"id"`
+		ID                 string `json:"id"`
+		CurrentReleaseDate string `json:"current_release_date"`
 	} `json:"tracking"`
 }
 
@@ -199,6 +204,20 @@ func (d csafDocument) identity() (string, error) {
 		return "", fmt.Errorf("%w: CSAF publisher namespace and tracking id exceed %d bytes", shared.ErrValidation, maxCSAFIdentity)
 	}
 	return identity, nil
+}
+
+// maxCSAFClockSkew is how far the clock of a publisher can be ahead.
+const maxCSAFClockSkew = 24 * time.Hour
+
+// released returns when the revision was released, which orders it among the revisions of its document. It is zero if the
+// date is missing or invalid. A date in the future also counts as unknown, because no later correction would be newer.
+func (d csafDocument) released(now time.Time) time.Time {
+	released, err := time.Parse(time.RFC3339, strings.TrimSpace(d.Tracking.CurrentReleaseDate))
+	released = released.UTC().Truncate(time.Second)
+	if err != nil || released.Year() < 1970 || released.After(now.Add(maxCSAFClockSkew)) {
+		return time.Time{}
+	}
+	return released
 }
 
 type csafTree struct {

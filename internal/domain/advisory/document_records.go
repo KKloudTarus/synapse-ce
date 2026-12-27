@@ -1,9 +1,21 @@
 package advisory
 
-import "slices"
+import (
+	"slices"
+	"strings"
+	"time"
+)
+
+// DocumentRecord is a record that a document contributes to. Released is when the newest revision that contributed was
+// released, zero if unknown. Verified tells that the signature of that revision was verified.
+type DocumentRecord struct {
+	ID       string
+	Released time.Time
+	Verified bool
+}
 
 // DocumentRecords collects current contributions from one source.
-type DocumentRecords map[string][]string
+type DocumentRecords map[string][]DocumentRecord
 
 // Add uses only persisted document identities. A withheld decision remains
 // actionable until it is cleared, even if the advisory itself is empty.
@@ -17,7 +29,7 @@ func (records DocumentRecords) Add(recordID string, a Advisory, withheld bool) {
 			contribution = &a
 		}
 		if withheld || (contribution != nil && contribution.hasDocumentContent()) {
-			records[part.Document] = append(records[part.Document], recordID)
+			records[part.Document] = append(records[part.Document], DocumentRecord{ID: recordID, Released: part.Released, Verified: part.SignatureVerified})
 		}
 	}
 }
@@ -30,11 +42,27 @@ func (a *Advisory) hasDocumentContent() bool {
 		a.EPSS != 0 || a.EPSSPercentile != 0 || a.PublicExploit
 }
 
-// Sorted removes duplicate memberships shared by accepted and withheld records.
-func (records DocumentRecords) Sorted() map[string][]string {
-	for name, ids := range records {
-		slices.Sort(ids)
-		records[name] = slices.Compact(ids)
+// Sorted joins the accepted and the withheld contribution to one record. The later release and its signature count, so
+// that only a revision that is newer than both can drop them. The release is unknown if one of the two is.
+func (records DocumentRecords) Sorted() DocumentRecords {
+	for name, entries := range records {
+		slices.SortFunc(entries, func(a, b DocumentRecord) int { return strings.Compare(a.ID, b.ID) })
+		joined := entries[:0]
+		for _, entry := range entries {
+			last := len(joined) - 1
+			if last < 0 || joined[last].ID != entry.ID {
+				joined = append(joined, entry)
+				continue
+			}
+			stored := &joined[last]
+			switch {
+			case stored.Released.Equal(entry.Released):
+				stored.Verified = stored.Verified && entry.Verified
+			case entry.Released.IsZero() || !stored.Released.IsZero() && entry.Released.After(stored.Released):
+				*stored = entry
+			}
+		}
+		records[name] = joined
 	}
 	return records
 }

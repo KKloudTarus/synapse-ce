@@ -1,11 +1,15 @@
 package advisory
 
-import "sort"
+import (
+	"sort"
+	"time"
+)
 
 // DocumentAdvisory is what one source document says about an advisory. Advisory is nil when the document is the only
 // one of its record, because the record is then the same as the contribution.
 type DocumentAdvisory struct {
 	Document          string
+	Released          time.Time `json:",omitzero"` // of the revision that contributed, zero if unknown
 	SignatureVerified bool      `json:",omitempty"`
 	Advisory          *Advisory `json:",omitempty"`
 }
@@ -23,13 +27,13 @@ type DocumentConflict struct {
 func (a Advisory) contributions() []DocumentAdvisory {
 	documents := a.Documents
 	if len(documents) == 0 && a.Document != "" {
-		documents = []DocumentAdvisory{{Document: a.Document}}
+		documents = []DocumentAdvisory{{Document: a.Document, Released: a.DocumentReleased}}
 	}
 	parts := make([]DocumentAdvisory, 0, len(documents))
 	for _, part := range documents {
 		if part.Advisory == nil {
 			whole := a
-			whole.Document, whole.Documents, whole.WithheldConflicts = "", nil, nil
+			whole.Document, whole.DocumentReleased, whole.Documents, whole.WithheldConflicts = "", time.Time{}, nil, nil
 			part.Advisory = &whole
 		}
 		parts = append(parts, part)
@@ -46,13 +50,18 @@ func JoinDocuments(stored, incoming Advisory) Advisory {
 	if len(parts) == 0 {
 		return incoming
 	}
-	replaced := make(map[string]bool, len(parts))
-	for _, part := range parts {
-		replaced[part.Document] = true
+	replaced := make(map[string]int, len(parts))
+	for i, part := range parts {
+		replaced[part.Document] = i
 	}
 	for _, part := range stored.contributions() {
-		if !replaced[part.Document] {
+		i, found := replaced[part.Document]
+		if !found {
 			parts = append(parts, part)
+		} else if released := parts[i].Released; !released.IsZero() && part.Released.After(released) {
+			// An older revision was read again. A newer one is known to list the advisory, so only one that is newer
+			// still can omit it.
+			parts[i].Released = part.Released
 		}
 	}
 	out := combineDocuments(incoming.ID, parts)

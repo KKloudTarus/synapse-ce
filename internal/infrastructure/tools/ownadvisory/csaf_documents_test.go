@@ -3,8 +3,11 @@ package ownadvisory
 import (
 	"context"
 	"fmt"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/advisory"
 )
@@ -118,12 +121,34 @@ func TestCSAFDirFeedReportsInertRevisions(t *testing.T) {
 	}
 }
 
+// revisionDocument is a document with a release date. day is the day of January 2019.
+func revisionDocument(namespace, id string, day int, cves ...string) string {
+	out := releaseDocument(namespace, id, "9", "2", "5.14.0-1.el9_2")
+	out = strings.Replace(out, `"tracking":{`, fmt.Sprintf(`"tracking":{"current_release_date":"2019-01-%02dT00:00:00Z",`, day), 1)
+	start := strings.Index(out, `"vulnerabilities":[`) + len(`"vulnerabilities":[`)
+	member := out[start:strings.LastIndex(out, "]")]
+	var members []string
+	for _, cve := range cves {
+		members = append(members, strings.ReplaceAll(member, "CVE-2099-0001", cve))
+	}
+	return out[:start] + strings.Join(members, ",") + "]}"
+}
+
+func recordsOf(document string, day int, ids ...string) advisory.DocumentRecords {
+	out := advisory.DocumentRecords{}
+	for _, id := range ids {
+		out[document] = append(out[document], advisory.DocumentRecord{ID: id, Released: time.Date(2019, 1, day, 0, 0, 0, 0, time.UTC)})
+	}
+	return out
+}
+
 func TestCSAFDirFeedReplaysOmissionsInOrder(t *testing.T) {
 	const a, b = "CVE-2099-0001", "CVE-2099-0002"
-	first := releaseDocument("https://a.example", "RHSA-1", "9", "2", "5.14.0-1.el9_2")
-	second := strings.Replace(first, a, b, 1)
+	revision := func(day int, cves ...string) string {
+		return revisionDocument("https://a.example", "RHSA-1", day, cves...)
+	}
 	dir := t.TempDir()
-	for i, data := range []string{first, second, first, first} {
+	for i, data := range []string{revision(1, a), revision(2, b), revision(3, a), revision(3, a)} {
 		writeFile(t, dir, fmt.Sprintf("%d.json", i), data)
 	}
 	feed := NewCSAFDirFeed(dir)
@@ -147,14 +172,24 @@ func TestCSAFDirFeedReplaysOmissionsInOrder(t *testing.T) {
 func TestCSAFOmissionsRequireCompleteRevision(t *testing.T) {
 	const (
 		doc    = `"n" "r"`
-		header = `{"document":{"publisher":{"namespace":"n"},"tracking":{"id":"r"}}`
+		date   = `,"current_release_date":"2019-01-02T00:00:00Z"`
+		header = `{"document":{"publisher":{"namespace":"n"},"tracking":{"id":"r"` + date + `}}`
 		empty  = header + `,"vulnerabilities":[]}`
 	)
-	previous := map[string][]string{doc: {"cve-2099-0001", "CVE-2099-0001"}, `"n" ""`: {"CVE-2099-0003"}}
+	previous := recordsOf(doc, 1, "cve-2099-0001", "CVE-2099-0001")
+	for _, other := range []string{`"n" ""`, `"" "r"`} {
+		previous[other] = recordsOf(other, 1, "CVE-2099-0003")[other]
+	}
+	previous[doc] = append(previous[doc], advisory.DocumentRecord{ID: "CVE-2099-0009"}) // of unknown age
 	revisions := NewCSAFRevisions(previous)
 	for _, data := range []string{
 		header + "}", header + `,"vulnerabilities":null}`,
 		strings.Replace(empty, `"r"`, `" "`, 1),
+		strings.Replace(empty, `"n"`, `" "`, 1),
+		strings.Replace(empty, date, "", 1),
+		strings.Replace(empty, "2019-01-02T00", "yesterday", 1),
+		strings.Replace(empty, "2019-01-02", "2019-01-01", 1),
+		strings.Replace(empty, "2019-01-02T00:00:00Z", time.Now().AddDate(0, 0, 2).Format(time.RFC3339), 1),
 		header + `,"vulnerabilities":[{"cve":"invalid"}]}`,
 		header + `,"vulnerabilities":[{},{"cve":"cve-2099-0002"}]}`,
 		header + `,"vulnerabilities":[{"cve":"CVE-2099-0002"},null]}`,
@@ -167,20 +202,26 @@ func TestCSAFOmissionsRequireCompleteRevision(t *testing.T) {
 			t.Fatalf("removed %v for %s", got, data)
 		}
 	}
-	if _, id, got := revisions.Prepare([]byte(empty), nil); id != doc || strings.Join(got, ",") != "CVE-2099-0001,CVE-2099-0002,cve-2099-0001" {
+	if _, id, got := revisions.Prepare([]byte(empty), nil); id != doc || strings.Join(got, ",") != "CVE-2099-0001,cve-2099-0001" {
 		t.Fatalf("empty revision of %q removed %v", id, got)
 	}
 	if _, _, got := revisions.Prepare([]byte(empty), nil); len(got) != 0 {
 		t.Fatalf("repeated removal %v", got)
+	}
+	// The revisions of the same day contributed what the last one does not list.
+	if _, _, got := revisions.Prepare([]byte(strings.Replace(empty, "2019-01-02", "2019-01-03", 1)), nil); strings.Join(got, ",") != "CVE-2099-0002" {
+		t.Fatalf("the next revision removed %v", got)
 	}
 }
 
 func TestCSAFDirFeedEmptyRevisionAfterRestart(t *testing.T) {
 	const doc = `"n" "r"`
 	dir := t.TempDir()
-	writeFile(t, dir, "empty.json", `{"document":{"publisher":{"namespace":"n"},"tracking":{"id":"r"}},"vulnerabilities":[]}`)
+	writeFile(t, dir, "empty.json", revisionDocument("n", "r", 2))
 	feed := NewCSAFDirFeed(dir)
-	feed.SetDocumentRecords(map[string][]string{doc: {"CVE-2099-0001"}, `"other" "r"`: {"CVE-2099-0002"}})
+	previous := recordsOf(doc, 1, "CVE-2099-0001")
+	previous[`"other" "r"`] = recordsOf("", 1, "CVE-2099-0002")[""]
+	feed.SetDocumentRecords(previous)
 	var removed []string
 	feed.OnInert(func(_ context.Context, id, document string) error {
 		removed = append(removed, id+" "+document)
@@ -194,9 +235,9 @@ func TestCSAFDirFeedEmptyRevisionAfterRestart(t *testing.T) {
 
 func TestCSAFDirFeedRetriesFailedRetraction(t *testing.T) {
 	dir := t.TempDir()
-	writeFile(t, dir, "empty.json", `{"document":{"tracking":{"id":"r"}},"vulnerabilities":[]}`)
+	writeFile(t, dir, "empty.json", revisionDocument("n", "r", 2))
 	feed := NewCSAFDirFeed(dir)
-	feed.SetDocumentRecords(map[string][]string{`"" "r"`: {"CVE-2099-0001"}})
+	feed.SetDocumentRecords(recordsOf(`"n" "r"`, 1, "CVE-2099-0001"))
 	calls := 0
 	feed.OnInert(func(context.Context, string, string) error {
 		calls++
@@ -226,7 +267,7 @@ func TestCSAFDirFeedKeepsLegacyRecordKeys(t *testing.T) {
 		want string
 	}{
 		{"legacy", []string{legacy}, "+" + legacy},
-		{"mixed", []string{legacy, canonical, legacy}, "+" + canonical + " +" + legacy},
+		{"mixed", []string{canonical, legacy}, "+" + canonical + " +" + legacy},
 		{"new", nil, "+" + canonical},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -235,7 +276,7 @@ func TestCSAFDirFeedKeepsLegacyRecordKeys(t *testing.T) {
 			writeFile(t, dir, "a.json", data)
 			writeFile(t, dir, "b.json", strings.Replace(data, canonical, legacy, 1))
 			feed := NewCSAFDirFeed(dir)
-			feed.SetDocumentRecords(map[string][]string{doc: tc.keys})
+			feed.SetDocumentRecords(recordsOf(doc, 1, tc.keys...))
 			var events []string
 			feed.OnInert(func(_ context.Context, id, document string) error {
 				events = append(events, "-"+id)
@@ -256,13 +297,108 @@ func TestCSAFDirFeedKeepsLegacyRecordKeys(t *testing.T) {
 
 func TestCSAFDirFeedFailedWalkPreservesSeed(t *testing.T) {
 	dir := t.TempDir()
-	writeFile(t, dir, "a.json", `{"document":{"tracking":{"id":"r"}},"vulnerabilities":[{},{"cve":"CVE-2099-0002"}]}`)
-	seed := []string{"cve-2099-0001", "spare"}
+	writeFile(t, dir, "a.json", `{"document":{"tracking":{"id":"r"}},"vulnerabilities":[{},{"cve":"CVE-2099-0002"},{"cve":"CVE-2099-0001"}]}`)
+	const doc = `"" "r"`
+	seed := recordsOf(doc, 1, "cve-2099-0001")
 	feed := NewCSAFDirFeed(dir)
-	feed.SetDocumentRecords(map[string][]string{`"" "r"`: seed[:1]})
+	feed.SetDocumentRecords(seed)
 	feed.OnInert(func(context.Context, string, string) error { return fmt.Errorf("temporary writer failure") })
 	_, err := feed.Each(context.Background(), func(advisory.Advisory) error { return nil })
-	if err == nil || seed[1] != "spare" || strings.Join(feed.previous[`"" "r"`], ",") != "cve-2099-0001" {
-		t.Fatalf("seed %v after failed walk, error %v", seed, err)
+	if want := recordsOf(doc, 1, "cve-2099-0001"); err == nil || !reflect.DeepEqual(seed, want) || !reflect.DeepEqual(feed.previous, want) {
+		t.Fatalf("seed %v, previous %v after a failed walk, error %v", seed, feed.previous, err)
+	}
+}
+
+// The files are read in path order, so an older revision can be read last. It neither removes what the newer one lists
+// nor brings back what the newer one omits.
+func TestCSAFDirFeedReadsAnOlderRevisionLast(t *testing.T) {
+	const a, b, c, d = "CVE-2099-0001", "CVE-2099-0002", "CVE-2099-0003", "CVE-2099-0004"
+	const doc = `"n" "r"`
+	for name, files := range map[string]map[string]string{
+		"in one import": {"adv-v10.json": revisionDocument("n", "r", 10, a, b), "adv-v9.json": revisionDocument("n", "r", 9, a, c)},
+		"alone":         {"adv-v9.json": revisionDocument("n", "r", 9, a)},
+	} {
+		dir := t.TempDir()
+		for file, data := range files {
+			writeFile(t, dir, file, data)
+		}
+		feed := NewCSAFDirFeed(dir)
+		if name == "alone" { // an earlier import read the newer revision
+			feed.SetDocumentRecords(recordsOf(doc, 10, a, b))
+		} else {
+			feed.SetDocumentRecords(recordsOf(doc, 8, a, d))
+		}
+		var removed []string
+		feed.OnInert(func(_ context.Context, id, _ string) error { removed = append(removed, id); return nil })
+		delivered := map[string]bool{}
+		if _, err := feed.Each(context.Background(), func(a advisory.Advisory) error { delivered[a.ID] = true; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		want := map[string][]string{"in one import": {d}, "alone": nil}[name]
+		if !slices.Equal(removed, want) || delivered[c] || feed.Delivery().Omitted != len(want) {
+			t.Errorf("%s: removed %v, want %v. Delivered %v", name, removed, want, delivered)
+		}
+	}
+}
+
+// A revision can repeat what it says about a CVE. The later release is still delivered, because it is the newer evidence.
+func TestCSAFDirFeedDeliversANewRelease(t *testing.T) {
+	dir := t.TempDir()
+	for i, day := range []int{1, 2, 2} {
+		writeFile(t, dir, fmt.Sprintf("%d.json", i), revisionDocument("n", "r", day, "CVE-2099-0001"))
+	}
+	var days []int
+	if _, err := NewCSAFDirFeed(dir).Each(context.Background(), func(a advisory.Advisory) error {
+		days = append(days, a.DocumentReleased.Day())
+		return nil
+	}); err != nil || !slices.Equal(days, []int{1, 2}) {
+		t.Errorf("delivered days %v (err=%v), want 1 and 2", days, err)
+	}
+}
+
+// An older revision does not replace what a newer one of the same import says, or what a verified one said in an earlier
+// import. Without a date, the order is unknown and the revision that is read last counts.
+func TestCSAFRevisionsLeaveOutOlderContent(t *testing.T) {
+	const cve, doc = "CVE-2099-0001", `"n" "r"`
+	for name, tc := range map[string]struct {
+		stored   int
+		verified bool
+		days     []int // of the revisions in reading order, 0 without a date
+		want     []int
+	}{
+		"older one last":             {days: []int{10, 9}, want: []int{10}},
+		"newer one last":             {days: []int{9, 10}, want: []int{9, 10}},
+		"same date":                  {days: []int{9, 9}, want: []int{9, 9}},
+		"no date after a date":       {days: []int{10, 0, 9}, want: []int{10, 0}},
+		"stored without a signature": {stored: 10, days: []int{9}, want: []int{9}},
+		"stored with a signature":    {stored: 10, verified: true, days: []int{9, 11, 10}, want: []int{11}},
+	} {
+		var stored advisory.DocumentRecords
+		if tc.stored > 0 {
+			stored = recordsOf(doc, tc.stored, cve)
+			stored[doc][0].Verified = tc.verified
+		}
+		revisions := NewCSAFRevisions(stored)
+		var got []int
+		for _, day := range tc.days {
+			data := []byte(revisionDocument("n", "r", max(day, 1), cve))
+			if day == 0 {
+				data = []byte(strings.Replace(string(data), "current_release_date", "other_date", 1))
+			}
+			items, err := ParseCSAF(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			listed, _, omitted := revisions.Prepare(data, items)
+			if len(listed) > 0 {
+				got = append(got, day)
+			}
+			if len(omitted) > 0 {
+				t.Errorf("%s: omitted %v", name, omitted)
+			}
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: delivered the revisions %v, want %v", name, got, tc.want)
+		}
 	}
 }

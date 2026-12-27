@@ -570,8 +570,8 @@ func (r *AdvisoryMaterializer) materializeConnectedResult(ctx context.Context, t
 	var statements advisoryStatementBatch
 	retired := make([]advisory.MaterializationResult, 0, 1)
 	if displaced != nil {
-		if _, err := tx.Exec(ctx, `UPDATE advisory_observations SET is_current=FALSE
-			WHERE source_id=$1 AND record_id=$2 AND is_current`, displaced.SourceID, displaced.RecordID); err != nil {
+		if err := tx.QueryRow(ctx, `UPDATE advisory_observations SET is_current=FALSE
+			WHERE source_id=$1 AND record_id=$2 AND is_current RETURNING raw_reference`, displaced.SourceID, displaced.RecordID).Scan(&displaced.RawReference); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return advisory.MaterializationResult{}, fmt.Errorf("retire displaced advisory observation: %w", err)
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM advisory_aliases WHERE canonical_id=$1`, displaced.CanonicalID); err != nil {

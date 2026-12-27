@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"slices"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/advisory"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
@@ -26,13 +25,13 @@ import (
 //
 // Files are read in lexical path order. A publisher namespace and tracking ID
 // identify one document. Each document contributes independently to a CVE.
-// A complete revision retracts omitted CVEs through OnInert after delivering
-// the listed items. Exact repeats of a delivery are suppressed until it changes
+// A complete revision that is newer than a contribution retracts it through OnInert
+// if it omits the CVE, after delivering the listed items. Exact repeats of a delivery are suppressed until it changes
 // or is retracted. Delivery counts records handed to the writer, including
 // those the writer subsequently rejects.
 type CSAFDirFeed struct {
 	dir      string
-	previous map[string][]string
+	previous advisory.DocumentRecords
 	retract  func(ctx context.Context, id, document string) error
 	coverage CSAFCoverage
 	delivery CSAFDelivery
@@ -43,6 +42,7 @@ type CSAFDirFeed struct {
 type CSAFDelivery struct {
 	Delivered   int // advisories passed to the callback, one per change to what a document says about an id
 	DistinctIDs int // distinct advisory ids among the deliveries; the writer decides which of them it persists
+	Omitted     int // pairs of document and advisory id that a newer revision no longer lists
 }
 
 // NewCSAFDirFeed returns a feed over the given directory of CSAF 2.0 JSON advisories.
@@ -50,7 +50,7 @@ func NewCSAFDirFeed(dir string) *CSAFDirFeed { return &CSAFDirFeed{dir: dir} }
 
 // SetDocumentRecords seeds the feed with accepted and withheld IDs from earlier
 // imports. Each advances the feed’s membership only after a successful walk.
-func (f *CSAFDirFeed) SetDocumentRecords(previous map[string][]string) {
+func (f *CSAFDirFeed) SetDocumentRecords(previous advisory.DocumentRecords) {
 	f.previous = previous
 }
 
@@ -70,13 +70,7 @@ func (f *CSAFDirFeed) Each(ctx context.Context, fn func(a advisory.Advisory) err
 	f.coverage = CSAFCoverage{}
 	f.delivery = CSAFDelivery{}
 	inert := 0
-	// Keep the last successful membership for retries. Partial revisions
-	// append IDs, so exclude any spare capacity owned by the original map.
-	previous := maps.Clone(f.previous)
-	for doc, ids := range previous {
-		previous[doc] = slices.Clip(ids)
-	}
-	revisions := NewCSAFRevisions(previous)
+	revisions := NewCSAFRevisions(maps.Clone(f.previous)) // keep the last successful membership for retries
 	type contribution struct{ id, document string }
 	// The 32-byte digest of the most recent delivery of each id and document. ParseCSAF output is sorted, so identical input
 	// yields an identical encoding. Comparing against the latest delivery only, and not against every earlier
@@ -97,6 +91,7 @@ func (f *CSAFDirFeed) Each(ctx context.Context, fn func(a advisory.Advisory) err
 			}
 		}
 		listed, document, omitted := revisions.Prepare(data, advisories)
+		f.delivery.Omitted += len(omitted)
 		// Send omissions after listed items without charging them as skips.
 		for _, id := range omitted {
 			listed = append(listed, advisory.Advisory{ID: id, Document: document})
@@ -116,7 +111,7 @@ func (f *CSAFDirFeed) Each(ctx context.Context, fn func(a advisory.Advisory) err
 		if err != nil {
 			return fmt.Errorf("encode advisory %s: %w", adv.ID, err)
 		}
-		digest := sha256.Sum256(encoded)
+		digest := sha256.Sum256(fmt.Appendf(encoded, "%d", adv.DocumentReleased.Unix()))
 		if previous, seen := latest[key]; seen && previous == digest {
 			return nil
 		}
@@ -127,7 +122,7 @@ func (f *CSAFDirFeed) Each(ctx context.Context, fn func(a advisory.Advisory) err
 		return fn(adv)
 	})
 	if err == nil && f.retract != nil {
-		f.previous = revisions.records
+		f.previous = revisions.Records()
 	}
 	return fileSkipped + inert, err
 }

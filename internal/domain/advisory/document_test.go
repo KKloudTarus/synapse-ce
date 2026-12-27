@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"testing"
+	"time"
 )
 
 func fromDocument(document string, affected ...AffectedPackage) Advisory {
@@ -135,6 +136,61 @@ func TestJoinObservationIsVerifiedOnlyWithEveryDocument(t *testing.T) {
 		record.Advisory = stored(t, record.Advisory)
 		if record = JoinObservation(record, step.incoming); record.SignatureVerified != step.want {
 			t.Errorf("step %d: verified = %v, want %v", i, record.SignatureVerified, step.want)
+		}
+	}
+}
+
+func TestContributionKeepsItsRelease(t *testing.T) {
+	first, second := fromDocument("RHSA-1"), fromDocument("RHSA-2")
+	first.DocumentReleased = time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)
+	joined := stored(t, JoinDocuments(stored(t, JoinDocuments(Advisory{}, first)), second))
+	if len(joined.Documents) != 2 || !joined.Documents[0].Released.Equal(first.DocumentReleased) || !joined.Documents[1].Released.IsZero() {
+		t.Errorf("documents = %+v", joined.Documents)
+	}
+}
+
+func TestOlderRevisionDoesNotLowerTheRelease(t *testing.T) {
+	day := func(n int) time.Time { return time.Date(2019, 1, n, 0, 0, 0, 0, time.UTC) }
+	revision := func(released time.Time) Advisory {
+		a := fromDocument("RHSA-1")
+		a.DocumentReleased = released
+		return a
+	}
+	for _, tc := range []struct{ stored, incoming, want time.Time }{
+		{day(3), day(1), day(3)},
+		{day(1), day(3), day(3)},
+		{day(3), time.Time{}, time.Time{}}, // unknown age, so it is never retracted
+		{time.Time{}, day(1), day(1)},
+	} {
+		joined := JoinDocuments(stored(t, JoinDocuments(Advisory{}, revision(tc.stored))), revision(tc.incoming))
+		if got := joined.Documents[0].Released; len(joined.Documents) != 1 || !got.Equal(tc.want) {
+			t.Errorf("%s then %s: released %s, want %s", tc.stored, tc.incoming, got, tc.want)
+		}
+	}
+}
+
+// The accepted and the withheld contribution to one record become one entry. The later release decides, with its signature.
+func TestDocumentRecordsSorted(t *testing.T) {
+	day := func(n int, verified bool) DocumentRecord {
+		record := DocumentRecord{ID: "CVE-2099-0001", Verified: verified}
+		if n > 0 {
+			record.Released = time.Date(2099, 1, n, 0, 0, 0, 0, time.UTC)
+		}
+		return record
+	}
+	for _, tc := range []struct{ accepted, withheld, want DocumentRecord }{
+		{day(1, true), day(2, true), day(2, true)},
+		{day(1, false), day(2, true), day(2, true)},
+		{day(1, true), day(2, false), day(2, false)},
+		{day(2, true), day(2, false), day(2, false)},
+		{day(2, true), day(2, true), day(2, true)},
+		{day(0, false), day(2, true), day(0, false)},
+	} {
+		for _, entries := range [][]DocumentRecord{{tc.accepted, tc.withheld}, {tc.withheld, tc.accepted}} {
+			got := DocumentRecords{"D": append([]DocumentRecord{{ID: "CVE-2099-0002"}}, entries...)}.Sorted()["D"]
+			if len(got) != 2 || got[0] != tc.want {
+				t.Errorf("%+v: %+v, want %+v", entries, got, tc.want)
+			}
 		}
 	}
 }
