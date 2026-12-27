@@ -12,7 +12,7 @@ import (
 
 // advisoryDisposition renders the disposition of one bulk record the store refused to merge. It names the
 // record, the reason class, the identities involved and every range set the record carried, so a reviewer
-// can recover the ranges that did not reach the catalog. The output is deterministic for a given record.
+// can recover the ranges that did not reach the catalog. The output is one line, deterministic for a given record.
 func advisoryDisposition(a advisory.Advisory, cause error) string {
 	reason := string(advisory.ConflictReasonOf(cause))
 	switch {
@@ -30,8 +30,8 @@ func advisoryDisposition(a advisory.Advisory, cause error) string {
 	if len(identities) == 0 {
 		identities = recordIdentities(a)
 	}
-	return fmt.Sprintf("unresolved advisory %s: reason=%s identities=%s ranges=%s",
-		strings.TrimSpace(a.ID), reason, strings.Join(identities, ","), recordRanges(a))
+	return printable(fmt.Sprintf("unresolved advisory %s: reason=%s identities=%s ranges=%s",
+		strings.TrimSpace(a.ID), reason, strings.Join(identities, ","), recordRanges(a)))
 }
 
 // advisorySyncSummary reports the ingest totals. Any skipped or unresolved record makes the status

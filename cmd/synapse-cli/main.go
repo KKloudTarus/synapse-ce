@@ -313,9 +313,10 @@ func printDoctorReport(rep doctor.Report) {
 	}
 }
 
+// printable drops the characters with which text from outside could start a new line or change how one looks.
 func printable(s string) string {
 	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
 			return -1
 		}
 		return r
@@ -1660,7 +1661,7 @@ func syncAdvisories(args []string) error {
 	}
 	stats, err := ingest.Ingest(ctx)
 	if err != nil {
-		return fmt.Errorf("ingest from %s: %w", src, err)
+		return fmt.Errorf("ingest from %s: %s", src, printable(err.Error())) // it can quote a document
 	}
 	fmt.Println(advisorySyncSummary(stats.Ingested-outcomes.skipped, stats.Skipped, outcomes.skipped, outcomes.displaced, src))
 	if isCSAF {
@@ -1708,7 +1709,7 @@ func writeCSAFCoverageWarning(w io.Writer, coverage ownadvisory.CSAFCoverage) {
 		if entry.PlatformCPE != "" {
 			platform += " (" + entry.PlatformCPE + ")"
 		}
-		_, _ = fmt.Fprintf(w, "synapse-cli: warning:   %s: %s, %s bindings\n", platform, entry.Reason, count)
+		_, _ = fmt.Fprintf(w, "synapse-cli: warning:   %s: %s, %s bindings\n", printable(platform), entry.Reason, count)
 	}
 	if coverage.EntriesTruncated {
 		_, _ = fmt.Fprintf(w, "synapse-cli: warning:   further platform entries were not itemised; their bindings are not in the total\n")

@@ -331,6 +331,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Advisory text can no longer add lines to the import output.** `sync-advisories` prints names from the documents
+  without control and formatting characters.
 - **Engagement lists refresh while scans are waiting or executing.** Queued and retried scans now move
   to their recorded execution and final status without reloading the list. A failed refresh keeps the
   last recorded state and the existing warning until a later read succeeds. The detail page reports a
