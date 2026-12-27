@@ -329,6 +329,83 @@ func TestSnapshotOfAnInactiveSource(t *testing.T) {
 			if _, err := fixture.materializer.GetCanonical(ctx, record.Observation.Advisory.ID); published != (err == nil) {
 				t.Errorf("catalog: err = %v, published = %v", err, published)
 			}
+			if _, err := sources.SetEnabled(ctx, source.ID, true, source.Version+1); err != nil {
+				t.Fatal(err)
+			}
+			if run, err := runs.Get(ctx, fixture.runID); err != nil || run.State != want {
+				t.Errorf("run after re-enabling source = %s, want %s, err = %v", run.State, want, err)
+			}
+			receipt, found, err := fixture.materializer.PublishedSourceSnapshot(ctx, fixture.runID)
+			if err != nil || found != published || (published && (receipt.SourceID != fixture.sourceID || len(receipt.Results) != 1)) {
+				t.Errorf("receipt after re-enabling source: found=%v source=%s results=%d err=%v", found, receipt.SourceID, len(receipt.Results), err)
+			}
+		})
+	}
+}
+
+type syncRunRaceIDs func() shared.ID
+
+func (generate syncRunRaceIDs) NewID() shared.ID { return generate() }
+
+// Start and RecoverStale allocate IDs inside the source lock, before the new
+// run is visible. Disable on another connection at precisely that point.
+func TestDisableDuringSyncRunCreation(t *testing.T) {
+	for _, recovery := range []bool{false, true} {
+		t.Run(fmt.Sprintf("recovery=%v", recovery), func(t *testing.T) {
+			f := newAdvisorySnapshotPostgresFixture(t)
+			ctx, cancel := context.WithTimeout(shared.WithTenant(f.ctx, f.tenantID), 20*time.Second)
+			defer cancel()
+			sources := NewVulnerabilitySourceStore(f.pool)
+			source, err := sources.Get(ctx, f.sourceID)
+			if err != nil || !source.Enabled {
+				t.Fatalf("source=%s enabled=%v err=%v", source.ID, source.Enabled, err)
+			}
+			disable := func() error {
+				_, err := sources.SetEnabled(ctx, source.ID, false, source.Version)
+				return err
+			}
+			var during error
+			attempted := false
+			runs := NewSyncRunStore(f.pool, syncRunRaceIDs(func() shared.ID {
+				if !attempted {
+					attempted = true
+					during = disable()
+				}
+				return idgen.RandomID{}.NewID()
+			}))
+			req := ports.SyncRunStart{SourceID: source.ID, AdapterType: "oval", Mode: vulnerabilitysync.ModeFull,
+				Trigger: "manual", Actor: "test", JobKind: "vulnerability_sync", JobPayload: []byte("{}"), SourceSnapshot: []byte(fmt.Sprintf(`{"version":%d}`, source.Version))}
+			var run vulnerabilitysync.Run
+			var created bool
+			if recovery {
+				req.Trigger = "recovery"
+				run, created, err = runs.RecoverStale(ctx, f.runID, time.Now().Add(time.Hour), req)
+			} else {
+				if err := runs.Supersede(ctx, f.runID); err != nil {
+					t.Fatal(err)
+				}
+				run, created, err = runs.Start(ctx, req)
+			}
+			if err != nil || !created {
+				t.Fatalf("created=%v err=%v", created, err)
+			}
+			t.Cleanup(func() {
+				if _, err := f.pool.Exec(f.ctx, `DELETE FROM vulnerability_sync_runs WHERE id=$1`, run.ID.String()); err != nil {
+					t.Error(err)
+				}
+				if _, err := f.pool.Exec(f.ctx, `DELETE FROM jobs WHERE id=$1`, run.DurableJobID); err != nil {
+					t.Error(err)
+				}
+			})
+			if !attempted || !errors.Is(during, shared.ErrConflict) {
+				t.Errorf("disable while inserting a run: attempted=%v err=%v", attempted, during)
+			} else if err := disable(); err != nil {
+				t.Fatal(err)
+			}
+			stored, err := runs.Get(ctx, run.ID)
+			if err != nil || stored.State != vulnerabilitysync.StateSuperseded || len(stored.ErrorSamples) == 0 || stored.FinishedAt == nil {
+				t.Errorf("new run state=%s samples=%v finished=%v err=%v", stored.State, stored.ErrorSamples, stored.FinishedAt, err)
+			}
 		})
 	}
 }

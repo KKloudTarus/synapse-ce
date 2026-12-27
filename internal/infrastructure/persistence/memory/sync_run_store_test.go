@@ -102,3 +102,31 @@ func TestSyncRunReadMetadataDateAndTenantIsolation(t *testing.T) {
 		t.Fatalf("cross-tenant job status error=%v", err)
 	}
 }
+
+func TestSyncRunStorePrefersIdempotencyKeyOverActiveRun(t *testing.T) {
+	store := NewSyncRunStore(&seqIDs{}, time.Now, NewJobQueue(&seqIDs{}, time.Now))
+	owner := shared.WithTenant(context.Background(), "tenant-a")
+	other := shared.WithTenant(context.Background(), "tenant-b")
+	req := ports.SyncRunStart{SourceID: "source-a", AdapterType: "oval", Mode: vulnerabilitysync.ModeFull, Trigger: "manual", Actor: "analyst", JobKind: "vulnerability_sync", JobPayload: []byte("{}"), ClientIdempotencyKey: "original"}
+	first, created, err := store.Start(owner, req)
+	if err != nil || !created {
+		t.Fatalf("original start created=%v err=%v", created, err)
+	}
+	if err := store.Supersede(owner, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	next := req
+	next.ClientIdempotencyKey = "new"
+	if _, created, err := store.Start(other, next); err != nil || !created {
+		t.Fatalf("second start created=%v err=%v", created, err)
+	}
+	// The active run can appear before or after the keyed run in map iteration.
+	for range 256 {
+		if run, created, err := store.Start(owner, req); err != nil || created || run.ID != first.ID {
+			t.Fatalf("original retry returned=%s created=%v err=%v", run.ID, created, err)
+		}
+		if run, created, err := store.Start(other, req); !errors.Is(err, shared.ErrConflict) || created || !run.ID.IsZero() {
+			t.Fatalf("foreign key returned=%s created=%v err=%v", run.ID, created, err)
+		}
+	}
+}

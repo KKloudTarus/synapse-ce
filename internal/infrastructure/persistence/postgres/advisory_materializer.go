@@ -175,6 +175,9 @@ func (r *AdvisoryMaterializer) materializeOnce(ctx context.Context, records []ad
 		return advisory.MaterializationResult{}, err
 	}
 
+	if err := lockActiveSourcesForCommit(ctx, tx, syncRunIDs, false); err != nil {
+		return advisory.MaterializationResult{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return advisory.MaterializationResult{}, advisoryCommitError{err}
 	}
@@ -213,6 +216,34 @@ func lockActiveAdvisoryRuns(ctx context.Context, tx pgx.Tx, tenantID shared.ID, 
 		}
 	}
 
+	return nil
+}
+
+// Source changes skip locked runs. A write that was already in flight
+// must therefore recheck the source under a share lock just before commit.
+// This lets disable proceed during a long publication. A receipt can only
+// authorize checkpoint recovery, never the transaction creating the receipt.
+func lockActiveSourcesForCommit(ctx context.Context, tx pgx.Tx, runIDs []shared.ID, allowPublished bool) error {
+	if len(runIDs) == 0 {
+		return nil
+	}
+	ids := make([]string, len(runIDs))
+	for i, id := range runIDs {
+		ids[i] = id.String()
+	}
+	var active int
+	err := tx.QueryRow(ctx, `SELECT count(*) FROM (
+        SELECT s.id FROM vulnerability_sync_runs r JOIN vulnerability_sources s ON s.id=r.source_id
+        WHERE r.id=ANY($1::text[]) AND ((s.enabled AND NOT s.archived) OR
+            ($2 AND EXISTS (SELECT 1 FROM vulnerability_source_snapshot_publications p WHERE p.sync_run_id=r.id)))
+        ORDER BY s.id FOR SHARE OF s
+    ) locked`, ids, allowPublished).Scan(&active)
+	if err != nil {
+		return fmt.Errorf("lock sources before sync commit: %w", err)
+	}
+	if active != len(ids) {
+		return fmt.Errorf("%w: sync source disabled or archived before commit", shared.ErrConflict)
+	}
 	return nil
 }
 
@@ -392,6 +423,9 @@ func (r *AdvisoryMaterializer) materializeSourceSnapshot(ctx context.Context, pu
 		if err := insertSourceSnapshotResults(ctx, tx, publication.SyncRunID, results); err != nil {
 			return nil, err
 		}
+	}
+	if err := lockActiveSourcesForCommit(ctx, tx, syncRunIDs, false); err != nil {
+		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit advisory source snapshot: %w", err)

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
@@ -30,6 +31,81 @@ func NewSyncRunStore(pool *pgxpool.Pool, ids ports.IDGenerator) *SyncRunStore {
 
 var _ ports.SyncRunStore = (*SyncRunStore)(nil)
 var _ ports.VulnerabilitySyncRunReadStore = (*SyncRunStore)(nil)
+
+// The same lock orders changes to the source, admission and recovery. Use
+// a separate statement for the source check so it sees the previous holder's commit.
+func lockSyncSource(ctx context.Context, tx pgx.Tx, id shared.ID) error {
+	if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout='2s'`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "synapse:sync-source:"+id.String()); err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+			return shared.ErrConflict
+		}
+		return fmt.Errorf("lock sync source: %w", err)
+	}
+	return nil
+}
+
+func requireActiveSyncSource(ctx context.Context, tx pgx.Tx, id shared.ID, snapshot []byte) error {
+	var expected struct {
+		Version int `json:"version"`
+	}
+	if len(snapshot) > 0 {
+		if err := json.Unmarshal(snapshot, &expected); err != nil {
+			return fmt.Errorf("%w: invalid snapshot version", shared.ErrValidation)
+		}
+	}
+	var version int
+	var active bool
+	err := tx.QueryRow(ctx, `SELECT version, enabled AND NOT archived FROM vulnerability_sources WHERE id=$1`, id.String()).Scan(&version, &active)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return shared.ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("check sync source: %w", err)
+	}
+	if !active || expected.Version != 0 && expected.Version != version {
+		return shared.ErrConflict
+	}
+	return nil
+}
+
+// Run uniqueness is global to the source, but only the tenant of its
+// durable job may receive an existing run or replace it during recovery.
+func requireSyncRunOwner(ctx context.Context, tx pgx.Tx, runID, tenantID shared.ID) error {
+	var owned bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM vulnerability_sync_runs r
+ JOIN jobs j ON j.id=r.durable_job_id WHERE r.id=$1 AND j.tenant_id=$2)`, runID.String(), tenantID.String()).Scan(&owned); err != nil {
+		return fmt.Errorf("verify sync run owner: %w", err)
+	}
+	if !owned {
+		return shared.ErrConflict
+	}
+	return nil
+}
+
+// Read the latest meaningful checkpoint while holding the same source
+// lock as Finish. A queued full run can be superseded without a cursor.
+func latestSyncCheckpoint(ctx context.Context, tx pgx.Tx, sourceID, tenantID shared.ID, snapshot []byte) ([]byte, error) {
+	var previous, checkpoint []byte
+	err := tx.QueryRow(ctx, `SELECT r.source_snapshot,r.checkpoint FROM vulnerability_sync_runs r
+ JOIN jobs j ON j.id=r.durable_job_id AND j.tenant_id=$2
+ WHERE r.source_id=$1 AND (r.state IN ('succeeded','partial')
+ OR (r.state='superseded' AND r.checkpoint<>'{}'::jsonb))
+ ORDER BY r.created_at DESC,r.id DESC LIMIT 1`, sourceID.String(), tenantID.String()).Scan(&previous, &checkpoint)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load last sync checkpoint: %w", err)
+	}
+	if !vulnerabilitysync.CanResumeCheckpoint(previous, snapshot) {
+		return nil, nil
+	}
+	return checkpoint, nil
+}
 
 func (s *SyncRunStore) Start(ctx context.Context, request ports.SyncRunStart) (vulnerabilitysync.Run, bool, error) {
 	if err := validateSyncStart(request); err != nil {
@@ -55,14 +131,29 @@ func (s *SyncRunStore) Start(ctx context.Context, request ports.SyncRunStart) (v
 		created bool
 	)
 	err = WithTenant(ctx, s.pool, tenantID.String(), func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "synapse:sync-source:"+request.SourceID.String()); err != nil {
-			return fmt.Errorf("lock sync source: %w", err)
+		if err := lockSyncSource(ctx, tx, request.SourceID); err != nil {
+			return err
 		}
 		if existing, found, err := findExistingSyncRun(ctx, tx, request); err != nil {
 			return err
 		} else if found {
+			if err := requireSyncRunOwner(ctx, tx, existing.ID, tenantID); err != nil {
+				return err
+			}
 			result = existing
 			return nil
+		}
+		if err := requireActiveSyncSource(ctx, tx, request.SourceID, snapshot); err != nil {
+			return err
+		}
+		if request.Mode == vulnerabilitysync.ModeIncremental && len(request.Checkpoint) == 0 {
+			previous, err := latestSyncCheckpoint(ctx, tx, request.SourceID, tenantID, snapshot)
+			if err != nil {
+				return err
+			}
+			if len(previous) > 0 {
+				checkpoint = previous
+			}
 		}
 		now := time.Now().UTC()
 		runID := s.ids.NewID()
@@ -119,18 +210,28 @@ func (s *SyncRunStore) RecoverStale(ctx context.Context, staleRunID shared.ID, s
 	var result vulnerabilitysync.Run
 	created := false
 	err = WithTenant(ctx, s.pool, tenantID.String(), func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "synapse:sync-source:"+request.SourceID.String()); err != nil {
-			return fmt.Errorf("lock sync source recovery: %w", err)
+		if err := lockSyncSource(ctx, tx, request.SourceID); err != nil {
+			return err
+		}
+		if err := requireSyncRunOwner(ctx, tx, staleRunID, tenantID); err != nil {
+			return err
 		}
 		if request.ClientIdempotencyKey != "" {
 			existing, err := scanSyncRun(tx.QueryRow(ctx, syncRunSelect+` WHERE source_id=$1 AND client_idempotency_key=$2`, request.SourceID.String(), request.ClientIdempotencyKey))
 			if err == nil {
+				if err := requireSyncRunOwner(ctx, tx, existing.ID, tenantID); err != nil {
+					return err
+				}
 				result = existing
 				return nil
 			}
 			if !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
+		}
+		// Recovery keeps the original configuration snapshot, even after a live edit.
+		if err := requireActiveSyncSource(ctx, tx, request.SourceID, nil); err != nil {
+			return err
 		}
 		// A locked run is writing at the moment, so it is not stale. The scheduler tries again with its next tick. It must
 		// not wait here, because it handles one run after another.
@@ -311,6 +412,13 @@ func (s *SyncRunStore) Advance(ctx context.Context, id shared.ID, expectedCheckp
 		if tag.RowsAffected() == 0 {
 			return syncRunAdvanceMiss(ctx, tx, id, expected)
 		}
+		// Progress updates keep the checkpoint unchanged. Only advancing
+		// the cursor needs a source check, including receipt recovery.
+		if string(expected) != string(next) {
+			if err := lockActiveSourcesForCommit(ctx, tx, []shared.ID{id}, true); err != nil {
+				return err
+			}
+		}
 		result, err = scanSyncRun(tx.QueryRow(ctx, syncRunSelect+` WHERE id=$1`, id.String()))
 		return err
 	})
@@ -327,9 +435,44 @@ func (s *SyncRunStore) Finish(ctx context.Context, id shared.ID, state vulnerabi
 	if err := counts.Validate(); err != nil {
 		return vulnerabilitysync.Run{}, err
 	}
-	encodedErrors, _ := json.Marshal(trimSyncErrors(samples))
 	var result vulnerabilitysync.Run
 	err := WithGlobalWrite(ctx, s.pool, func(tx pgx.Tx) error {
+		// Disable can skip the last record while its writer holds the run.
+		// Take the source lock before the run lock, just as recovery does.
+		var sourceID string
+		err := tx.QueryRow(ctx, `SELECT source_id FROM vulnerability_sync_runs WHERE id=$1`, id.String()).Scan(&sourceID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return shared.ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("find sync run source: %w", err)
+		}
+		if err := lockSyncSource(ctx, tx, shared.ID(sourceID)); err != nil {
+			return err
+		}
+		var active bool
+		err = tx.QueryRow(ctx, `SELECT s.enabled AND NOT s.archived FROM vulnerability_sync_runs r
+        JOIN vulnerability_sources s ON s.id=r.source_id WHERE r.id=$1 FOR UPDATE OF r`, id.String()).Scan(&active)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return shared.ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("lock finishing sync run: %w", err)
+		}
+		warnings := trimSyncErrors(samples)
+		if !active {
+			// Publication holds a share lock on the run. Read its receipt in
+			// a fresh statement in case publication just committed.
+			var published bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM vulnerability_source_snapshot_publications WHERE sync_run_id=$1)`, id.String()).Scan(&published); err != nil {
+				return fmt.Errorf("check finished snapshot: %w", err)
+			}
+			if !published {
+				state = vulnerabilitysync.StateSuperseded
+				warnings = vulnerabilitysync.AddErrorSample(warnings, "the source was disabled or archived")
+			}
+		}
+		encodedErrors, _ := json.Marshal(warnings)
 		tag, err := tx.Exec(ctx, `
 			UPDATE vulnerability_sync_runs SET state=$2, processed_count=$3, inserted_count=$4,
 			updated_count=$5, unchanged_count=$6, skipped_count=$7, quarantined_count=$8,
@@ -357,8 +500,8 @@ func (s *SyncRunStore) Finish(ctx context.Context, id shared.ID, state vulnerabi
 
 func (s *SyncRunStore) Supersede(ctx context.Context, id shared.ID) error {
 	// The scheduler calls this too, so it does not wait for a run that is writing, see RecoverStale.
-	tag, err := s.pool.Exec(ctx, `UPDATE vulnerability_sync_runs SET state='superseded', finished_at=COALESCE(finished_at, now()), updated_at=now()
-		WHERE id=(SELECT id FROM vulnerability_sync_runs WHERE id=$1 AND state IN ('queued','running') FOR UPDATE SKIP LOCKED)`, id.String())
+	tag, err := s.pool.Exec(ctx, `UPDATE vulnerability_sync_runs SET state='superseded', finished_at=COALESCE(finished_at, now()), updated_at=now(),
+		error_samples=`+inactiveSourceSamples+` WHERE id=(SELECT id FROM vulnerability_sync_runs WHERE id=$1 AND state IN ('queued','running') FOR UPDATE SKIP LOCKED)`, id.String())
 	if err != nil {
 		return fmt.Errorf("supersede sync run: %w", err)
 	}

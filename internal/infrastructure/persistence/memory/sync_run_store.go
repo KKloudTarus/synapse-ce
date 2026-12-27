@@ -15,13 +15,15 @@ import (
 )
 
 type SyncRunStore struct {
-	mu     sync.Mutex
-	start  sync.Mutex
-	ids    ports.IDGenerator
-	now    func() time.Time
-	queue  ports.JobQueue
-	runs   map[shared.ID]vulnerabilitysync.Run
-	tenant map[shared.ID]shared.ID
+	sources   *VulnerabilitySourceStore
+	published map[shared.ID]bool
+	mu        sync.Mutex
+	start     sync.Mutex
+	ids       ports.IDGenerator
+	now       func() time.Time
+	queue     ports.JobQueue
+	runs      map[shared.ID]vulnerabilitysync.Run
+	tenant    map[shared.ID]shared.ID
 }
 
 func NewSyncRunStore(ids ports.IDGenerator, now func() time.Time, queue ports.JobQueue) *SyncRunStore {
@@ -43,23 +45,55 @@ func (s *SyncRunStore) Start(ctx context.Context, request ports.SyncRunStart) (v
 	if _, ok := shared.TenantFrom(ctx); !ok {
 		return vulnerabilitysync.Run{}, false, fmt.Errorf("%w: tenant context is required for sync job", shared.ErrValidation)
 	}
+	if s.sources != nil {
+		s.sources.mu.RLock()
+		defer s.sources.mu.RUnlock()
+		if err := s.sources.checkActiveLocked(request.SourceID, request.SourceSnapshot); err != nil {
+			return vulnerabilitysync.Run{}, false, err
+		}
+	}
 	s.mu.Lock()
+	var latest, existing vulnerabilitysync.Run
+	var matchedKey bool
 	for _, current := range s.runs {
 		if current.SourceID != request.SourceID {
 			continue
 		}
+		// A retry must resolve to its original run regardless of map order.
 		if request.ClientIdempotencyKey != "" && current.ClientIdempotencyKey == request.ClientIdempotencyKey {
-			s.mu.Unlock()
-			return current.Clone(), false, nil
+			existing, matchedKey = current, true
+			break
 		}
 		if !current.State.Terminal() {
-			if current.Mode == request.Mode {
-				s.mu.Unlock()
-				return current.Clone(), false, nil
+			existing = current
+			if request.ClientIdempotencyKey == "" {
+				break
 			}
-			s.mu.Unlock()
-			return vulnerabilitysync.Run{}, false, fmt.Errorf("%w: source already has an active sync run", shared.ErrConflict)
+			continue
 		}
+		if request.Mode != vulnerabilitysync.ModeIncremental || !s.visible(ctx, current.ID) {
+			continue
+		}
+		switch current.State {
+		case vulnerabilitysync.StateSucceeded, vulnerabilitysync.StatePartial:
+		case vulnerabilitysync.StateSuperseded:
+			if len(current.Checkpoint) == 0 || strings.TrimSpace(string(current.Checkpoint)) == "{}" {
+				continue
+			}
+		default:
+			continue
+		}
+		if latest.ID.IsZero() || current.CreatedAt.After(latest.CreatedAt) || current.CreatedAt.Equal(latest.CreatedAt) && current.ID > latest.ID {
+			latest = current
+		}
+	}
+	if !existing.ID.IsZero() {
+		visible := s.visible(ctx, existing.ID)
+		s.mu.Unlock()
+		if !visible || (!matchedKey && existing.Mode != request.Mode) {
+			return vulnerabilitysync.Run{}, false, shared.ErrConflict
+		}
+		return existing.Clone(), false, nil
 	}
 	if s.ids == nil {
 		s.mu.Unlock()
@@ -68,6 +102,9 @@ func (s *SyncRunStore) Start(ctx context.Context, request ports.SyncRunStart) (v
 	now := s.now().UTC()
 	checkpoint, _ := vulnerabilitysync.NormalizeCheckpoint(request.Checkpoint)
 	snapshot, _ := vulnerabilitysync.NormalizeSourceSnapshot(request.SourceSnapshot)
+	if len(request.Checkpoint) == 0 && !latest.ID.IsZero() && vulnerabilitysync.CanResumeCheckpoint(latest.SourceSnapshot, snapshot) {
+		checkpoint = append(checkpoint[:0:0], latest.Checkpoint...)
+	}
 	tenantID := shared.TenantOrDefault(mustTenant(ctx))
 	run := vulnerabilitysync.Run{ID: s.ids.NewID(), SourceID: request.SourceID, AdapterType: request.AdapterType, Mode: request.Mode, Trigger: request.Trigger, Actor: strings.TrimSpace(request.Actor), ClientIdempotencyKey: request.ClientIdempotencyKey, SourceSnapshot: snapshot, Checkpoint: checkpoint, State: vulnerabilitysync.StateQueued, CreatedAt: now, UpdatedAt: now}
 	if err := run.Validate(); err != nil {
@@ -106,19 +143,30 @@ func (s *SyncRunStore) RecoverStale(ctx context.Context, staleRunID shared.ID, s
 		return vulnerabilitysync.Run{}, false, fmt.Errorf("%w: tenant context is required for sync job", shared.ErrValidation)
 	}
 	tenantID = shared.TenantOrDefault(tenantID)
-	s.mu.Lock()
-	for _, current := range s.runs {
-		if current.SourceID == request.SourceID && request.ClientIdempotencyKey != "" && current.ClientIdempotencyKey == request.ClientIdempotencyKey {
-			s.mu.Unlock()
-			return current.Clone(), false, nil
+	if s.sources != nil {
+		s.sources.mu.RLock()
+		defer s.sources.mu.RUnlock()
+		if err := s.sources.checkActiveLocked(request.SourceID, nil); err != nil {
+			return vulnerabilitysync.Run{}, false, err
 		}
 	}
+	s.mu.Lock()
 	stale, exists := s.runs[staleRunID]
 	if !exists || s.tenant[staleRunID] != tenantID {
 		s.mu.Unlock()
 		return vulnerabilitysync.Run{}, false, shared.ErrNotFound
 	}
-	if stale.State.Terminal() || !stale.UpdatedAt.Before(staleBefore) {
+	for _, current := range s.runs {
+		if current.SourceID == request.SourceID && request.ClientIdempotencyKey != "" && current.ClientIdempotencyKey == request.ClientIdempotencyKey {
+			visible := s.visible(ctx, current.ID)
+			s.mu.Unlock()
+			if !visible {
+				return vulnerabilitysync.Run{}, false, shared.ErrConflict
+			}
+			return current.Clone(), false, nil
+		}
+	}
+	if s.published[staleRunID] || stale.State.Terminal() || !stale.UpdatedAt.Before(staleBefore) {
 		s.mu.Unlock()
 		return vulnerabilitysync.Run{}, false, shared.ErrConflict
 	}
@@ -316,10 +364,18 @@ func (s *SyncRunStore) Supersede(_ context.Context, id shared.ID) error {
 	if run.State.Terminal() {
 		return nil
 	}
+	if s.published[id] {
+		return shared.ErrConflict
+	}
+	s.supersedeLocked(run)
+	return nil
+}
+
+func (s *SyncRunStore) supersedeLocked(run vulnerabilitysync.Run) {
 	now := s.now().UTC()
 	run.State, run.FinishedAt, run.UpdatedAt = vulnerabilitysync.StateSuperseded, &now, now
-	s.runs[id] = run
-	return nil
+	run.ErrorSamples = vulnerabilitysync.AddErrorSample(run.ErrorSamples, "the source was disabled or archived")
+	s.runs[run.ID] = run
 }
 
 func (s *SyncRunStore) ListStale(ctx context.Context, olderThan time.Time, limit int) ([]vulnerabilitysync.Run, error) {
