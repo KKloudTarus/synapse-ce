@@ -27,7 +27,8 @@ type WithheldAdvisory struct {
 
 // AdvisoryWithheldRecorder is an OPTIONAL capability of an advisory materializer: it keeps a record the
 // materializer refused, replacing any earlier entry for the same (SourceID, RecordID). A later successful
-// materialization of that record removes the entry.
+// materialization of that record removes the entry. If the advisory names its document, both apply to what that
+// document contributed to the entry.
 type AdvisoryWithheldRecorder interface {
 	RecordWithheldAdvisory(ctx context.Context, withheld WithheldAdvisory) error
 }

@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -62,6 +63,10 @@ func parseCSAFDocument(data []byte, allowUnboundedRPM bool) (out []advisory.Advi
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return nil, CSAFCoverage{}, 0, fmt.Errorf("parse CSAF advisory: %w", err)
 	}
+	identity, err := doc.Document.identity()
+	if err != nil {
+		return nil, CSAFCoverage{}, 0, err
+	}
 	cpeByProduct := doc.ProductTree.cpeByProductID()
 	purlByProduct := doc.ProductTree.purlByProductID()
 	nameByProduct := doc.ProductTree.nameByProductID()
@@ -75,6 +80,7 @@ func parseCSAFDocument(data []byte, allowUnboundedRPM bool) (out []advisory.Advi
 		}
 		adv := advisory.Advisory{
 			ID:       id,
+			Document: identity,
 			Aliases:  v.aliases(),
 			Summary:  firstNonEmpty(v.Title, doc.Document.Title),
 			Affected: v.affected(cpeByProduct, purlByProduct, nameByProduct, rels, allowUnboundedRPM, &coverage),
@@ -89,14 +95,15 @@ func parseCSAFDocument(data []byte, allowUnboundedRPM bool) (out []advisory.Advi
 var csafSnapshotCVEPattern = regexp.MustCompile(`^CVE-[0-9]{4}-[0-9]{4,}$`)
 
 // ParseCSAFSnapshot reduces a complete CSAF source snapshot into one deterministic replacement record per CVE.
-// Unlike streaming ParseCSAF, every vulnerability must carry a representable CVE and duplicate projections must
-// be identical after aliases are intentionally discarded. A complete snapshot can safely retain Red Hat's
+// A record joins what each document says about the CVE. Unlike streaming ParseCSAF, every vulnerability must carry a
+// representable CVE and duplicate projections of one document must be identical after aliases are intentionally
+// discarded. A complete snapshot can safely retain Red Hat's
 // unbounded binary VEX ranges; a single streaming document cannot.
 func ParseCSAFSnapshot(documents [][]byte) ([]advisory.Advisory, error) {
 	if len(documents) == 0 {
 		return nil, fmt.Errorf("%w: CSAF snapshot is empty", shared.ErrValidation)
 	}
-	byCVE := make(map[string]advisory.Advisory)
+	byCVE := make(map[string][]advisory.Advisory)
 	for documentIndex, data := range documents {
 		if len(data) > maxAdvisoryBytes {
 			return nil, fmt.Errorf("%w: CSAF snapshot document %d exceeds %d bytes", shared.ErrValidation, documentIndex+1, maxAdvisoryBytes)
@@ -133,13 +140,12 @@ func ParseCSAFSnapshot(documents [][]byte) ([]advisory.Advisory, error) {
 			}
 			advisoryRecord.ID = cve
 			advisoryRecord.Aliases = nil
-			if existing, found := byCVE[cve]; found {
-				if !reflect.DeepEqual(existing, advisoryRecord) {
-					return nil, fmt.Errorf("%w: conflicting CSAF snapshot records for %s", shared.ErrValidation, cve)
-				}
-				continue
+			repeated := slices.IndexFunc(byCVE[cve], func(a advisory.Advisory) bool { return a.Document == advisoryRecord.Document })
+			if repeated < 0 {
+				byCVE[cve] = append(byCVE[cve], advisoryRecord)
+			} else if !reflect.DeepEqual(byCVE[cve][repeated], advisoryRecord) {
+				return nil, fmt.Errorf("%w: conflicting CSAF snapshot records for %s", shared.ErrValidation, cve)
 			}
-			byCVE[cve] = advisoryRecord
 		}
 	}
 
@@ -150,7 +156,7 @@ func ParseCSAFSnapshot(documents [][]byte) ([]advisory.Advisory, error) {
 	sort.Strings(cves)
 	out := make([]advisory.Advisory, 0, len(cves))
 	for _, cve := range cves {
-		out = append(out, byCVE[cve])
+		out = append(out, advisory.JoinAll(byCVE[cve]))
 	}
 	return out, nil
 }
@@ -172,7 +178,27 @@ type csafDoc struct {
 }
 
 type csafDocument struct {
-	Title string `json:"title"`
+	Title     string `json:"title"`
+	Publisher struct {
+		Namespace string `json:"namespace"`
+	} `json:"publisher"`
+	Tracking struct {
+		ID string `json:"id"`
+	} `json:"tracking"`
+}
+
+// maxCSAFIdentity bounds the identity, which is stored with every advisory of the document.
+const maxCSAFIdentity = 1024
+
+// identity returns what identifies a document across its revisions, which CSAF defines as the namespace of the
+// publisher with the tracking id. Both are quoted, so different pairs cannot look alike and control characters
+// cannot reach the store. Documents without an id, which are invalid, count as revisions of one another.
+func (d csafDocument) identity() (string, error) {
+	identity := fmt.Sprintf("%q %q", strings.TrimSpace(d.Publisher.Namespace), strings.TrimSpace(d.Tracking.ID))
+	if len(identity) > maxCSAFIdentity {
+		return "", fmt.Errorf("%w: CSAF publisher namespace and tracking id exceed %d bytes", shared.ErrValidation, maxCSAFIdentity)
+	}
+	return identity, nil
 }
 
 type csafTree struct {

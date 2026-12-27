@@ -1,0 +1,101 @@
+package memory
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+
+	"github.com/KKloudTarus/synapse-ce/internal/domain/advisory"
+	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
+)
+
+func csafDocumentRecord(document, cve, ecosystem string, aliases ...string) advisory.ObservationRecord {
+	return advisory.ObservationRecord{Observation: advisory.Observation{
+		SourceType: "csaf", SourceID: "source-1", RecordID: cve, Status: advisory.StatusActive,
+		Advisory: advisory.Advisory{ID: cve, Document: document, Aliases: aliases, Affected: []advisory.AffectedPackage{{
+			Ecosystem: ecosystem, Package: "kernel",
+			Ranges: []advisory.Range{{Type: "ECOSYSTEM", Events: []advisory.Event{{Introduced: "0"}, {Fixed: "2"}}}},
+		}}},
+	}}
+}
+
+func TestDocumentsOfOneAdvisoryAddUpInMemory(t *testing.T) {
+	ctx := context.Background()
+	m := NewAdvisoryMaterializer()
+	for _, record := range []advisory.ObservationRecord{
+		csafDocumentRecord("RHSA-1", "CVE-2099-0001", "Red Hat:9.9"),
+		csafDocumentRecord("RHSA-2", "CVE-2099-0001", "Red Hat:10.3"),
+		csafDocumentRecord("RHSA-1", "CVE-2099-0001", "Red Hat:9.8"), // a revision
+	} {
+		if _, err := m.Materialize(ctx, []advisory.ObservationRecord{record}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for ecosystem, want := range map[string]int{"Red Hat:9.8": 1, "Red Hat:9.9": 0, "Red Hat:10.3": 1} {
+		if got, err := m.ByPackage(ctx, ecosystem, "kernel"); err != nil || len(got) != want {
+			t.Errorf("%s has %d advisories, want %d (err=%v)", ecosystem, len(got), want, err)
+		}
+	}
+	// The record holds a document whose signature nobody checked, whatever the last one had.
+	verified := csafDocumentRecord("RHSA-2", "CVE-2099-0001", "Red Hat:10.3")
+	verified.Observation.SignatureVerified = true
+	if _, err := m.Materialize(ctx, []advisory.ObservationRecord{verified}); err != nil {
+		t.Fatal(err)
+	}
+	if current := m.observations[recordKey("source-1", "CVE-2099-0001", m.current["source-1\x00CVE-2099-0001"])]; current.Observation.SignatureVerified {
+		t.Error("the joined record counts as verified")
+	}
+	// A snapshot is the whole source, so nothing of the earlier documents stays.
+	snapshot := csafDocumentRecord("", "CVE-2099-0001", "Red Hat:8.8")
+	if _, err := m.MaterializeSourceSnapshot(ctx, []advisory.ObservationRecord{snapshot}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := m.ByPackage(ctx, "Red Hat:10.3", "kernel"); err != nil || len(got) != 0 {
+		t.Errorf("the snapshot kept %+v (err=%v)", got, err)
+	}
+}
+
+func TestAcceptedDocumentLeavesOthersWithheldInMemory(t *testing.T) {
+	ctx := context.Background()
+	m := NewAdvisoryMaterializer()
+	withhold := func(record advisory.ObservationRecord) {
+		t.Helper()
+		_, err := m.Materialize(ctx, []advisory.ObservationRecord{record})
+		if !errors.Is(err, advisory.ErrAliasConflict) {
+			t.Fatalf("err = %v, want an alias conflict", err)
+		}
+		if err := m.RecordWithheldAdvisory(ctx, ports.WithheldAdvisory{SourceID: "source-1", RecordID: "CVE-2099-0001",
+			Reason: string(advisory.ConflictReasonOf(err)), Identities: advisory.ConflictIdentities(err), Advisory: record.Observation.Advisory}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	accept := func(record advisory.ObservationRecord) {
+		t.Helper()
+		if _, err := m.Materialize(ctx, []advisory.ObservationRecord{record}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(step string, want map[string]int) {
+		t.Helper()
+		for ecosystem, count := range want {
+			got, err := m.WithheldAdvisories(ctx, []ports.AdvisoryPackageKey{{Ecosystem: ecosystem, Package: "kernel"}})
+			if err != nil || len(got) != count {
+				t.Errorf("%s: %s has %d withheld, want %d (err=%v)", step, ecosystem, len(got), count, err)
+			}
+		}
+	}
+	withhold(csafDocumentRecord("RHSA-1", "CVE-2099-0001", "Red Hat:9.9", "CVE-2099-0002"))
+	withhold(csafDocumentRecord("RHSA-2", "CVE-2099-0001", "Red Hat:10.3", "CVE-2099-0003"))
+	if got, err := m.WithheldAdvisories(ctx, []ports.AdvisoryPackageKey{{Ecosystem: "Red Hat:9.9", Package: "kernel"}}); err != nil || len(got) != 1 ||
+		!slices.Equal(got[0].Identities, []string{"CVE-2099-0001", "CVE-2099-0002", "CVE-2099-0003"}) {
+		t.Errorf("withheld = %+v (err=%v), want the identities of both conflicts", got, err)
+	}
+	check("two withheld", map[string]int{"Red Hat:9.9": 1, "Red Hat:10.3": 1})
+	accept(csafDocumentRecord("RHSA-3", "CVE-2099-0001", "Red Hat:9.4"))
+	check("another document accepted", map[string]int{"Red Hat:9.9": 1, "Red Hat:10.3": 1})
+	accept(csafDocumentRecord("RHSA-1", "CVE-2099-0001", "Red Hat:9.9"))
+	check("one of them accepted", map[string]int{"Red Hat:9.9": 0, "Red Hat:10.3": 1})
+	accept(csafDocumentRecord("RHSA-2", "CVE-2099-0001", "Red Hat:10.3"))
+	check("both accepted", map[string]int{"Red Hat:9.9": 0, "Red Hat:10.3": 0})
+}

@@ -115,10 +115,11 @@ func TestCSAFDirFeedCoverageReachesTheWarning(t *testing.T) {
 // the revision last in path order is then not the stored one.
 func TestWriteCSAFDeliverySummary(t *testing.T) {
 	type delivery struct {
-		id      string
-		skipped bool
+		id       string
+		skipped  bool
+		document string
 	}
-	const head = "synapse-cli: CSAF input delivered %d advisory records for %d distinct advisory ids; the writer persisted %d records and skipped %d as conflicting; for an id with several revisions, the last revision the writer accepted is current unless it was later displaced\n"
+	const head = "synapse-cli: CSAF input delivered %d advisory records for %d distinct advisory ids; the writer persisted %d records and skipped %d as conflicting; an id keeps the packages of every document that describes it, each from the last revision the writer accepted unless it was later displaced\n"
 	for _, tc := range []struct {
 		name       string
 		deliveries []delivery
@@ -127,35 +128,42 @@ func TestWriteCSAFDeliverySummary(t *testing.T) {
 	}{
 		{
 			name:       "every revision accepted",
-			deliveries: []delivery{{"RHSA-1", false}, {"RHSA-1", false}, {"RHSA-2", false}, {"RHSA-2", false}},
+			deliveries: []delivery{{id: "RHSA-1", skipped: false}, {id: "RHSA-1", skipped: false}, {id: "RHSA-2", skipped: false}, {id: "RHSA-2", skipped: false}},
 			distinct:   2,
 			want:       fmt.Sprintf(head, 4, 2, 4, 0),
 		},
 		{
 			name:       "final revision skipped after an accepted one",
-			deliveries: []delivery{{"RHSA-1", false}, {"RHSA-1", true}, {"RHSA-2", false}},
+			deliveries: []delivery{{id: "RHSA-1", skipped: false}, {id: "RHSA-1", skipped: true}, {id: "RHSA-2", skipped: false}},
 			distinct:   2,
 			want: fmt.Sprintf(head, 3, 2, 2, 1) +
-				"synapse-cli: the last delivered revision of 1 advisory ids was skipped: 1 keep an earlier revision accepted in this run, 0 have no earlier revision remaining current from this run\n",
+				"synapse-cli: the last delivered revision was skipped for 1 pairs of document and advisory id: 1 keep an earlier revision accepted in this run, 0 have no earlier revision remaining current from this run\n",
 		},
 		{
 			name:       "only revision skipped",
-			deliveries: []delivery{{"RHSA-1", true}, {"RHSA-2", false}},
+			deliveries: []delivery{{id: "RHSA-1", skipped: true}, {id: "RHSA-2", skipped: false}},
 			distinct:   2,
 			want: fmt.Sprintf(head, 2, 2, 1, 1) +
-				"synapse-cli: the last delivered revision of 1 advisory ids was skipped: 0 keep an earlier revision accepted in this run, 1 have no earlier revision remaining current from this run\n",
+				"synapse-cli: the last delivered revision was skipped for 1 pairs of document and advisory id: 0 keep an earlier revision accepted in this run, 1 have no earlier revision remaining current from this run\n",
 		},
 		{
 			name:       "skipped revision followed by an accepted one",
-			deliveries: []delivery{{"RHSA-1", false}, {"RHSA-1", true}, {"RHSA-1", false}},
+			deliveries: []delivery{{id: "RHSA-1", skipped: false}, {id: "RHSA-1", skipped: true}, {id: "RHSA-1", skipped: false}},
 			distinct:   1,
 			want:       fmt.Sprintf(head, 3, 1, 2, 1),
+		},
+		{
+			name:       "revision of one document skipped, another document accepted",
+			deliveries: []delivery{{id: "CVE-1", skipped: true, document: "RHSA-1"}, {id: "CVE-1", skipped: false, document: "RHSA-2"}},
+			distinct:   1,
+			want: fmt.Sprintf(head, 2, 1, 1, 1) +
+				"synapse-cli: the last delivered revision was skipped for 1 pairs of document and advisory id: 0 keep an earlier revision accepted in this run, 1 have no earlier revision remaining current from this run\n",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			outcomes := newAdvisoryOutcomes(true)
 			for _, d := range tc.deliveries {
-				outcomes.record(d.id, d.skipped)
+				outcomes.record(advisory.Advisory{ID: d.id, Document: d.document}, d.skipped)
 			}
 			var out bytes.Buffer
 			writeCSAFDeliverySummary(&out, ownadvisory.CSAFDelivery{Delivered: len(tc.deliveries), DistinctIDs: tc.distinct}, outcomes)
@@ -199,7 +207,7 @@ func TestOutcomeRecordingWriterAttributesSkipsToTheirDelivery(t *testing.T) {
 	if kept, none := outcomes.finalSkipped(); kept != 1 || none != 0 {
 		t.Fatalf("finalSkipped = %d, %d; want 1, 0", kept, none)
 	}
-	if outcomes.lastSkipped["RHSA-2"] {
+	if outcomes.lastSkipped[documentAdvisory{id: "RHSA-2"}] {
 		t.Fatal("the skip of RHSA-1 leaked into the next delivery")
 	}
 }

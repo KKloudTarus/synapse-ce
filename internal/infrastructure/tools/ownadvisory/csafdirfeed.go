@@ -22,15 +22,16 @@ import (
 // than silently storing rows that never fire. The Red Hat bindings behind that gap are explained by
 // Coverage after Each returns.
 //
-// Replay rule: documents are walked in lexical path order, and each revision of an id is delivered in that
-// order. The store keeps one current record per advisory id, and the writer may skip a conflicting delivery
-// and continue, so the current record is the last revision the writer accepted, which need not be the last
-// one in path order. An advisory identical to the most recent delivery of its id (the same document present
-// twice, or two documents that project the same record) is not delivered again, because it would hand the
-// writer the same record twice. It is not a skip. An id whose revisions differ is delivered once per change,
-// so the delivery count can exceed the distinct ids; Delivery reports both.
+// Replay rule: files are walked in lexical path order. Documents with different tracking ids add to the record of
+// an advisory id, in any order. Files with the same tracking id are revisions of one document, and each revision of
+// an id is delivered in path order. The writer may skip a conflicting delivery and continue, so the current
+// contribution of a document is the last revision the writer accepted, which need not be the last one in path
+// order. An advisory identical to the most recent delivery of its id and document (the same file present twice) is
+// not delivered again, because it would hand the writer the same record twice. It is not a skip. So the delivery
+// count can exceed the distinct ids; Delivery reports both.
 type CSAFDirFeed struct {
 	dir      string
+	retract  func(ctx context.Context, id, document string) error
 	coverage CSAFCoverage
 	delivery CSAFDelivery
 }
@@ -38,28 +39,36 @@ type CSAFDirFeed struct {
 // CSAFDelivery separates what the last Each run handed to the writer from what a store keyed by advisory id
 // keeps afterwards.
 type CSAFDelivery struct {
-	Delivered   int // advisories passed to the callback, one per change to an id's current record
+	Delivered   int // advisories passed to the callback, one per change to what a document says about an id
 	DistinctIDs int // distinct advisory ids among the deliveries; the writer decides which of them it persists
 }
 
 // NewCSAFDirFeed returns a feed over the given directory of CSAF 2.0 JSON advisories.
 func NewCSAFDirFeed(dir string) *CSAFDirFeed { return &CSAFDirFeed{dir: dir} }
 
+// OnInert sets a function that Each calls for an advisory without a matchable package, so that a store can drop what an
+// earlier revision of the same document contributed to it.
+func (f *CSAFDirFeed) OnInert(retract func(ctx context.Context, id, document string) error) {
+	f.retract = retract
+}
+
 var _ ports.AdvisoryFeed = (*CSAFDirFeed)(nil)
 
 // Each walks the directory, parses every *.json CSAF document via ParseCSAF, and invokes fn for each
-// advisory that resolved to at least one matchable package and differs from the latest delivery of its id. It returns the total skipped
+// advisory that resolved to at least one matchable package and differs from the latest delivery of its id and document. It returns the total skipped
 // (unparseable/oversized/unreadable FILES + vulnerabilities without a CVE + inert advisories with no resolvable
 // package) and a fatal error.
 func (f *CSAFDirFeed) Each(ctx context.Context, fn func(a advisory.Advisory) error) (int, error) {
 	f.coverage = CSAFCoverage{}
 	f.delivery = CSAFDelivery{}
 	inert := 0
-	// The 32-byte digest of each id's most recent delivery. ParseCSAF output is sorted, so identical input
+	type contribution struct{ id, document string }
+	// The 32-byte digest of the most recent delivery of each id and document. ParseCSAF output is sorted, so identical input
 	// yields an identical encoding. Comparing against the latest delivery only, and not against every earlier
 	// one, keeps A/B/A delivering the final A, so the writer sees every change in path order and decides
 	// which revision it accepts.
-	latest := map[string][sha256.Size]byte{}
+	latest := map[contribution][sha256.Size]byte{}
+	ids := map[string]struct{}{}
 	parse := func(data []byte) ([]advisory.Advisory, error) {
 		advisories, coverage, withoutCVE, err := parseCSAFDocument(data, false)
 		if err != nil {
@@ -70,23 +79,26 @@ func (f *CSAFDirFeed) Each(ctx context.Context, fn func(a advisory.Advisory) err
 		return advisories, nil
 	}
 	fileSkipped, err := walkJSONAdvisories(ctx, f.dir, parse, func(adv advisory.Advisory) error {
+		key := contribution{id: adv.ID, document: adv.Document}
 		if len(adv.Affected) == 0 {
 			inert++ // no product mapped to a comparable ecosystem – inert in the store, so don't persist it
-			return nil
+			delete(latest, key)
+			if f.retract == nil {
+				return nil
+			}
+			return f.retract(ctx, adv.ID, adv.Document)
 		}
 		encoded, err := json.Marshal(adv)
 		if err != nil {
 			return fmt.Errorf("encode advisory %s: %w", adv.ID, err)
 		}
 		digest := sha256.Sum256(encoded)
-		previous, seen := latest[adv.ID]
-		if seen && previous == digest {
+		if previous, seen := latest[key]; seen && previous == digest {
 			return nil
 		}
-		if !seen {
-			f.delivery.DistinctIDs++
-		}
-		latest[adv.ID] = digest
+		latest[key] = digest
+		ids[adv.ID] = struct{}{}
+		f.delivery.DistinctIDs = len(ids)
 		f.delivery.Delivered++
 		return fn(adv)
 	})

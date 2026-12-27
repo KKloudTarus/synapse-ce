@@ -70,7 +70,7 @@ func TestAdvisoryCatalogEvidence(t *testing.T) {
 		}},
 		// Four records reach the catalog, but three bindings name a package without a place in it.
 		{"RHEL 9.4 EUS", []string{"--csaf"}, []string{eus + "appstream.json", eus + "baseos.json"}, []string{
-			"synapse-cli: CSAF input delivered 4 advisory records for 4 distinct advisory ids; the writer persisted 4 records and skipped 0 as conflicting; for an id with several revisions, the last revision the writer accepted is current unless it was later displaced",
+			"synapse-cli: CSAF input delivered 4 advisory records for 4 distinct advisory ids; the writer persisted 4 records and skipped 0 as conflicting; an id keeps the packages of every document that describes it, each from the last revision the writer accepted unless it was later displaced",
 			"synapse-cli: ingested 4 advisories, skipped 0 unparseable, 0 conflicting (from CSAF dir feed); status: partial",
 			"synapse-cli: warning:   7Server-ELS (cpe:/o:redhat:rhel_els:7): unsupported Red Hat Enterprise Linux platform, 1 bindings",
 			"synapse-cli: warning:   AppStream-9.4.0.Z.EUS (cpe:/a:redhat:rhel_eus:9.4::appstream): modular package stream, 1 bindings",

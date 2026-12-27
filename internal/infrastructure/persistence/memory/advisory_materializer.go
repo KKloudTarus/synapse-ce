@@ -399,6 +399,11 @@ func (m *AdvisoryMaterializer) materializeLocked(tenantID shared.ID, records []a
 	}
 
 	for _, record := range normalized {
+		if !snapshot && record.Observation.Advisory.Document != "" { // a snapshot already has every document
+			sourceID, recordID := record.Observation.SourceID, record.Observation.RecordID
+			stored := m.observations[recordKey(sourceID, recordID, m.current[sourceID+"\x00"+recordID])]
+			record.Observation = advisory.JoinObservation(stored.Observation, record.Observation)
+		}
 		if err := m.replaceCurrentObservation(record); err != nil {
 			return advisory.MaterializationResult{}, err
 		}
@@ -483,14 +488,14 @@ func (m *AdvisoryMaterializer) materializeLocked(tenantID shared.ID, records []a
 	if revisions := m.revisions[canonical.Advisory.ID]; len(revisions) > 0 && revisions[len(revisions)-1].hash == hash {
 		result.Revision = int64(len(revisions))
 		m.canonicals[canonical.Advisory.ID] = canonical
-		m.clearWithheldLocked(normalized)
+		m.clearWithheldLocked(normalized, snapshot)
 		return result, nil
 	}
 	m.canonicals[canonical.Advisory.ID] = canonical
 	m.revisions[canonical.Advisory.ID] = append(m.revisions[canonical.Advisory.ID], advisoryRevision{canonical: canonical, hash: hash, fields: append([]advisory.ChangedField(nil), result.ChangedFields...), syncRuns: append([]advisoryRevisionSyncRun(nil), syncRuns...), createdAt: createdAt})
 	result.Revision = int64(len(m.revisions[canonical.Advisory.ID]))
 	result.CreatedRevision = true
-	m.clearWithheldLocked(normalized)
+	m.clearWithheldLocked(normalized, snapshot)
 	return result, nil
 }
 

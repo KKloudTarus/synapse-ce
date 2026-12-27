@@ -1655,6 +1655,9 @@ func syncAdvisories(args []string) error {
 	if err != nil {
 		return fmt.Errorf("prepare bulk advisory source: %w", err)
 	}
+	if isCSAF {
+		csafFeed.OnInert(writer.RetractDocument)
+	}
 	ingest, err := advisoryingest.NewService(feed, outcomeRecordingWriter{inner: writer, outcomes: outcomes})
 	if err != nil {
 		return err
@@ -1673,18 +1676,18 @@ func syncAdvisories(args []string) error {
 }
 
 // writeCSAFDeliverySummary separates what a CSAF import delivered from what the writer persisted. A revised
-// advisory is delivered once per change, so deliveries and distinct input ids differ when the input carries
-// more than one revision of an id. The writer may skip a conflicting delivery and continue, so the current
-// revision of an id is the last one the writer accepted unless it was later displaced. A
-// second line names the ids whose last delivered revision was skipped.
+// advisory is delivered once per change and once per document, so deliveries and distinct input ids differ when the
+// input carries several documents or revisions for an id. The writer may skip a conflicting delivery and continue, so
+// the current revision of a document is the last one the writer accepted unless it was later displaced. A
+// second line counts the advisories whose last delivered revision was skipped.
 func writeCSAFDeliverySummary(w io.Writer, delivery ownadvisory.CSAFDelivery, outcomes *advisoryOutcomes) {
-	_, _ = fmt.Fprintf(w, "synapse-cli: CSAF input delivered %d advisory records for %d distinct advisory ids; the writer persisted %d records and skipped %d as conflicting; for an id with several revisions, the last revision the writer accepted is current unless it was later displaced\n",
+	_, _ = fmt.Fprintf(w, "synapse-cli: CSAF input delivered %d advisory records for %d distinct advisory ids; the writer persisted %d records and skipped %d as conflicting; an id keeps the packages of every document that describes it, each from the last revision the writer accepted unless it was later displaced\n",
 		delivery.Delivered, delivery.DistinctIDs, outcomes.persisted, outcomes.skipped)
 	keptEarlier, noneAccepted := outcomes.finalSkipped()
 	if keptEarlier+noneAccepted == 0 {
 		return
 	}
-	_, _ = fmt.Fprintf(w, "synapse-cli: the last delivered revision of %d advisory ids was skipped: %d keep an earlier revision accepted in this run, %d have no earlier revision remaining current from this run\n",
+	_, _ = fmt.Fprintf(w, "synapse-cli: the last delivered revision was skipped for %d pairs of document and advisory id: %d keep an earlier revision accepted in this run, %d have no earlier revision remaining current from this run\n",
 		keptEarlier+noneAccepted, keptEarlier, noneAccepted)
 }
 

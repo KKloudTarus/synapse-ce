@@ -182,7 +182,7 @@ func (r *AdvisoryMaterializer) materializeOnce(ctx context.Context, records []ad
 	if err := insertAdvisoryRevisionSyncRunLinks(ctx, tx, tenantID, links); err != nil {
 		return advisory.MaterializationResult{}, err
 	}
-	if err := clearWithheldRecords(ctx, tx, normalized); err != nil {
+	if err := clearWithheldDocuments(ctx, tx, normalized); err != nil {
 		return advisory.MaterializationResult{}, err
 	}
 
@@ -548,6 +548,13 @@ func materializationSyncRunLinks(result advisory.MaterializationResult, runIDs [
 
 func (r *AdvisoryMaterializer) materializeConnectedResult(ctx context.Context, tx pgx.Tx, normalized []advisory.ObservationRecord, identityIDs []string, snapshot bool) (advisory.MaterializationResult, error) {
 	for _, record := range normalized {
+		if !snapshot { // a snapshot already has every document of its source
+			joined, err := joinStoredDocuments(ctx, tx, record)
+			if err != nil {
+				return advisory.MaterializationResult{}, err
+			}
+			record = joined
+		}
 		if err := r.upsertObservation(ctx, tx, record); err != nil {
 			return advisory.MaterializationResult{}, err
 		}
@@ -1307,6 +1314,30 @@ func (r *AdvisoryMaterializer) upsertObservation(ctx context.Context, tx pgx.Tx,
 		record.ObservedAt,
 	)
 	return statements.execute(ctx, tx)
+}
+
+// joinStoredDocuments adds what other documents contributed to the current observation of the record. The caller holds
+// the lock of the advisory identity, so two documents of one advisory cannot read the same state. The row lock covers a
+// displacement by a record that shares only an alias.
+func joinStoredDocuments(ctx context.Context, tx pgx.Tx, record advisory.ObservationRecord) (advisory.ObservationRecord, error) {
+	if record.Observation.Advisory.Document == "" {
+		return record, nil
+	}
+	var stored advisory.Observation
+	var payload []byte
+	err := tx.QueryRow(ctx, `SELECT normalized_payload FROM advisory_observations WHERE source_id=$1 AND record_id=$2 AND is_current FOR UPDATE`,
+		record.Observation.SourceID, record.Observation.RecordID).Scan(&payload)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+	case err != nil:
+		return advisory.ObservationRecord{}, fmt.Errorf("load current observation %s: %w", record.Observation.RecordID, err)
+	default:
+		if err := json.Unmarshal(payload, &stored); err != nil {
+			return advisory.ObservationRecord{}, fmt.Errorf("decode current observation %s: %w", record.Observation.RecordID, err)
+		}
+	}
+	record.Observation = advisory.JoinObservation(stored, record.Observation)
+	return record, nil
 }
 
 func observationID(sourceID, recordID, hash string) string {

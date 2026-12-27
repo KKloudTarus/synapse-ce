@@ -9,21 +9,25 @@ import (
 
 // advisoryOutcomes records which deliveries a bulk ingest persisted and which the writer skipped as
 // conflicting. The materializing writer skips a conflicting record and still returns success, so the
-// feed's delivery counts alone cannot say which revision of an id is current: when revision A was
-// persisted and a later revision B was skipped, B was delivered but A stays current.
+// feed's delivery counts alone cannot say which revision of an advisory is current: when revision A was
+// persisted and a later revision B was skipped, B was delivered but A stays current. Revisions are those of
+// one source document, because several documents can describe one advisory id.
 //
-// Only a CSAF import reports per-id outcomes, so only it keeps the per-id maps. Every other feed streams
+// Only a CSAF import reports these outcomes, so only it keeps the maps. Every other feed streams
 // with scalar totals: its maps stay nil and its state does not grow with the number of distinct ids.
 type advisoryOutcomes struct {
 	persisted        int
 	skipped          int
-	accepted         map[string]bool // ids with a persisted delivery still current in this run; nil unless tracking ids
-	lastSkipped      map[string]bool // ids whose latest delivery in this run was skipped; nil unless tracking ids
+	accepted         map[documentAdvisory]bool // persisted deliveries still current in this run; nil unless tracking ids
+	lastSkipped      map[documentAdvisory]bool // whether the latest delivery in this run was skipped; nil unless tracking ids
 	pendingSkip      bool
 	pendingDisplaced *advisory.DisplacedObservation
 	displaced        int
 	sourceID         string
 }
+
+// documentAdvisory names what one document says about an advisory id.
+type documentAdvisory struct{ id, document string }
 
 // newAdvisoryOutcomes returns a recorder. trackIDs keeps the per-id state that finalSkipped reads; pass it
 // only for a feed whose summary reports per-id outcomes.
@@ -31,7 +35,7 @@ func newAdvisoryOutcomes(trackIDs bool) *advisoryOutcomes {
 	if !trackIDs {
 		return &advisoryOutcomes{}
 	}
-	return &advisoryOutcomes{accepted: map[string]bool{}, lastSkipped: map[string]bool{}}
+	return &advisoryOutcomes{accepted: map[documentAdvisory]bool{}, lastSkipped: map[documentAdvisory]bool{}}
 }
 
 func (o *advisoryOutcomes) tracksIDs() bool { return o.lastSkipped != nil }
@@ -49,12 +53,16 @@ func (o *advisoryOutcomes) markDisplaced(d *advisory.DisplacedObservation) {
 
 func (o *advisoryOutcomes) recordDisplacement(d *advisory.DisplacedObservation) {
 	o.displaced++
-	if o.tracksIDs() && d.SourceID == o.sourceID && o.accepted[d.RecordID] {
-		delete(o.accepted, d.RecordID)
+	if !o.tracksIDs() || d.SourceID != o.sourceID {
+		return
+	}
+	delete(o.accepted, documentAdvisory{id: d.RecordID})
+	for _, part := range d.Advisory.Documents {
+		delete(o.accepted, documentAdvisory{id: d.RecordID, document: part.Document})
 	}
 }
 
-func (o *advisoryOutcomes) record(id string, skipped bool) {
+func (o *advisoryOutcomes) record(a advisory.Advisory, skipped bool) {
 	if skipped {
 		o.skipped++
 	} else {
@@ -63,23 +71,22 @@ func (o *advisoryOutcomes) record(id string, skipped bool) {
 	if !o.tracksIDs() {
 		return
 	}
-	if skipped {
-		o.lastSkipped[id] = true
-		return
+	key := documentAdvisory{id: a.ID, document: a.Document}
+	o.lastSkipped[key] = skipped
+	if !skipped {
+		o.accepted[key] = true
 	}
-	o.accepted[id] = true
-	o.lastSkipped[id] = false
 }
 
-// finalSkipped counts the ids whose last delivered revision was skipped, split by whether an earlier
-// revision of the same id was persisted in this run and remains current or none remains current. It reports zero for a
+// finalSkipped counts the advisories of a document whose last delivered revision was skipped, split by whether an
+// earlier revision of the same one was persisted in this run and remains current or none remains current. It reports zero for a
 // recorder that does not track ids.
 func (o *advisoryOutcomes) finalSkipped() (keptEarlier, noneAccepted int) {
-	for id, skipped := range o.lastSkipped {
+	for key, skipped := range o.lastSkipped {
 		if !skipped {
 			continue
 		}
-		if o.accepted[id] {
+		if o.accepted[key] {
 			keptEarlier++
 		} else {
 			noneAccepted++
@@ -106,7 +113,7 @@ func (w outcomeRecordingWriter) Upsert(ctx context.Context, a advisory.Advisory)
 	if w.outcomes.pendingDisplaced != nil {
 		w.outcomes.recordDisplacement(w.outcomes.pendingDisplaced)
 	}
-	w.outcomes.record(a.ID, w.outcomes.pendingSkip)
+	w.outcomes.record(a, w.outcomes.pendingSkip)
 	w.outcomes.pendingSkip = false
 	w.outcomes.pendingDisplaced = nil
 	return nil

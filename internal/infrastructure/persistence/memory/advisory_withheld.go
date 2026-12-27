@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -19,7 +20,7 @@ var (
 )
 
 // RecordWithheldAdvisory keeps a withheld record for the materializer, replacing an earlier entry for
-// the same (source, record). The record is normalized the way a materialized observation is, so its
+// the same (source, record), or what the same document contributed to it. The record is normalized the way a materialized observation is, so its
 // package keys and advisory fields match whichever import path withheld it.
 func (m *AdvisoryMaterializer) RecordWithheldAdvisory(_ context.Context, withheld ports.WithheldAdvisory) error {
 	normalized, err := normalizeWithheldAdvisory(withheld)
@@ -28,10 +29,7 @@ func (m *AdvisoryMaterializer) RecordWithheldAdvisory(_ context.Context, withhel
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.withheld == nil {
-		m.withheld = map[[2]string]ports.WithheldAdvisory{}
-	}
-	m.withheld[[2]string{normalized.SourceID, normalized.RecordID}] = normalized
+	m.putWithheldLocked(normalized)
 	return nil
 }
 
@@ -39,12 +37,31 @@ func (m *AdvisoryMaterializer) putWithheldLocked(withheld ports.WithheldAdvisory
 	if m.withheld == nil {
 		m.withheld = map[[2]string]ports.WithheldAdvisory{}
 	}
-	m.withheld[[2]string{withheld.SourceID, withheld.RecordID}] = withheld
+	key := [2]string{withheld.SourceID, withheld.RecordID}
+	stored := m.withheld[key]
+	withheld.Advisory = advisory.JoinDocuments(stored.Advisory, withheld.Advisory)
+	if len(withheld.Advisory.Documents) > 1 {
+		withheld.Identities = append(append([]string(nil), withheld.Identities...), stored.Identities...)
+		sort.Strings(withheld.Identities)
+		withheld.Identities = slices.Compact(withheld.Identities)
+	}
+	m.withheld[key] = withheld
 }
 
-func (m *AdvisoryMaterializer) clearWithheldLocked(records []advisory.ObservationRecord) {
+// clearWithheldLocked ends the withheld state of accepted records. Outside a snapshot the entry stays while another
+// document of the same advisory is withheld.
+func (m *AdvisoryMaterializer) clearWithheldLocked(records []advisory.ObservationRecord, snapshot bool) {
 	for _, record := range records {
-		delete(m.withheld, [2]string{record.Observation.SourceID, record.Observation.RecordID})
+		key := [2]string{record.Observation.SourceID, record.Observation.RecordID}
+		stored := m.withheld[key]
+		if document := record.Observation.Advisory.Document; document != "" && !snapshot {
+			if rest, left := stored.Advisory.WithoutDocument(document); left {
+				stored.Advisory = rest
+				m.withheld[key] = stored
+				continue
+			}
+		}
+		delete(m.withheld, key)
 	}
 }
 
