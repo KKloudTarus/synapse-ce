@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -263,15 +264,12 @@ func (m *AdvisoryMaterializer) materializeSourceSnapshot(ctx context.Context, pu
 		return nil, err
 	}
 	results := make([]advisory.MaterializationResult, 0, len(normalized))
-	for _, record := range normalized {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		result, err := working.materializeLocked(tenantID, []advisory.ObservationRecord{record}, true)
+	for chunk := range slices.Chunk(normalized, advisory.MaxMaterializationBatch) {
+		batch, err := working.materializeSnapshotChunk(ctx, tenantID, chunk)
 		if err != nil {
 			return nil, err
 		}
-		results = append(results, result)
+		results = append(results, batch...)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -372,6 +370,54 @@ func normalizeSourceSnapshot(records []advisory.ObservationRecord) ([]advisory.O
 		return left < right
 	})
 	return normalized, nil
+}
+
+// Stage a whole normalized chunk before writing its canonicals, as PostgreSQL
+// does. A different source can join multiple snapshot records via aliases.
+// Those records must all report the same revision in their original positions.
+func (m *AdvisoryMaterializer) materializeSnapshotChunk(ctx context.Context, tenantID shared.ID, chunk []advisory.ObservationRecord) ([]advisory.MaterializationResult, error) {
+	pending := make(map[string]int, len(chunk))
+	for index, record := range chunk {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if err := m.replaceCurrentObservation(record); err != nil {
+			return nil, err
+		}
+		pending[record.Observation.RecordID] = index
+	}
+	results := make([]advisory.MaterializationResult, len(chunk))
+	for _, record := range chunk {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		id := record.Observation.RecordID
+		if _, ok := pending[id]; !ok {
+			continue
+		}
+		members := []advisory.ObservationRecord{record}
+		ids := []string{id}
+		if len(m.identityIndex[id]) > 1 {
+			for _, other := range m.connectedObservations(map[string]struct{}{id: {}}) {
+				if other.SourceID != record.Observation.SourceID || other.RecordID == id {
+					continue
+				}
+				if i, ok := pending[other.RecordID]; ok {
+					members = append(members, chunk[i])
+					ids = append(ids, other.RecordID)
+				}
+			}
+		}
+		result, err := m.writeGroupsLocked(members, ids, nil, true, observationSyncRuns(tenantID, members))
+		if err != nil {
+			return nil, err
+		}
+		for _, member := range ids {
+			results[pending[member]] = result
+			delete(pending, member)
+		}
+	}
+	return results, nil
 }
 
 func (m *AdvisoryMaterializer) materializeLocked(tenantID shared.ID, records []advisory.ObservationRecord, snapshot bool) (advisory.MaterializationResult, error) {
