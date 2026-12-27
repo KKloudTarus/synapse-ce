@@ -280,6 +280,7 @@ func TestAdvisoryMaterializerPostgresSnapshotLockValidatesAfterEarlierWriter(t *
 }
 
 type advisorySnapshotPostgresFixture struct {
+	published    bool // A committed receipt and its referenced rows are immutable.
 	ctx          context.Context
 	pool         *pgxpool.Pool
 	materializer *AdvisoryMaterializer
@@ -289,7 +290,6 @@ type advisorySnapshotPostgresFixture struct {
 	runID        shared.ID
 	suffix       string
 	advisoryIDs  []string
-	published    bool // the receipt of a snapshot is immutable, so its rows stay
 }
 
 func newAdvisorySnapshotPostgresFixture(t *testing.T) *advisorySnapshotPostgresFixture {
