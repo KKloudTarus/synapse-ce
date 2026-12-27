@@ -177,3 +177,16 @@ func TestMatchDetailsWithholdsFixForUnreadableBound(t *testing.T) {
 		}
 	}
 }
+
+// An OSV entry often names the same releases by commit too. That does not hide the fixed version.
+func TestMatchDetailsFixBesideCommits(t *testing.T) {
+	commits := Range{Type: "GIT", Events: []Event{{Introduced: "0"}, {Fixed: "3ab5b1a3ad0c5d0d4c3a4e3c5b7d9e0f12345678"}}}
+	versions := Range{Type: "ECOSYSTEM", Events: []Event{{Introduced: "0"}, {Fixed: "2.0.0"}}}
+	block := AffectedPackage{Ecosystem: "PyPI", Package: "example", FixedVersion: "2.0.0", Ranges: []Range{commits, versions}}
+	other := AffectedPackage{Ecosystem: "PyPI", Package: "example", Ranges: []Range{commits}}
+	for want, a := range map[string]Advisory{"2.0.0": {Affected: []AffectedPackage{block}}, "": {Affected: []AffectedPackage{block, other}}} {
+		if ok, fix := a.Match("PyPI", "example", "1.0.0", ""); !ok || fix != want {
+			t.Errorf("%d blocks: matched=%v fix=%q, want %q", len(a.Affected), ok, fix, want)
+		}
+	}
+}
