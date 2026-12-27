@@ -950,8 +950,10 @@ writer skipped the last delivered revision of at least one id, a second line cou
 record displaced by a later winner is counted separately from skipped deliveries. Delivery counts can differ
 with input order even when the final catalog and withheld notices agree.
 
-A `--csaf` import prints a `warning:` line on stderr for each Red Hat platform stream whose package
-bindings it read but could not associate, with the reason and the number of distinct bindings. The
+A `--csaf` import prints a `warning:` line on stderr for each Red Hat Enterprise Linux platform with packages
+that a vulnerability lists as affected or fixed but that did not reach the catalog. The line has the reason and
+the number of distinct package builds of that platform. A build with two reasons counts in both lines and twice
+in the total. Source packages and packages for other products, such as OpenShift, are not listed. The
 warning lists up to 256 platform entries and counts up to 1024 bindings per entry. The total reads
 "at least N" if either limit is exceeded. The warning adds a final line about omitted entries
 only if it leaves out platform entries. Red Hat
@@ -970,8 +972,10 @@ A record the store cannot merge is skipped, and the run continues. Each skipped 
 line naming the record, the reason (`multiple_cve_identities`, `alias_owned_by_other_canonical`,
 `disconnected_identity`, `invalid_record` or `duplicate_record`), the identities involved and every range
 set it carried, so the ranges that did not reach the store stay recoverable. The summary line ends with
-`status: complete` only when nothing was skipped, and with `status: partial` otherwise. The exit code does
-not change. A record that joins an existing GHSA-only advisory to a CVE is merged into the CVE advisory and
+`status: complete` only when nothing was skipped, and with `status: partial` otherwise. A vulnerability
+without a CVE counts as skipped. A CSAF import is also partial when a vulnerability lists an affected or fixed
+Red Hat Enterprise Linux package that did not reach the catalog, such as one of a module stream or one without a
+version. Stderr lists those by platform and reason. The exit code does not change. A record that joins an existing GHSA-only advisory to a CVE is merged into the CVE advisory and
 retires the GHSA one, so the result is the same in any input order.
 
 A record skipped for an identity conflict (every reason except `invalid_record` and `duplicate_record`)

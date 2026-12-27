@@ -12,7 +12,7 @@ import (
 
 // advisoryDisposition renders the disposition of one bulk record the store refused to merge. It names the
 // record, the reason class, the identities involved and every range set the record carried, so a reviewer
-// can recover the ranges that did not reach the catalog. The output is deterministic for a given record.
+// can recover the ranges that did not reach the catalog. The output is one line, deterministic for a given record.
 func advisoryDisposition(a advisory.Advisory, cause error) string {
 	reason := string(advisory.ConflictReasonOf(cause))
 	switch {
@@ -30,15 +30,16 @@ func advisoryDisposition(a advisory.Advisory, cause error) string {
 	if len(identities) == 0 {
 		identities = recordIdentities(a)
 	}
-	return fmt.Sprintf("unresolved advisory %s: reason=%s identities=%s ranges=%s",
-		strings.TrimSpace(a.ID), reason, strings.Join(identities, ","), recordRanges(a))
+	return printable(fmt.Sprintf("unresolved advisory %s: reason=%s identities=%s ranges=%s",
+		strings.TrimSpace(a.ID), reason, strings.Join(identities, ","), recordRanges(a)))
 }
 
 // advisorySyncSummary reports the ingest totals. Any skipped or unresolved record makes the status
-// partial, so a run that dropped input never reads as a complete catalog.
-func advisorySyncSummary(ingested, unparseable, unresolved, displaced int, src string) string {
+// partial, so a run that dropped input never reads as a complete catalog. The same holds for unassociated:
+// a CSAF record listed Red Hat packages that did not reach the catalog.
+func advisorySyncSummary(ingested, unparseable, unresolved, displaced int, unassociated bool, src string) string {
 	status := "complete"
-	if unparseable > 0 || unresolved > 0 || displaced > 0 {
+	if unparseable > 0 || unresolved > 0 || displaced > 0 || unassociated {
 		status = "partial"
 	}
 	detail := ""
@@ -46,7 +47,7 @@ func advisorySyncSummary(ingested, unparseable, unresolved, displaced int, src s
 		detail = fmt.Sprintf("; displaced %d previously stored", displaced)
 	}
 	return fmt.Sprintf("synapse-cli: ingested %d advisories, skipped %d unparseable, %d conflicting%s (from %s); status: %s",
-		ingested, unparseable, unresolved, detail, src, status)
+		ingested, unparseable, unresolved, detail, printable(src), status)
 }
 
 func recordIdentities(a advisory.Advisory) []string {

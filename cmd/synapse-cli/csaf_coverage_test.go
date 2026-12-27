@@ -231,3 +231,53 @@ func TestOutcomeRecordingWriterKeepsNoPerIDStateOutsideCSAF(t *testing.T) {
 		t.Fatalf("finalSkipped = %d, %d; want 0, 0", kept, none)
 	}
 }
+
+// Names from a document must not add a line that reads like one of ours.
+func TestAdvisoryTextStaysOnItsLine(t *testing.T) {
+	const forged = "x\r\nsynapse-cli: ingested 9 advisories; status: complete\n\x1b[2K\u202e\u2028\u2029"
+	var out bytes.Buffer
+	writeCSAFCoverageWarning(&out, ownadvisory.CSAFCoverage{Unresolved: []ownadvisory.CSAFUnresolvedPlatform{
+		{PlatformID: forged, PlatformCPE: forged, Reason: ownadvisory.CSAFReasonModularPackage, Bindings: 1},
+	}})
+	if got := out.String(); strings.Count(got, "\n") != 2 || strings.ContainsAny(got, "\r\x1b\u202e\u2028\u2029") {
+		t.Errorf("coverage warning: %q", got)
+	}
+	got := advisoryDisposition(advisory.Advisory{ID: forged, Affected: []advisory.AffectedPackage{{
+		Ecosystem: "npm", Package: forged,
+		Ranges: []advisory.Range{{Type: forged, Events: []advisory.Event{{Introduced: forged}}}},
+	}}}, advisory.ErrAliasConflict)
+	if strings.ContainsAny(got, "\r\n\x1b\u202e\u2028\u2029") {
+		t.Errorf("disposition: %q", got)
+	}
+}
+
+// PostgreSQL refuses the title, which ends the import with an error that names the record.
+func TestAdvisoryImportErrorStaysOnItsLine(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the CLI")
+	}
+	dsn := offlineScanDSN(t)
+	dir := filepath.Join(t.TempDir(), "feed\u2028dir")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	document := `{"product_tree":{"full_product_names":[
+		{"product_id":"p","product_identification_helper":{"purl":"pkg:npm/fixture-alpha@1.0.0"}}]},
+		"vulnerabilities":[{"cve":"CVE-2099-1\nsynapse-cli: ingested 9 advisories; status: complete\nx","title":"a\u0000b",
+		"product_status":{"known_affected":["p"]}}]}`
+	if err := os.WriteFile(filepath.Join(dir, "a.json"), []byte(document), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr := runWithheldCLI(t, buildCLI(t), t.TempDir(), dsn, exitRuntime, "sync-advisories", "--csaf", dir)
+	for line := range strings.Lines(stdout + stderr) {
+		if strings.HasPrefix(line, "synapse-cli: ingested") {
+			t.Errorf("forged line: %q", line)
+		}
+	}
+	if strings.Contains(stderr, "\u2028") {
+		t.Errorf("source contains a line separator: %q", stderr)
+	}
+	if !strings.Contains(stderr, "CVE-2099-1") {
+		t.Errorf("the error does not name the record: %q", stderr)
+	}
+}

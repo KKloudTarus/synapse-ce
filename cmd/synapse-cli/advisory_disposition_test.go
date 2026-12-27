@@ -67,15 +67,24 @@ func TestAdvisoryDispositionIsOrderIndependent(t *testing.T) {
 func TestAdvisorySyncSummaryStatus(t *testing.T) {
 	for _, tc := range []struct {
 		ingested, unparseable, unresolved, displaced int
+		unassociated                                 bool
 		want                                         string
 	}{
 		{ingested: 1, displaced: 1, want: "synapse-cli: ingested 1 advisories, skipped 0 unparseable, 0 conflicting; displaced 1 previously stored (from dump); status: partial"},
 		{ingested: 3, want: "synapse-cli: ingested 3 advisories, skipped 0 unparseable, 0 conflicting (from dump); status: complete"},
+		{ingested: 4, unassociated: true, want: "synapse-cli: ingested 4 advisories, skipped 0 unparseable, 0 conflicting (from dump); status: partial"},
 		{ingested: 2, unresolved: 1, want: "synapse-cli: ingested 2 advisories, skipped 0 unparseable, 1 conflicting (from dump); status: partial"},
 		{ingested: 2, unparseable: 1, want: "synapse-cli: ingested 2 advisories, skipped 1 unparseable, 0 conflicting (from dump); status: partial"},
 	} {
-		if got := advisorySyncSummary(tc.ingested, tc.unparseable, tc.unresolved, tc.displaced, "dump"); got != tc.want {
+		if got := advisorySyncSummary(tc.ingested, tc.unparseable, tc.unresolved, tc.displaced, tc.unassociated, "dump"); got != tc.want {
 			t.Fatalf("summary = %q, want %q", got, tc.want)
 		}
+	}
+}
+
+func TestAdvisorySyncSummarySourceStaysOnItsLine(t *testing.T) {
+	got := advisorySyncSummary(1, 0, 0, 0, true, "CSAF dir a\r\nb\u2028c")
+	if got != "synapse-cli: ingested 1 advisories, skipped 0 unparseable, 0 conflicting (from CSAF dir abc); status: partial" {
+		t.Errorf("summary: %q", got)
 	}
 }
