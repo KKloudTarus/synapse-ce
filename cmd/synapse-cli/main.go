@@ -1646,6 +1646,8 @@ func syncAdvisories(args []string) error {
 	onSkip := func(a advisory.Advisory, cause error, displaced *advisory.DisplacedObservation) {
 		if displaced != nil {
 			outcomes.markDisplaced(displaced)
+		} else if errors.Is(cause, advisory.ErrUnstorableText) {
+			outcomes.invalid++
 		} else {
 			outcomes.markSkipped()
 			if outcomes.retrying {
@@ -1687,7 +1689,7 @@ func syncAdvisories(args []string) error {
 		}
 	}
 	unassociated := isCSAF && !csafFeed.Coverage().Empty()
-	fmt.Println(advisorySyncSummary(stats.Ingested-outcomes.skipped, stats.Skipped, outcomes.skipped, outcomes.displaced, unassociated, src))
+	fmt.Println(advisorySyncSummary(stats.Ingested-outcomes.skipped-outcomes.invalid, stats.Skipped+outcomes.invalid, outcomes.skipped, outcomes.displaced, unassociated, src))
 	if isCSAF {
 		writeCSAFDeliverySummary(os.Stdout, csafFeed.Delivery(), outcomes)
 		if omitted := csafFeed.Delivery().Omitted; omitted > 0 {
@@ -1704,8 +1706,12 @@ func syncAdvisories(args []string) error {
 // an accepted contribution stays current until replaced, retracted or displaced. A
 // second line counts the advisories whose last delivered revision was skipped.
 func writeCSAFDeliverySummary(w io.Writer, delivery ownadvisory.CSAFDelivery, outcomes *advisoryOutcomes) {
-	_, _ = fmt.Fprintf(w, "synapse-cli: CSAF input delivered %d advisory records for %d distinct advisory ids; the writer persisted %d records and skipped %d as conflicting; an id keeps the packages of every document that describes it, each from the last revision the writer accepted unless it was later displaced\n",
-		delivery.Delivered, delivery.DistinctIDs, outcomes.persisted, outcomes.skipped)
+	invalid := ""
+	if outcomes.invalid > 0 {
+		invalid = fmt.Sprintf(" and %d as invalid", outcomes.invalid)
+	}
+	_, _ = fmt.Fprintf(w, "synapse-cli: CSAF input delivered %d advisory records for %d distinct advisory ids; the writer persisted %d records and skipped %d as conflicting%s; an id keeps the packages of every document that describes it, each from the last revision the writer accepted unless it was later displaced\n",
+		delivery.Delivered, delivery.DistinctIDs, outcomes.persisted, outcomes.skipped, invalid)
 	keptEarlier, noneAccepted := outcomes.finalSkipped()
 	if keptEarlier+noneAccepted == 0 {
 		return

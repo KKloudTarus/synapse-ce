@@ -333,6 +333,19 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 - **A vulnerability sync no longer asks for a review of a revision that was replaced (#2679).** A CSAF revision that was
   refused and then replaced by a later one in the same sync kept the run at `partial`. It now counts as unchanged.
+- **An API-managed CSAF source reports vulnerabilities without a CVE (#2672).** The run counts them as skipped and ends
+  as `partial`. Before, it ended as `succeeded` without a trace of them.
+- **A hardware platform in a CSAF document is no longer read as a RHEL release (#2671).** The coverage warning
+  lists its packages.
+- **A scan keeps the warning about a refused advisory revision (#2669).** When another record displaced the
+  accepted revision, that older revision replaced the warning.
+- **Advisory imports continue after invalid records (#2667, #2675).** Both `sync-advisories` and API-managed sources
+  skip and count records with a NUL in the title or summary, or with a NUL or invalid UTF-8 in an ID, alias, package,
+  ecosystem or version. They replace invalid UTF-8 in descriptive text. To fit PostgreSQL indexes, imports also skip
+  records with IDs, aliases or ecosystems over 512 bytes, package names over 1024 bytes or CPEs over 2048 bytes.
+  An invalid record still causes rejection of the entire authoritative snapshot.
+- **A CSAF document that lists a CVE twice keeps the packages of every entry (#2666).** The import kept only the last
+  entry, and an entry without a usable package removed the others.
 - **A source snapshot no longer removes the packages of other sources (#2668).** When an OVAL or CSAF source published
   its snapshot, an advisory that other sources also describe kept only the packages of the snapshot. It now keeps the
   packages of every source. **Action needed:** synchronize all advisory sources again, and repeat your imports with

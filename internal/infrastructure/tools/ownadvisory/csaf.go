@@ -42,6 +42,12 @@ func ParseCSAFWithCoverage(data []byte) ([]advisory.Advisory, CSAFCoverage, erro
 	return advisories, coverage, err
 }
 
+// ParseCSAFCounted is ParseCSAF plus the number of vulnerabilities that it leaves out because they have no CVE.
+func ParseCSAFCounted(data []byte) (advisories []advisory.Advisory, withoutCVE int, err error) {
+	advisories, _, withoutCVE, err = parseCSAFDocument(data, false)
+	return advisories, withoutCVE, err
+}
+
 // parseCSAF keeps unbounded Red Hat RPM product status scoped to a complete source snapshot. A streaming
 // document is not evidence that a later document will not close that range, so it must not emit one.
 func parseCSAF(data []byte, allowUnboundedRPM bool) ([]advisory.Advisory, error) {
@@ -73,9 +79,11 @@ func parseCSAFDocument(data []byte, allowUnboundedRPM bool) (out []advisory.Advi
 	purlByProduct := doc.ProductTree.purlByProductID()
 	nameByProduct := doc.ProductTree.nameByProductID()
 	rels := doc.ProductTree.relationshipsByProductID()
+	products := newCSAFProducts(cpeByProduct, purlByProduct, nameByProduct, rels)
 	out = make([]advisory.Advisory, 0, len(doc.Vulnerabilities))
+	known := map[string]string{}
 	for _, v := range doc.Vulnerabilities {
-		id := strings.TrimSpace(v.CVE)
+		id := strings.TrimSpace(string(v.CVE))
 		if id == "" {
 			withoutCVE++
 			continue // no CVE → no stable store key (slice 1; vuln.ids fallback is a later refinement)
@@ -86,13 +94,121 @@ func parseCSAFDocument(data []byte, allowUnboundedRPM bool) (out []advisory.Advi
 			DocumentReleased: released,
 			Aliases:          v.aliases(),
 			Summary:          firstNonEmpty(v.Title, doc.Document.Title),
-			Affected:         v.affected(cpeByProduct, purlByProduct, nameByProduct, rels, allowUnboundedRPM, &coverage),
+			Affected:         v.affected(products, allowUnboundedRPM, &coverage),
 		}
 		adv.CVSSVector, adv.CVSSScore = v.cvss()
+		shareStrings(known, adv.Affected)
 		out = append(out, adv)
 	}
 	coverage.publish()
+	if !allowUnboundedRPM { // a snapshot refuses different entries for one CVE
+		out = joinRepeatedCVEs(out)
+	}
 	return out, coverage, withoutCVE, nil
+}
+
+// shareStrings replaces each text of the blocks with the first equal one in known. Thousands of entries of a document can
+// name one product, and each of them builds its name again.
+func shareStrings(known map[string]string, blocks []advisory.AffectedPackage) {
+	share := func(text *string) {
+		if first, seen := known[*text]; seen {
+			*text = first
+		} else {
+			known[*text] = *text
+		}
+	}
+	for i := range blocks {
+		block := &blocks[i]
+		share(&block.Ecosystem)
+		share(&block.Package)
+		share(&block.FixedVersion)
+		for n := range block.Versions {
+			share(&block.Versions[n])
+		}
+		for _, bound := range block.Ranges {
+			for n := range bound.Events {
+				share(&bound.Events[n].Fixed)
+				share(&bound.Events[n].LastAffected)
+			}
+		}
+	}
+}
+
+// joinRepeatedCVEs joins the usable entries for each CVE. The standard forbids to list a CVE
+// twice, but a store that reads the entries one by one keeps only the packages of the last.
+func joinRepeatedCVEs(advisories []advisory.Advisory) []advisory.Advisory {
+	type group struct {
+		cve            string
+		invalidPackage bool
+	}
+	first := make(map[group]int, len(advisories))
+	blocks := map[int]map[affectedBlock]int{} // of the joined advisories
+	out := advisories[:0]
+	for _, current := range advisories {
+		// Keep rejected entries separate for skip accounting. They cannot
+		// contribute a package or alias, or prove that a CVE disappeared.
+		if current.HasUnstorableIdentityOrTitle() {
+			out = append(out, current)
+			continue
+		}
+		// Repeated malformed packages still share one block. Mixing them
+		// with a valid entry would cause the writer to skip both.
+		key := group{strings.ToUpper(current.ID), current.HasUnstorablePackage()}
+		i, repeated := first[key]
+		if !repeated {
+			first[key] = len(out)
+			out = append(out, current)
+			continue
+		}
+		joined := &out[i]
+		joined.Summary = firstNonEmpty(joined.Summary, current.Summary)
+		joined.Aliases = append(joined.Aliases, current.Aliases...)
+		if blocks[i] == nil {
+			blocks[i] = make(map[affectedBlock]int, len(joined.Affected))
+			for n, affected := range joined.Affected {
+				blocks[i][affectedBlockOf(affected)] = n
+			}
+		}
+		// Thousands of entries can repeat one package. Keep it once, so a small document cannot take gigabytes.
+		for _, affected := range current.Affected {
+			block := affectedBlockOf(affected)
+			if n, known := blocks[i][block]; known {
+				joined.Affected[n].Versions = append(joined.Affected[n].Versions, affected.Versions...)
+				continue
+			}
+			blocks[i][block] = len(joined.Affected)
+			joined.Affected = append(joined.Affected, affected)
+		}
+		if current.CVSSScore > joined.CVSSScore {
+			joined.CVSSVector, joined.CVSSScore = current.CVSSVector, current.CVSSScore
+		}
+	}
+	clear(advisories[len(out):]) // they would keep the joined entries in memory
+	for i := range blocks {
+		slices.Sort(out[i].Aliases)
+		out[i].Aliases = slices.Compact(out[i].Aliases)
+		for n := range out[i].Affected {
+			slices.Sort(out[i].Affected[n].Versions)
+			out[i].Affected[n].Versions = slices.Compact(out[i].Affected[n].Versions)
+		}
+	}
+	return out
+}
+
+// affectedBlock is what two affected blocks of the parser must share to differ at most in their listed versions. The
+// parser gives a block no range or one that starts at the beginning, so the last event describes it.
+type affectedBlock struct {
+	ecosystem, pkg, fixed, rangeType string
+	end                              advisory.Event
+}
+
+func affectedBlockOf(affected advisory.AffectedPackage) affectedBlock {
+	block := affectedBlock{ecosystem: affected.Ecosystem, pkg: affected.Package, fixed: affected.FixedVersion}
+	if len(affected.Ranges) > 0 {
+		events := affected.Ranges[0].Events
+		block.rangeType, block.end = affected.Ranges[0].Type, events[len(events)-1]
+	}
+	return block
 }
 
 var csafSnapshotCVEPattern = regexp.MustCompile(`^CVE-[0-9]{4}-[0-9]{4,}$`)
@@ -124,7 +240,7 @@ func ParseCSAFSnapshot(documents [][]byte) ([]advisory.Advisory, error) {
 			return nil, fmt.Errorf("%w: parse CSAF snapshot document %d: %v", shared.ErrValidation, documentIndex+1, err)
 		}
 		for vulnerabilityIndex, vulnerability := range doc.Vulnerabilities {
-			if _, err := normalizedCSAFCVE(vulnerability.CVE); err != nil {
+			if _, err := normalizedCSAFCVE(string(vulnerability.CVE)); err != nil {
 				return nil, fmt.Errorf("%w: CSAF snapshot document %d vulnerability %d: %v", shared.ErrValidation, documentIndex+1, vulnerabilityIndex+1, err)
 			}
 		}
@@ -140,6 +256,10 @@ func ParseCSAFSnapshot(documents [][]byte) ([]advisory.Advisory, error) {
 			cve, err := normalizedCSAFCVE(advisoryRecord.ID)
 			if err != nil {
 				return nil, fmt.Errorf("%w: CSAF snapshot document %d: %v", shared.ErrValidation, documentIndex+1, err)
+			}
+			// Validate before projecting the sole CVE and discarding aliases.
+			if advisoryRecord.HasUnstorableIdentityOrTitle() || advisoryRecord.HasUnstorablePackage() {
+				return nil, fmt.Errorf("%w: CSAF snapshot document %d: %w", shared.ErrValidation, documentIndex+1, advisory.ErrUnstorableText)
 			}
 			advisoryRecord.ID = cve
 			advisoryRecord.Aliases = nil
@@ -240,8 +360,8 @@ type csafProduct struct {
 	Name      string `json:"name"`
 	ProductID string `json:"product_id"`
 	Helper    struct {
-		CPE  string `json:"cpe"`
-		PURL string `json:"purl"`
+		CPE  csafIdentityText `json:"cpe"`
+		PURL csafIdentityText `json:"purl"`
 	} `json:"product_identification_helper"`
 }
 
@@ -266,7 +386,7 @@ func (t csafTree) cpeByProductID() map[string]string {
 	m := make(map[string]string, len(t.FullProductNames))
 	for _, p := range t.FullProductNames {
 		if p.ProductID != "" && p.Helper.CPE != "" {
-			m[p.ProductID] = p.Helper.CPE
+			m[p.ProductID] = string(p.Helper.CPE)
 		}
 	}
 	for _, b := range t.Branches {
@@ -281,7 +401,7 @@ func collectBranchCPEs(b csafBranch, depth int, m map[string]string) {
 		return // bound recursion on an untrusted (possibly hostile) product_tree
 	}
 	if b.Product != nil && b.Product.ProductID != "" && b.Product.Helper.CPE != "" {
-		m[b.Product.ProductID] = b.Product.Helper.CPE
+		m[b.Product.ProductID] = string(b.Product.Helper.CPE)
 	}
 	for _, child := range b.Branches {
 		collectBranchCPEs(child, depth+1, m)
@@ -325,7 +445,7 @@ func (t csafTree) purlByProductID() map[string]string {
 	m := make(map[string]string, len(t.FullProductNames))
 	for _, p := range t.FullProductNames {
 		if p.ProductID != "" && p.Helper.PURL != "" {
-			m[p.ProductID] = p.Helper.PURL
+			m[p.ProductID] = string(p.Helper.PURL)
 		}
 	}
 	for _, b := range t.Branches {
@@ -340,7 +460,7 @@ func collectBranchPURLs(b csafBranch, depth int, m map[string]string) {
 		return
 	}
 	if b.Product != nil && b.Product.ProductID != "" && b.Product.Helper.PURL != "" {
-		m[b.Product.ProductID] = b.Product.Helper.PURL
+		m[b.Product.ProductID] = string(b.Product.Helper.PURL)
 	}
 	for _, child := range b.Branches {
 		collectBranchPURLs(child, depth+1, m)
@@ -375,10 +495,10 @@ func (t csafTree) relationshipsByProductID() map[string]csafRel {
 }
 
 type csafVulnDoc struct {
-	CVE   string `json:"cve"`
-	Title string `json:"title"`
+	CVE   csafIdentityText `json:"cve"`
+	Title string           `json:"title"`
 	IDs   []struct {
-		Text string `json:"text"`
+		Text csafIdentityText `json:"text"`
 	} `json:"ids"`
 	Scores []struct {
 		CVSSv3 struct {
@@ -417,7 +537,7 @@ func (v csafVulnDoc) fixedProductIDs() []string {
 func (v csafVulnDoc) aliases() []string {
 	var out []string
 	for _, id := range v.IDs {
-		if t := strings.TrimSpace(id.Text); t != "" && t != v.CVE {
+		if t := strings.TrimSpace(string(id.Text)); t != "" && t != string(v.CVE) {
 			out = append(out, t)
 		}
 	}
@@ -457,6 +577,71 @@ type affectedAccum struct {
 	openAffected bool            // unversioned binary VEX product: authoritative affected state without a fix
 }
 
+// Product definitions are shared by all entries of one document. Cache their
+// interpretation, but keep status, coverage and affected groups per entry.
+type csafProducts struct {
+	cpes, purls, names map[string]string
+	rels               map[string]csafRel
+	byCPE, byPURL      languageProducts
+	packages           map[string]csafRPMIdentity
+	resolved           map[csafRel]rpmClassification
+}
+
+type rpmClassification struct {
+	binding rpmProductBinding
+	reason  string
+}
+
+func newCSAFProducts(cpes, purls, names map[string]string, rels map[string]csafRel) *csafProducts {
+	return &csafProducts{
+		cpes: cpes, purls: purls, names: names, rels: rels,
+		byCPE: languageProducts{}, byPURL: languageProducts{},
+		packages: map[string]csafRPMIdentity{}, resolved: map[csafRel]rpmClassification{},
+	}
+}
+
+type languageProducts map[string]struct {
+	ecosystem, pkg, version string
+	ok                      bool
+}
+
+func (cache languageProducts) lookup(id string, values map[string]string, resolve func(map[string]string, string) (string, string, string, bool)) (string, string, string, bool) {
+	if _, found := values[id]; !found {
+		return "", "", "", false
+	}
+	product, known := cache[id]
+	if !known {
+		product.ecosystem, product.pkg, product.version, product.ok = resolve(values, id)
+		cache[id] = product
+	}
+	return product.ecosystem, product.pkg, product.version, product.ok
+}
+
+// Composite IDs can refer to the same relationship. Different platforms
+// can also share one package, whose name and EVR only need decoding once.
+func (p *csafProducts) rpm(id string) rpmClassification {
+	rel, ok := p.rels[id]
+	if !ok {
+		return rpmClassification{}
+	}
+	result, known := p.resolved[rel]
+	if !known {
+		pkg, ok := p.packages[rel.pkgRef]
+		if !ok {
+			purl := p.purls[rel.pkgRef]
+			pkg.source = sourceRPM(rel.pkgRef, purl)
+			if !pkg.source {
+				pkg.name, pkg.evr, pkg.kind, _ = redHatRPMPurl(rel.pkgRef, purl)
+				pkg.inScope = csafRPMInScope(purl)
+			}
+			p.packages[rel.pkgRef] = pkg
+		}
+		result.binding, result.reason = classifyRPMProduct(pkg, p.cpes, p.names, rel)
+		p.resolved[rel] = result
+	}
+	return result
+}
+
 // affected resolves the vulnerability's product bindings into advisory.AffectedPackage entries, grouped by
 // (ecosystem, package). Each product_id is resolved TWO ways: the CPE bridge (language ecosystems, exact
 // versions) and the PURL+relationship bridge (RedHat rpm, distro range semantics).
@@ -476,7 +661,7 @@ type affectedAccum struct {
 // Each Red Hat rpm binding that the vulnerability lists as affected or fixed ends up in the result or in coverage.
 //
 // Deterministic (sorted).
-func (v csafVulnDoc) affected(cpeByProduct, purlByProduct, nameByProduct map[string]string, rels map[string]csafRel, allowUnboundedRPM bool, coverage *CSAFCoverage) []advisory.AffectedPackage {
+func (v csafVulnDoc) affected(p *csafProducts, allowUnboundedRPM bool, coverage *CSAFCoverage) []advisory.AffectedPackage {
 	// Keep references to the original strings instead of copying a potentially
 	// long package name into every key for the same group.
 	type packageKey struct{ ecosystem, pkg string }
@@ -489,42 +674,10 @@ func (v csafVulnDoc) affected(cpeByProduct, purlByProduct, nameByProduct map[str
 		}
 		return g
 	}
-	// Composite ids can share one relationship. Resolve it once, but retain
-	// each distinct id and reason for the coverage report.
-	type classification struct {
-		binding rpmProductBinding
-		reason  string
-	}
-	// Platforms can also share the same package. Decode the name and
-	// canonical EVR only once even when the relationship keys differ.
-	packages := map[string]csafRPMIdentity{}
-	resolved := map[csafRel]classification{}
-	resolve := func(id string) classification {
-		rel, ok := rels[id]
-		if !ok {
-			return classification{}
-		}
-		result, known := resolved[rel]
-		if !known {
-			pkg, ok := packages[rel.pkgRef]
-			if !ok {
-				purl := purlByProduct[rel.pkgRef]
-				pkg.source = sourceRPM(rel.pkgRef, purl)
-				if !pkg.source {
-					pkg.name, pkg.evr, pkg.kind, _ = redHatRPMPurl(rel.pkgRef, purl)
-					pkg.inScope = csafRPMInScope(purl)
-				}
-				packages[rel.pkgRef] = pkg
-			}
-			result.binding, result.reason = classifyRPMProduct(pkg, cpeByProduct, nameByProduct, rel)
-			resolved[rel] = result
-		}
-		return result
-	}
 	type listedBinding struct{ productID, reason string }
 	listed := map[listedBinding]bool{}
 	classify := func(productID, status string) (rpmProductBinding, bool) {
-		result := resolve(productID)
+		result := p.rpm(productID)
 		binding, reason := result.binding, result.reason
 		if reason == "" && binding.kind != 0 {
 			switch {
@@ -545,7 +698,7 @@ func (v csafVulnDoc) affected(cpeByProduct, purlByProduct, nameByProduct map[str
 	// resolved binary package therefore removes that coarse package binding rather than risking a false positive.
 	notAffected := map[packageKey]bool{}
 	for _, pid := range v.ProductStatus.KnownNotAffected {
-		if binding := resolve(pid).binding; binding.kind != 0 {
+		if binding := p.rpm(pid).binding; binding.kind != 0 {
 			notAffected[packageKey{binding.ecosystem, binding.pkg}] = true
 		}
 	}
@@ -554,7 +707,7 @@ func (v csafVulnDoc) affected(cpeByProduct, purlByProduct, nameByProduct map[str
 	blockedFixed := map[packageKey]bool{}
 
 	for _, pid := range v.ProductStatus.KnownAffected {
-		if eco, pkg, ver, ok := resolveProductCPE(cpeByProduct, pid); ok {
+		if eco, pkg, ver, ok := p.byCPE.lookup(pid, p.cpes, resolveProductCPE); ok {
 			g := getGroup(eco, pkg, false)
 			switch ver {
 			case "*":
@@ -587,7 +740,7 @@ func (v csafVulnDoc) affected(cpeByProduct, purlByProduct, nameByProduct map[str
 			}
 			continue
 		}
-		if eco, pkg, ver, ok := resolveLanguagePURL(purlByProduct, pid); ok {
+		if eco, pkg, ver, ok := p.byPURL.lookup(pid, p.purls, resolveLanguagePURL); ok {
 			// A language-ecosystem product (npm/PyPI/Maven/Go/…) named by PURL contributes an explicit affected
 			// version, exactly like a CPE-resolved one. GitHub and other CSAF exports key affected products by
 			// PURL rather than CPE, so this is the path most of their advisories match on.
@@ -601,7 +754,7 @@ func (v csafVulnDoc) affected(cpeByProduct, purlByProduct, nameByProduct map[str
 		}
 	}
 	for _, pid := range v.fixedProductIDs() {
-		if eco, pkg, ver, ok := resolveProductCPE(cpeByProduct, pid); ok {
+		if eco, pkg, ver, ok := p.byCPE.lookup(pid, p.cpes, resolveProductCPE); ok {
 			if ver == "" || ver == "*" || ver == "-" {
 				continue
 			}
@@ -623,7 +776,7 @@ func (v csafVulnDoc) affected(cpeByProduct, purlByProduct, nameByProduct map[str
 			}
 			continue
 		}
-		if eco, pkg, ver, ok := resolveLanguagePURL(purlByProduct, pid); ok {
+		if eco, pkg, ver, ok := p.byPURL.lookup(pid, p.purls, resolveLanguagePURL); ok {
 			// The fixed version of a language-ecosystem product named by PURL (mirrors the CPE fixed path).
 			if g := groups[packageKey{eco, pkg}]; g != nil && g.fixed == "" {
 				g.fixed = ver
@@ -672,13 +825,13 @@ func (v csafVulnDoc) affected(cpeByProduct, purlByProduct, nameByProduct map[str
 		emitted[groupKey] = true
 	}
 	for item := range listed {
-		rel := rels[item.productID]
+		rel := p.rels[item.productID]
 		// When neither product has an identity the relationship could be anything.
-		cpe := strings.TrimSpace(cpeByProduct[rel.platformRef])
-		if !packages[rel.pkgRef].inScope || cpe == "" && purlByProduct[rel.pkgRef] == "" {
+		cpe := strings.TrimSpace(p.cpes[rel.platformRef])
+		if !p.packages[rel.pkgRef].inScope || cpe == "" && p.purls[rel.pkgRef] == "" {
 			continue
 		}
-		result := resolved[rel]
+		result := p.resolved[rel]
 		// An unusable binding has its own reason even if a different build
 		// provided a range for the same package.
 		if result.reason == "" {
@@ -1125,7 +1278,10 @@ func rhelMajorFromCPE(cpe string) (major string, ok bool) {
 	if len(parts) < 4 {
 		return "", false
 	}
-	vendor, product, version := parts[1], parts[2], parts[3]
+	part, vendor, product, version := parts[0], parts[1], parts[2], parts[3]
+	if strings.EqualFold(part, "h") {
+		return "", false // hardware is no platform for an RPM package
+	}
 	if vendor != "redhat" || product != "enterprise_linux" || version == "" {
 		return "", false
 	}

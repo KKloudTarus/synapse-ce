@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 )
 
 const (
@@ -113,6 +115,10 @@ func (r ObservationRecord) Normalize() (ObservationRecord, error) {
 	r.Observation.SourceType = strings.ToLower(strings.TrimSpace(r.Observation.SourceType))
 	r.Observation.SourceID = strings.TrimSpace(r.Observation.SourceID)
 	r.Observation.RecordID = strings.TrimSpace(r.Observation.RecordID)
+	if r.Observation.Advisory.HasUnstorableIdentityOrTitle() {
+		return ObservationRecord{}, fmt.Errorf("%w: %w", shared.ErrValidation, ErrUnstorableText)
+	}
+	r.Observation.Advisory = r.Observation.Advisory.withStorableTexts()
 	r.Observation.Advisory.ID = normalizeID(r.Observation.Advisory.ID)
 	r.Observation.Advisory.Aliases = uniqueSortedIDs(r.Observation.Advisory.Aliases, r.Observation.Advisory.ID)
 	r.Observation.Advisory.Summary = strings.TrimSpace(r.Observation.Advisory.Summary)
@@ -121,7 +127,7 @@ func (r ObservationRecord) Normalize() (ObservationRecord, error) {
 	r.Observation.Status = normalizeStatus(r.Observation.Status)
 	r.Observation.PublishedAt = r.Observation.PublishedAt.UTC()
 	r.Observation.ModifiedAt = r.Observation.ModifiedAt.UTC()
-	r.RawReference = strings.TrimSpace(r.RawReference)
+	r.RawReference = strings.TrimSpace(storableText(r.RawReference))
 	if r.ObservedAt.IsZero() {
 		r.ObservedAt = time.Now().UTC()
 	} else {
@@ -138,6 +144,13 @@ func (r ObservationRecord) Normalize() (ObservationRecord, error) {
 	}
 	if len(r.RawReference) > MaxRawReferenceLen {
 		return ObservationRecord{}, fmt.Errorf("raw advisory reference exceeds %d characters", MaxRawReferenceLen)
+	}
+	encoded, err := json.Marshal(r.Observation)
+	if err != nil {
+		return ObservationRecord{}, fmt.Errorf("marshal advisory observation: %w", err)
+	}
+	if r.Observation.hasUnstorableKey() || encodesNUL(encoded) {
+		return ObservationRecord{}, fmt.Errorf("%w: %w", shared.ErrValidation, ErrUnstorableText)
 	}
 	r.RawPayload = append([]byte(nil), r.RawPayload...)
 	return r, nil

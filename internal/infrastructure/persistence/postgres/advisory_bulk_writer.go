@@ -149,6 +149,9 @@ func (w *MaterializingAdvisoryWriter) RetractDocument(ctx context.Context, id, d
 // RetractDocumentAt rechecks a dated omission in the materialization transaction.
 // Zero preserves the behavior for a listed but unmatchable advisory.
 func (w *MaterializingAdvisoryWriter) RetractDocumentAt(ctx context.Context, id, document string, omittedAt time.Time) (bool, error) {
+	if strings.ContainsRune(id+document, 0) {
+		return false, nil // PostgreSQL stores no NUL character, so nothing was contributed
+	}
 	var contributed bool
 	if err := w.materializer.pool.QueryRow(ctx, `SELECT
 		EXISTS(SELECT 1 FROM advisory_observations WHERE source_id=$1 AND record_id=$2 AND is_current
