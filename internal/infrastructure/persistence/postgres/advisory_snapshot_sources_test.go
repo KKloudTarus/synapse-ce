@@ -209,3 +209,38 @@ func TestSnapshotJoinsAnAdvisoryWithoutItsAliasRow(t *testing.T) {
 		t.Errorf("%s is %+v (err = %v), want %s of both sources", alias, got, err, cve)
 	}
 }
+
+// An ordinary write finds the records that the advisory still holds in the same way.
+func TestWriteReleasesRecordsOfAnAdvisoryWithoutItsAliasRow(t *testing.T) {
+	fixture := newAdvisorySnapshotPostgresFixture(t)
+	ctx, cve, alias := fixture.ctx, fixture.advisoryID(), strings.ToUpper("GHSA-"+fixture.suffix)
+	t.Cleanup(func() {
+		_, _ = fixture.pool.Exec(context.Background(), `DELETE FROM advisories WHERE id=$1`, alias)
+	})
+	write := func(source, id string, aliases ...string) {
+		t.Helper()
+		writer, err := NewMaterializingAdvisoryWriter(ctx, fixture.pool, source, source, "osv", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.Upsert(ctx, npmAdvisory(id, aliases, source, "1.0.0")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	joining, joined, third := "joining-"+fixture.suffix, "joined-"+fixture.suffix, "third-"+fixture.suffix
+	write(joining, cve, alias)
+	write(joined, alias)
+	if _, err := fixture.pool.Exec(ctx, `UPDATE advisory_observations SET is_current=FALSE WHERE source_id=$1`, joining); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.pool.Exec(ctx, `DELETE FROM advisory_aliases WHERE alias_id=$1`, cve); err != nil {
+		t.Fatal(err)
+	}
+	write(third, cve)
+	for pkg, want := range map[string]string{joined: alias, third: cve} {
+		got, err := NewAdvisoryRepository(fixture.pool).ByPackage(ctx, "npm", pkg)
+		if err != nil || len(got) != 1 || got[0].ID != want {
+			t.Errorf("%s is in %+v (err = %v), want %s", pkg, got, err, want)
+		}
+	}
+}

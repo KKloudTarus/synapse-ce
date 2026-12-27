@@ -686,7 +686,7 @@ func (r *AdvisoryMaterializer) writeGroups(ctx context.Context, tx pgx.Tx, norma
 	}
 	owners := func(ids []string) (map[string]string, error) {
 		owners, err := loadAliasOwners(ctx, tx, ids)
-		if err != nil || !snapshot || len(owners) == len(ids) {
+		if err != nil || len(owners) == len(ids) {
 			return owners, err
 		}
 		// A legacy canonical can still own other names after losing its own
