@@ -122,13 +122,15 @@ func (r *CSAFRevisions) PrepareRevision(data []byte, items []advisory.Advisory, 
 	}
 	// Without a publisher, another document can have the same tracking ID.
 	complete := !released.IsZero() && strings.TrimSpace(revision.Document.Publisher.Namespace) != "" &&
-		strings.TrimSpace(revision.Document.Tracking.ID) != "" && len(items) == len(revision.Vulnerabilities)
+		strings.TrimSpace(revision.Document.Tracking.ID) != ""
 	outdated := !released.IsZero() && r.complete[document].After(released)
 	listed = make([]advisory.Advisory, 0, len(items))
 	seen := make(map[string]bool, len(items))
 	for _, item := range items {
 		id, err := normalizedCSAFCVE(item.ID)
-		if err != nil || item.Document != document {
+		// An invalid entry is delivered for skip accounting, but cannot
+		// advance its release date or prove that another CVE was omitted.
+		if err != nil || item.Document != document || item.HasUnstorableIdentityOrTitle() || item.HasUnstorablePackage() {
 			complete = false
 			listed = append(listed, item)
 			continue

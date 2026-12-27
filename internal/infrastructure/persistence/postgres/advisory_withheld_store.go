@@ -49,12 +49,12 @@ func (r *AdvisoryMaterializer) RecordWithheldAdvisory(ctx context.Context, withh
 
 func recordWithheldAdvisoryTx(ctx context.Context, tx pgx.Tx, normalized ports.WithheldAdvisory, displaced bool) error {
 	if displaced || normalized.Advisory.Document != "" || len(normalized.Advisory.Documents) > 0 {
-		stored, _, err := loadWithheldAdvisory(ctx, tx, normalized.SourceID, normalized.RecordID)
+		stored, found, err := loadWithheldAdvisory(ctx, tx, normalized.SourceID, normalized.RecordID)
 		if err != nil {
 			return err
 		}
-		// A displaced pre-upgrade observation predates every identified document.
-		if displaced && len(normalized.Advisory.Documents) == 0 && len(stored.Advisory.Documents) != 0 {
+		// What is withheld was refused after the displaced observation had been accepted.
+		if displaced && found && len(normalized.Advisory.Documents) == 0 {
 			return nil
 		}
 		normalized = stored.JoinDocuments(normalized)
@@ -245,7 +245,7 @@ func normalizeWithheldAdvisory(withheld ports.WithheldAdvisory) (ports.WithheldA
 		Status:   advisory.StatusActive,
 	}}.Normalize()
 	if err != nil {
-		return ports.WithheldAdvisory{}, fmt.Errorf("%w: withheld advisory %s: %v", shared.ErrValidation, withheld.RecordID, err)
+		return ports.WithheldAdvisory{}, fmt.Errorf("%w: withheld advisory %s: %w", shared.ErrValidation, withheld.RecordID, err)
 	}
 	withheld.Advisory = record.Observation.Advisory
 	seen := map[string]struct{}{}

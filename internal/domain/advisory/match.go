@@ -58,7 +58,7 @@ type Event struct {
 // cannot appear in one, so ArchitectureApplies never satisfies it and the block matches nothing. Normalization
 // substitutes it rather than emptying the list, because an empty list means "no constraint, applies to every
 // architecture" and would turn malformed vendor evidence into a wider match.
-const unsatisfiableArchitecture = "\x00unsatisfiable"
+const unsatisfiableArchitecture = "<unsatisfiable>"
 
 func ArchitectureApplies(architectures []string, componentArch string) bool {
 	if len(architectures) == 0 {

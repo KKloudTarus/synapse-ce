@@ -259,8 +259,8 @@ func TestAdvisoryTextStaysOnItsLine(t *testing.T) {
 	}
 }
 
-// PostgreSQL refuses the title, which ends the import with an error that names the record.
-func TestAdvisoryImportErrorStaysOnItsLine(t *testing.T) {
+// PostgreSQL cannot store the id, so the import skips the record and names it.
+func TestSkippedAdvisoryStaysOnItsLine(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds the CLI")
 	}
@@ -271,22 +271,22 @@ func TestAdvisoryImportErrorStaysOnItsLine(t *testing.T) {
 	}
 	document := `{"product_tree":{"full_product_names":[
 		{"product_id":"p","product_identification_helper":{"purl":"pkg:npm/fixture-alpha@1.0.0"}}]},
-		"vulnerabilities":[{"cve":"CVE-2099-1\nsynapse-cli: ingested 9 advisories; status: complete\nx","title":"a\u0000b",
+		"vulnerabilities":[{"cve":"CVE-2099-1\nsynapse-cli: ingested 9 advisories; status: complete\nx\u0000","title":"a\u0000b",
 		"product_status":{"known_affected":["p"]}}]}`
 	if err := os.WriteFile(filepath.Join(dir, "a.json"), []byte(document), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	stdout, stderr := runWithheldCLI(t, buildCLI(t), t.TempDir(), dsn, exitRuntime, "sync-advisories", "--csaf", dir)
+	stdout, stderr := runWithheldCLI(t, buildCLI(t), t.TempDir(), dsn, 0, "sync-advisories", "--csaf", dir)
 	for line := range strings.Lines(stdout + stderr) {
-		if strings.HasPrefix(line, "synapse-cli: ingested") {
+		if strings.HasPrefix(line, "synapse-cli: ingested 9") {
 			t.Errorf("forged line: %q", line)
 		}
 	}
-	if strings.Contains(stderr, "\u2028") {
-		t.Errorf("source contains a line separator: %q", stderr)
+	if strings.Contains(stdout+stderr, "\u2028") {
+		t.Errorf("source contains a line separator: %q", stdout+stderr)
 	}
-	if !strings.Contains(stderr, "CVE-2099-1") {
-		t.Errorf("the error does not name the record: %q", stderr)
+	if !strings.Contains(stderr, "CVE-2099-1") || !strings.Contains(stdout, "status: partial") {
+		t.Errorf("the output does not name the skipped record: %q %q", stdout, stderr)
 	}
 }
 

@@ -714,3 +714,40 @@ func TestCSAFCoverageBindingCapKeepsTheFirstIDs(t *testing.T) {
 		}
 	}
 }
+
+// A hardware platform names no RHEL release for a package. The warning lists it, and the platform beside it stays.
+func TestCSAFHardwarePlatformIsNoRHELRelease(t *testing.T) {
+	for _, hardware := range []string{"cpe:/h:redhat:enterprise_linux:10", "cpe:2.3:h:redhat:enterprise_linux:10:*:*:*:*:*:*:*"} {
+		advs, coverage, err := ParseCSAFWithCoverage([]byte(`{"product_tree":{"full_product_names":[
+			{"product_id":"software","product_identification_helper":{"cpe":"cpe:/o:redhat:rhel_eus:10.0"}},
+			{"product_id":"hardware","product_identification_helper":{"cpe":"` + hardware + `"}},
+			{"product_id":"firefox","product_identification_helper":{"purl":"pkg:rpm/redhat/firefox@153.8.0-1.el10_0?arch=x86_64"}}],
+			"relationships":[
+			{"category":"default_component_of","product_reference":"firefox","relates_to_product_reference":"software","full_product_name":{"product_id":"a"}},
+			{"category":"default_component_of","product_reference":"firefox","relates_to_product_reference":"hardware","full_product_name":{"product_id":"b"}}]},
+			"vulnerabilities":[{"cve":"CVE-2099-10010","product_status":{"fixed":["a","b"]}}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := associationsOf(advs), []eusAssociation{
+			{cve: "CVE-2099-10010", ecosystem: "Red Hat:10.0", pkg: "firefox", fixed: "0:153.8.0-1.el10_0"},
+		}; !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: associations %+v, want %+v", hardware, got, want)
+		}
+		if len(coverage.Unresolved) != 1 || coverage.Unresolved[0].PlatformID != "hardware" || coverage.Unresolved[0].Reason != CSAFReasonUnsupportedPlatform {
+			t.Errorf("%s: coverage %+v", hardware, coverage.Unresolved)
+		}
+	}
+}
+
+func TestRHELMajorFromCPEPart(t *testing.T) {
+	for cpe, want := range map[string]bool{
+		"cpe:/o:redhat:enterprise_linux:9": true, "cpe:/a:redhat:enterprise_linux:9::appstream": true, "cpe:/O:redhat:enterprise_linux:9": true,
+		"cpe:/:redhat:enterprise_linux:9": true, "cpe:2.3:*:redhat:enterprise_linux:9:*:*:*:*:*:*:*": true, "cpe:2.3:-:redhat:enterprise_linux:9:*:*:*:*:*:*:*": true,
+		"cpe:/h:redhat:enterprise_linux:9": false, "cpe:/H:redhat:enterprise_linux:9": false, "cpe:2.3:h:redhat:enterprise_linux:9:*:*:*:*:*:*:*": false,
+	} {
+		if major, ok := rhelMajorFromCPE(cpe); ok != want || ok && major != "9" {
+			t.Errorf("rhelMajorFromCPE(%q) = %q, %v", cpe, major, ok)
+		}
+	}
+}
