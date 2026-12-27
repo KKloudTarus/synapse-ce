@@ -64,7 +64,7 @@ func tfOpenBrackets(s string) int {
 	n, inQ := 0, false
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if c == '"' && (i == 0 || s[i-1] != '\\') {
+		if tfQuoteAt(s, i) {
 			inQ = !inQ
 			continue
 		}

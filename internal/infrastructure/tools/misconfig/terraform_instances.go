@@ -131,7 +131,7 @@ func scanTFInstance(src *tfSource, inst tfInstance, spans tfPolicySpans) []ports
 		}
 	}
 	var facts tfBucketFacts
-	found := scanTerraformText(src.rel, strings.Join(lines, "\n"), true, &facts, spans)
+	found := scanTerraformText(src.rel, strings.Join(lines, "\n"), true, &facts, spans, nil)
 	out := found[:0]
 	for _, f := range found {
 		if f.RuleID != "terraform-s3-no-versioning" {
