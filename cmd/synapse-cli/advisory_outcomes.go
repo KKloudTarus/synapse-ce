@@ -3,8 +3,6 @@ package main
 import (
 	"cmp"
 	"context"
-	"maps"
-	"slices"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/advisory"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
@@ -40,6 +38,7 @@ type documentAdvisory struct{ id, document string }
 type refusedAdvisory struct {
 	advisory  advisory.Advisory
 	displaced bool
+	stale     bool // retain unresolved displacement accounting without replaying an obsolete listing
 }
 
 // newAdvisoryOutcomes returns a recorder. trackIDs keeps the per-id state that finalSkipped reads; pass it
@@ -77,7 +76,8 @@ func (o *advisoryOutcomes) recordDisplacement(d *advisory.DisplacedObservation) 
 		key := documentAdvisory{id: d.RecordID, document: part.Document}
 		delete(o.accepted, key)
 		refused, newer := o.refused[key]
-		if !newer {
+		if !newer || refused.stale {
+			refused.stale = false
 			refused.advisory = *part.Advisory
 		}
 		if !refused.displaced {
@@ -132,7 +132,18 @@ func (o *advisoryOutcomes) record(a advisory.Advisory, skipped bool) {
 
 // A successful retraction ends the current contribution and its conflict, but
 // is not a delivery. Keep the totals for the revisions already delivered.
-func (o *advisoryOutcomes) recordRetraction(id, document string) {
+func (o *advisoryOutcomes) recordRetraction(id, document string, applied bool) {
+	if !applied {
+		// The store has already advanced. Do not retry an earlier refusal
+		// over the newer revision or count this no-op as a resolution.
+		key := documentAdvisory{id: id, document: document}
+		if o.refused[key].displaced {
+			o.refused[key] = refusedAdvisory{displaced: true, stale: true}
+		} else {
+			delete(o.refused, key)
+		}
+		return
+	}
 	if o.pendingDisplaced != nil {
 		o.recordDisplacement(o.pendingDisplaced)
 		o.pendingDisplaced = nil
@@ -188,19 +199,16 @@ func (w outcomeRecordingWriter) Upsert(ctx context.Context, a advisory.Advisory)
 	return nil
 }
 
-// retryRefused delivers the records again that the writer refused last or that were displaced. A later document can have removed what they were
-// in conflict with, for example when a revision replaces one CVE with another that has the same aliases. The outcome of
-// the second delivery replaces the one of the first.
+// Retry only the latest refused revision. A successful retry replaces its original outcome.
 func (w outcomeRecordingWriter) retryRefused(ctx context.Context) error {
-	keys := slices.SortedFunc(maps.Keys(w.outcomes.refused), func(a, b documentAdvisory) int {
-		return cmp.Or(cmp.Compare(a.id, b.id), cmp.Compare(a.document, b.document))
-	})
 	w.outcomes.retrying = true
 	defer func() { w.outcomes.retrying = false }()
-	for _, key := range keys {
-		if err := w.Upsert(ctx, w.outcomes.refused[key].advisory); err != nil {
-			return err
+	return advisory.RetryRefused(w.outcomes.refused, func(a, b documentAdvisory) int {
+		return cmp.Or(cmp.Compare(a.id, b.id), cmp.Compare(a.document, b.document))
+	}, func(_ documentAdvisory, r refusedAdvisory) error {
+		if r.stale {
+			return nil
 		}
-	}
-	return nil
+		return w.Upsert(ctx, r.advisory)
+	})
 }

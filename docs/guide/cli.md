@@ -955,13 +955,18 @@ what the document said before:
 - A missing or null list, a missing publisher namespace or tracking ID, or a member without a valid CVE prevents
   removal by omission. So does a release date that is missing, invalid or in the future, in either revision.
   Leaving out a file keeps its contributions.
-- An older revision that is read last does not remove what a newer one lists. If both are in one import, nothing of
-  the older one is used after the newer one. If the older one is imported later and lists the CVE, it replaces what
-  the newer one said about it.
+- Within one import, a newer dated revision takes precedence for each CVE it lists. If it is incomplete, an
+  older revision read later can still supply other CVEs. For example, if the newer file lists B and a member
+  without a CVE, an older file listing A and B can supply A. A newer complete revision also blocks older
+  revisions from adding new CVEs or removing contributions by omission.
+- Across CLI imports, an older revision can replace an unsigned contribution for a CVE it lists. Removal by
+  omission still requires a release date later than the stored contribution for that CVE.
 - An exact repeat of the latest revision is not delivered again.
 - The writer may skip a delivery that conflicts with stored data and continue. When revision A was accepted and a
-  later revision B was skipped, A stays current. At the end the import delivers the skipped records and those that
-  it displaced once more, because a later document can have removed the conflict. The counts have the final outcome.
+  later revision B was skipped, A stays current. At the end of the import the writer retries skipped and displaced
+  records in a stable order for up to eight passes. It stops early if a pass makes no progress. A chain of alias
+  conflicts can take more than eight passes to resolve. The remaining records stay quarantined until another
+  import delivers them again. The counts reflect the final outcome.
 - A record that another advisory displaces is withheld with all its documents. If the conflict ends in a later import,
   import the directory again to restore them.
 

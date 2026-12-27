@@ -123,8 +123,12 @@ func (f *CSAFDirFeed) Each(ctx context.Context, fn func(a advisory.Advisory) err
 				omittedAt = adv.DocumentReleased
 			}
 			applied, err := f.retract(ctx, adv.ID, adv.Document, omittedAt)
-			if err == nil && applied && adv.DocumentOmission {
-				f.delivery.Omitted++
+			if err == nil && adv.DocumentOmission {
+				if applied {
+					f.delivery.Omitted++
+				} else {
+					revisions.restoreOmission(adv.Document, adv.ID)
+				}
 			}
 			return err
 		}

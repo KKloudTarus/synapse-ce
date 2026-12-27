@@ -129,3 +129,51 @@ func TestAffectedRespectsLimit(t *testing.T) {
 		t.Error("2.1.0 (beyond the limit) must NOT be affected")
 	}
 }
+
+func TestMatchDetailsJoinedFix(t *testing.T) {
+	const eco, pkg = "Red Hat:9.4", "kernel"
+	const installed, lower, upper = "5.14.0-399.el9_4", "5.14.0-400.el9_4", "5.14.0-427.el9_4"
+	document := func(id, fix string) Advisory {
+		return Advisory{ID: "CVE-2099-0001", Document: id, Affected: []AffectedPackage{{
+			Ecosystem: eco, Package: pkg, FixedVersion: fix,
+			Ranges: []Range{{Type: "ECOSYSTEM", Events: []Event{{Introduced: "0"}, {Fixed: fix}}}},
+		}}}
+	}
+	one, two := document("D-1", lower), document("D-2", upper)
+	for _, parts := range [][]Advisory{{one, two}, {two, one}} {
+		joined := JoinAll(parts)
+		if len(joined.Affected) != 2 {
+			t.Fatalf("lost affected blocks: %+v", joined.Affected)
+		}
+		for _, v := range []string{installed, lower} {
+			if ok, fix, _ := joined.MatchDetails(eco, pkg, v, "x86_64"); !ok || fix != upper {
+				t.Errorf("at %s got matched=%v fix=%q, want %s", v, ok, fix, upper)
+			}
+		}
+		if ok, _ := joined.Match(eco, pkg, upper, "x86_64"); ok {
+			t.Error("upper fix still matched")
+		}
+		// An explicit listing can rule out a fix even if it does not match the installed version.
+		joined.Affected = append(joined.Affected, AffectedPackage{Ecosystem: eco, Package: pkg, Versions: []string{upper}, Architectures: []string{"aarch64"}})
+		for arch, want := range map[string]string{"x86_64": upper, "aarch64": ""} {
+			if ok, fix := joined.Match(eco, pkg, installed, arch); !ok || fix != want {
+				t.Errorf("%s got matched=%v fix=%q, want %q", arch, ok, fix, want)
+			}
+		}
+	}
+}
+
+func TestMatchDetailsWithholdsFixForUnreadableBound(t *testing.T) {
+	a := Advisory{Affected: []AffectedPackage{
+		{Ecosystem: "npm", Package: "example", FixedVersion: "2.0.0", AffectedSymbols: []string{"parse"},
+			Ranges: semverRange(Event{Introduced: "0"}, Event{Fixed: "2.0.0"})},
+		{Ecosystem: "npm", Package: "example", Architectures: []string{"aarch64"},
+			Ranges: semverRange(Event{Introduced: "bogus"}, Event{Fixed: "3.0.0"})},
+	}}
+	for arch, want := range map[string]string{"aarch64": "", "x86_64": "2.0.0"} {
+		ok, fix, symbols := a.MatchDetails("npm", "example", "1.0.0", arch)
+		if !ok || fix != want || len(symbols) != 1 || symbols[0] != "parse" {
+			t.Errorf("%s: matched=%v fix=%q symbols=%v, want matched with fix=%q and symbol parse", arch, ok, fix, symbols, want)
+		}
+	}
+}

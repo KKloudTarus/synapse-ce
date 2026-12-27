@@ -47,7 +47,10 @@ func (a Advisory) contributions() []DocumentAdvisory {
 // same package differently, every range counts: a wrong or outdated document must not hide what another one reports. A stored record that
 // does not know its documents is replaced, as is every record of a feed without documents.
 func JoinDocuments(stored, incoming Advisory) Advisory {
-	parts := incoming.contributions()
+	return joinDocuments(stored, incoming, incoming.contributions())
+}
+
+func joinDocuments(stored, incoming Advisory, parts []DocumentAdvisory) Advisory {
 	if len(parts) == 0 {
 		return incoming
 	}
@@ -60,9 +63,9 @@ func JoinDocuments(stored, incoming Advisory) Advisory {
 		if !found {
 			parts = append(parts, part)
 		} else if released := parts[i].Released; !released.IsZero() && part.Released.After(released) &&
-			(part.SignatureVerified || part.Advisory.hasDocumentContent()) {
-			// An older revision was read again. A newer one is known to list the advisory, so only one that is newer
-			// still can omit it.
+			(part.SignatureVerified || !parts[i].SignatureVerified && part.Advisory.hasDocumentContent()) {
+			// Preserve the later listing for omission checks, but never attach an
+			// unsigned date to a verified revision.
 			parts[i].Released = part.Released
 		}
 	}
@@ -80,12 +83,14 @@ func JoinObservation(stored, incoming Observation) Observation {
 	if incoming.Advisory.DocumentOmission && !verified {
 		incoming.Advisory.DocumentReleased = time.Time{}
 	}
-	incoming.Advisory = JoinDocuments(stored.Advisory, incoming.Advisory)
-	for i := range incoming.Advisory.Documents {
-		part := &incoming.Advisory.Documents[i]
-		if part.Document == incoming.Advisory.Document {
-			part.SignatureVerified = verified
+	parts := incoming.Advisory.contributions()
+	for i := range parts {
+		if parts[i].Document == incoming.Advisory.Document {
+			parts[i].SignatureVerified = verified
 		}
+	}
+	incoming.Advisory = joinDocuments(stored.Advisory, incoming.Advisory, parts)
+	for _, part := range incoming.Advisory.Documents {
 		incoming.SignatureVerified = incoming.SignatureVerified && part.SignatureVerified
 	}
 	return incoming

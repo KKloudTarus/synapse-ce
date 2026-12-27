@@ -13,6 +13,7 @@ import (
 // case-sensitive, although a CVE has one identity regardless of spelling.
 type CSAFRevisions struct {
 	records  advisory.DocumentRecords
+	pending  map[string]advisory.DocumentRecord // unsigned removals awaiting the current document's writer
 	partial  map[string]map[string][]advisory.DocumentRecord
 	complete map[string]time.Time    // document -> release of the newest complete revision that was read
 	read     map[[2]string]time.Time // document and CVE -> release of the newest revision that was read and lists it
@@ -70,6 +71,7 @@ func (r *CSAFRevisions) Prepare(data []byte, items []advisory.Advisory) (listed 
 // previously known CVE. A later signed omission advances that date so stale
 // listings cannot restore a retracted package after a restart.
 func (r *CSAFRevisions) PrepareRevision(data []byte, items []advisory.Advisory, verified bool) (listed []advisory.Advisory, document string, omitted []string) {
+	r.pending = nil
 	var revision struct {
 		Document        csafDocument `json:"document"`
 		Vulnerabilities []struct {
@@ -135,9 +137,9 @@ func (r *CSAFRevisions) PrepareRevision(data []byte, items []advisory.Advisory, 
 			if superseded || !released.IsZero() && key.Verified && key.Released.After(released) {
 				continue
 			}
-			// The store keeps the later release too, see advisory.JoinDocuments.
-			if released.IsZero() || released.After(key.Released) {
-				key.Released, key.Verified = released, false
+			// Match JoinDocuments: a verified listing supersedes a later unsigned date.
+			if verified || released.IsZero() || released.After(key.Released) {
+				key.Released, key.Verified = released, verified
 			}
 			key.Retracted = false
 			item.ID = key.ID
@@ -164,9 +166,23 @@ func (r *CSAFRevisions) PrepareRevision(data []byte, items []advisory.Advisory, 
 		omitted = append(omitted, record.ID)
 		if verified {
 			record.Released, record.Verified, record.Retracted = released, true, true
+		} else {
+			if r.pending == nil {
+				r.pending = make(map[string]advisory.DocumentRecord)
+			}
+			r.pending[record.ID] = *record
 		}
 		return verified
 	})
 	slices.Sort(omitted)
 	return listed, document, omitted
+}
+
+// A concurrent listing can make a removal stale. Keep the exact record key
+// eligible for a later revision in this walk. The writer rechecks its date.
+func (r *CSAFRevisions) restoreOmission(document, id string) {
+	if record, ok := r.pending[id]; ok {
+		r.records[document] = append(r.records[document], record)
+		delete(r.pending, id)
+	}
 }

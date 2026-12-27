@@ -25,3 +25,14 @@ func TestUnsignedOmissionDoesNotDateLaterListings(t *testing.T) {
 		t.Errorf("lost signed omission: %+v", part)
 	}
 }
+
+func TestVerifiedDocumentDoesNotInheritUnsignedRelease(t *testing.T) {
+	d9 := time.Date(2019, 1, 9, 0, 0, 0, 0, time.UTC)
+	listing := Advisory{ID: "CVE-2019-0001", Document: "A", DocumentReleased: d9.Add(24 * time.Hour), Summary: "unsigned"}
+	previous := stored(t, JoinDocuments(Advisory{}, listing))
+	signed := Advisory{ID: listing.ID, Document: "A", Summary: "verified", Documents: []DocumentAdvisory{{Document: "A", Released: d9, SignatureVerified: true}}}
+	got := JoinDocuments(previous, signed)
+	if part := got.Documents[0]; !part.SignatureVerified || !part.Released.Equal(d9) {
+		t.Fatalf("verified part = %+v", part)
+	}
+}

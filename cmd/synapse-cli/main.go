@@ -1666,8 +1666,8 @@ func syncAdvisories(args []string) error {
 		csafFeed.SetDocumentRecords(previous)
 		csafFeed.OnInertWithRelease(func(ctx context.Context, id, document string, omittedAt time.Time) (bool, error) {
 			applied, err := writer.RetractDocumentAt(ctx, id, document, omittedAt)
-			if applied {
-				outcomes.recordRetraction(id, document)
+			if err == nil {
+				outcomes.recordRetraction(id, document, applied)
 			}
 			return applied, err
 		})

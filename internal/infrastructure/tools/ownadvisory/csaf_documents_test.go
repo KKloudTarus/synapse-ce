@@ -402,3 +402,61 @@ func TestCSAFRevisionsLeaveOutOlderContent(t *testing.T) {
 		}
 	}
 }
+
+func TestCSAFRejectedOmissionRetainsMembership(t *testing.T) {
+	const cve, doc = "cve-2099-0001", `"n" "r"`
+	dir := t.TempDir()
+	for _, day := range []int{2, 4, 5} {
+		writeFile(t, dir, fmt.Sprintf("%d.json", day), revisionDocument("n", "r", day))
+	}
+	feed := NewCSAFDirFeed(dir)
+	feed.SetDocumentRecords(recordsOf(doc, 1, cve))
+	var attempts []int
+	feed.OnInertWithRelease(func(_ context.Context, id, document string, at time.Time) (bool, error) {
+		if id != cve || document != doc {
+			t.Fatalf("unexpected key %s %s", id, document)
+		}
+		attempts = append(attempts, at.Day())
+		// A concurrent listing on January 3 prevents the January 2 removal.
+		return at.Day() > 3, nil
+	})
+	_, err := feed.Each(context.Background(), func(advisory.Advisory) error { t.Fatal("unexpected listing"); return nil })
+	if err != nil || !slices.Equal(attempts, []int{2, 4}) || feed.Delivery().Omitted != 1 {
+		t.Fatalf("attempts=%v delivery=%+v err=%v", attempts, feed.Delivery(), err)
+	}
+}
+
+func TestCSAFSignedRevisionDoesNotInheritUnsignedDate(t *testing.T) {
+	const cve, doc = "CVE-2099-0001", `"n" "r"`
+	read := func(day int, verified bool) advisory.Observation {
+		data := []byte(revisionDocument("n", "r", day, cve))
+		items, err := ParseCSAF(data)
+		if err != nil || len(items) != 1 {
+			t.Fatalf("items=%v err=%v", items, err)
+		}
+		return advisory.Observation{Advisory: items[0], SignatureVerified: verified}
+	}
+	older := read(9, true)
+	record := advisory.JoinObservation(advisory.Observation{}, read(10, false))
+	record = advisory.JoinObservation(record, older)
+	records := advisory.DocumentRecords{}
+	records.Add(cve, record.Advisory, false)
+	// The same release must also win inside a single import, before a reload.
+	revisions := NewCSAFRevisions(recordsOf(doc, 10, cve))
+	revisions.PrepareRevision([]byte(revisionDocument("n", "r", 9, cve)), []advisory.Advisory{older.Advisory}, true)
+	if got := revisions.Records()[doc]; len(got) != 1 || !got[0].Verified || !got[0].Released.Equal(older.Advisory.DocumentReleased) {
+		t.Fatalf("unexpected in-memory release %v", got)
+	}
+	data := []byte(strings.Replace(revisionDocument("n", "r", 9, cve), "00:00:00Z", "12:00:00Z", 1))
+	items, err := ParseCSAF(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records[doc]) != 1 || !records[doc][0].Verified || !records[doc][0].Released.Equal(older.Advisory.DocumentReleased) {
+		t.Fatalf("unexpected verified release %v", records)
+	}
+	listed, _, _ := NewCSAFRevisions(records).PrepareRevision(data, items, true)
+	if len(listed) != 1 {
+		t.Fatalf("signed revision skipped after stored releases %v", records)
+	}
+}
