@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -322,5 +323,46 @@ func TestDisplacementKeepsNewerWithheldRevision(t *testing.T) {
 		if got, err := repo.WithheldAdvisories(ctx, []ports.AdvisoryPackageKey{{Ecosystem: ecosystem, Package: pkg}}); err != nil || len(got) != want {
 			t.Errorf("%s has %d withheld, want %d (err=%v)", ecosystem, len(got), want, err)
 		}
+	}
+}
+
+func TestLegacyDisplacementKeepsNewerWithheldDocument(t *testing.T) {
+	pool, suffix := withheldTestPool(t)
+	ctx := context.Background()
+	pkg, shared, loser := "kernel-"+suffix, "SHARED-"+suffix, documentCVE(suffix)
+	winner := strings.Replace(loser, "CVE-2099-", "CVE-2097-", 1)
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM advisories WHERE id = ANY($1)`, []string{loser, winner})
+	})
+	writer, err := NewMaterializingAdvisoryWriter(ctx, pool, "legacy-displaced-"+suffix, "feed", "csaf", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upsert := func(a advisory.Advisory) {
+		t.Helper()
+		if err := writer.Upsert(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	repo := NewAdvisoryRepository(pool)
+	read := func(release string) ports.WithheldAdvisory {
+		t.Helper()
+		got, err := repo.WithheldAdvisories(ctx, []ports.AdvisoryPackageKey{{Ecosystem: release, Package: pkg}})
+		if err != nil || len(got) != 1 || len(got[0].Advisory.Affected) != 1 {
+			t.Fatalf("withheld for %s = %+v, err=%v", release, got, err)
+		}
+		return got[0]
+	}
+	upsert(documentAdvisory("", loser, "Red Hat:9.2", pkg, shared))
+	upsert(documentAdvisory("RHSA-1", loser, "Red Hat:9.6", pkg, shared, "CVE-2098-0003"))
+	before := read("Red Hat:9.6")
+	upsert(documentAdvisory("RHSA-3", winner, "Red Hat:9.8", pkg, shared))
+	if after := read("Red Hat:9.6"); !reflect.DeepEqual(before, after) {
+		t.Fatalf("displacement changed conflict: before=%+v after=%+v", before, after)
+	}
+	// A later whole-record refusal is a replacement, not a displacement.
+	upsert(documentAdvisory("", loser, "Red Hat:9.9", pkg, "CVE-2098-0004"))
+	if got := read("Red Hat:9.9"); len(got.Advisory.Documents) != 0 {
+		t.Errorf("expected whole record: %+v", got)
 	}
 }

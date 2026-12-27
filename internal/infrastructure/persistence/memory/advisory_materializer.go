@@ -436,7 +436,7 @@ func (m *AdvisoryMaterializer) materializeLocked(tenantID shared.ID, records []a
 		if err != nil {
 			return advisory.MaterializationResult{}, err
 		}
-		m.putWithheldLocked(withheld)
+		m.putWithheldLocked(withheld, true)
 	}
 	canonicalIDs := append([]string{canonical.Advisory.ID}, canonical.Advisory.Aliases...)
 	subsumed := map[string]struct{}{}

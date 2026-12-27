@@ -33,7 +33,7 @@ func (r *AdvisoryMaterializer) RecordWithheldAdvisory(ctx context.Context, withh
 		return fmt.Errorf("begin withheld advisory write: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := recordWithheldAdvisoryTx(ctx, tx, normalized); err != nil {
+	if err := recordWithheldAdvisoryTx(ctx, tx, normalized, false); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -42,11 +42,15 @@ func (r *AdvisoryMaterializer) RecordWithheldAdvisory(ctx context.Context, withh
 	return nil
 }
 
-func recordWithheldAdvisoryTx(ctx context.Context, tx pgx.Tx, normalized ports.WithheldAdvisory) error {
-	if normalized.Advisory.Document != "" || len(normalized.Advisory.Documents) > 0 {
+func recordWithheldAdvisoryTx(ctx context.Context, tx pgx.Tx, normalized ports.WithheldAdvisory, displaced bool) error {
+	if displaced || normalized.Advisory.Document != "" || len(normalized.Advisory.Documents) > 0 {
 		stored, _, err := loadWithheldAdvisory(ctx, tx, normalized.SourceID, normalized.RecordID)
 		if err != nil {
 			return err
+		}
+		// A displaced pre-upgrade observation predates every identified document.
+		if displaced && len(normalized.Advisory.Documents) == 0 && len(stored.Advisory.Documents) != 0 {
+			return nil
 		}
 		normalized = stored.JoinDocuments(normalized)
 	}

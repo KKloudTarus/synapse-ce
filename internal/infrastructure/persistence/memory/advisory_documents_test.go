@@ -127,3 +127,40 @@ func TestDisplacementKeepsNewerWithheldRevisionInMemory(t *testing.T) {
 		}
 	}
 }
+
+// Before the upgrade, the accepted observation had no document identity.
+// Displacing it later must leave the newer refused document intact.
+func TestLegacyDisplacementKeepsNewerWithheldDocumentInMemory(t *testing.T) {
+	ctx := context.Background()
+	m := NewAdvisoryMaterializer()
+	const loser = "CVE-2099-0002"
+	accept := func(record advisory.ObservationRecord) {
+		t.Helper()
+		if _, err := m.Materialize(ctx, []advisory.ObservationRecord{record}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	accept(csafDocumentRecord("", loser, "Red Hat:9.2", "shared"))
+	refused := ports.WithheldAdvisory{
+		SourceID: "source-1", RecordID: loser, Reason: string(advisory.ConflictAliasOwned), Identities: []string{loser, "SHARED"},
+		Advisory: csafDocumentRecord("RHSA-1", loser, "Red Hat:9.6", "shared").Observation.Advisory,
+	}
+	if err := m.RecordWithheldAdvisory(ctx, refused); err != nil {
+		t.Fatal(err)
+	}
+	accept(csafDocumentRecord("RHSA-3", "CVE-2099-0001", "Red Hat:9.8", "shared"))
+	check := func(release string) {
+		t.Helper()
+		got, err := m.WithheldAdvisories(ctx, []ports.AdvisoryPackageKey{{Ecosystem: release, Package: "kernel"}})
+		if err != nil || len(got) != 1 || got[0].Reason != refused.Reason || !slices.Equal(got[0].Identities, refused.Identities) || len(got[0].Advisory.Affected) != 1 {
+			t.Fatalf("withheld for %s = %+v, err=%v", release, got, err)
+		}
+	}
+	check("Red Hat:9.6")
+	// A new refusal of a whole record still replaces the entry.
+	refused.Advisory = csafDocumentRecord("", loser, "Red Hat:9.9", "shared").Observation.Advisory
+	if err := m.RecordWithheldAdvisory(ctx, refused); err != nil {
+		t.Fatal(err)
+	}
+	check("Red Hat:9.9")
+}

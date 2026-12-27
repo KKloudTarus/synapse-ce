@@ -28,16 +28,21 @@ func (m *AdvisoryMaterializer) RecordWithheldAdvisory(_ context.Context, withhel
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.putWithheldLocked(normalized)
+	m.putWithheldLocked(normalized, false)
 	return nil
 }
 
-func (m *AdvisoryMaterializer) putWithheldLocked(withheld ports.WithheldAdvisory) {
+func (m *AdvisoryMaterializer) putWithheldLocked(withheld ports.WithheldAdvisory, displaced bool) {
 	if m.withheld == nil {
 		m.withheld = map[[2]string]ports.WithheldAdvisory{}
 	}
 	key := [2]string{withheld.SourceID, withheld.RecordID}
-	m.withheld[key] = m.withheld[key].JoinDocuments(withheld)
+	stored := m.withheld[key]
+	// A displaced pre-upgrade observation predates every identified document.
+	if displaced && len(withheld.Advisory.Documents) == 0 && len(stored.Advisory.Documents) != 0 {
+		return
+	}
+	m.withheld[key] = stored.JoinDocuments(withheld)
 }
 
 // clearWithheldLocked ends the withheld state of accepted records. Outside a snapshot the entry stays while another

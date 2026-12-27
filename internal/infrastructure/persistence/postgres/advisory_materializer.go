@@ -607,7 +607,7 @@ func (r *AdvisoryMaterializer) materializeConnectedResult(ctx context.Context, t
 		if err != nil {
 			return advisory.MaterializationResult{}, err
 		}
-		if err := recordWithheldAdvisoryTx(ctx, tx, withheld); err != nil {
+		if err := recordWithheldAdvisoryTx(ctx, tx, withheld, true); err != nil {
 			return advisory.MaterializationResult{}, err
 		}
 	}
