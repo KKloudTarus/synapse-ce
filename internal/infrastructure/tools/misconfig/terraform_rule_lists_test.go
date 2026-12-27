@@ -348,6 +348,33 @@ func TestTerraformCallersOpenDifferentPorts(t *testing.T) {
 	}
 }
 
+// The same ports in another order or form are the same ports, so they do not add a finding.
+func TestTerraformCallersOpenTheSamePortsInAnotherOrder(t *testing.T) {
+	call := func(name, ports string) string {
+		return "module \"" + name + "\" {\n  source = \"./sg\"\n  r = [{ access = \"Allow\", direction = \"Inbound\", protocol = \"Tcp\", destination_port_ranges = [" + ports + "], source_address_prefix = \"*\" }]\n}\n"
+	}
+	var fs []ports.MisconfigRawFinding
+	for _, f := range scan(t, map[string]string{
+		"main.tf":    call("a", `"443"`) + call("b", `"22", "3389"`) + call("c", `"3389", "22"`) + call("d", `"3389-3389", "22", "22-22"`) + call("e", `"20-25", "26-30"`) + call("f", `"22-30", "20-24"`),
+		"sg/main.tf": "variable \"r\" {}\nresource \"azurerm_network_security_group\" \"l\" {\n  security_rule = var.r\n}\n",
+	}) {
+		if f.File == "sg/main.tf" {
+			fs = append(fs, f)
+		}
+	}
+	var got []string
+	for _, f := range fs {
+		if f.RuleID == "terraform-azure-nsg-open" {
+			got = append(got, f.ListItem)
+		}
+	}
+	slices.Sort(got)
+	want := []string{"", "security_rule source_address_prefix tcp port 20-30", "security_rule source_address_prefix tcp port 22, 3389"}
+	if !slices.Equal(got, want) {
+		t.Errorf("list items = %q, want %q", got, want)
+	}
+}
+
 // A variable file that opens another port through a rule list is a configuration like another caller.
 func TestTerraformVariableFilesOpenDifferentPorts(t *testing.T) {
 	value := func(port string) string {

@@ -78,7 +78,7 @@ A rule list that callers or variable files fill with different ports, such as `i
 gives a finding for each protocol and port they open. The first one keeps the identity of the
 line, and one that only another configuration opens names its ports, for example
 `ingress cidr_blocks tcp port 3389`. Configurations that open the same ports share a finding, and
-so do all callers of a rule written as a block.
+so do all callers of a rule written as a block or in a `.tf.json` file.
 
 Callers that bind identical inputs share one pass. The passes are bounded by work rather than
 by number: each costs the size of the subtree it re-resolves, and the workspace may spend 32

@@ -3,6 +3,7 @@ package misconfig
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -332,15 +333,43 @@ func (s tfPortSpec) describe() (statement, service string) {
 }
 
 // opened names the protocol and ports the spec opens, or returns "" when a part of them is not a known protocol or
-// a valid port. The text becomes part of a finding's identity, so it never holds a value that is neither.
+// a valid port. The text becomes part of a finding's identity, so it never holds a value that is neither, and the
+// same ports give the same text in any order.
 func (s tfPortSpec) opened() string {
 	proto := tfNetProtocol(s.protocol)
-	_, ok, _ := s.portRanges()
+	ports, ok, _ := s.portRanges()
 	if proto == "" || !ok && (proto == "tcp" || proto == "udp" || s.azurePort) {
 		return ""
 	}
+	if ok {
+		s.portList, s.portListSet, s.portsLit = tfNetMergeRanges(ports), true, true
+	}
 	statement, _ := s.describe()
 	return statement
+}
+
+// tfNetMergeRanges sorts valid port ranges and joins those that overlap or touch.
+func tfNetMergeRanges(ports []string) []string {
+	var ranges [][2]int
+	for _, p := range ports {
+		if lo, hi, ok := tfNetRange(p); ok {
+			ranges = append(ranges, [2]int{lo, hi})
+		}
+	}
+	slices.SortFunc(ranges, func(a, b [2]int) int { return a[0] - b[0] })
+	var out []string
+	for i := 0; i < len(ranges); {
+		lo, hi := ranges[i][0], ranges[i][1]
+		for i++; i < len(ranges) && ranges[i][0] <= hi+1; i++ {
+			hi = max(hi, ranges[i][1])
+		}
+		if lo == hi {
+			out = append(out, strconv.Itoa(lo))
+		} else {
+			out = append(out, fmt.Sprintf("%d-%d", lo, hi))
+		}
+	}
+	return out
 }
 
 // portRanges returns the literal port ranges the spec allows, or why they cannot be read.
