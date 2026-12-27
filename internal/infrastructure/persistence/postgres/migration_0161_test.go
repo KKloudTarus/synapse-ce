@@ -23,16 +23,16 @@ func TestMigration0161GHSAAdapterType(t *testing.T) {
 	defer pool.Close()
 
 	insert := `INSERT INTO vulnerability_sources
-		(id,source_key,display_name,adapter_type,endpoint,cadence_seconds,stale_after_seconds,sync_mode)
-		VALUES ($1,$1,'GHSA','ghsa',$2,3600,7200,'incremental')`
+		(id,source_key,display_name,adapter_type,endpoint,cadence_seconds,stale_after_seconds,sync_mode,enabled)
+		VALUES ($1,$1,'GHSA','ghsa',$2,3600,7200,'incremental',TRUE)`
 	id := "ghsa-mig-" + randHex(t)
 	if _, err := pool.Exec(ctx, insert, id, "https://api.github.com/advisories?"+id); err != nil {
 		t.Fatalf("ghsa adapter_type must be allowed after 0161: %v", err)
 	}
 	// An unknown adapter type is still rejected by the widened constraint.
 	if _, err := pool.Exec(ctx, `INSERT INTO vulnerability_sources
-		(id,source_key,display_name,adapter_type,endpoint,cadence_seconds,stale_after_seconds,sync_mode)
-		VALUES ('ghsa-mig-bogus','ghsa-mig-bogus','x','bogus','http://x/bogus',3600,7200,'incremental')`); err == nil {
+		(id,source_key,display_name,adapter_type,endpoint,cadence_seconds,stale_after_seconds,sync_mode,enabled)
+		VALUES ('ghsa-mig-bogus','ghsa-mig-bogus','x','bogus','http://x/bogus',3600,7200,'incremental',TRUE)`); err == nil {
 		t.Fatal("an unknown adapter_type must still be rejected")
 	}
 

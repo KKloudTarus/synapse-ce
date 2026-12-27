@@ -82,8 +82,8 @@ func TestAdvisoryMaterializerPostgresReplayAndConcurrency(t *testing.T) {
 	runID := "run-mat-" + randHex(t)
 	sourceKey := "oval-mat-" + randHex(t)
 	source := `INSERT INTO vulnerability_sources
-		(id, source_key, display_name, adapter_type, endpoint, cadence_seconds, stale_after_seconds, sync_mode)
-		VALUES ($1,$2,'OVAL materializer test','oval',$3,3600,7200,'full')`
+		(id, source_key, display_name, adapter_type, endpoint, cadence_seconds, stale_after_seconds, sync_mode,enabled)
+		VALUES ($1,$2,'OVAL materializer test','oval',$3,3600,7200,'full',TRUE)`
 	if _, err := pool.Exec(ctx, source, sourceID.String(), sourceKey, "https://osv.dev/"+sourceID.String()); err != nil {
 		t.Fatalf("seed source: %v", err)
 	}
@@ -303,8 +303,8 @@ func TestAdvisoryMaterializerPostgresAuthoritativeCSAFSnapshotRetiresMissingReco
 	suffix := randHex(t)
 	sourceID := shared.ID("src-csaf-snapshot-" + suffix)
 	if _, err := pool.Exec(ctx, `INSERT INTO vulnerability_sources
-		(id,source_key,display_name,adapter_type,endpoint,cadence_seconds,stale_after_seconds,sync_mode)
-		VALUES($1,$2,$2,'csaf',$3,3600,7200,'full')`, sourceID.String(), "csaf-snapshot-"+suffix, "https://example.test/"+sourceID.String()); err != nil {
+		(id,source_key,display_name,adapter_type,endpoint,cadence_seconds,stale_after_seconds,sync_mode,enabled)
+		VALUES($1,$2,$2,'csaf',$3,3600,7200,'full',TRUE)`, sourceID.String(), "csaf-snapshot-"+suffix, "https://example.test/"+sourceID.String()); err != nil {
 		t.Fatalf("seed source: %v", err)
 	}
 	ids := []string{
@@ -393,8 +393,8 @@ func TestAdvisoryMaterializerPostgresSnapshotReceiptPreservesOrderedResults(t *t
 		{linkSourceID.String(), "osv-receipt-" + suffix, "osv"},
 	} {
 		if _, err := pool.Exec(ctx, `INSERT INTO vulnerability_sources
-			(id,source_key,display_name,adapter_type,endpoint,cadence_seconds,stale_after_seconds,sync_mode)
-			VALUES($1,$2,$2,$3,$4,3600,7200,'full')`, source.id, source.key, source.adapter, "https://osv.dev/"+source.id); err != nil {
+			(id,source_key,display_name,adapter_type,endpoint,cadence_seconds,stale_after_seconds,sync_mode,enabled)
+			VALUES($1,$2,$2,$3,$4,3600,7200,'full',TRUE)`, source.id, source.key, source.adapter, "https://osv.dev/"+source.id); err != nil {
 			t.Fatalf("seed source %s: %v", source.id, err)
 		}
 	}
@@ -490,8 +490,8 @@ func TestAdvisoryMaterializerPostgresSnapshotReceiptBatchesResultsAndRevisionLin
 	jobID := "job-receipt-batch-" + strings.ToLower(suffix)
 	runID := shared.ID("run-receipt-batch-" + strings.ToLower(suffix))
 	if _, err := pool.Exec(ctx, `INSERT INTO vulnerability_sources
-		(id,source_key,display_name,adapter_type,endpoint,cadence_seconds,stale_after_seconds,sync_mode)
-		VALUES($1,$2,$2,'oval',$3,3600,7200,'full')`, sourceID.String(), "oval-receipt-batch-"+strings.ToLower(suffix), "https://example.test/"+sourceID.String()); err != nil {
+		(id,source_key,display_name,adapter_type,endpoint,cadence_seconds,stale_after_seconds,sync_mode,enabled)
+		VALUES($1,$2,$2,'oval',$3,3600,7200,'full',TRUE)`, sourceID.String(), "oval-receipt-batch-"+strings.ToLower(suffix), "https://example.test/"+sourceID.String()); err != nil {
 		t.Fatalf("seed source: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `INSERT INTO tenants(id,name) VALUES($1,$1)`, tenantID.String()); err != nil {
@@ -605,8 +605,8 @@ func TestAdvisoryMaterializerProjectsRisk(t *testing.T) {
 	runID := "run-risk-" + randHex(t)
 	sourceKey := "osv-risk-" + randHex(t)
 	if _, err := pool.Exec(ctx, `INSERT INTO vulnerability_sources
-		(id, source_key, display_name, adapter_type, endpoint, cadence_seconds, stale_after_seconds, sync_mode)
-		VALUES ($1,$2,'OSV risk test','osv',$3,3600,7200,'incremental')`, sourceID.String(), sourceKey, "https://osv.dev/"+sourceID.String()); err != nil {
+		(id, source_key, display_name, adapter_type, endpoint, cadence_seconds, stale_after_seconds, sync_mode,enabled)
+		VALUES ($1,$2,'OSV risk test','osv',$3,3600,7200,'incremental',TRUE)`, sourceID.String(), sourceKey, "https://osv.dev/"+sourceID.String()); err != nil {
 		t.Fatalf("seed source: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `INSERT INTO tenants(id,name) VALUES($1,$1)`, tenantID.String()); err != nil {

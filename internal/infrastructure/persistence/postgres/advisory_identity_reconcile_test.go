@@ -48,8 +48,8 @@ func TestAdvisoryMaterializerIdentityReconciliationIsOrderIndependent(t *testing
 			pkg := "fixture-pkg-" + strings.ToLower(suffix)
 			sourceID := "src-osv-identity-" + strings.ToLower(suffix)
 			if _, err := pool.Exec(ctx, `INSERT INTO vulnerability_sources
-				(id,source_key,display_name,adapter_type,endpoint,cadence_seconds,stale_after_seconds,sync_mode)
-				VALUES($1,$1,$1,'osv',$2,3600,7200,'full')`, sourceID, "https://example.test/"+sourceID); err != nil {
+				(id,source_key,display_name,adapter_type,endpoint,cadence_seconds,stale_after_seconds,sync_mode,enabled)
+				VALUES($1,$1,$1,'osv',$2,3600,7200,'full',TRUE)`, sourceID, "https://example.test/"+sourceID); err != nil {
 				t.Fatalf("seed source: %v", err)
 			}
 			t.Cleanup(func() {
@@ -175,8 +175,8 @@ func TestAdvisoryRevisionAtPinsRetiredIDHistory(t *testing.T) {
 	pkg := "fixture-pin-" + strings.ToLower(suffix)
 	sourceID := "src-osv-pin-" + strings.ToLower(suffix)
 	if _, err := pool.Exec(ctx, `INSERT INTO vulnerability_sources
-		(id,source_key,display_name,adapter_type,endpoint,cadence_seconds,stale_after_seconds,sync_mode)
-		VALUES($1,$1,$1,'osv',$2,3600,7200,'full')`, sourceID, "https://example.test/"+sourceID); err != nil {
+		(id,source_key,display_name,adapter_type,endpoint,cadence_seconds,stale_after_seconds,sync_mode,enabled)
+		VALUES($1,$1,$1,'osv',$2,3600,7200,'full',TRUE)`, sourceID, "https://example.test/"+sourceID); err != nil {
 		t.Fatalf("seed source: %v", err)
 	}
 	t.Cleanup(func() {
@@ -349,8 +349,8 @@ func TestRekeyLinksRetirementRevisionToItsSyncRun(t *testing.T) {
 	jobID := "job-rekey-run-" + strings.ToLower(suffix)
 	runID := shared.ID("run-rekey-run-" + strings.ToLower(suffix))
 	if _, err := pool.Exec(ctx, `INSERT INTO vulnerability_sources
-		(id,source_key,display_name,adapter_type,endpoint,cadence_seconds,stale_after_seconds,sync_mode)
-		VALUES($1,$1,$1,'osv',$2,3600,7200,'full')`, sourceID, "https://example.test/"+sourceID); err != nil {
+		(id,source_key,display_name,adapter_type,endpoint,cadence_seconds,stale_after_seconds,sync_mode,enabled)
+		VALUES($1,$1,$1,'osv',$2,3600,7200,'full',TRUE)`, sourceID, "https://example.test/"+sourceID); err != nil {
 		t.Fatalf("seed source: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `INSERT INTO tenants(id,name) VALUES($1,$1)`, tenantID.String()); err != nil {

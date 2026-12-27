@@ -331,6 +331,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A disabled vulnerability source no longer writes to the catalog (#2677).** A sync run that was queued or running when
+  an administrator disabled or archived its source was executed in full. The run now ends as `superseded`, and
+  PostgreSQL refuses its next record, also a quarantined one.
 - **A CSAF import that leaves packages out no longer reads as complete (#1988).** `sync-advisories --csaf` ended with
   `status: complete` although packages of Red Hat Enterprise Linux did not reach the catalog. It now ends with
   `status: partial`. The warning also covers affected packages without a version, packages that are not affected on

@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -220,5 +221,114 @@ func TestAdvisoryWriteLimitsAnIdleTransaction(t *testing.T) {
 	}
 	if seen.locked != advisoryWriteIdleTimeout || after != before {
 		t.Errorf("timeout %v while the run is locked, %s before and %s after the write", seen.locked, before, after)
+	}
+}
+
+// Disabling a source ends its active run. A run that writes at that moment is left alone, so the administrator does not
+// wait, but its next record is refused.
+func TestInactiveSourceEndsItsRun(t *testing.T) {
+	for _, writing := range []bool{false, true} {
+		for _, archive := range []bool{false, true} {
+			t.Run(fmt.Sprintf("writing=%v archive=%v", writing, archive), func(t *testing.T) {
+				fixture := newAdvisorySnapshotPostgresFixture(t)
+				ctx := shared.WithTenant(fixture.ctx, fixture.tenantID)
+				runs, sources := NewSyncRunStore(fixture.pool, idgen.RandomID{}), NewVulnerabilitySourceStore(fixture.pool)
+				if err := runs.MarkRunning(ctx, fixture.runID); err != nil {
+					t.Fatal(err)
+				}
+				writer, err := fixture.pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = writer.Rollback(fixture.ctx) }()
+				if writing {
+					if _, err := writer.Exec(ctx, `SELECT 1 FROM vulnerability_sync_runs WHERE id=$1 FOR SHARE`, fixture.runID.String()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				source, err := sources.Get(ctx, fixture.sourceID)
+				if err != nil || !source.Enabled {
+					t.Fatalf("source = %+v, err = %v", source, err)
+				}
+				if _, err := sources.SetEnabled(ctx, source.ID, true, source.Version); err != nil { // no change
+					t.Fatal(err)
+				}
+				if run, err := runs.Get(ctx, fixture.runID); err != nil || run.State != vulnerabilitysync.StateRunning {
+					t.Fatalf("run of an enabled source: %+v, err = %v", run, err)
+				}
+				if archive {
+					err = sources.Archive(ctx, source.ID, source.Version+1)
+				} else {
+					_, err = sources.SetEnabled(ctx, source.ID, false, source.Version+1)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				run, err := runs.Get(ctx, fixture.runID)
+				if want := map[bool]vulnerabilitysync.State{false: vulnerabilitysync.StateSuperseded, true: vulnerabilitysync.StateRunning}[writing]; err != nil || run.State != want {
+					t.Errorf("run = %+v, err = %v, want %s", run, err, want)
+				}
+				if !writing && (len(run.ErrorSamples) != 1 || run.FinishedAt == nil) {
+					t.Errorf("run = %+v, want a reason and an end", run)
+				}
+				if err := writer.Rollback(ctx); err != nil {
+					t.Fatal(err)
+				}
+				record := fixture.record(fixture.advisoryID(), "late")
+				record.SyncRunID = fixture.runID.String()
+				if _, err := fixture.materializer.Materialize(ctx, []advisory.ObservationRecord{record}); !errors.Is(err, shared.ErrConflict) {
+					t.Errorf("write of an inactive source: %v", err)
+				}
+				if err := fixture.materializer.RecordWithheldAdvisory(ctx, ports.WithheldAdvisory{SourceID: fixture.sourceID.String(), RecordID: record.Observation.RecordID,
+					SyncRunID: fixture.runID.String(), Advisory: record.Observation.Advisory}); !errors.Is(err, shared.ErrConflict) {
+					t.Errorf("withheld record of an inactive source: %v", err)
+				}
+			})
+		}
+	}
+}
+
+// A snapshot is published only while its source is active. Once it is published, disabling the source lets the run finish
+// the work that follows.
+func TestSnapshotOfAnInactiveSource(t *testing.T) {
+	for _, published := range []bool{false, true} {
+		t.Run(fmt.Sprintf("published=%v", published), func(t *testing.T) {
+			fixture := newAdvisorySnapshotPostgresFixture(t)
+			ctx := shared.WithTenant(fixture.ctx, fixture.tenantID)
+			runs, sources := NewSyncRunStore(fixture.pool, idgen.RandomID{}), NewVulnerabilitySourceStore(fixture.pool)
+			if err := runs.MarkRunning(ctx, fixture.runID); err != nil {
+				t.Fatal(err)
+			}
+			record := fixture.record(fixture.advisoryID(), "snapshot")
+			record.SyncRunID = fixture.runID.String()
+			publish := func() error {
+				_, err := fixture.materializer.PublishSourceSnapshot(ctx, ports.SourceSnapshotPublication{SyncRunID: fixture.runID, NextCheckpoint: []byte(`{"next":1}`)}, []advisory.ObservationRecord{record})
+				return err
+			}
+			want := vulnerabilitysync.StateSuperseded
+			if published {
+				want = vulnerabilitysync.StateRunning
+				if err := publish(); err != nil {
+					t.Fatal(err)
+				}
+				fixture.published = true
+			}
+			source, err := sources.Get(ctx, fixture.sourceID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := sources.SetEnabled(ctx, source.ID, false, source.Version); err != nil {
+				t.Fatal(err)
+			}
+			if run, err := runs.Get(ctx, fixture.runID); err != nil || run.State != want {
+				t.Errorf("run = %+v, err = %v, want %s", run, err, want)
+			}
+			if err := publish(); !errors.Is(err, shared.ErrConflict) {
+				t.Errorf("publication of an inactive source: %v", err)
+			}
+			if _, err := fixture.materializer.GetCanonical(ctx, record.Observation.Advisory.ID); published != (err == nil) {
+				t.Errorf("catalog: err = %v, published = %v", err, published)
+			}
+		})
 	}
 }

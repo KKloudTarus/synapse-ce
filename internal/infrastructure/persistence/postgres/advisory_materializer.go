@@ -194,10 +194,11 @@ func lockActiveAdvisoryRuns(ctx context.Context, tx pgx.Tx, tenantID shared.ID, 
 	for _, runID := range syncRunIDs {
 		// The worker of a stale run can still be active after a long download. Once the run has ended, it must not
 		// write older records over those of the next run. The lock keeps the run from ending before this write does.
-		var active bool
-		err := tx.QueryRow(ctx, `SELECT runs.state IN ('queued','running') FROM vulnerability_sync_runs runs
+		var active, enabled bool
+		err := tx.QueryRow(ctx, `SELECT runs.state IN ('queued','running'), sources.enabled AND NOT sources.archived FROM vulnerability_sync_runs runs
+		JOIN vulnerability_sources sources ON sources.id=runs.source_id
 		JOIN jobs ON jobs.id=runs.durable_job_id AND jobs.tenant_id=$2
-		WHERE runs.id=$1 FOR SHARE OF runs`, runID.String(), tenantID.String()).Scan(&active)
+		WHERE runs.id=$1 FOR SHARE OF runs`, runID.String(), tenantID.String()).Scan(&active, &enabled)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("sync run %s: %w", runID, shared.ErrNotFound)
 		}
@@ -206,6 +207,9 @@ func lockActiveAdvisoryRuns(ctx context.Context, tx pgx.Tx, tenantID shared.ID, 
 		}
 		if !active {
 			return fmt.Errorf("%w: sync run %s has ended", shared.ErrConflict, runID)
+		}
+		if !enabled {
+			return fmt.Errorf("%w: the source of sync run %s is disabled or archived", shared.ErrConflict, runID)
 		}
 	}
 
@@ -257,10 +261,14 @@ func (r *AdvisoryMaterializer) materializeSourceSnapshot(ctx context.Context, pu
 		}
 		for _, runID := range syncRunIDs {
 			var sourceID, adapterType string
-			if err := tx.QueryRow(ctx, `SELECT runs.source_id,runs.adapter_type
+			var active bool
+			// The lock keeps the run from ending before the snapshot is published.
+			if err := tx.QueryRow(ctx, `SELECT runs.source_id,runs.adapter_type,
+					runs.state IN ('queued','running') AND sources.enabled AND NOT sources.archived
 				FROM vulnerability_sync_runs runs
+				JOIN vulnerability_sources sources ON sources.id=runs.source_id
 				JOIN jobs ON jobs.id=runs.durable_job_id AND jobs.tenant_id=$2
-				WHERE runs.id=$1`, runID.String(), tenantID.String()).Scan(&sourceID, &adapterType); err != nil {
+				WHERE runs.id=$1 FOR SHARE OF runs`, runID.String(), tenantID.String()).Scan(&sourceID, &adapterType, &active); err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
 					return nil, fmt.Errorf("sync run %s: %w", runID, shared.ErrNotFound)
 				}
@@ -268,6 +276,9 @@ func (r *AdvisoryMaterializer) materializeSourceSnapshot(ctx context.Context, pu
 			}
 			if sourceID != normalized[0].Observation.SourceID || adapterType != normalized[0].Observation.SourceType {
 				return nil, fmt.Errorf("%w: source snapshot does not match its sync run", shared.ErrValidation)
+			}
+			if !active {
+				return nil, fmt.Errorf("%w: sync run %s has ended or its source is disabled", shared.ErrConflict, runID)
 			}
 		}
 	}

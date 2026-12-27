@@ -27,8 +27,8 @@ func TestMigration0176VulnCheckKEVAdapterType(t *testing.T) {
 		t.Fatalf("vulncheck_kev adapter_type must be allowed after 0176: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `INSERT INTO vulnerability_sources
-		(id,source_key,display_name,adapter_type,endpoint,cadence_seconds,stale_after_seconds,sync_mode)
-		VALUES ('vulncheck-mig-bogus','vulncheck-mig-bogus','x','bogus','https://example.invalid/bogus',3600,7200,'full')`); err == nil {
+		(id,source_key,display_name,adapter_type,endpoint,cadence_seconds,stale_after_seconds,sync_mode,enabled)
+		VALUES ('vulncheck-mig-bogus','vulncheck-mig-bogus','x','bogus','https://example.invalid/bogus',3600,7200,'full',TRUE)`); err == nil {
 		t.Fatal("an unknown adapter_type must still be rejected")
 	}
 
