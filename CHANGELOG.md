@@ -331,6 +331,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A source snapshot no longer removes the packages of other sources (#2668).** When an OVAL or CSAF source published
+  its snapshot, an advisory that other sources also describe kept only the packages of the snapshot. It now keeps the
+  packages of every source. **Action needed:** synchronize all advisory sources again, and repeat your imports with
+  `sync-advisories`, to restore the packages that were lost.
 - **A record keeps its packages when another source drops the alias that joined them (#2665).** Two sources can
   describe one vulnerability through an alias. When one of them dropped the alias, the packages of the other matched no
   advisory until that source was read again, and nothing reported it. The other record now gets its own advisory in the

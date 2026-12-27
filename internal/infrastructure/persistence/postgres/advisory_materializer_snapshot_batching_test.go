@@ -37,7 +37,15 @@ func (*snapshotQueryCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.Trace
 //
 // The query count is measured directly with a pgx tracer rather than inferred from pg_stat_database,
 // whose counters are updated asynchronously and read as zero immediately after a commit.
+//
+// Records that another source describes as well, under the same id and an alias, are independent of one another too.
 func TestAdvisoryMaterializerPostgresSnapshotBatchesIndependentRecords(t *testing.T) {
+	for name, sharedRecords := range map[string]bool{"one source": false, "shared with another source": true} {
+		t.Run(name, func(t *testing.T) { testSnapshotBatchesIndependentRecords(t, sharedRecords) })
+	}
+}
+
+func testSnapshotBatchesIndependentRecords(t *testing.T, sharedRecords bool) {
 	dsn := os.Getenv("SYNAPSE_TEST_DB_DSN")
 	if dsn == "" {
 		t.Skip("set SYNAPSE_TEST_DB_DSN to run the postgres integration test")
@@ -95,6 +103,21 @@ func TestAdvisoryMaterializerPostgresSnapshotBatchesIndependentRecords(t *testin
 	}
 
 	materializer := NewAdvisoryMaterializer(pool)
+	wantRevision := int64(1)
+	if sharedRecords {
+		wantRevision = 2
+		other := "other-" + sourceID.String()
+		writer, err := NewMaterializingAdvisoryWriter(ctx, pool, other, other, "osv", nil)
+		if err != nil {
+			t.Fatalf("seed the other source: %v", err)
+		}
+		for index, id := range ids {
+			alias := fmt.Sprintf("GHSA-BATCHCOST-%s-%04d", strings.ToUpper(suffix), index)
+			if err := writer.Upsert(ctx, npmAdvisory(id, []string{alias}, batchPackage, "1.0.0")); err != nil {
+				t.Fatalf("seed the other source: %v", err)
+			}
+		}
+	}
 	before := counter.queries.Load()
 	results, err := materializer.PublishSourceSnapshot(shared.WithTenant(ctx, tenantID), ports.SourceSnapshotPublication{
 		SyncRunID: runID, NextCheckpoint: []byte(`{"complete":true}`),
@@ -111,8 +134,8 @@ func TestAdvisoryMaterializerPostgresSnapshotBatchesIndependentRecords(t *testin
 		if result.Canonical.Advisory.ID != ids[index] {
 			t.Fatalf("result %d canonical=%q, want %q", index, result.Canonical.Advisory.ID, ids[index])
 		}
-		if !result.CreatedRevision || result.Revision != 1 {
-			t.Fatalf("result %d = %+v, want a first revision", index, result)
+		if !result.CreatedRevision || result.Revision != wantRevision {
+			t.Fatalf("result %d = %+v, want revision %d", index, result, wantRevision)
 		}
 	}
 
