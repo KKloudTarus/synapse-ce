@@ -331,8 +331,6 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
-- **A vulnerability source keeps its cadence after a partial sync (#2686).** The worker scheduler counted only succeeded
-  syncs, so a source that leaves out a record on every sync was downloaded again each hour.
 - **A source snapshot no longer removes the packages of other sources (#2668).** When an OVAL or CSAF source published
   its snapshot, an advisory that other sources also describe kept only the packages of the snapshot. It now keeps the
   packages of every source. **Action needed:** synchronize all advisory sources again, and repeat your imports with
@@ -355,6 +353,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   every architecture, and platforms or packages without an identity. It no longer lists packages that no vulnerability
   names as affected or fixed. A vulnerability without a CVE counts as skipped. The exit code stays the
   same.
+- **The worker retries failed vulnerability syncs sooner (#2686).** A failed sync no longer starts a full cadence.
+  The worker waits up to an hour before retrying and respects the cadence of the last successful or partial sync.
 - **A replaced vulnerability sync can no longer overwrite newer advisories or restore stale package warnings (#2674).**
   After a long download, a worker could still write to the catalog after the scheduler replaced its run for lack of
   progress. PostgreSQL now rejects writes from ended streaming runs, including quarantined records. The scheduler

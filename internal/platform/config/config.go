@@ -554,8 +554,8 @@ type Config struct {
 	// not require the external-tool sandbox.
 	VulnerabilityInlineWorkerEnabled bool
 	// VulnerabilitySyncSchedulerInterval turns on the leader-gated cadence-driven sync scheduler when set
-	// above zero: every interval a single worker enqueues each enabled source whose last successful sync is
-	// older than its Cadence, and reclaims runs stranded past VulnerabilitySyncStaleAfter. Zero (the default)
+	// above zero. A single worker schedules from the last succeeded or partial sync, retries failures,
+	// and reclaims runs stranded past VulnerabilitySyncStaleAfter. Zero (the default)
 	// leaves syncing manual, so the corpus is only as fresh as the last explicit trigger. It has no effect
 	// unless SYNAPSE_VULNERABILITY_PROVIDER_SYNC_ENABLED is on.
 	VulnerabilitySyncSchedulerInterval time.Duration

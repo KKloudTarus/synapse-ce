@@ -969,13 +969,11 @@ func main() {
 	}
 	var vulnerabilityMaintenance []func(context.Context)
 
-	// Cadence-driven sync scheduler (#860 D1.1): a leader-gated maintenance task that enqueues each source
-	// whose last successful sync is older than its Cadence and reclaims stranded runs. The worker runtime
-	// runs maintenance tasks only on the leader, so exactly one scheduler runs; the in-flight-run check and
-	// the hourly idempotency key are secondary guards. Off (interval 0) unless provider sync is also enabled.
+	// The leader schedules from the last succeeded or partial sync and
+	// retries failures with a separate delay. API scheduling is independent.
 	if cfg.VulnerabilitySyncSchedulerInterval > 0 && cfg.VulnerabilityProviderSyncEnabled && ownsControlWork {
 		// The scheduler must run on exactly one worker; leader election is what guarantees that. Without it a
-		// multi-worker deployment would run a scheduler on every worker and two ticks across an hour boundary
+		// multi-worker deployment would run a scheduler on every worker and overlapping ticks
 		// could enqueue redundant concurrent syncs for one source (the in-flight check and idempotency key
 		// are not transactional across workers). Same requirement as the integration scheduler.
 		if !cfg.LeaderElectionEnabled {
@@ -983,7 +981,8 @@ func main() {
 			os.Exit(1)
 		}
 		syncScheduler, serr := vulnerabilityscheduler.New(vulnerabilitySources, vulnerabilityRuns, repo, queue, vulnerabilityMonitor, clock, vulnerabilityscheduler.AlwaysLeader{}, vulnerabilityscheduler.Config{
-			PollInterval: cfg.VulnerabilitySyncSchedulerInterval, StaleAfter: cfg.VulnerabilitySyncStaleAfter,
+			RetryFailedSyncs: true,
+			PollInterval:     cfg.VulnerabilitySyncSchedulerInterval, StaleAfter: cfg.VulnerabilitySyncStaleAfter,
 			JitterPercent: cfg.VulnerabilitySchedulerJitter, DispatchLimit: cfg.VulnerabilitySyncSchedulerDispatch,
 			MaxQueueDepth: cfg.VulnerabilitySchedulerQueueDepth, RecoveryLimit: cfg.VulnerabilitySyncSchedulerDispatch,
 		})
