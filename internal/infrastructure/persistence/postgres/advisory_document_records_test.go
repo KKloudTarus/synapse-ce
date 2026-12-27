@@ -173,3 +173,26 @@ func TestDisplacedRecordAndMalformedRows(t *testing.T) {
 		t.Errorf("records %v, err=%v", got, err)
 	}
 }
+
+func TestDocumentRecordsRememberVerifiedRetractions(t *testing.T) {
+	pool, suffix := withheldTestPool(t)
+	ctx := context.Background()
+	writer, err := NewMaterializingAdvisoryWriter(ctx, pool, "retraction-"+suffix, "feed", "csaf", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := documentCVE(suffix)
+	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM advisories WHERE id=$1`, id) })
+	day := time.Date(2019, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, doc := range []string{"unsigned", "signed"} {
+		a := advisory.Advisory{ID: id, Document: doc, DocumentReleased: day}
+		record := advisory.ObservationRecord{Observation: advisory.Observation{SourceType: "csaf", SourceID: writer.sourceID, RecordID: id, Status: advisory.StatusActive, Advisory: a, SignatureVerified: doc == "signed"}}
+		if _, err := writer.materializer.Materialize(ctx, []advisory.ObservationRecord{record}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := advisory.DocumentRecords{"signed": {{ID: id, Released: day, Verified: true, Retracted: true}}}
+	if got, err := writer.DocumentRecords(ctx); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v, want %+v, err=%v", got, want, err)
+	}
+}

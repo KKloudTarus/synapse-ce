@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/advisory"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
@@ -32,7 +33,7 @@ import (
 type CSAFDirFeed struct {
 	dir      string
 	previous advisory.DocumentRecords
-	retract  func(ctx context.Context, id, document string) error
+	retract  func(ctx context.Context, id, document string, omittedAt time.Time) (bool, error)
 	coverage CSAFCoverage
 	delivery CSAFDelivery
 }
@@ -57,6 +58,19 @@ func (f *CSAFDirFeed) SetDocumentRecords(previous advisory.DocumentRecords) {
 // OnInert registers a callback to retract a document's contribution when a
 // revision omits an advisory or leaves it without a matchable package.
 func (f *CSAFDirFeed) OnInert(retract func(ctx context.Context, id, document string) error) {
+	if retract == nil {
+		f.retract = nil
+		return
+	}
+	f.retract = func(ctx context.Context, id, document string, _ time.Time) (bool, error) {
+		return true, retract(ctx, id, document)
+	}
+}
+
+// OnInertWithRelease passes the release that omitted a CVE. A zero time
+// denotes an explicitly listed inert advisory. Returning false means the
+// contribution changed before it could be retracted.
+func (f *CSAFDirFeed) OnInertWithRelease(retract func(ctx context.Context, id, document string, omittedAt time.Time) (bool, error)) {
 	f.retract = retract
 }
 
@@ -91,10 +105,9 @@ func (f *CSAFDirFeed) Each(ctx context.Context, fn func(a advisory.Advisory) err
 			}
 		}
 		listed, document, omitted := revisions.Prepare(data, advisories)
-		f.delivery.Omitted += len(omitted)
 		// Send omissions after listed items without charging them as skips.
 		for _, id := range omitted {
-			listed = append(listed, advisory.Advisory{ID: id, Document: document})
+			listed = append(listed, advisory.Advisory{ID: id, Document: document, DocumentOmission: true, DocumentReleased: revisions.OmissionRelease(document)})
 		}
 		return listed, nil
 	}
@@ -105,13 +118,21 @@ func (f *CSAFDirFeed) Each(ctx context.Context, fn func(a advisory.Advisory) err
 			if f.retract == nil {
 				return nil
 			}
-			return f.retract(ctx, adv.ID, adv.Document)
+			var omittedAt time.Time
+			if adv.DocumentOmission {
+				omittedAt = adv.DocumentReleased
+			}
+			applied, err := f.retract(ctx, adv.ID, adv.Document, omittedAt)
+			if err == nil && applied && adv.DocumentOmission {
+				f.delivery.Omitted++
+			}
+			return err
 		}
 		encoded, err := json.Marshal(adv)
 		if err != nil {
 			return fmt.Errorf("encode advisory %s: %w", adv.ID, err)
 		}
-		digest := sha256.Sum256(fmt.Appendf(encoded, "%d", adv.DocumentReleased.Unix()))
+		digest := sha256.Sum256(adv.DocumentReleased.AppendFormat(encoded, time.RFC3339Nano))
 		if previous, seen := latest[key]; seen && previous == digest {
 			return nil
 		}

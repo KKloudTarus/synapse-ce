@@ -24,6 +24,7 @@ type advisoryOutcomes struct {
 	accepted         map[documentAdvisory]bool            // persisted deliveries still current in this run; nil unless tracking ids
 	lastSkipped      map[documentAdvisory]bool            // whether the latest delivery in this run was skipped; nil unless tracking ids
 	refused          map[documentAdvisory]refusedAdvisory // the latest deliveries that were skipped or displaced; nil unless tracking ids
+	displacedParts   map[string]int                       // unresolved documents of each displaced record in this source
 	retrying         bool
 	pendingSkip      bool
 	pendingDisplaced *advisory.DisplacedObservation
@@ -34,11 +35,10 @@ type advisoryOutcomes struct {
 // documentAdvisory names what one document says about an advisory id.
 type documentAdvisory struct{ id, document string }
 
-// refusedAdvisory is the latest delivery that has no effect at the moment, with how often the ones of its key were skipped.
+// refusedAdvisory keeps the latest delivery to retry for a document and ID.
 // A displaced one was accepted before.
 type refusedAdvisory struct {
 	advisory  advisory.Advisory
-	skipped   int
 	displaced bool
 }
 
@@ -48,7 +48,7 @@ func newAdvisoryOutcomes(trackIDs bool) *advisoryOutcomes {
 	if !trackIDs {
 		return &advisoryOutcomes{}
 	}
-	return &advisoryOutcomes{accepted: map[documentAdvisory]bool{}, lastSkipped: map[documentAdvisory]bool{}, refused: map[documentAdvisory]refusedAdvisory{}}
+	return &advisoryOutcomes{accepted: map[documentAdvisory]bool{}, lastSkipped: map[documentAdvisory]bool{}, refused: map[documentAdvisory]refusedAdvisory{}, displacedParts: map[string]int{}}
 }
 
 func (o *advisoryOutcomes) tracksIDs() bool { return o.lastSkipped != nil }
@@ -65,9 +65,12 @@ func (o *advisoryOutcomes) markDisplaced(d *advisory.DisplacedObservation) {
 }
 
 func (o *advisoryOutcomes) recordDisplacement(d *advisory.DisplacedObservation) {
-	o.displaced++
 	if !o.tracksIDs() || d.SourceID != o.sourceID {
+		o.displaced++
 		return
+	}
+	if o.displacedParts[d.RecordID] == 0 {
+		o.displaced++
 	}
 	delete(o.accepted, documentAdvisory{id: d.RecordID})
 	for _, part := range d.Contributions() {
@@ -77,13 +80,40 @@ func (o *advisoryOutcomes) recordDisplacement(d *advisory.DisplacedObservation) 
 		if !newer {
 			refused.advisory = *part.Advisory
 		}
+		if !refused.displaced {
+			o.displacedParts[d.RecordID]++
+		}
 		refused.displaced = true
 		o.refused[key] = refused
 	}
 }
 
+// A displaced record is resolved only after every contribution has been
+// restored or withdrawn. Some documents can still conflict after a retry.
+func (o *advisoryOutcomes) resolve(key documentAdvisory) {
+	if o.refused[key].displaced {
+		o.displacedParts[key.id]--
+		if o.displacedParts[key.id] == 0 {
+			delete(o.displacedParts, key.id)
+			o.displaced--
+		}
+	}
+	delete(o.refused, key)
+}
+
 func (o *advisoryOutcomes) record(a advisory.Advisory, skipped bool) {
-	if skipped {
+	key := documentAdvisory{id: a.ID, document: a.Document}
+	if o.retrying {
+		// Only the latest delivery is retried. A displaced delivery was
+		// counted as persisted when it was first accepted.
+		if skipped {
+			return
+		}
+		if o.lastSkipped[key] {
+			o.skipped--
+			o.persisted++
+		}
+	} else if skipped {
 		o.skipped++
 	} else {
 		o.persisted++
@@ -91,15 +121,13 @@ func (o *advisoryOutcomes) record(a advisory.Advisory, skipped bool) {
 	if !o.tracksIDs() {
 		return
 	}
-	key := documentAdvisory{id: a.ID, document: a.Document}
 	o.lastSkipped[key] = skipped
 	if skipped {
-		earlier := o.refused[key]
-		o.refused[key] = refusedAdvisory{advisory: a, skipped: earlier.skipped + 1, displaced: earlier.displaced}
+		o.refused[key] = refusedAdvisory{advisory: a, displaced: o.refused[key].displaced}
 		return
 	}
 	o.accepted[key] = true
-	delete(o.refused, key)
+	o.resolve(key)
 }
 
 // A successful retraction ends the current contribution and its conflict, but
@@ -116,7 +144,7 @@ func (o *advisoryOutcomes) recordRetraction(id, document string) {
 	key := documentAdvisory{id: id, document: document}
 	delete(o.accepted, key)
 	delete(o.lastSkipped, key)
-	delete(o.refused, key)
+	o.resolve(key)
 }
 
 // finalSkipped counts the advisories of a document whose last delivered revision was skipped, split by whether an
@@ -169,27 +197,9 @@ func (w outcomeRecordingWriter) retryRefused(ctx context.Context) error {
 	})
 	w.outcomes.retrying = true
 	defer func() { w.outcomes.retrying = false }()
-	restored := map[string]bool{}
 	for _, key := range keys {
-		refused := w.outcomes.refused[key]
-		persisted := w.outcomes.persisted
-		if err := w.Upsert(ctx, refused.advisory); err != nil {
+		if err := w.Upsert(ctx, w.outcomes.refused[key].advisory); err != nil {
 			return err
-		}
-		if w.outcomes.persisted == persisted { // skipped again, which is counted
-			w.outcomes.skipped--
-			if refused.skipped == 0 {
-				delete(w.outcomes.lastSkipped, key)
-			}
-			continue
-		}
-		w.outcomes.skipped -= refused.skipped
-		if refused.skipped == 0 {
-			w.outcomes.persisted--
-		}
-		if refused.displaced && !restored[key.id] {
-			w.outcomes.displaced--
-			restored[key.id] = true
 		}
 	}
 	return nil

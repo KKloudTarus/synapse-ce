@@ -34,26 +34,30 @@ func (m *AdvisoryMaterializer) AdvisoryDocumentRecords(ctx context.Context, sour
 			SELECT record_id, advisory, withheld, CASE WHEN jsonb_typeof(advisory->'Documents')='array' THEN advisory->'Documents' END AS documents
 			FROM stored OFFSET 0
 		)
-		SELECT part->>'Document', record_id, coalesce(part->>'Released', ''), coalesce(part->'SignatureVerified'='true', false)
+		SELECT part->>'Document', record_id, coalesce(part->>'Released', ''), coalesce(part->'SignatureVerified'='true', false),
+			NOT (withheld OR EXISTS (
+				SELECT 1 FROM jsonb_each(contribution) field
+				WHERE field.key NOT IN ('ID', 'Documents', 'WithheldConflicts')
+				AND field.value NOT IN ('null', '""', '0', 'false', '[]', '{}')))
 		FROM described
 		CROSS JOIN LATERAL jsonb_array_elements(documents) part
 		CROSS JOIN LATERAL (SELECT CASE
 			WHEN jsonb_typeof(part->'Advisory')='object' THEN part->'Advisory'
 			WHEN part ? 'Advisory' THEN NULL
 			WHEN jsonb_array_length(documents)=1 THEN advisory END AS contribution OFFSET 0) contributed
-		WHERE part->>'Document' <> '' AND (withheld OR EXISTS (
-			SELECT 1 FROM jsonb_each(contribution) field
-			WHERE field.key NOT IN ('ID', 'Documents', 'WithheldConflicts')
-			AND field.value NOT IN ('null', '""', '0', 'false', '[]', '{}')))`, sourceID)
+		WHERE part->>'Document' <> '' AND (withheld OR contribution IS NOT NULL)`, sourceID)
 	if err != nil {
 		return nil, fmt.Errorf("list advisory document records: %w", err)
 	}
 	var document, recordID, released string
-	var verified bool
-	if _, err := pgx.ForEachRow(rows, []any{&document, &recordID, &released, &verified}, func() error {
-		record := advisory.DocumentRecord{ID: recordID, Verified: verified}
+	var verified, retracted bool
+	if _, err := pgx.ForEachRow(rows, []any{&document, &recordID, &released, &verified, &retracted}, func() error {
+		record := advisory.DocumentRecord{ID: recordID, Verified: verified, Retracted: retracted}
 		if at, err := time.Parse(time.RFC3339Nano, released); err == nil { // otherwise the date is unknown
 			record.Released = at.UTC()
+		}
+		if retracted && (!verified || record.Released.IsZero()) {
+			return nil
 		}
 		records[document] = append(records[document], record)
 		return nil

@@ -119,6 +119,11 @@ func clearWithheldDocuments(ctx context.Context, tx pgx.Tx, records []advisory.O
 		if !found {
 			continue
 		}
+		// Check under the existing withheld lock. A stale omission rolls back
+		// the entire transaction, including the tentative canonical revision.
+		if stored.Advisory.BlocksOmission(record.Observation.Advisory, true) {
+			return advisory.ErrStaleDocument
+		}
 		rest, left := stored.WithoutDocument(record.Observation.Advisory.Document)
 		if !left {
 			whole = append(whole, record)

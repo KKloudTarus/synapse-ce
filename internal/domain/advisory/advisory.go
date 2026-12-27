@@ -56,6 +56,7 @@ type Advisory struct {
 	// source. See JoinDocuments. DocumentReleased is when the revision that was read was released, zero if unknown.
 	Document          string             `json:"-"`
 	DocumentReleased  time.Time          `json:"-"`
+	DocumentOmission  bool               `json:"-"` // A complete revision omitted this ID. Check the release again under the record lock.
 	Documents         []DocumentAdvisory `json:"Documents,omitempty"`
 	WithheldConflicts []DocumentConflict `json:",omitempty"`
 }

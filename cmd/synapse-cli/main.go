@@ -1664,12 +1664,12 @@ func syncAdvisories(args []string) error {
 			return fmt.Errorf("load CSAF document records: %w", err)
 		}
 		csafFeed.SetDocumentRecords(previous)
-		csafFeed.OnInert(func(ctx context.Context, id, document string) error {
-			if err := writer.RetractDocument(ctx, id, document); err != nil {
-				return err
+		csafFeed.OnInertWithRelease(func(ctx context.Context, id, document string, omittedAt time.Time) (bool, error) {
+			applied, err := writer.RetractDocumentAt(ctx, id, document, omittedAt)
+			if applied {
+				outcomes.recordRetraction(id, document)
 			}
-			outcomes.recordRetraction(id, document)
-			return nil
+			return applied, err
 		})
 	}
 	recorder := outcomeRecordingWriter{inner: writer, outcomes: outcomes}

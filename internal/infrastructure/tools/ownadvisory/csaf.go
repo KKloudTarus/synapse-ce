@@ -206,15 +206,12 @@ func (d csafDocument) identity() (string, error) {
 	return identity, nil
 }
 
-// maxCSAFClockSkew is how far the clock of a publisher can be ahead.
-const maxCSAFClockSkew = 24 * time.Hour
-
 // released returns when the revision was released, which orders it among the revisions of its document. It is zero if the
 // date is missing or invalid. A date in the future also counts as unknown, because no later correction would be newer.
 func (d csafDocument) released(now time.Time) time.Time {
 	released, err := time.Parse(time.RFC3339, strings.TrimSpace(d.Tracking.CurrentReleaseDate))
-	released = released.UTC().Truncate(time.Second)
-	if err != nil || released.Year() < 1970 || released.After(now.Add(maxCSAFClockSkew)) {
+	released = released.UTC()
+	if err != nil || released.Year() < 1970 || released.After(now) {
 		return time.Time{}
 	}
 	return released

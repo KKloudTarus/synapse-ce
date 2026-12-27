@@ -27,20 +27,24 @@ func NewCSAFRevisions(previous advisory.DocumentRecords) *CSAFRevisions {
 	return &CSAFRevisions{records: previous, partial: make(map[string]map[string][]advisory.DocumentRecord), complete: make(map[string]time.Time), read: make(map[[2]string]time.Time)}
 }
 
+// OmissionRelease returns the release of the complete revision that produced
+// the omissions returned by Prepare.
+func (r *CSAFRevisions) OmissionRelease(document string) time.Time { return r.complete[document] }
+
 // Records returns the contributions after the revisions that were read.
 func (r *CSAFRevisions) Records() advisory.DocumentRecords {
 	for document, keys := range r.partial {
-		r.records[document] = flattenRecords(keys, func(string, advisory.DocumentRecord) bool { return true })
+		r.records[document] = flattenRecords(keys, func(string, *advisory.DocumentRecord) bool { return true })
 	}
 	return r.records
 }
 
-func flattenRecords(keys map[string][]advisory.DocumentRecord, keep func(id string, record advisory.DocumentRecord) bool) []advisory.DocumentRecord {
+func flattenRecords(keys map[string][]advisory.DocumentRecord, keep func(id string, record *advisory.DocumentRecord) bool) []advisory.DocumentRecord {
 	out := make([]advisory.DocumentRecord, 0, len(keys))
 	for id, group := range keys {
-		for _, record := range group {
-			if keep(id, record) {
-				out = append(out, record)
+		for i := range group {
+			if keep(id, &group[i]) {
+				out = append(out, group[i])
 			}
 		}
 	}
@@ -59,6 +63,13 @@ func flattenRecords(keys map[string][]advisory.DocumentRecord, keep func(id stri
 // could date it ahead and keep the next revisions out, so the stored date alone
 // does not refuse one.
 func (r *CSAFRevisions) Prepare(data []byte, items []advisory.Advisory) (listed []advisory.Advisory, document string, omitted []string) {
+	return r.PrepareRevision(data, items, false)
+}
+
+// PrepareRevision also retains the release of a verified omission for a
+// previously known CVE. A later signed omission advances that date so stale
+// listings cannot restore a retracted package after a restart.
+func (r *CSAFRevisions) PrepareRevision(data []byte, items []advisory.Advisory, verified bool) (listed []advisory.Advisory, document string, omitted []string) {
 	var revision struct {
 		Document        csafDocument `json:"document"`
 		Vulnerabilities []struct {
@@ -73,6 +84,11 @@ func (r *CSAFRevisions) Prepare(data []byte, items []advisory.Advisory) (listed 
 		return items, "", nil
 	}
 	released := revision.Document.released(time.Now())
+	// An empty repeat cannot retract anything else. Avoid rebuilding the
+	// complete set of signed retractions for each copy in an archive.
+	if len(revision.Vulnerabilities) == 0 && !released.IsZero() && !released.After(r.complete[document]) && r.partial[document] == nil {
+		return nil, document, nil
+	}
 	// Reuse the index while receiving partial revisions. Scanning all prior
 	// IDs on each fragment would make a long series of fragments quadratic.
 	keys := r.partial[document]
@@ -113,6 +129,9 @@ func (r *CSAFRevisions) Prepare(data []byte, items []advisory.Advisory) (listed 
 		// preserves the last accepted contribution in that case.
 		for i := range keys[id] {
 			key := &keys[id][i]
+			if key.Retracted && (outdated || !released.After(key.Released)) {
+				continue
+			}
 			if superseded || !released.IsZero() && key.Verified && key.Released.After(released) {
 				continue
 			}
@@ -120,6 +139,7 @@ func (r *CSAFRevisions) Prepare(data []byte, items []advisory.Advisory) (listed 
 			if released.IsZero() || released.After(key.Released) {
 				key.Released, key.Verified = released, false
 			}
+			key.Retracted = false
 			item.ID = key.ID
 			listed = append(listed, item)
 		}
@@ -137,12 +157,15 @@ func (r *CSAFRevisions) Prepare(data []byte, items []advisory.Advisory) (listed 
 	}
 	delete(r.partial, document)
 	r.complete[document] = released
-	r.records[document] = flattenRecords(keys, func(id string, record advisory.DocumentRecord) bool {
-		if seen[id] || record.Released.IsZero() || !released.After(record.Released) {
+	r.records[document] = flattenRecords(keys, func(id string, record *advisory.DocumentRecord) bool {
+		if seen[id] || record.Released.IsZero() || !released.After(record.Released) || (record.Retracted && !verified) {
 			return true
 		}
 		omitted = append(omitted, record.ID)
-		return false
+		if verified {
+			record.Released, record.Verified, record.Retracted = released, true, true
+		}
+		return verified
 	})
 	slices.Sort(omitted)
 	return listed, document, omitted

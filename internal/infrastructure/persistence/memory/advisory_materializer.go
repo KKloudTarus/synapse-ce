@@ -402,6 +402,10 @@ func (m *AdvisoryMaterializer) materializeLocked(tenantID shared.ID, records []a
 		if !snapshot && record.Observation.Advisory.Document != "" { // a snapshot already has every document
 			sourceID, recordID := record.Observation.SourceID, record.Observation.RecordID
 			stored := m.observations[recordKey(sourceID, recordID, m.current[sourceID+"\x00"+recordID])]
+			incoming := record.Observation.Advisory
+			if incoming.DocumentOmission && (stored.Observation.Advisory.BlocksOmission(incoming, false) || m.withheld[[2]string{sourceID, recordID}].Advisory.BlocksOmission(incoming, true)) {
+				return advisory.MaterializationResult{}, advisory.ErrStaleDocument
+			}
 			record.Observation = advisory.JoinObservation(stored.Observation, record.Observation)
 		}
 		if err := m.replaceCurrentObservation(record); err != nil {

@@ -1339,6 +1339,30 @@ func joinStoredDocuments(ctx context.Context, tx pgx.Tx, record advisory.Observa
 			return advisory.ObservationRecord{}, fmt.Errorf("decode current observation %s: %w", record.Observation.RecordID, err)
 		}
 	}
+	if stored.Advisory.BlocksOmission(record.Observation.Advisory, false) {
+		return advisory.ObservationRecord{}, advisory.ErrStaleDocument
+	}
+	// An explicit inert listing or a concurrent import can already have
+	// emptied this document. Only signed omissions advance an empty watermark.
+	// A withheld contribution still needs clearing even if the accepted one
+	// is gone. Its release is rechecked under lock by clearWithheldDocuments.
+	if incoming := record.Observation.Advisory; incoming.DocumentOmission && !record.Observation.SignatureVerified {
+		current := make(advisory.DocumentRecords)
+		current.Add(record.Observation.RecordID, stored.Advisory, false)
+		entries := current[incoming.Document]
+		if len(entries) == 0 || entries[0].Retracted {
+			var held bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM advisory_withheld_records
+ WHERE source_id=$1 AND record_id=$2
+ AND data->'Documents' @> jsonb_build_array(jsonb_build_object('Document',$3::text)))`,
+				record.Observation.SourceID, record.Observation.RecordID, incoming.Document).Scan(&held); err != nil {
+				return advisory.ObservationRecord{}, fmt.Errorf("check withheld document contribution: %w", err)
+			}
+			if !held {
+				return advisory.ObservationRecord{}, advisory.ErrStaleDocument
+			}
+		}
+	}
 	record.Observation = advisory.JoinObservation(stored, record.Observation)
 	return record, nil
 }
