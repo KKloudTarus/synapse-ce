@@ -1323,6 +1323,9 @@ func joinStoredDocuments(ctx context.Context, tx pgx.Tx, record advisory.Observa
 	if record.Observation.Advisory.Document == "" {
 		return record, nil
 	}
+	if err := lockObservationsForWrite(ctx, tx); err != nil {
+		return advisory.ObservationRecord{}, err
+	}
 	var stored advisory.Observation
 	var payload []byte
 	err := tx.QueryRow(ctx, `SELECT normalized_payload FROM advisory_observations WHERE source_id=$1 AND record_id=$2 AND is_current FOR UPDATE`,
@@ -1338,6 +1341,15 @@ func joinStoredDocuments(ctx context.Context, tx pgx.Tx, record advisory.Observa
 	}
 	record.Observation = advisory.JoinObservation(stored, record.Observation)
 	return record, nil
+}
+
+// lockObservationsForWrite takes the table lock of a later write before a row lock. A snapshot holds a stronger table lock
+// while it writes the rows, so a row lock taken first would leave both waiting for each other.
+func lockObservationsForWrite(ctx context.Context, tx pgx.Tx) error {
+	if _, err := tx.Exec(ctx, `LOCK TABLE advisory_observations IN ROW EXCLUSIVE MODE`); err != nil {
+		return fmt.Errorf("lock advisory observations: %w", err)
+	}
+	return nil
 }
 
 func observationID(sourceID, recordID, hash string) string {

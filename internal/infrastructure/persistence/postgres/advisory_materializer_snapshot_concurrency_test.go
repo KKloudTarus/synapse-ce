@@ -18,6 +18,12 @@ import (
 )
 
 func TestAdvisoryMaterializerPostgresSnapshotLockSerializesLaterMaterialize(t *testing.T) {
+	for _, document := range []string{"", "RHSA-1"} {
+		t.Run("document "+document, func(t *testing.T) { testSnapshotLockSerializesLaterMaterialize(t, document) })
+	}
+}
+
+func testSnapshotLockSerializesLaterMaterialize(t *testing.T, document string) {
 	fixture := newAdvisorySnapshotPostgresFixture(t)
 	ctx := fixture.ctx
 	advisoryID := fixture.advisoryID()
@@ -42,6 +48,7 @@ func TestAdvisoryMaterializerPostgresSnapshotLockSerializesLaterMaterialize(t *t
 
 	ordinary := initial
 	ordinary.Observation.Advisory.Summary = "ordinary"
+	ordinary.Observation.Advisory.Document = document
 	ordinaryDone := make(chan error, 1)
 	go func() {
 		_, err := fixture.materializer.Materialize(ctx, []advisory.ObservationRecord{ordinary})
