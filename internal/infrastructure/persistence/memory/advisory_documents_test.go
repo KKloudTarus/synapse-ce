@@ -96,6 +96,9 @@ func TestAcceptedDocumentLeavesOthersWithheldInMemory(t *testing.T) {
 	check("another document accepted", map[string]int{"Red Hat:9.9": 1, "Red Hat:10.3": 1})
 	accept(csafDocumentRecord("RHSA-1", "CVE-2099-0001", "Red Hat:9.9"))
 	check("one of them accepted", map[string]int{"Red Hat:9.9": 0, "Red Hat:10.3": 1})
+	if got, err := m.WithheldAdvisories(ctx, []ports.AdvisoryPackageKey{{Ecosystem: "Red Hat:10.3", Package: "kernel"}}); err != nil || len(got) != 1 || !slices.Equal(got[0].Identities, []string{"CVE-2099-0001", "CVE-2099-0003"}) {
+		t.Errorf("after accepting RHSA-1: %+v, err=%v", got, err)
+	}
 	accept(csafDocumentRecord("RHSA-2", "CVE-2099-0001", "Red Hat:10.3"))
 	check("both accepted", map[string]int{"Red Hat:9.9": 0, "Red Hat:10.3": 0})
 }

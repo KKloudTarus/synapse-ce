@@ -3,7 +3,6 @@ package memory
 import (
 	"context"
 	"fmt"
-	"slices"
 	"sort"
 	"strings"
 
@@ -38,14 +37,7 @@ func (m *AdvisoryMaterializer) putWithheldLocked(withheld ports.WithheldAdvisory
 		m.withheld = map[[2]string]ports.WithheldAdvisory{}
 	}
 	key := [2]string{withheld.SourceID, withheld.RecordID}
-	stored := m.withheld[key]
-	withheld.Advisory = advisory.JoinDocuments(stored.Advisory, withheld.Advisory)
-	if len(withheld.Advisory.Documents) > 1 {
-		withheld.Identities = append(append([]string(nil), withheld.Identities...), stored.Identities...)
-		sort.Strings(withheld.Identities)
-		withheld.Identities = slices.Compact(withheld.Identities)
-	}
-	m.withheld[key] = withheld
+	m.withheld[key] = m.withheld[key].JoinDocuments(withheld)
 }
 
 // clearWithheldLocked ends the withheld state of accepted records. Outside a snapshot the entry stays while another
@@ -55,9 +47,8 @@ func (m *AdvisoryMaterializer) clearWithheldLocked(records []advisory.Observatio
 		key := [2]string{record.Observation.SourceID, record.Observation.RecordID}
 		stored := m.withheld[key]
 		if document := record.Observation.Advisory.Document; document != "" && !snapshot {
-			if rest, left := stored.Advisory.WithoutDocument(document); left {
-				stored.Advisory = rest
-				m.withheld[key] = stored
+			if rest, left := stored.WithoutDocument(document); left {
+				m.withheld[key] = rest
 				continue
 			}
 		}

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"sort"
 	"strings"
 
@@ -49,7 +48,7 @@ func recordWithheldAdvisoryTx(ctx context.Context, tx pgx.Tx, normalized ports.W
 		if err != nil {
 			return err
 		}
-		normalized = joinWithheld(stored, normalized)
+		normalized = stored.JoinDocuments(normalized)
 	}
 	return replaceWithheldAdvisory(ctx, tx, normalized)
 }
@@ -75,18 +74,6 @@ func loadWithheldAdvisory(ctx context.Context, tx pgx.Tx, sourceID, recordID str
 		return ports.WithheldAdvisory{}, false, fmt.Errorf("decode withheld advisory %s: %w", recordID, err)
 	}
 	return stored, true, nil
-}
-
-// joinWithheld adds a withheld document to the stored entry of its record. The entry keeps the identities of every
-// conflict as long as another document is in it.
-func joinWithheld(stored, incoming ports.WithheldAdvisory) ports.WithheldAdvisory {
-	incoming.Advisory = advisory.JoinDocuments(stored.Advisory, incoming.Advisory)
-	if len(incoming.Advisory.Documents) > 1 {
-		incoming.Identities = append(append([]string(nil), incoming.Identities...), stored.Identities...)
-		sort.Strings(incoming.Identities)
-		incoming.Identities = slices.Compact(incoming.Identities)
-	}
-	return incoming
 }
 
 func replaceWithheldAdvisory(ctx context.Context, tx pgx.Tx, normalized ports.WithheldAdvisory) error {
@@ -128,13 +115,12 @@ func clearWithheldDocuments(ctx context.Context, tx pgx.Tx, records []advisory.O
 		if !found {
 			continue
 		}
-		rest, left := stored.Advisory.WithoutDocument(record.Observation.Advisory.Document)
+		rest, left := stored.WithoutDocument(record.Observation.Advisory.Document)
 		if !left {
 			whole = append(whole, record)
 			continue
 		}
-		stored.Advisory = rest
-		if err := replaceWithheldAdvisory(ctx, tx, stored); err != nil {
+		if err := replaceWithheldAdvisory(ctx, tx, rest); err != nil {
 			return err
 		}
 	}

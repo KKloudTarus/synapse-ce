@@ -78,6 +78,22 @@ func (o *advisoryOutcomes) record(a advisory.Advisory, skipped bool) {
 	}
 }
 
+// A successful retraction ends the current contribution and its conflict, but
+// is not a delivery. Keep the totals for the revisions already delivered.
+func (o *advisoryOutcomes) recordRetraction(id, document string) {
+	if o.pendingDisplaced != nil {
+		o.recordDisplacement(o.pendingDisplaced)
+		o.pendingDisplaced = nil
+	}
+	if o.pendingSkip {
+		o.pendingSkip = false
+		return
+	}
+	key := documentAdvisory{id: id, document: document}
+	delete(o.accepted, key)
+	delete(o.lastSkipped, key)
+}
+
 // finalSkipped counts the advisories of a document whose last delivered revision was skipped, split by whether an
 // earlier revision of the same one was persisted in this run and remains current or none remains current. It reports zero for a
 // recorder that does not track ids.

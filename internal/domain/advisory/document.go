@@ -10,6 +10,14 @@ type DocumentAdvisory struct {
 	Advisory          *Advisory `json:",omitempty"`
 }
 
+// DocumentConflict keeps the evidence of one withholding decision once,
+// shared by the documents still subject to it. Accepted records omit it.
+type DocumentConflict struct {
+	Documents  []string
+	Reason     string
+	Identities []string
+}
+
 // contributions returns the parts of an advisory by document, each with its advisory. An advisory that was just read
 // is its own only part. An advisory of a feed without documents has none.
 func (a Advisory) contributions() []DocumentAdvisory {
@@ -21,7 +29,7 @@ func (a Advisory) contributions() []DocumentAdvisory {
 	for _, part := range documents {
 		if part.Advisory == nil {
 			whole := a
-			whole.Document, whole.Documents = "", nil
+			whole.Document, whole.Documents, whole.WithheldConflicts = "", nil, nil
 			part.Advisory = &whole
 		}
 		parts = append(parts, part)
@@ -96,7 +104,9 @@ func (a Advisory) WithoutDocument(document string) (Advisory, bool) {
 func combineDocuments(id string, parts []DocumentAdvisory) Advisory {
 	if len(parts) == 1 {
 		out := *parts[0].Advisory
-		out.Documents = []DocumentAdvisory{{Document: parts[0].Document, SignatureVerified: parts[0].SignatureVerified}}
+		part := parts[0]
+		part.Advisory = nil
+		out.Documents = []DocumentAdvisory{part}
 		return out
 	}
 	sort.Slice(parts, func(i, j int) bool { return parts[i].Document < parts[j].Document })

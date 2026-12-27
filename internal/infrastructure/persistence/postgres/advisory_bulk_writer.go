@@ -138,14 +138,17 @@ func (w *MaterializingAdvisoryWriter) Upsert(ctx context.Context, a advisory.Adv
 }
 
 // RetractDocument empties what a document contributed to an advisory, for a revision that no longer has a package the
-// catalog can match. It writes nothing if the document contributed nothing.
+// catalog can match. A pre-upgrade record has no Documents field, so the first
+// revision replaces it even when inert. Otherwise skip unrelated documents.
 func (w *MaterializingAdvisoryWriter) RetractDocument(ctx context.Context, id, document string) error {
 	var contributed bool
 	if err := w.materializer.pool.QueryRow(ctx, `SELECT
 		EXISTS(SELECT 1 FROM advisory_observations WHERE source_id=$1 AND record_id=$2 AND is_current
-			AND normalized_payload->'Advisory'->'Documents' @> jsonb_build_array(jsonb_build_object('Document',$3::text)))
+			AND (normalized_payload->'Advisory'->'Documents' IS NULL
+				OR normalized_payload->'Advisory'->'Documents' @> jsonb_build_array(jsonb_build_object('Document',$3::text))))
 		OR EXISTS(SELECT 1 FROM advisory_withheld_records WHERE source_id=$1 AND record_id=$2
-			AND data->'Documents' @> jsonb_build_array(jsonb_build_object('Document',$3::text)))`,
+			AND (data->'Documents' IS NULL
+				OR data->'Documents' @> jsonb_build_array(jsonb_build_object('Document',$3::text))))`,
 		w.sourceID, id, document).Scan(&contributed); err != nil {
 		return fmt.Errorf("find contribution to advisory %s: %w", id, err)
 	}

@@ -2,6 +2,8 @@ package ports
 
 import (
 	"context"
+	"slices"
+	"strings"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/advisory"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
@@ -23,6 +25,74 @@ type WithheldAdvisory struct {
 	Reason     string
 	Identities []string
 	Advisory   advisory.Advisory
+}
+
+// JoinDocuments replaces only the incoming contributions of the same source
+// record. A displacement with multiple documents has one conflict for all of them.
+func (w WithheldAdvisory) JoinDocuments(incoming WithheldAdvisory) WithheldAdvisory {
+	next := incoming.Advisory
+	conflict := advisory.DocumentConflict{Reason: incoming.Reason, Identities: incoming.Identities}
+	for _, part := range next.Documents {
+		conflict.Documents = append(conflict.Documents, part.Document)
+	}
+	if len(conflict.Documents) == 0 {
+		if next.Document == "" {
+			return incoming
+		}
+		conflict.Documents = []string{next.Document}
+	}
+	slices.Sort(conflict.Documents)
+	incoming.Advisory = advisory.JoinDocuments(w.Advisory, next)
+	groups := w.remainingConflicts(conflict.Documents)
+	incoming.Advisory.WithheldConflicts = append(groups, conflict)
+	return incoming.summarizeConflicts()
+}
+
+// remainingConflicts removes replaced or accepted documents without changing
+// the stored slices. Other members keep the evidence of the original decision.
+func (w WithheldAdvisory) remainingConflicts(documents []string) []advisory.DocumentConflict {
+	remove := make(map[string]bool, len(documents))
+	for _, name := range documents {
+		remove[name] = true
+	}
+	var groups []advisory.DocumentConflict
+	for _, group := range w.Advisory.WithheldConflicts {
+		group.Documents = slices.DeleteFunc(slices.Clone(group.Documents), func(name string) bool { return remove[name] })
+		if len(group.Documents) > 0 {
+			groups = append(groups, group)
+		}
+	}
+	return groups
+}
+
+// WithoutDocument clears the resolved document and reports whether others remain withheld.
+func (w WithheldAdvisory) WithoutDocument(document string) (WithheldAdvisory, bool) {
+	rest, left := w.Advisory.WithoutDocument(document)
+	if !left {
+		return WithheldAdvisory{}, false
+	}
+	rest.WithheldConflicts = w.remainingConflicts([]string{document})
+	w.Advisory = rest
+	return w.summarizeConflicts(), true
+}
+
+// Aggregate only the remaining conflicts in a stable order, including
+// identities supplied by the materializer that need not be advisory aliases.
+func (w WithheldAdvisory) summarizeConflicts() WithheldAdvisory {
+	var reasons []string
+	ids := []string{}
+	slices.SortFunc(w.Advisory.WithheldConflicts, func(a, b advisory.DocumentConflict) int {
+		return strings.Compare(a.Documents[0], b.Documents[0])
+	})
+	for _, conflict := range w.Advisory.WithheldConflicts {
+		reasons = append(reasons, conflict.Reason)
+		ids = append(ids, conflict.Identities...)
+	}
+	slices.Sort(reasons)
+	slices.Sort(ids)
+	w.Reason = strings.Join(slices.Compact(reasons), ", ")
+	w.Identities = slices.Compact(ids)
+	return w
 }
 
 // AdvisoryWithheldRecorder is an OPTIONAL capability of an advisory materializer: it keeps a record the

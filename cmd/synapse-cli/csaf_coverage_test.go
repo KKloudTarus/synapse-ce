@@ -289,3 +289,41 @@ func TestAdvisoryImportErrorStaysOnItsLine(t *testing.T) {
 		t.Errorf("the error does not name the record: %q", stderr)
 	}
 }
+
+func TestCSAFInertRevisionClearsCurrentOutcome(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the CLI")
+	}
+	dsn := offlineScanDSN(t)
+	bin := buildCLI(t)
+	const accepted = `{"document":{"publisher":{"namespace":"https://vendor.example"},"tracking":{"id":"DOC-1"}},
+	"product_tree":{"full_product_names":[{"product_id":"p","product_identification_helper":{"purl":"pkg:npm/fixture-alpha@1.0.0"}}]},
+	"vulnerabilities":[{"cve":"CVE-2099-1000","product_status":{"known_affected":["p"]}}]}`
+	conflict := strings.Replace(accepted, `"product_status"`, `"ids":[{"text":"CVE-2099-1001"}],"product_status"`, 1)
+	inert := strings.Replace(accepted, "known_affected", "known_not_affected", 1)
+	for _, tc := range []struct {
+		name          string
+		second, third string
+		finalSkipped  bool
+	}{
+		{"conflict before retraction", conflict, inert, false},
+		{"conflict after retraction", inert, conflict, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for i, doc := range []string{accepted, tc.second, tc.third} {
+				if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("%d.json", i)), []byte(doc), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			stdout, stderr := runWithheldCLI(t, bin, t.TempDir(), dsn, 0, "sync-advisories", "--csaf", dir)
+			if !strings.Contains(stdout, "persisted 1 records and skipped 1 as conflicting") || !strings.Contains(stdout, "status: partial") {
+				t.Fatalf("wrong totals: %s %s", stdout, stderr)
+			}
+			if strings.Contains(stdout, "the last delivered revision was skipped") != tc.finalSkipped ||
+				tc.finalSkipped && !strings.Contains(stdout, "0 keep an earlier revision accepted in this run, 1 have no earlier revision remaining current") {
+				t.Fatalf("wrong final revision: %s", stdout)
+			}
+		})
+	}
+}

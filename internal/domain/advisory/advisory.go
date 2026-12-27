@@ -54,8 +54,9 @@ type Advisory struct {
 	// Document names the source document this advisory was read from, for a feed in which several documents
 	// describe one id. It is not stored. Documents is what each of them contributed to the stored record of the
 	// source. See JoinDocuments.
-	Document  string             `json:"-"`
-	Documents []DocumentAdvisory `json:"Documents,omitempty"`
+	Document          string             `json:"-"`
+	Documents         []DocumentAdvisory `json:"Documents,omitempty"`
+	WithheldConflicts []DocumentConflict `json:",omitempty"`
 }
 
 type CPEMatch struct {

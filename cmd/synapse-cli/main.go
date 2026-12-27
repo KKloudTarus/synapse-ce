@@ -1656,7 +1656,13 @@ func syncAdvisories(args []string) error {
 		return fmt.Errorf("prepare bulk advisory source: %w", err)
 	}
 	if isCSAF {
-		csafFeed.OnInert(writer.RetractDocument)
+		csafFeed.OnInert(func(ctx context.Context, id, document string) error {
+			if err := writer.RetractDocument(ctx, id, document); err != nil {
+				return err
+			}
+			outcomes.recordRetraction(id, document)
+			return nil
+		})
 	}
 	ingest, err := advisoryingest.NewService(feed, outcomeRecordingWriter{inner: writer, outcomes: outcomes})
 	if err != nil {

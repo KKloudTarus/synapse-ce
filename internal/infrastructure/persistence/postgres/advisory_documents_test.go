@@ -239,3 +239,57 @@ func TestJoinedObservationSignature(t *testing.T) {
 		}
 	}
 }
+
+// A pre-upgrade record has no document identity. The first revision replaces
+// its contribution even if the revision no longer names a matchable package.
+func TestRetractDocumentAfterUpgrade(t *testing.T) {
+	for _, tc := range []struct {
+		name, document string
+		withheld       bool
+		want           int
+	}{
+		{"legacy accepted", "", false, 0},
+		{"legacy withheld", "", true, 0},
+		{"another accepted document", "RHSA-2", false, 1},
+		{"another withheld document", "RHSA-2", true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool, suffix := withheldTestPool(t)
+			ctx := context.Background()
+			pkg, cve, source := "kernel-"+suffix, documentCVE(suffix), "upgrade-"+suffix
+			t.Cleanup(func() { _, _ = pool.Exec(context.Background(), "DELETE FROM advisories WHERE id=$1", cve) })
+			writer, err := NewMaterializingAdvisoryWriter(ctx, pool, source, "feed", "csaf", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const ecosystem = "Red Hat:8.8"
+			repo := NewAdvisoryRepository(pool)
+			check := func(want int) {
+				t.Helper()
+				matches, err := repo.ByPackage(ctx, ecosystem, pkg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				held, err := repo.WithheldAdvisories(ctx, []ports.AdvisoryPackageKey{{Ecosystem: ecosystem, Package: pkg}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(matches)+len(held) != want || tc.withheld && len(matches) > 0 || !tc.withheld && len(held) > 0 {
+					t.Fatalf("matchable=%d withheld=%d, want %d (withheld=%t)", len(matches), len(held), want, tc.withheld)
+				}
+			}
+			a := documentAdvisory(tc.document, cve, ecosystem, pkg)
+			if tc.withheld {
+				a.Aliases = []string{"CVE-2098-0002"}
+			}
+			if err := writer.Upsert(ctx, a); err != nil {
+				t.Fatal(err)
+			}
+			check(1)
+			if err := writer.RetractDocument(ctx, cve, "RHSA-1"); err != nil {
+				t.Fatal(err)
+			}
+			check(tc.want)
+		})
+	}
+}
