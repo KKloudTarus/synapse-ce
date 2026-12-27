@@ -47,11 +47,17 @@ unconfirmed. The DAST tab does not display support or confirmation yet.
 The helper never stores a `Strict-Transport-Security` or `Set-Cookie` value. It stores a state
 instead:
 
-- `Strict-Transport-Security: valid`, `disabled` (`max-age=0`) or `malformed` (no numeric
-  `max-age`, or a repeated directive), one entry per header line.
+- `Strict-Transport-Security: valid`, `disabled` (`max-age=0`), `malformed` (no numeric `max-age`, a
+  repeated directive, or `includeSubDomains` with a value) or `conflicting` when valid headers in
+  one response disagree on `max-age` or a directive, one entry per header line.
 - `Set-Cookie: secure;httponly;samesite=<class>`, keeping only the attributes present. The class is
   `strict`, `lax`, `none`, `invalid`, or `conflicting` when the cookie repeats `SameSite` with
-  different values. The cookie name, its value and every other attribute are dropped.
+  different values. A value without a non-empty cookie name and `=` pair is `malformed`, and a
+  `;conflicting` token is appended when the same cookie name is set more than once in one response
+  with different attributes. The cookie name, its value and every other attribute are dropped.
+
+A bare header name, `[REDACTED]` or any other token outside this vocabulary is recorded as
+`unassessable` so a removed or unreadable header is not read as a weak or working policy.
 
 A completed scan returns `policy_status` and seals the same list as `dast_policy_status`
 evidence. Each entry names an endpoint (query string, fragment and user info removed) and gives
@@ -302,9 +308,10 @@ Each guard below is enforced in code and covered by a test.
   `?<token>`, stays visible in evidence.
 - **Verifier probe evidence.** The sealed result of a runtime verification probe keeps the status, the
   body hash and whether the approved marker matched. A `GET` body is recorded only as `[REDACTED]`. A
-  `HEAD` response keeps the header names; `Strict-Transport-Security` is reduced to `valid`, `disabled`
-  or `malformed`, `Set-Cookie` to its `Secure`, `HttpOnly` and `SameSite` state, and every other value is
-  `[REDACTED]`. Records sealed earlier are not rewritten.
+  `HEAD` response keeps the header names; `Strict-Transport-Security` is reduced to `valid`, `disabled`,
+  `malformed` or `conflicting`, `Set-Cookie` to its `Secure`, `HttpOnly` and `SameSite` state with
+  `malformed` or `;conflicting` markers, and every other value is `[REDACTED]`. Records sealed earlier
+  are not rewritten.
 - **Evidence.** Each proof is sealed as `dast_active_proof` by `system:dast-engine`, and the active
   summary as `dast_active_proofs` by the approver. Both enter the engagement's hash-chained evidence.
 - **Judgments.** Each sealed proof becomes a proposed `CapDAST` judgment from `system:dast-engine`.
