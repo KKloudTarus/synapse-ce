@@ -101,6 +101,24 @@ func (r *CSAFRevisions) PrepareRevision(data []byte, items []advisory.Advisory, 
 				keys[id] = append(keys[id], stored)
 			}
 		}
+		// A legacy spelling is a separate storage key, but a signed date
+		// applies to every spelling of the same CVE in this document.
+		for _, group := range keys {
+			if len(group) < 2 {
+				continue
+			}
+			var signed time.Time
+			for _, key := range group {
+				if at := key.SignedRelease(); at.After(signed) {
+					signed = at
+				}
+			}
+			for i := range group {
+				if signed.After(group[i].SignedRelease()) {
+					group[i].SignedBefore = signed
+				}
+			}
+		}
 	}
 	// Without a publisher, another document can have the same tracking ID.
 	complete := !released.IsZero() && strings.TrimSpace(revision.Document.Publisher.Namespace) != "" &&
@@ -134,8 +152,17 @@ func (r *CSAFRevisions) PrepareRevision(data []byte, items []advisory.Advisory, 
 			if key.Retracted && (outdated || !released.After(key.Released)) {
 				continue
 			}
-			if superseded || !released.IsZero() && key.Verified && key.Released.After(released) {
+			if superseded || !released.IsZero() && key.Outdates(released) {
 				continue
+			}
+			// The previous signed date may exist only in a withheld row
+			// that this listing clears. Keep it even if the new signature
+			// verifies but the release date is unknown.
+			if !verified || released.IsZero() {
+				key.SignedBefore = key.SignedRelease()
+				if !key.SignedBefore.IsZero() {
+					item.Documents = []advisory.DocumentAdvisory{{Document: document, Released: released, SignatureVerified: verified, SignedBefore: key.SignedBefore}}
+				}
 			}
 			// Match JoinDocuments: a verified listing supersedes a later unsigned date.
 			if verified || released.IsZero() || released.After(key.Released) {
@@ -160,7 +187,7 @@ func (r *CSAFRevisions) PrepareRevision(data []byte, items []advisory.Advisory, 
 	delete(r.partial, document)
 	r.complete[document] = released
 	r.records[document] = flattenRecords(keys, func(id string, record *advisory.DocumentRecord) bool {
-		if seen[id] || record.Released.IsZero() || !released.After(record.Released) || (record.Retracted && !verified) {
+		if seen[id] || !record.AllowsOmission(released) || (record.Retracted && !verified) {
 			return true
 		}
 		omitted = append(omitted, record.ID)

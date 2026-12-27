@@ -41,6 +41,12 @@ func (d DisplacedObservation) Contributions() []DocumentAdvisory {
 	for i, part := range parts {
 		delivered := *part.Advisory
 		delivered.ID, delivered.Document, delivered.DocumentReleased = d.RecordID, part.Document, part.Released
+		// A retry delivers the advisory alone. Carry the earlier signed date
+		// without marking the current unsigned revision as verified.
+		if !part.SignedBefore.IsZero() {
+			part.Advisory = nil
+			delivered.Documents = []DocumentAdvisory{part}
+		}
 		parts[i].Advisory = &delivered
 	}
 	return parts

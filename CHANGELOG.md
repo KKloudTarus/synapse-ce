@@ -331,6 +331,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A vulnerability sync no longer asks for a review of a revision that was replaced (#2679).** A CSAF revision that was
+  refused and then replaced by a later one in the same sync kept the run at `partial`. It now counts as unchanged.
 - **A source snapshot no longer removes the packages of other sources (#2668).** When an OVAL or CSAF source published
   its snapshot, an advisory that other sources also describe kept only the packages of the snapshot. It now keeps the
   packages of every source. **Action needed:** synchronize all advisory sources again, and repeat your imports with

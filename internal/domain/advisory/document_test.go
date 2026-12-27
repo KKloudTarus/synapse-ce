@@ -178,13 +178,17 @@ func TestDocumentRecordsSorted(t *testing.T) {
 		}
 		return record
 	}
+	signed := func(n int, record DocumentRecord) DocumentRecord { // the signed revision of day n is older than record
+		record.SignedBefore = day(n, true).Released
+		return record
+	}
 	for _, tc := range []struct{ accepted, withheld, want DocumentRecord }{
 		{day(1, true), day(2, true), day(2, true)},
 		{day(1, false), day(2, true), day(2, true)},
-		{day(1, true), day(2, false), day(2, false)},
-		{day(2, true), day(2, false), day(2, false)},
+		{day(1, true), day(2, false), signed(1, day(2, false))},
+		{day(2, true), day(2, false), signed(2, day(2, false))},
 		{day(2, true), day(2, true), day(2, true)},
-		{day(0, false), day(2, true), day(0, false)},
+		{day(0, false), day(2, true), signed(2, day(0, false))},
 	} {
 		for _, entries := range [][]DocumentRecord{{tc.accepted, tc.withheld}, {tc.withheld, tc.accepted}} {
 			got := DocumentRecords{"D": append([]DocumentRecord{{ID: "CVE-2099-0002"}}, entries...)}.Sorted()["D"]
@@ -192,5 +196,53 @@ func TestDocumentRecordsSorted(t *testing.T) {
 				t.Errorf("%+v: %+v, want %+v", entries, got, tc.want)
 			}
 		}
+	}
+}
+
+// The date of an omission without a signature does not move to an older revision that lists the advisory. Otherwise the
+// next revision that omits it, still older than that date, would be refused.
+func TestOlderListingAfterAnOmission(t *testing.T) {
+	day := func(n int) time.Time { return time.Date(2019, 1, n, 0, 0, 0, 0, time.UTC) }
+	for _, tc := range []struct {
+		name             string
+		listed, verified bool // the stored revision of day 7
+		incoming         bool // the signature of the one of day 3
+		released         int
+		joined           bool
+	}{
+		{name: "omission", released: 3},
+		{name: "omission, then a signed listing", incoming: true, released: 3, joined: true},
+		{name: "signed omission", verified: true, released: 7},
+		{name: "listing", listed: true, released: 7},
+		{name: "listing, then a signed one", listed: true, incoming: true, released: 3, joined: true},
+		{name: "signed listing, then a signed one", listed: true, verified: true, incoming: true, released: 7, joined: true},
+	} {
+		content := Advisory{ID: "CVE-2099-0001", Document: "RHSA-1", DocumentOmission: true}
+		if tc.listed {
+			content = fromDocument("RHSA-1")
+		}
+		content.DocumentReleased = day(7)
+		record := JoinObservation(Observation{}, Observation{Advisory: content, SignatureVerified: tc.verified})
+		record.Advisory = stored(t, record.Advisory)
+		older := fromDocument("RHSA-1")
+		older.DocumentReleased = day(3)
+		got := JoinObservation(record, Observation{Advisory: older, SignatureVerified: tc.incoming}).Advisory.Documents
+		if len(got) != 1 || !got[0].Released.Equal(day(tc.released)) || got[0].SignatureVerified != tc.joined {
+			t.Errorf("%s: %+v, want day %d, verified %v", tc.name, got, tc.released, tc.joined)
+		}
+	}
+}
+
+// The date of a signed revision still counts if a later one without a signature is withheld.
+func TestDocumentRecordOutdates(t *testing.T) {
+	day := func(n int) time.Time { return time.Date(2099, 1, n, 0, 0, 0, 0, time.UTC) }
+	record := DocumentRecords{"D": {{ID: "CVE", Released: day(25), Verified: true}, {ID: "CVE", Released: day(28)}}}.Sorted()["D"][0]
+	for n, want := range map[int]bool{15: true, 25: false, 26: false, 28: false} {
+		if got := record.Outdates(day(n)); got != want {
+			t.Errorf("day %d: %v, want %v", n, got, want)
+		}
+	}
+	if (DocumentRecord{ID: "CVE", Released: day(28)}).Outdates(day(1)) {
+		t.Error("an unsigned date counts")
 	}
 }
