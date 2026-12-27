@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/advisory"
+	"github.com/KKloudTarus/synapse-ce/internal/infrastructure/persistence/memory"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
@@ -192,6 +193,89 @@ func TestDocumentRecordsRememberVerifiedRetractions(t *testing.T) {
 		}
 	}
 	want := advisory.DocumentRecords{"signed": {{ID: id, Released: day, Verified: true, Retracted: true}}}
+	if got, err := writer.DocumentRecords(ctx); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v, want %+v, err=%v", got, want, err)
+	}
+}
+
+// When a signed observation is displaced, its date still protects the
+// record even if a later unsigned revision of that document is withheld.
+func TestDisplacedSignedDocumentDate(t *testing.T) {
+	type store interface {
+		Materialize(context.Context, []advisory.ObservationRecord) (advisory.MaterializationResult, error)
+		ports.AdvisoryWithheldRecorder
+		ports.AdvisoryDocumentStore
+	}
+	check := func(t *testing.T, m store, source, id, winner, alias string) {
+		ctx := t.Context()
+		day := func(n int) time.Time { return time.Date(2019, 1, n, 0, 0, 0, 0, time.UTC) }
+		deliver := func(document, cve string) advisory.MaterializationResult {
+			a := documentAdvisory(document, cve, "Red Hat:9.9", "kernel", alias)
+			a.DocumentReleased = day(25)
+			result, err := m.Materialize(ctx, []advisory.ObservationRecord{{Observation: advisory.Observation{SourceID: source, SourceType: "csaf", RecordID: cve, Status: advisory.StatusActive, SignatureVerified: true, Advisory: a}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return result
+		}
+		deliver("D", id)
+		held := documentAdvisory("D", id, "Red Hat:10.1", "kernel")
+		held.DocumentReleased = day(28)
+		if err := m.RecordWithheldAdvisory(ctx, ports.WithheldAdvisory{SourceID: source, RecordID: id, Advisory: held, Reason: string(advisory.ConflictAliasOwned), Identities: []string{id, alias}}); err != nil {
+			t.Fatal(err)
+		}
+		for _, step := range []string{"before", "after"} {
+			if step == "after" && deliver("other", winner).Displaced == nil {
+				t.Fatal("expected displacement")
+			}
+			records, err := m.AdvisoryDocumentRecords(ctx, source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			entries := records["D"]
+			if len(entries) != 1 || entries[0].Verified || !entries[0].Released.Equal(day(28)) || !entries[0].Outdates(day(15)) || entries[0].Outdates(day(26)) {
+				t.Fatalf("%s displacement: %+v", step, entries)
+			}
+		}
+	}
+	t.Run("memory", func(t *testing.T) {
+		check(t, memory.NewAdvisoryMaterializer(), "source", "CVE-2099-0002", "CVE-2099-0001", "GHSA-AAAA-AAAA-AAAA")
+	})
+	t.Run("postgres", func(t *testing.T) {
+		pool, suffix := withheldTestPool(t)
+		id := documentCVE(suffix)
+		winner := strings.Replace(id, "2099-", "2098-", 1)
+		t.Cleanup(func() {
+			_, _ = pool.Exec(context.Background(), `DELETE FROM advisories WHERE id=ANY($1)`, []string{id, winner})
+		})
+		writer, err := NewMaterializingAdvisoryWriter(t.Context(), pool, "membership-"+suffix, "feed", "csaf", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(t, writer.materializer, writer.sourceID, id, winner, "ALIAS-"+suffix)
+	})
+}
+
+func TestDocumentRecordsKeepUndatedBareListing(t *testing.T) {
+	pool, suffix := withheldTestPool(t)
+	ctx := t.Context()
+	writer, err := NewMaterializingAdvisoryWriter(ctx, pool, "undated-"+suffix, "feed", "csaf", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := documentCVE(suffix)
+	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM advisories WHERE id=$1`, id) })
+	day := time.Date(2019, 1, 25, 0, 0, 0, 0, time.UTC)
+	for _, a := range []advisory.Advisory{
+		{ID: id, Document: "doc", DocumentReleased: day, Summary: "version one"},
+		{ID: id, Document: "doc"},
+	} {
+		record := advisory.ObservationRecord{Observation: advisory.Observation{SourceType: "csaf", SourceID: writer.sourceID, RecordID: id, Status: advisory.StatusActive, Advisory: a, SignatureVerified: true}}
+		if _, err := writer.materializer.Materialize(ctx, []advisory.ObservationRecord{record}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := advisory.DocumentRecords{"doc": {{ID: id, Verified: true, SignedBefore: day}}}
 	if got, err := writer.DocumentRecords(ctx); err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v, want %+v, err=%v", got, want, err)
 	}

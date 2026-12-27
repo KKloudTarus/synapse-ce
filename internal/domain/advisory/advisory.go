@@ -2,6 +2,7 @@ package advisory
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -339,13 +340,18 @@ func (a Advisory) clearsAffected(ecosystem, name, candidate, architecture string
 		if aff.Ecosystem != ecosystem || aff.Package != name || !ArchitectureApplies(aff.Architectures, architecture) {
 			continue
 		}
-		// Matching skips unreadable bounds, so a miss alone cannot establish a safe fix.
-		for _, current := range aff.Ranges {
+		// Matching skips unreadable bounds, so a miss alone cannot establish a safe fix. Commits name the same releases
+		// again, and no version compares with them. They count only if nothing else describes the block.
+		versions := slices.DeleteFunc(slices.Clone(aff.Ranges), func(r Range) bool { return r.Type == "GIT" })
+		if len(versions) == 0 && len(aff.Versions) == 0 {
+			versions = aff.Ranges
+		}
+		for _, current := range versions {
 			if !RangeReadable(ecosystem, current) {
 				return false
 			}
 		}
-		if !RangesEvaluable(ecosystem, candidate, aff.Ranges) || Affected(ecosystem, candidate, aff.Ranges, aff.Versions) {
+		if !RangesEvaluable(ecosystem, candidate, versions) || Affected(ecosystem, candidate, aff.Ranges, aff.Versions) {
 			return false
 		}
 	}

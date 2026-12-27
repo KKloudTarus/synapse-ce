@@ -34,7 +34,7 @@ func (m *AdvisoryMaterializer) AdvisoryDocumentRecords(ctx context.Context, sour
 			SELECT record_id, advisory, withheld, CASE WHEN jsonb_typeof(advisory->'Documents')='array' THEN advisory->'Documents' END AS documents
 			FROM stored OFFSET 0
 		)
-		SELECT part->>'Document', record_id, coalesce(part->>'Released', ''), coalesce(part->'SignatureVerified'='true', false),
+		SELECT part->>'Document', record_id, coalesce(part->>'Released', ''), coalesce(part->>'SignedBefore',''), coalesce(part->'SignatureVerified'='true', false),
 			NOT (withheld OR EXISTS (
 				SELECT 1 FROM jsonb_each(contribution) field
 				WHERE field.key NOT IN ('ID', 'Documents', 'WithheldConflicts')
@@ -49,14 +49,21 @@ func (m *AdvisoryMaterializer) AdvisoryDocumentRecords(ctx context.Context, sour
 	if err != nil {
 		return nil, fmt.Errorf("list advisory document records: %w", err)
 	}
-	var document, recordID, released string
+	var document, recordID, released, signedBefore string
 	var verified, retracted bool
-	if _, err := pgx.ForEachRow(rows, []any{&document, &recordID, &released, &verified, &retracted}, func() error {
-		record := advisory.DocumentRecord{ID: recordID, Verified: verified, Retracted: retracted}
+	if _, err := pgx.ForEachRow(rows, []any{&document, &recordID, &released, &signedBefore, &verified, &retracted}, func() error {
+		record := advisory.DocumentRecord{ID: recordID, Verified: verified}
 		if at, err := time.Parse(time.RFC3339Nano, released); err == nil { // otherwise the date is unknown
 			record.Released = at.UTC()
 		}
-		if retracted && (!verified || record.Released.IsZero()) {
+		if signedBefore != "" {
+			if at, err := time.Parse(time.RFC3339Nano, signedBefore); err == nil {
+				record.SignedBefore = at.UTC()
+			}
+		}
+		// Mirror DocumentRecords.Add for a bare listing with a prior signed date.
+		record.Retracted = retracted && record.SignedBefore.IsZero()
+		if record.Retracted && (!verified || record.Released.IsZero()) {
 			return nil
 		}
 		records[document] = append(records[document], record)

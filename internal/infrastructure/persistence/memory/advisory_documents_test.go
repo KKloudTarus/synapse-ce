@@ -199,3 +199,19 @@ func TestUnstorableWithheldRecordNamesTheReason(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+func TestSnapshotRejectsNULInContributingTitle(t *testing.T) {
+	m := NewAdvisoryMaterializer()
+	good := csafDocumentRecord("", "CVE-2099-0001", "Red Hat:9.2")
+	bad := csafDocumentRecord("", "CVE-2099-0002", "Red Hat:9.2")
+	first, second := bad.Observation.Advisory, bad.Observation.Advisory
+	first.Document, second.Document = "D1", "D2"
+	first.Summary, second.Summary = "ordinary title", "bad\x00title"
+	bad.Observation.Advisory = advisory.JoinAll([]advisory.Advisory{first, second})
+	if _, err := m.MaterializeSourceSnapshot(t.Context(), []advisory.ObservationRecord{good, bad}); !errors.Is(err, advisory.ErrUnstorableText) {
+		t.Fatalf("snapshot: %v", err)
+	}
+	if _, err := m.GetCanonical(t.Context(), good.Observation.RecordID); !errors.Is(err, shared.ErrNotFound) {
+		t.Fatalf("partial snapshot: %v", err)
+	}
+}

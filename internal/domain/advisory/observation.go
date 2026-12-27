@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 )
@@ -116,8 +115,10 @@ func (r ObservationRecord) Normalize() (ObservationRecord, error) {
 	r.Observation.SourceType = strings.ToLower(strings.TrimSpace(r.Observation.SourceType))
 	r.Observation.SourceID = strings.TrimSpace(r.Observation.SourceID)
 	r.Observation.RecordID = strings.TrimSpace(r.Observation.RecordID)
+	if r.Observation.Advisory.HasUnstorableIdentityOrTitle() {
+		return ObservationRecord{}, fmt.Errorf("%w: %w", shared.ErrValidation, ErrUnstorableText)
+	}
 	r.Observation.Advisory = r.Observation.Advisory.withStorableTexts()
-	validID := utf8.ValidString(r.Observation.Advisory.ID) // the upper case would replace the invalid bytes
 	r.Observation.Advisory.ID = normalizeID(r.Observation.Advisory.ID)
 	r.Observation.Advisory.Aliases = uniqueSortedIDs(r.Observation.Advisory.Aliases, r.Observation.Advisory.ID)
 	r.Observation.Advisory.Summary = strings.TrimSpace(r.Observation.Advisory.Summary)
@@ -148,7 +149,7 @@ func (r ObservationRecord) Normalize() (ObservationRecord, error) {
 	if err != nil {
 		return ObservationRecord{}, fmt.Errorf("marshal advisory observation: %w", err)
 	}
-	if !validID || r.Observation.hasUnstorableKey() || encodesNUL(encoded) {
+	if r.Observation.hasUnstorableKey() || encodesNUL(encoded) {
 		return ObservationRecord{}, fmt.Errorf("%w: %w", shared.ErrValidation, ErrUnstorableText)
 	}
 	r.RawPayload = append([]byte(nil), r.RawPayload...)

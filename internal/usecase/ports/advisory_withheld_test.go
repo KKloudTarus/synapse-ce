@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/advisory"
 )
@@ -95,5 +96,30 @@ func TestDisplacementKeepsWithheldDocuments(t *testing.T) {
 		if !slices.Equal(packages, tc.packages) || got.Reason != tc.reason || !slices.Equal(got.Identities, tc.identities) {
 			t.Errorf("%s: %v %s %v", tc.name, packages, got.Reason, got.Identities)
 		}
+	}
+}
+
+// A signed revision that is withheld keeps its own date. The later date of an unsigned one would count as signed, and the
+// next signed revisions would be left out without a trace.
+func TestWithheldSignedRevisionKeepsItsDate(t *testing.T) {
+	day := func(n int) time.Time { return time.Date(2099, 1, n, 0, 0, 0, 0, time.UTC) }
+	withheld := func(n int, signed bool) WithheldAdvisory {
+		a := advisory.Advisory{ID: "CVE-2099-0001", Summary: "s", Document: "D", DocumentReleased: day(n)}
+		a.Documents = []advisory.DocumentAdvisory{{Document: "D", Released: day(n), SignatureVerified: signed}}
+		return WithheldAdvisory{Reason: "refused", Advisory: a}
+	}
+	for _, tc := range []struct {
+		stored, incoming bool // signatures of the revisions of day 20 and day 10
+		want             int
+	}{{false, true, 10}, {true, true, 20}, {false, false, 20}} {
+		got := WithheldAdvisory{}.JoinDocuments(withheld(20, tc.stored)).JoinDocuments(withheld(10, tc.incoming)).Advisory.Documents
+		if len(got) != 1 || !got[0].Released.Equal(day(tc.want)) || got[0].SignatureVerified != tc.incoming {
+			t.Errorf("%+v: %+v", tc, got)
+		}
+	}
+	displaced := withheld(20, false)
+	displaced.Advisory.Document = ""
+	if got := (WithheldAdvisory{}).JoinDocuments(withheld(10, true)).JoinDocuments(displaced).Advisory.Documents; len(got) != 1 || !got[0].Released.Equal(day(10)) || !got[0].SignatureVerified {
+		t.Errorf("displaced: %+v", got)
 	}
 }

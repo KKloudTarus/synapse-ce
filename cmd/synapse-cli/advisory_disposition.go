@@ -14,6 +14,11 @@ import (
 // record, the reason class, the identities involved and every range set the record carried, so a reviewer
 // can recover the ranges that did not reach the catalog. The output is one line, deterministic for a given record.
 func advisoryDisposition(a advisory.Advisory, cause error) string {
+	// Invalid text may include secrets or arbitrarily long fields. Only
+	// valid conflicts need the full identity and range report.
+	if errors.Is(cause, advisory.ErrUnstorableText) {
+		return fmt.Sprintf("unresolved advisory %s: reason=invalid_record", advisory.InvalidRecordLabel(a.ID))
+	}
 	reason := string(advisory.ConflictReasonOf(cause))
 	switch {
 	case reason != "":

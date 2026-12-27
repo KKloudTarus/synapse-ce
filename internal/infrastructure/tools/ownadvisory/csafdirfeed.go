@@ -115,7 +115,9 @@ func (f *CSAFDirFeed) Each(ctx context.Context, fn func(a advisory.Advisory) err
 		key := contribution{id: adv.ID, document: adv.Document}
 		if len(adv.Affected) == 0 {
 			delete(latest, key)
-			if f.retract == nil {
+			// The parser already counted this inert entry. An invalid
+			// entry cannot authorize removal of an earlier contribution.
+			if f.retract == nil || adv.HasUnstorableIdentityOrTitle() {
 				return nil
 			}
 			var omittedAt time.Time

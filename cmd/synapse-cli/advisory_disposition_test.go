@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/advisory"
@@ -86,5 +87,17 @@ func TestAdvisorySyncSummarySourceStaysOnItsLine(t *testing.T) {
 	got := advisorySyncSummary(1, 0, 0, 0, true, "CSAF dir a\r\nb\u2028c")
 	if got != "synapse-cli: ingested 1 advisories, skipped 0 unparseable, 0 conflicting (from CSAF dir abc); status: partial" {
 		t.Errorf("summary: %q", got)
+	}
+}
+
+func TestAdvisoryDispositionBoundsInvalidRecord(t *testing.T) {
+	const secret = "https://vendor.example/file?token=private"
+	cause := fmt.Errorf("%w: %w", shared.ErrValidation, advisory.ErrUnstorableText)
+	for _, id := range []string{"CVE-2099-0001", "CVE-2099-0001\x00" + secret, secret, strings.Repeat("x", 20_000), "bad\xffid"} {
+		a := advisory.Advisory{ID: id, Aliases: []string{secret}, Affected: []advisory.AffectedPackage{{Package: secret, FixedVersion: strings.Repeat("x", 20_000)}}}
+		got := advisoryDisposition(a, cause)
+		if len(got) > 256 || strings.ContainsAny(got, "\r\n\x00\xff") || strings.Contains(got, "private") || !strings.Contains(got, "reason=invalid_record") || strings.HasPrefix(id, "CVE-") && !strings.Contains(got, "CVE-2099-0001") {
+			t.Errorf("invalid disposition (%d bytes): %.120q", len(got), got)
+		}
 	}
 }

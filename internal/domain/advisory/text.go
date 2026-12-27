@@ -32,14 +32,9 @@ func storableTexts(texts []string) []string {
 }
 
 // withStorableTexts returns the advisory with descriptive texts that PostgreSQL stores, also in what each document
-// contributed to it. An alias that PostgreSQL refuses is left out: the advisory is still valid without it, and with a
-// replaced character it could name another advisory.
+// contributed to it.
 func (a Advisory) withStorableTexts() Advisory {
-	refused := func(id string) bool { return len(id) > maxIDBytes || unstorable(id) }
-	if slices.ContainsFunc(a.Aliases, refused) {
-		a.Aliases = slices.DeleteFunc(slices.Clone(a.Aliases), refused)
-	}
-	a.Summary = storableText(a.Summary)
+	a.Summary = strings.ToValidUTF8(a.Summary, "\uFFFD")
 	a.CVSSVector = storableText(a.CVSSVector)
 	a.CWEs = storableTexts(a.CWEs)
 	a.References = storableTexts(a.References)
@@ -79,20 +74,38 @@ const (
 	maxCPEBytes     = 2048
 )
 
+// HasUnstorableIdentityOrTitle checks a record before normalization or
+// retraction. Dropping an invalid alias would change which records it links.
+func (a Advisory) HasUnstorableIdentityOrTitle() bool {
+	invalid := func(id string) bool {
+		return len(id) > maxIDBytes || unstorable(id) || len(normalizeID(id)) > maxIDBytes
+	}
+	return strings.ContainsRune(a.Summary, 0) || invalid(a.ID) || slices.ContainsFunc(a.Aliases, invalid) || slices.ContainsFunc(a.Documents, func(part DocumentAdvisory) bool {
+		return part.Advisory != nil && part.Advisory.HasUnstorableIdentityOrTitle()
+	})
+}
+
+// HasUnstorablePackage checks product identities and versions before
+// merging entries or treating a revision as evidence of removal.
+func (a Advisory) HasUnstorablePackage() bool {
+	return slices.ContainsFunc(a.Affected, func(pkg AffectedPackage) bool {
+		return len(pkg.Ecosystem) > maxIDBytes || len(pkg.Package) > maxPackageBytes ||
+			unstorable(pkg.Ecosystem) || unstorable(pkg.Package) || pkg.hasInvalidVersion()
+	})
+}
+
 // hasUnstorableKey reports whether a value of the record that a table column or an index holds is not valid UTF-8 or is
 // too long. json.Marshal replaces invalid UTF-8 in the rest.
 func (o Observation) hasUnstorableKey() bool {
 	refused := func(text string, limit int) bool { return len(text) > limit || !utf8.ValidString(text) }
 	return refused(o.SourceID, maxIDBytes) || refused(o.RecordID, maxIDBytes) || refused(o.Advisory.ID, maxIDBytes) ||
-		slices.ContainsFunc(o.Advisory.Affected, func(a AffectedPackage) bool {
-			return refused(a.Ecosystem, maxIDBytes) || refused(a.Package, maxPackageBytes) || a.hasInvalidVersion()
-		}) ||
+		o.Advisory.HasUnstorablePackage() ||
 		slices.ContainsFunc(o.Advisory.CPEs, func(c CPEMatch) bool {
 			return refused(c.Criteria, maxCPEBytes) || !validTexts(c.VersionStartIncluding, c.VersionStartExcluding, c.VersionEndIncluding, c.VersionEndExcluding)
 		})
 }
 
-// hasInvalidVersion reports a version that is not valid UTF-8. Its replacement would be another version.
+// hasInvalidVersion reports a version with a NUL or invalid UTF-8. Its replacement would be another version.
 func (a AffectedPackage) hasInvalidVersion() bool {
 	return !validTexts(a.FixedVersion) || !validTexts(a.Versions...) || !validTexts(a.Architectures...) ||
 		slices.ContainsFunc(a.Ranges, func(r Range) bool {
@@ -101,5 +114,5 @@ func (a AffectedPackage) hasInvalidVersion() bool {
 }
 
 func validTexts(texts ...string) bool {
-	return !slices.ContainsFunc(texts, func(text string) bool { return !utf8.ValidString(text) })
+	return !slices.ContainsFunc(texts, unstorable)
 }

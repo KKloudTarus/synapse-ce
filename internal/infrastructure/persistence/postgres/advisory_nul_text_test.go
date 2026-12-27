@@ -13,8 +13,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
-// PostgreSQL refuses a NUL character, invalid UTF-8 and a value that is too long for an index. In a description they are
-// replaced, a record with one in its id or package is skipped, and the import goes on.
+// Skip one invalid record at a time without replacing current packages or aborting the import.
 func TestImportGoesOnAfterAnUnstorableValue(t *testing.T) {
 	pool, suffix := withheldTestPool(t)
 	ctx := context.Background()
@@ -29,16 +28,18 @@ func TestImportGoesOnAfterAnUnstorableValue(t *testing.T) {
 		t.Fatal(err)
 	}
 	inSummary := documentAdvisory("RHSA-1", cve, "Red Hat:9.2", pkg)
-	inSummary.Summary = "a\x00b\xff"
+	inSummary.Summary = "a\xffb"
+	badTitle := documentAdvisory("RHSA-1", cve, "Red Hat:9.4", pkg)
+	badTitle.Summary = "bad\x00title"
 	random := make([]byte, 10_000) // it does not compress
 	if _, err := rand.Read(random); err != nil {
 		t.Fatal(err)
 	}
 	long := hex.EncodeToString(random)
-	inSummary.Aliases = append(inSummary.Aliases, long)
 	withheld := documentAdvisory("RHSA-1", cve, "Red Hat:9.4", pkg+"\xff", "CVE-2098-0002") // also in conflict
 	for _, a := range []advisory.Advisory{
-		inSummary,
+		inSummary, badTitle,
+		documentAdvisory("RHSA-1", cve, "Red Hat:9.4", pkg, long),
 		documentAdvisory("RHSA-1", cve+"\x00", "Red Hat:9.4", pkg),
 		withheld,
 		documentAdvisory("RHSA-1", cve, "Red Hat:9.4", long),
@@ -52,7 +53,7 @@ func TestImportGoesOnAfterAnUnstorableValue(t *testing.T) {
 	if err := writer.RetractDocument(ctx, cve+"\x00", "RHSA-1"); err != nil { // a CVE without a usable package
 		t.Fatal(err)
 	}
-	if len(skipped) != 4 {
+	if len(skipped) != 6 {
 		t.Errorf("skipped = %v", skipped)
 	}
 	for _, cause := range skipped {

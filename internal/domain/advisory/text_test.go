@@ -17,12 +17,12 @@ func nulTestRecord() ObservationRecord {
 	}}}
 }
 
-// A NUL character in descriptive text does not cost the record, and the caller keeps its own values.
+// A NUL character in a reference does not cost the record, and the caller keeps its own values.
 func TestNormalizeReplacesNULInDescriptiveText(t *testing.T) {
 	record := nulTestRecord()
 	a := &record.Observation.Advisory
-	a.Summary, a.CVSSVector, record.RawReference = "a\x00b", "v\x00", "r\x00"
-	a.Aliases, a.CWEs, a.References = []string{"GHSA-1", "GHSA-2\x00"}, []string{"CWE-1\x00"}, []string{"https://a.example/\x00"}
+	a.Summary, a.CVSSVector, record.RawReference = "a\xffb", "v\x00", "r\x00"
+	a.CWEs, a.References = []string{"CWE-1\x00"}, []string{"https://a.example/\x00"}
 	normalized, err := record.Normalize()
 	if err != nil {
 		t.Fatal(err)
@@ -33,7 +33,7 @@ func TestNormalizeReplacesNULInDescriptiveText(t *testing.T) {
 		!reflect.DeepEqual(got.References, []string{"https://a.example/\uFFFD"}) || len(got.Affected) != 1 {
 		t.Errorf("normalized %+v", normalized)
 	}
-	if a.Aliases[1] != "GHSA-2\x00" || a.CWEs[0] != "CWE-1\x00" || a.References[0] != "https://a.example/\x00" {
+	if a.CWEs[0] != "CWE-1\x00" || a.References[0] != "https://a.example/\x00" {
 		t.Errorf("the input changed: %+v", *a)
 	}
 }
@@ -41,9 +41,15 @@ func TestNormalizeReplacesNULInDescriptiveText(t *testing.T) {
 func TestNormalizeRefusesAnUnstorableIdentifier(t *testing.T) {
 	long := strings.Repeat("x", 3000)
 	for name, set := range map[string]func(r *ObservationRecord, text string){
-		"source":    func(r *ObservationRecord, text string) { r.Observation.SourceID += text },
-		"record":    func(r *ObservationRecord, text string) { r.Observation.RecordID += text },
-		"id":        func(r *ObservationRecord, text string) { r.Observation.Advisory.ID += text },
+		"source": func(r *ObservationRecord, text string) { r.Observation.SourceID += text },
+		"record": func(r *ObservationRecord, text string) { r.Observation.RecordID += text },
+		"id":     func(r *ObservationRecord, text string) { r.Observation.Advisory.ID += text },
+		"alias": func(r *ObservationRecord, text string) {
+			r.Observation.Advisory.Aliases = append(r.Observation.Advisory.Aliases, text)
+		},
+		"nested alias": func(r *ObservationRecord, text string) {
+			r.Observation.Advisory.Documents = []DocumentAdvisory{{Document: "D", Advisory: &Advisory{Aliases: []string{text}}}}
+		},
 		"ecosystem": func(r *ObservationRecord, text string) { r.Observation.Advisory.Affected[0].Ecosystem += text },
 		"package":   func(r *ObservationRecord, text string) { r.Observation.Advisory.Affected[0].Package += text },
 		"cpe": func(r *ObservationRecord, text string) {
@@ -88,19 +94,19 @@ func TestEncodesNUL(t *testing.T) {
 }
 
 // A record can hold what several documents say. Their texts are cleaned too, and the caller keeps its own values.
-func TestNormalizeReplacesNULInDocuments(t *testing.T) {
+func TestNormalizeReplacesInvalidUTF8InDocuments(t *testing.T) {
 	first, second := nulTestRecord().Observation.Advisory, nulTestRecord().Observation.Advisory
-	first.Document, second.Document, second.Summary, second.Aliases = "D-1", "D-2", "a\x00b", []string{"GHSA-2\x00"}
+	first.Document, second.Document, second.Summary, second.Aliases = "D-1", "D-2", "a\xffb", []string{"GHSA-2"}
 	record := nulTestRecord()
 	record.Observation.Advisory = JoinAll([]Advisory{first, second})
 	normalized, err := record.Normalize()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := normalized.Observation.Advisory.Documents[1].Advisory; got.Summary != "a\uFFFDb" || len(got.Aliases) != 0 {
+	if got := normalized.Observation.Advisory.Documents[1].Advisory; got.Summary != "a\uFFFDb" || !reflect.DeepEqual(got.Aliases, []string{"GHSA-2"}) {
 		t.Errorf("normalized %+v", got)
 	}
-	if kept := record.Observation.Advisory.Documents[1].Advisory; kept.Summary != "a\x00b" || kept.Aliases[0] != "GHSA-2\x00" {
+	if kept := record.Observation.Advisory.Documents[1].Advisory; kept.Summary != "a\xffb" || kept.Aliases[0] != "GHSA-2" {
 		t.Errorf("the input changed: %+v", kept)
 	}
 }
@@ -117,17 +123,25 @@ func TestNormalizeKeepsABlockWithoutAUsableArchitecture(t *testing.T) {
 	}
 }
 
-// Invalid UTF-8 in descriptive text is replaced, and an alias that PostgreSQL refuses is left out. The packages stay.
+// Some aliases grow in bytes when converted to upper case.
+func TestNormalizeRefusesOversizedUppercaseAlias(t *testing.T) {
+	r := nulTestRecord()
+	r.Observation.Advisory.Aliases = []string{strings.Repeat("ȿ", 200)}
+	if _, err := r.Normalize(); !errors.Is(err, ErrUnstorableText) {
+		t.Fatalf("oversized normalized alias: %v", err)
+	}
+}
+
 func TestNormalizeKeepsARecordWithOtherUnstorableTexts(t *testing.T) {
 	record := nulTestRecord()
 	a := &record.Observation.Advisory
-	a.Summary, a.Aliases = "a\xffb", []string{strings.Repeat("y", 3000), "GHSA-1", "GHSA-2\xff"}
+	a.Summary = "a\xffb"
 	normalized, err := record.Normalize()
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := normalized.Observation.Advisory
-	if got.Summary != "a\uFFFDb" || !reflect.DeepEqual(got.Aliases, []string{"GHSA-1"}) || len(got.Affected) != 1 || len(a.Aliases) != 3 {
+	if got.Summary != "a\uFFFDb" || !reflect.DeepEqual(got.Aliases, []string{"GHSA-1"}) || len(got.Affected) != 1 || len(a.Aliases) != 1 {
 		t.Errorf("normalized %+v, input %+v", got, *a)
 	}
 }
