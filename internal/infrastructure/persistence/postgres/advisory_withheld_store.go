@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -20,7 +21,7 @@ var (
 )
 
 // RecordWithheldAdvisory keeps a record the materializer refused, replacing any earlier entry for the same
-// (source, record). The advisory is normalized the way the materializer normalizes an observation, so its
+// (source, record), or only what the same document contributed to it if the source has several for one advisory. The advisory is normalized the way the materializer normalizes an observation, so its
 // (ecosystem, package) keys match the advisory_affects keys a scan looks up. It is global reference data.
 func (r *AdvisoryMaterializer) RecordWithheldAdvisory(ctx context.Context, withheld ports.WithheldAdvisory) error {
 	normalized, err := normalizeWithheldAdvisory(withheld)
@@ -32,7 +33,7 @@ func (r *AdvisoryMaterializer) RecordWithheldAdvisory(ctx context.Context, withh
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := recordWithheldAdvisoryTx(ctx, tx, normalized); err != nil {
+	if err := recordWithheldAdvisoryTx(ctx, tx, normalized, false); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -41,7 +42,45 @@ func (r *AdvisoryMaterializer) RecordWithheldAdvisory(ctx context.Context, withh
 	return nil
 }
 
-func recordWithheldAdvisoryTx(ctx context.Context, tx pgx.Tx, normalized ports.WithheldAdvisory) error {
+func recordWithheldAdvisoryTx(ctx context.Context, tx pgx.Tx, normalized ports.WithheldAdvisory, displaced bool) error {
+	if displaced || normalized.Advisory.Document != "" || len(normalized.Advisory.Documents) > 0 {
+		stored, _, err := loadWithheldAdvisory(ctx, tx, normalized.SourceID, normalized.RecordID)
+		if err != nil {
+			return err
+		}
+		// A displaced pre-upgrade observation predates every identified document.
+		if displaced && len(normalized.Advisory.Documents) == 0 && len(stored.Advisory.Documents) != 0 {
+			return nil
+		}
+		normalized = stored.JoinDocuments(normalized)
+	}
+	return replaceWithheldAdvisory(ctx, tx, normalized)
+}
+
+// loadWithheldAdvisory reads the entry of a record that the transaction is about to join and replace. It holds a lock on
+// the record until the end of the transaction, because a row lock cannot cover an entry that does not exist yet. Both
+// statements go in one round trip.
+func loadWithheldAdvisory(ctx context.Context, tx pgx.Tx, sourceID, recordID string) (ports.WithheldAdvisory, bool, error) {
+	stored := ports.WithheldAdvisory{SourceID: sourceID, RecordID: recordID}
+	var payload []byte
+	var batch pgx.Batch
+	batch.Queue(`SELECT pg_advisory_xact_lock(hashtextextended('withheld/' || $1::text || '/' || $2::text, 0))`, sourceID, recordID)
+	batch.Queue(`SELECT reason, identities, data FROM advisory_withheld_records WHERE source_id=$1 AND record_id=$2`, sourceID, recordID).
+		QueryRow(func(row pgx.Row) error { return row.Scan(&stored.Reason, &stored.Identities, &payload) })
+	err := tx.SendBatch(ctx, &batch).Close()
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ports.WithheldAdvisory{}, false, nil
+	}
+	if err != nil {
+		return ports.WithheldAdvisory{}, false, fmt.Errorf("load withheld advisory %s: %w", recordID, err)
+	}
+	if err := json.Unmarshal(payload, &stored.Advisory); err != nil {
+		return ports.WithheldAdvisory{}, false, fmt.Errorf("decode withheld advisory %s: %w", recordID, err)
+	}
+	return stored, true, nil
+}
+
+func replaceWithheldAdvisory(ctx context.Context, tx pgx.Tx, normalized ports.WithheldAdvisory) error {
 	payload, err := json.Marshal(normalized.Advisory)
 	if err != nil {
 		return fmt.Errorf("marshal withheld advisory %s: %w", normalized.RecordID, err)
@@ -62,6 +101,39 @@ func recordWithheldAdvisoryTx(ctx context.Context, tx pgx.Tx, normalized ports.W
 		}
 	}
 	return nil
+}
+
+// clearWithheldDocuments ends the withheld state of what the transaction materialized. An accepted document leaves the
+// entry of its record in place while another document of the same advisory is still withheld.
+func clearWithheldDocuments(ctx context.Context, tx pgx.Tx, records []advisory.ObservationRecord) error {
+	whole := make([]advisory.ObservationRecord, 0, len(records))
+	for _, record := range records {
+		if record.Observation.Advisory.Document == "" {
+			whole = append(whole, record)
+			continue
+		}
+		stored, found, err := loadWithheldAdvisory(ctx, tx, record.Observation.SourceID, record.Observation.RecordID)
+		if err != nil {
+			return err
+		}
+		if !found {
+			continue
+		}
+		// Check under the existing withheld lock. A stale omission rolls back
+		// the entire transaction, including the tentative canonical revision.
+		if stored.Advisory.BlocksOmission(record.Observation.Advisory, true) {
+			return advisory.ErrStaleDocument
+		}
+		rest, left := stored.WithoutDocument(record.Observation.Advisory.Document)
+		if !left {
+			whole = append(whole, record)
+			continue
+		}
+		if err := replaceWithheldAdvisory(ctx, tx, rest); err != nil {
+			return err
+		}
+	}
+	return clearWithheldRecords(ctx, tx, whole)
 }
 
 // clearWithheldRecords deletes the withheld entry of every record the transaction materialized, so the

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -135,6 +136,38 @@ func (w *MaterializingAdvisoryWriter) Upsert(ctx context.Context, a advisory.Adv
 		w.onSkip(displaced, advisory.NewConflictError(advisory.ConflictMultipleCVEs, "multiple CVE identities", result.Displaced.Identities...), result.Displaced)
 	}
 	return nil
+}
+
+// RetractDocument empties what a document contributed to an advisory, for a revision that no longer has a package the
+// catalog can match. A pre-upgrade record has no Documents field, so the first
+// revision replaces it even when inert. Otherwise skip unrelated documents.
+func (w *MaterializingAdvisoryWriter) RetractDocument(ctx context.Context, id, document string) error {
+	_, err := w.RetractDocumentAt(ctx, id, document, time.Time{})
+	return err
+}
+
+// RetractDocumentAt rechecks a dated omission in the materialization transaction.
+// Zero preserves the behavior for a listed but unmatchable advisory.
+func (w *MaterializingAdvisoryWriter) RetractDocumentAt(ctx context.Context, id, document string, omittedAt time.Time) (bool, error) {
+	var contributed bool
+	if err := w.materializer.pool.QueryRow(ctx, `SELECT
+		EXISTS(SELECT 1 FROM advisory_observations WHERE source_id=$1 AND record_id=$2 AND is_current
+			AND (normalized_payload->'Advisory'->'Documents' IS NULL
+				OR normalized_payload->'Advisory'->'Documents' @> jsonb_build_array(jsonb_build_object('Document',$3::text))))
+		OR EXISTS(SELECT 1 FROM advisory_withheld_records WHERE source_id=$1 AND record_id=$2
+			AND (data->'Documents' IS NULL
+				OR data->'Documents' @> jsonb_build_array(jsonb_build_object('Document',$3::text))))`,
+		w.sourceID, id, document).Scan(&contributed); err != nil {
+		return false, fmt.Errorf("find contribution to advisory %s: %w", id, err)
+	}
+	if !contributed {
+		return false, nil
+	}
+	err := w.Upsert(ctx, advisory.Advisory{ID: id, Document: document, DocumentOmission: !omittedAt.IsZero(), DocumentReleased: omittedAt})
+	if errors.Is(err, advisory.ErrStaleDocument) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // withheldAdvisory describes a record the materializer refused with an alias conflict: its reason class and

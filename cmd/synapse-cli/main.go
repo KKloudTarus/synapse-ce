@@ -1353,7 +1353,7 @@ func usageTo(w io.Writer) {
 	out("  synapse-cli sync-advisories --remote     # fetch + ingest app ecosystems from the OSV bulk bucket (requires SYNAPSE_DB_DSN)")
 	out("  synapse-cli sync-advisories --remote-distros # fetch + ingest OS-package advisories (Debian/Alpine) from OSV (large; requires SYNAPSE_DB_DSN)")
 	out("  synapse-cli sync-advisories --remote-secdb   # fetch + ingest Alpine's own secdb, which covers current apk branches far better than the OSV mirror (small; requires SYNAPSE_DB_DSN)")
-	out("  synapse-cli sync-advisories --csaf <dir> # ingest a local CSAF 2.0 advisory dump (requires SYNAPSE_DB_DSN)")
+	out("  synapse-cli sync-advisories --csaf <dir> # ingest local CSAF 2.0 revisions in path order (requires SYNAPSE_DB_DSN)")
 	out("  synapse-cli build-cvss-db <out.jsonl[.gz]> <nvd-*.json[.gz]...>  # build an OFFLINE CVSS DB from NVD JSON feeds; use it via SYNAPSE_NVD_CVSS_DB to backfill CVSS with no network/rate-limit")
 }
 
@@ -1648,6 +1648,9 @@ func syncAdvisories(args []string) error {
 			outcomes.markDisplaced(displaced)
 		} else {
 			outcomes.markSkipped()
+			if outcomes.retrying {
+				return // the first refusal was printed
+			}
 		}
 		fmt.Fprintf(os.Stderr, "synapse-cli: %s\n", advisoryDisposition(a, cause))
 	}
@@ -1655,7 +1658,22 @@ func syncAdvisories(args []string) error {
 	if err != nil {
 		return fmt.Errorf("prepare bulk advisory source: %w", err)
 	}
-	ingest, err := advisoryingest.NewService(feed, outcomeRecordingWriter{inner: writer, outcomes: outcomes})
+	if isCSAF {
+		previous, err := writer.DocumentRecords(ctx)
+		if err != nil {
+			return fmt.Errorf("load CSAF document records: %w", err)
+		}
+		csafFeed.SetDocumentRecords(previous)
+		csafFeed.OnInertWithRelease(func(ctx context.Context, id, document string, omittedAt time.Time) (bool, error) {
+			applied, err := writer.RetractDocumentAt(ctx, id, document, omittedAt)
+			if err == nil {
+				outcomes.recordRetraction(id, document, applied)
+			}
+			return applied, err
+		})
+	}
+	recorder := outcomeRecordingWriter{inner: writer, outcomes: outcomes}
+	ingest, err := advisoryingest.NewService(feed, recorder)
 	if err != nil {
 		return err
 	}
@@ -1663,28 +1681,36 @@ func syncAdvisories(args []string) error {
 	if err != nil {
 		return fmt.Errorf("ingest from %s: %s", printable(src), printable(err.Error())) // it can quote a document
 	}
+	if isCSAF {
+		if err := recorder.retryRefused(ctx); err != nil {
+			return fmt.Errorf("deliver conflicting advisories again: %s", printable(err.Error()))
+		}
+	}
 	unassociated := isCSAF && !csafFeed.Coverage().Empty()
 	fmt.Println(advisorySyncSummary(stats.Ingested-outcomes.skipped, stats.Skipped, outcomes.skipped, outcomes.displaced, unassociated, src))
 	if isCSAF {
 		writeCSAFDeliverySummary(os.Stdout, csafFeed.Delivery(), outcomes)
+		if omitted := csafFeed.Delivery().Omitted; omitted > 0 {
+			fmt.Printf("synapse-cli: removed %d pairs of document and advisory id, because a newer revision of the document no longer lists the id\n", omitted)
+		}
 		writeCSAFCoverageWarning(os.Stderr, csafFeed.Coverage())
 	}
 	return nil
 }
 
 // writeCSAFDeliverySummary separates what a CSAF import delivered from what the writer persisted. A revised
-// advisory is delivered once per change, so deliveries and distinct input ids differ when the input carries
-// more than one revision of an id. The writer may skip a conflicting delivery and continue, so the current
-// revision of an id is the last one the writer accepted unless it was later displaced. A
-// second line names the ids whose last delivered revision was skipped.
+// advisory is delivered once per change and once per document, so deliveries and distinct input ids differ when the
+// input carries several documents or revisions for an id. The writer may skip a conflicting delivery and continue, so
+// an accepted contribution stays current until replaced, retracted or displaced. A
+// second line counts the advisories whose last delivered revision was skipped.
 func writeCSAFDeliverySummary(w io.Writer, delivery ownadvisory.CSAFDelivery, outcomes *advisoryOutcomes) {
-	_, _ = fmt.Fprintf(w, "synapse-cli: CSAF input delivered %d advisory records for %d distinct advisory ids; the writer persisted %d records and skipped %d as conflicting; for an id with several revisions, the last revision the writer accepted is current unless it was later displaced\n",
+	_, _ = fmt.Fprintf(w, "synapse-cli: CSAF input delivered %d advisory records for %d distinct advisory ids; the writer persisted %d records and skipped %d as conflicting; an id keeps the packages of every document that describes it, each from the last revision the writer accepted unless it was later displaced\n",
 		delivery.Delivered, delivery.DistinctIDs, outcomes.persisted, outcomes.skipped)
 	keptEarlier, noneAccepted := outcomes.finalSkipped()
 	if keptEarlier+noneAccepted == 0 {
 		return
 	}
-	_, _ = fmt.Fprintf(w, "synapse-cli: the last delivered revision of %d advisory ids was skipped: %d keep an earlier revision accepted in this run, %d have no earlier revision remaining current from this run\n",
+	_, _ = fmt.Fprintf(w, "synapse-cli: the last delivered revision was skipped for %d pairs of document and advisory id: %d keep an earlier revision accepted in this run, %d have no earlier revision remaining current from this run\n",
 		keptEarlier+noneAccepted, keptEarlier, noneAccepted)
 }
 

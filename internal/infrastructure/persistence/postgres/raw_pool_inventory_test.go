@@ -46,7 +46,9 @@ var rawPoolExceptions = map[string]rawPoolException{
 	"accuracy_store.go:Recent":                               {1, rawLegacyGlobal},
 	"accuracy_store.go:Save":                                 {1, rawLegacyGlobal},
 	"advisory_bulk_writer.go:NewMaterializingAdvisoryWriter": {1, rawLegacyGlobal},
+	"advisory_bulk_writer.go:RetractDocumentAt":              {1, rawGlobalCatalog},
 
+	"advisory_document_records.go:AdvisoryDocumentRecords":              {1, rawGlobalCatalog},
 	"advisory_materializer.go:AdvisoryRevisionAt":                       {1, rawGlobalCatalog},
 	"advisory_materializer.go:ByCPE":                                    {1, rawGlobalCatalog},
 	"advisory_materializer.go:ByPackage":                                {1, rawGlobalCatalog},

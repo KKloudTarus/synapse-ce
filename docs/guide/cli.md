@@ -938,22 +938,52 @@ synapse-cli sync-advisories --rocky <dir>
 synapse-cli sync-advisories --secdb <dir>
 ```
 
-A `--csaf` import walks the directory in lexical path order and keeps one current record per advisory
-id. When the input holds several different revisions of an id, each change is delivered; an exact repeat
-of the latest revision is not delivered again. The writer may skip a delivery that conflicts with stored
-data and continue, so the current revision of an id is the last one the writer accepted unless a later
-import displaces it. When revision A
-was accepted and a later revision B was skipped, B was delivered and A stays current. The import prints
-the advisory records delivered, the distinct advisory ids among them, and the records the writer
-persisted and skipped as conflicting, so a revised advisory does not read as two stored records. If the
-writer skipped the last delivered revision of at least one id, a second line counts those ids. A conflicting
-record displaced by a later winner is counted separately from skipped deliveries. Delivery counts can differ
-with input order even when the final catalog and withheld notices agree.
+A `--csaf` import keeps one record per advisory id and joins what each document says about it. Red Hat, for
+example, fixes one CVE with a separate document for each release. The record has the packages of all of them,
+whatever their order and whether they come in one import or in several. If documents name different fixed versions
+of one package for the same release, a version counts as affected if any of them says so.
+
+A document is identified by its publisher namespace and `document.tracking.id`. Files with the same identity are
+revisions of one document. The import walks the directory in lexical path order, and a later revision replaces
+what the document said before:
+
+- If the revision has no package for the catalog any more, the earlier packages are removed.
+- If a complete revision omits a CVE, it removes that document’s contribution for the CVE, even across imports.
+  Its `current_release_date` must be later than the date of the revision that contributed.
+  An explicit `"vulnerabilities": []` removes every older contribution of that document to a valid CVE. The import
+  prints how many pairs of document and advisory id it removed.
+- A missing or null list, a missing publisher namespace or tracking ID, or a member without a valid CVE prevents
+  removal by omission. So does a release date that is missing, invalid or in the future, in either revision.
+  Leaving out a file keeps its contributions.
+- Within one import, a newer dated revision takes precedence for each CVE it lists. If it is incomplete, an
+  older revision read later can still supply other CVEs. For example, if the newer file lists B and a member
+  without a CVE, an older file listing A and B can supply A. A newer complete revision also blocks older
+  revisions from adding new CVEs or removing contributions by omission.
+- Across CLI imports, an older revision can replace an unsigned contribution for a CVE it lists. Removal by
+  omission still requires a release date later than the stored contribution for that CVE.
+- An exact repeat of the latest revision is not delivered again.
+- The writer may skip a delivery that conflicts with stored data and continue. When revision A was accepted and a
+  later revision B was skipped, A stays current. At the end of the import the writer retries skipped and displaced
+  records in a stable order for up to eight passes. It stops early if a pass makes no progress. A chain of alias
+  conflicts can take more than eight passes to resolve. The remaining records stay quarantined until another
+  import delivers them again. The counts reflect the final outcome.
+- A record that another advisory displaces is withheld with all its documents. If the conflict ends in a later import,
+  import the directory again to restore them.
+
+Earlier versions of Synapse did not store documents. The first document that describes an id replaces
+such a record, even if that document has no package for the catalog. Import the whole directory again after the
+upgrade.
+
+The import prints the advisory records delivered, the distinct advisory ids among them, and the records the writer
+persisted and skipped as conflicting. If the writer skipped the last delivered revision of a document, a second
+line counts these cases, one for each document and advisory id. A record displaced by a later one is counted
+separately from skipped deliveries. Delivery counts can differ with input order even when the final catalog and
+withheld notices agree.
 
 A `--csaf` import prints a `warning:` line on stderr for each Red Hat Enterprise Linux platform with packages
 that a vulnerability lists as affected or fixed but that did not reach the catalog. The line has the reason and
-the number of distinct package builds of that platform. A build with two reasons counts in both lines and twice
-in the total. Source packages and packages for other products, such as OpenShift, are not listed. The
+the number of distinct product ids that bind a package to that platform. An id with two reasons counts in both
+lines and twice in the total. Source packages and packages for other products, such as OpenShift, are not listed. The
 warning lists up to 256 platform entries and counts up to 1024 bindings per entry. The total reads
 "at least N" if either limit is exceeded. The warning adds a final line about omitted entries
 only if it leaves out platform entries. Red Hat

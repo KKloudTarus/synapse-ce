@@ -331,6 +331,18 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A record keeps its packages when another source drops the alias that joined them (#2665).** Two sources can
+  describe one vulnerability through an alias. When one of them dropped the alias, the packages of the other matched no
+  advisory until that source was read again, and nothing reported it. The other record now gets its own advisory in the
+  same write. **Action needed:** import each advisory source again, or run a full synchronization, to restore packages
+  that are missing.
+- **CSAF documents that share a CVE no longer replace each other (#2663).** Red Hat publishes one document for each
+  release, and the document that was read last removed the packages of the other releases from the catalog. A record
+  now joins what each document says. This applies to `sync-advisories --csaf` and to API-managed CSAF sources, and a
+  complete snapshot with such documents is no longer refused. A complete revision removes an omitted CVE’s contribution
+  only for the same publisher namespace and tracking ID. Both releases need usable dates, and the revision must be
+  newer than that contribution. **Action needed:** import your CSAF directory again, or
+  synchronize the source again, to restore the packages that were lost.
 - **A CSAF import that leaves packages out no longer reads as complete (#1988).** `sync-advisories --csaf` ended with
   `status: complete` although packages of Red Hat Enterprise Linux did not reach the catalog. It now ends with
   `status: partial`. The warning also covers affected packages without a version, packages that are not affected on

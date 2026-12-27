@@ -55,11 +55,11 @@ func TestOutcomeRecordingWriterCountsDeliveriesAndDisplacements(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if o.persisted != tc.persisted || o.skipped != tc.skipped || o.displaced != tc.displaced || o.accepted["A"] != tc.acceptedA || o.accepted["B"] != tc.acceptedB {
+			if o.persisted != tc.persisted || o.skipped != tc.skipped || o.displaced != tc.displaced || o.accepted[documentAdvisory{id: "A"}] != tc.acceptedA || o.accepted[documentAdvisory{id: "B"}] != tc.acceptedB {
 				t.Fatalf("persisted=%d skipped=%d displaced=%d accepted=%v", o.persisted, o.skipped, o.displaced, o.accepted)
 			}
 			if tc.name == "loser from prior run" {
-				if _, ok := o.lastSkipped["B"]; ok {
+				if _, ok := o.lastSkipped[documentAdvisory{id: "B"}]; ok {
 					t.Fatal("prior-run record appeared in this run's outcomes")
 				}
 			}
@@ -89,6 +89,24 @@ func TestDisplacementChangesEarlierSkippedRevisionSummary(t *testing.T) {
 	}
 	if kept, none := o.finalSkipped(); kept != 0 || none != 1 {
 		t.Fatalf("kept=%d none=%d; displaced earlier revision is no longer current", kept, none)
+	}
+}
+
+// A displaced record is lost with everything its documents contributed.
+func TestDisplacementCoversEveryDocumentOfTheRecord(t *testing.T) {
+	o := newAdvisoryOutcomes(true)
+	o.sourceID = "feed"
+	for _, document := range []string{"RHSA-1", "RHSA-2"} {
+		o.record(advisory.Advisory{ID: "B", Document: document}, false)
+		o.record(advisory.Advisory{ID: "B", Document: document}, true)
+	}
+	if kept, none := o.finalSkipped(); kept != 2 || none != 0 {
+		t.Fatalf("before: kept=%d none=%d, want 2 and 0", kept, none)
+	}
+	o.recordDisplacement(&advisory.DisplacedObservation{SourceID: "feed", RecordID: "B",
+		Advisory: advisory.Advisory{Documents: []advisory.DocumentAdvisory{{Document: "RHSA-1"}, {Document: "RHSA-2"}}}})
+	if kept, none := o.finalSkipped(); kept != 0 || none != 2 {
+		t.Fatalf("after: kept=%d none=%d, want 0 and 2", kept, none)
 	}
 }
 

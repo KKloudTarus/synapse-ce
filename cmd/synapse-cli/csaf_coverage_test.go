@@ -115,10 +115,11 @@ func TestCSAFDirFeedCoverageReachesTheWarning(t *testing.T) {
 // the revision last in path order is then not the stored one.
 func TestWriteCSAFDeliverySummary(t *testing.T) {
 	type delivery struct {
-		id      string
-		skipped bool
+		id       string
+		skipped  bool
+		document string
 	}
-	const head = "synapse-cli: CSAF input delivered %d advisory records for %d distinct advisory ids; the writer persisted %d records and skipped %d as conflicting; for an id with several revisions, the last revision the writer accepted is current unless it was later displaced\n"
+	const head = "synapse-cli: CSAF input delivered %d advisory records for %d distinct advisory ids; the writer persisted %d records and skipped %d as conflicting; an id keeps the packages of every document that describes it, each from the last revision the writer accepted unless it was later displaced\n"
 	for _, tc := range []struct {
 		name       string
 		deliveries []delivery
@@ -127,35 +128,42 @@ func TestWriteCSAFDeliverySummary(t *testing.T) {
 	}{
 		{
 			name:       "every revision accepted",
-			deliveries: []delivery{{"RHSA-1", false}, {"RHSA-1", false}, {"RHSA-2", false}, {"RHSA-2", false}},
+			deliveries: []delivery{{id: "RHSA-1", skipped: false}, {id: "RHSA-1", skipped: false}, {id: "RHSA-2", skipped: false}, {id: "RHSA-2", skipped: false}},
 			distinct:   2,
 			want:       fmt.Sprintf(head, 4, 2, 4, 0),
 		},
 		{
 			name:       "final revision skipped after an accepted one",
-			deliveries: []delivery{{"RHSA-1", false}, {"RHSA-1", true}, {"RHSA-2", false}},
+			deliveries: []delivery{{id: "RHSA-1", skipped: false}, {id: "RHSA-1", skipped: true}, {id: "RHSA-2", skipped: false}},
 			distinct:   2,
 			want: fmt.Sprintf(head, 3, 2, 2, 1) +
-				"synapse-cli: the last delivered revision of 1 advisory ids was skipped: 1 keep an earlier revision accepted in this run, 0 have no earlier revision remaining current from this run\n",
+				"synapse-cli: the last delivered revision was skipped for 1 pairs of document and advisory id: 1 keep an earlier revision accepted in this run, 0 have no earlier revision remaining current from this run\n",
 		},
 		{
 			name:       "only revision skipped",
-			deliveries: []delivery{{"RHSA-1", true}, {"RHSA-2", false}},
+			deliveries: []delivery{{id: "RHSA-1", skipped: true}, {id: "RHSA-2", skipped: false}},
 			distinct:   2,
 			want: fmt.Sprintf(head, 2, 2, 1, 1) +
-				"synapse-cli: the last delivered revision of 1 advisory ids was skipped: 0 keep an earlier revision accepted in this run, 1 have no earlier revision remaining current from this run\n",
+				"synapse-cli: the last delivered revision was skipped for 1 pairs of document and advisory id: 0 keep an earlier revision accepted in this run, 1 have no earlier revision remaining current from this run\n",
 		},
 		{
 			name:       "skipped revision followed by an accepted one",
-			deliveries: []delivery{{"RHSA-1", false}, {"RHSA-1", true}, {"RHSA-1", false}},
+			deliveries: []delivery{{id: "RHSA-1", skipped: false}, {id: "RHSA-1", skipped: true}, {id: "RHSA-1", skipped: false}},
 			distinct:   1,
 			want:       fmt.Sprintf(head, 3, 1, 2, 1),
+		},
+		{
+			name:       "revision of one document skipped, another document accepted",
+			deliveries: []delivery{{id: "CVE-1", skipped: true, document: "RHSA-1"}, {id: "CVE-1", skipped: false, document: "RHSA-2"}},
+			distinct:   1,
+			want: fmt.Sprintf(head, 2, 1, 1, 1) +
+				"synapse-cli: the last delivered revision was skipped for 1 pairs of document and advisory id: 0 keep an earlier revision accepted in this run, 1 have no earlier revision remaining current from this run\n",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			outcomes := newAdvisoryOutcomes(true)
 			for _, d := range tc.deliveries {
-				outcomes.record(d.id, d.skipped)
+				outcomes.record(advisory.Advisory{ID: d.id, Document: d.document}, d.skipped)
 			}
 			var out bytes.Buffer
 			writeCSAFDeliverySummary(&out, ownadvisory.CSAFDelivery{Delivered: len(tc.deliveries), DistinctIDs: tc.distinct}, outcomes)
@@ -199,7 +207,7 @@ func TestOutcomeRecordingWriterAttributesSkipsToTheirDelivery(t *testing.T) {
 	if kept, none := outcomes.finalSkipped(); kept != 1 || none != 0 {
 		t.Fatalf("finalSkipped = %d, %d; want 1, 0", kept, none)
 	}
-	if outcomes.lastSkipped["RHSA-2"] {
+	if outcomes.lastSkipped[documentAdvisory{id: "RHSA-2"}] {
 		t.Fatal("the skip of RHSA-1 leaked into the next delivery")
 	}
 }
@@ -279,5 +287,43 @@ func TestAdvisoryImportErrorStaysOnItsLine(t *testing.T) {
 	}
 	if !strings.Contains(stderr, "CVE-2099-1") {
 		t.Errorf("the error does not name the record: %q", stderr)
+	}
+}
+
+func TestCSAFInertRevisionClearsCurrentOutcome(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the CLI")
+	}
+	dsn := offlineScanDSN(t)
+	bin := buildCLI(t)
+	const accepted = `{"document":{"publisher":{"namespace":"https://vendor.example"},"tracking":{"id":"DOC-1"}},
+	"product_tree":{"full_product_names":[{"product_id":"p","product_identification_helper":{"purl":"pkg:npm/fixture-alpha@1.0.0"}}]},
+	"vulnerabilities":[{"cve":"CVE-2099-1000","product_status":{"known_affected":["p"]}}]}`
+	conflict := strings.Replace(accepted, `"product_status"`, `"ids":[{"text":"CVE-2099-1001"}],"product_status"`, 1)
+	inert := strings.Replace(accepted, "known_affected", "known_not_affected", 1)
+	for _, tc := range []struct {
+		name          string
+		second, third string
+		finalSkipped  bool
+	}{
+		{"conflict before retraction", conflict, inert, false},
+		{"conflict after retraction", inert, conflict, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for i, doc := range []string{accepted, tc.second, tc.third} {
+				if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("%d.json", i)), []byte(doc), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			stdout, stderr := runWithheldCLI(t, bin, t.TempDir(), dsn, 0, "sync-advisories", "--csaf", dir)
+			if !strings.Contains(stdout, "persisted 1 records and skipped 1 as conflicting") || !strings.Contains(stdout, "status: partial") {
+				t.Fatalf("wrong totals: %s %s", stdout, stderr)
+			}
+			if strings.Contains(stdout, "the last delivered revision was skipped") != tc.finalSkipped ||
+				tc.finalSkipped && !strings.Contains(stdout, "0 keep an earlier revision accepted in this run, 1 have no earlier revision remaining current") {
+				t.Fatalf("wrong final revision: %s", stdout)
+			}
+		})
 	}
 }
