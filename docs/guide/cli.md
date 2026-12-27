@@ -973,7 +973,7 @@ lines and twice in the total. Source packages and packages for other products, s
 warning lists up to 256 platform entries and counts up to 1024 bindings per entry. The total reads
 "at least N" if either limit is exceeded. The warning adds a final line about omitted entries
 only if it leaves out platform entries. Red Hat
-release streams (EUS, AUS, TUS, E4S) are keyed to their exact minor release, so a stream whose platform
+release streams (EUS, AUS, TUS, E2S, E4S, E6S) are keyed to their exact minor release, so a stream whose platform
 does not name one minor release is reported rather than widened to the whole major.
 
 Unsigned local OVAL is not accepted by `sync-advisories` because it cannot safely enter durable
