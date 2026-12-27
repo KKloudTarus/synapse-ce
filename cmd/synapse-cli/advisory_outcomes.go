@@ -19,6 +19,7 @@ import (
 type advisoryOutcomes struct {
 	persisted        int
 	skipped          int
+	invalid          int                                  // malformed deliveries are never retried
 	accepted         map[documentAdvisory]bool            // persisted deliveries still current in this run; nil unless tracking ids
 	lastSkipped      map[documentAdvisory]bool            // whether the latest delivery in this run was skipped; nil unless tracking ids
 	refused          map[documentAdvisory]refusedAdvisory // the latest deliveries that were skipped or displaced; nil unless tracking ids
@@ -187,8 +188,13 @@ var _ ports.AdvisoryWriter = outcomeRecordingWriter{}
 func (w outcomeRecordingWriter) Upsert(ctx context.Context, a advisory.Advisory) error {
 	w.outcomes.pendingSkip = false
 	w.outcomes.pendingDisplaced = nil
+	invalidBefore := w.outcomes.invalid
 	if err := w.inner.Upsert(ctx, a); err != nil {
 		return err
+	}
+	// A malformed delivery cannot replace a valid retry for the same key.
+	if w.outcomes.invalid != invalidBefore {
+		return nil
 	}
 	if w.outcomes.pendingDisplaced != nil {
 		w.outcomes.recordDisplacement(w.outcomes.pendingDisplaced)
