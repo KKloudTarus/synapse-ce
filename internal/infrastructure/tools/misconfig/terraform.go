@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"regexp"
-	"strconv"
 	"strings"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
@@ -65,15 +64,16 @@ var (
 	tfResourceWildcard = regexp.MustCompile(`("Resource"\s*:\s*"\*"|"Resource"\s*:\s*\[\s*"\*"\s*\]|\bResource\s*=\s*"\*"|\bResource\s*=\s*\[\s*"\*"\s*\]|\bresources\s*=\s*\[\s*"\*"\s*\])`)
 	// The object form requires the WHOLE value to be the wildcard. An ARN that merely contains one
 	// (arn:aws:iam::123456789012:role/app-*) names a scoped set of roles, not every principal.
-	tfWildcardPrincipal = regexp.MustCompile(`("Principal"\s*:\s*"?\*|\bPrincipal\s*=\s*"\*"|\bPrincipal"?\s*[:=]\s*\{[^}]*"\*"|\bidentifiers\s*=\s*\[\s*"\*"\s*\])`)
-	tfLambdaPublic      = regexp.MustCompile(`\bprincipal\s*=\s*"\*"`)
-	tfApiNoAuth         = regexp.MustCompile(`\bauthorization\s*=\s*"NONE"`)
-	tfAzureContainerPub = regexp.MustCompile(`\bcontainer_access_type\s*=\s*"(blob|container)"`)
-	tfAzurePublicNet    = regexp.MustCompile(`\bpublic_network_access_enabled\s*=\s*true\b`)
-	tfGcpPublicMember   = regexp.MustCompile(`"(allUsers|allAuthenticatedUsers)"`)
-	tfEksPublic         = regexp.MustCompile(`\bendpoint_public_access\s*=\s*true\b`)
-	tfAzureNsgOpen      = regexp.MustCompile(`\bsource_address_prefix\s*=\s*"(\*|0\.0\.0\.0/0)"`)
-	tfAdminPolicy       = regexp.MustCompile(`AdministratorAccess`)
+	tfWildcardPrincipal      = regexp.MustCompile(`("Principal"\s*:\s*"?\*|\bPrincipal\s*=\s*"\*"|\bPrincipal"?\s*[:=]\s*\{[^}]*"\*"|\bidentifiers\s*=\s*\[\s*"\*"\s*\])`)
+	tfLambdaPublic           = regexp.MustCompile(`\bprincipal\s*=\s*"\*"`)
+	tfApiNoAuth              = regexp.MustCompile(`\bauthorization\s*=\s*"NONE"`)
+	tfAzureContainerPub      = regexp.MustCompile(`\bcontainer_access_type\s*=\s*"(blob|container)"`)
+	tfAzurePublicNet         = regexp.MustCompile(`\bpublic_network_access_enabled\s*=\s*true\b`)
+	tfGcpPublicMember        = regexp.MustCompile(`"(allUsers|allAuthenticatedUsers)"`)
+	tfEksPublic              = regexp.MustCompile(`\bendpoint_public_access\s*=\s*true\b`)
+	tfAzureNsgDestinationAny = regexp.MustCompile(`\bdestination_address_prefix\s*=\s*"\*"`)
+	tfAzureNsgOpen           = regexp.MustCompile(`\bsource_address_prefix\s*=\s*"(\*|0\.0\.0\.0/0)"`)
+	tfAdminPolicy            = regexp.MustCompile(`AdministratorAccess`)
 
 	// crypto — in-transit / at-rest weaknesses expressed as explicit insecure values.
 	tfCloudfrontHTTP  = regexp.MustCompile(`\bviewer_protocol_policy\s*=\s*"allow-all"`)
@@ -232,13 +232,19 @@ func scanTerraform(ctx context.Context, rel string, data []byte) ([]ports.Miscon
 	return out, err
 }
 
+// tfListOpening identifies an exposure across configurations, independently
+// of its position in the rendered rule list.
+type tfListOpening struct {
+	file, rule, resourceType, resourceName, label string
+	line                                          int
+}
+
 // scanTerraformText runs the owned Terraform checks over one file's NORMALIZED source: the text produced by
 // lowerTFSource, in which every attribute whose value could be evaluated carries that value instead of its
 // source spelling, with the original line numbering intact. A file that did not parse is passed through
 // unchanged, so a syntax error degrades to literal matching rather than to no scan at all. listPorts, when not nil,
-// receives what each finding of a rule list opens, by tfRowKey.
-func scanTerraformText(rel, text string, parsed bool, facts *tfBucketFacts, policySpans tfPolicySpans, listPorts map[string]tfListPort) []ports.MisconfigRawFinding {
-	fromJSON := strings.HasSuffix(strings.ToLower(rel), ".tf.json")
+// indexes the opening for each list finding by tfRowKey.
+func scanTerraformText(rel, text string, parsed bool, facts *tfBucketFacts, policySpans tfPolicySpans, listPorts map[string]tfListOpening) []ports.MisconfigRawFinding {
 	source := strings.Split(text, "\n")
 	lines, places := tfUnfoldRuleLists(source, parsed)
 	var out []ports.MisconfigRawFinding
@@ -271,6 +277,7 @@ func scanTerraformText(rel, text string, parsed bool, facts *tfBucketFacts, poli
 	var braceStack []int
 	// openOnLine holds the "rule|line" of each open-network finding from a line that holds several pieces.
 	openOnLine := map[string]bool{}
+	jsonRules := parsed && strings.HasSuffix(strings.ToLower(rel), ".tf.json")
 
 	for i, raw := range lines {
 		place := places[i]
@@ -312,7 +319,7 @@ func scanTerraformText(rel, text string, parsed bool, facts *tfBucketFacts, poli
 		// so the block walk costs nothing on the overwhelming majority of lines.
 		blockDir, blockAction := "", ""
 		var net *tfNetAttribution
-		if len(braceStack) > 0 && ((cidrAttr != "" && tfOpenCIDR.MatchString(trimmed)) || tfAzureNsgOpen.MatchString(trimmed)) {
+		if len(braceStack) > 0 && ((cidrAttr != "" && tfOpenCIDR.MatchString(trimmed)) || tfAzureNsgOpen.MatchString(trimmed) || tfAzureNsgDestinationAny.MatchString(trimmed)) {
 			// A rule opened on the matched line itself (a folded or one-line block) is not the block the walk
 			// would read, so never read the enclosing block's direction, action, or ports/protocol for it.
 			if !strings.Contains(braces, "{") {
@@ -324,27 +331,42 @@ func scanTerraformText(rel, text string, parsed bool, facts *tfBucketFacts, poli
 				net = tfNetOneLineAttribution(place.line, trimmed, curType, curName, subBlock)
 			}
 		}
+		// JSON renders a list as repeated blocks. A native list may put its
+		// CIDR on a line by itself. Both still carry the caller's ports.
+		list := place.list
+		if jsonRules {
+			list = subBlock
+		}
+		if net != nil && list != "" {
+			for j := range net.specs {
+				net.specs[j].ruleList = true
+			}
+		}
 		found := tfDropStructurallyAssessed(tfLineRules(rel, place.line, trimmed, curType, subBlock, cidrAttr, blockDir, blockAction, net), policySpans, rel, place.line)
-		if net != nil && place.folded {
+		if net != nil && list != "" {
 			for j := range found {
 				// Several rules can share this line. The first keeps the plain identity of the line, and each
 				// later one names its object and field, so it is not dropped as a repeat.
-				key := fmt.Sprintf("%s|%d", found[j].RuleID, place.line)
-				if openOnLine[key] {
-					found[j].ListItem = fmt.Sprintf("%s #%d %s", place.list, place.object, cidrAttr)
+				if place.folded {
+					key := fmt.Sprintf("%s|%d", found[j].RuleID, place.line)
+					if openOnLine[key] {
+						found[j].ListItem = fmt.Sprintf("%s #%d %s", place.list, place.object, cidrAttr)
+					}
+					openOnLine[key] = true
 				}
-				openOnLine[key] = true
-				if opened := net.specs[0].opened(); opened != "" && listPorts != nil {
-					listPorts[tfRowKey(found[j])] = tfListPort{list: strconv.Itoa(place.line), name: fmt.Sprintf("%s %s %s", place.list, cidrAttr, opened)}
-				}
-			}
-		}
-		if net != nil && fromJSON && listPorts != nil && subBlock != "" && !strings.HasPrefix(curType, "module:") {
-			// A JSON list is rendered as blocks on lines of their own. The names in a JSON object are unique, so the
-			// resource and the name of the list identify it wherever its objects land.
-			if opened := net.specs[0].opened(); opened != "" {
-				for _, f := range found {
-					listPorts[tfRowKey(f)] = tfListPort{list: curType + "." + curName, name: fmt.Sprintf("%s %s %s", subBlock, cidrAttr, opened)}
+				if opened := net.specs[0].opened(); opened != "" && listPorts != nil && !strings.HasPrefix(curType, "module:") {
+					label := fmt.Sprintf("%s %s %s", list, cidrAttr, opened)
+					// Azure uses the same field for both IP families.
+					if list == "security_rule" && strings.Contains(net.family, "IPv") {
+						label += " " + net.family
+					}
+					opening := tfListOpening{file: rel, rule: found[j].RuleID, resourceType: curType, resourceName: curName, label: label, line: place.line}
+					if jsonRules {
+						// Repeated JSON blocks can move to a different generated
+						// line when another caller changes the list order.
+						opening.line = 0
+					}
+					listPorts[tfRowKey(found[j])] = opening
 				}
 			}
 		}
@@ -751,7 +773,11 @@ func tfLineRules(rel string, line int, text, resType, subBlock, cidrAttr, blockD
 	// cidrAttr is the gate: the literal has to be the value assigned to an allowing range attribute.
 	// The attribute name is stronger evidence than the resource type ever was, so it replaces the old
 	// security_group/firewall/ingress type check, which also missed Azure's azurerm_network_security_rule.
-	if cidrAttr != "" && tfOpenCIDR.MatchString(text) && blockAction != "deny" {
+	// In an Azure NSG the local side can be unrestricted even when the remote side is private.
+	localSide := blockDir == "egress" && strings.HasPrefix(cidrAttr, "source_address_prefix") ||
+		blockDir == "ingress" && strings.HasPrefix(cidrAttr, "destination_address_prefix")
+	if !localSide && cidrAttr != "" && blockAction != "deny" && (tfOpenCIDR.MatchString(text) ||
+		blockDir == "egress" && tfAzureNsgDestinationAny.MatchString(text)) {
 		// Direction comes from the sub-block, the block's own type/direction attribute, the resource type,
 		// or the CIDR attribute itself: GCP's destination_ranges and Azure's destination_address_prefix are
 		// egress by name. An explicit attribute wins over the resource type, because that is the shape
@@ -812,7 +838,7 @@ func tfLineRules(rel string, line int, text, resType, subBlock, cidrAttr, blockD
 		add("terraform-eks-public-endpoint", "EKS API endpoint publicly accessible", shared.SeverityMedium,
 			"The EKS cluster sets endpoint_public_access = true, so the Kubernetes API server is reachable from the internet. Disable public access, or restrict it with public_access_cidrs and enable private access.")
 	}
-	if tfAzureNsgOpen.MatchString(text) && blockAction != "deny" {
+	if blockDir != "egress" && tfAzureNsgOpen.MatchString(text) && blockAction != "deny" {
 		addNet("terraform-azure-nsg-open", "Network security rule open to the whole internet", shared.SeverityHigh,
 			"An Azure network security rule sets source_address_prefix to \"*\" or 0.0.0.0/0, exposing the port to the entire internet. Restrict the source to the specific address ranges that need access.")
 	}

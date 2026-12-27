@@ -26,6 +26,7 @@ type tfNetAttribution struct {
 // tfPortSpec is one protocol/port statement of a rule. A GCP firewall can carry several allow blocks; every
 // other supported shape carries one.
 type tfPortSpec struct {
+	ruleList    bool   // list entries may contain caller values, so diagnostics omit unrecognized inputs
 	protocol    string // raw literal value, "" when absent
 	protoLit    bool   // the protocol is a literal, not an unresolved expression
 	fromPort    string // raw value, "" when absent
@@ -197,7 +198,7 @@ func tfNetFamily(line string) string {
 	if strings.Contains(line, `"::/0"`) {
 		fams = append(fams, "IPv6 (::/0)")
 	}
-	if tfAzureNsgOpen.MatchString(line) && strings.Contains(line, `"*"`) {
+	if (tfAzureNsgOpen.MatchString(line) || tfAzureNsgDestinationAny.MatchString(line)) && strings.Contains(line, `"*"`) {
 		fams = append(fams, "any address (*)")
 	}
 	if len(fams) == 0 {
@@ -289,11 +290,17 @@ func (s tfPortSpec) describe() (statement, service string) {
 		return "protocol not set", "unclassified: the rule sets no protocol"
 	}
 	if !s.protoLit {
+		if s.ruleList {
+			return "protocol unresolved", "unclassified: the protocol is not a literal value"
+		}
 		return "protocol " + clip(s.protocol), "unclassified: the protocol is not a literal value"
 	}
 	proto := tfNetProtocol(s.protocol)
 	switch proto {
 	case "":
+		if s.ruleList {
+			return "unknown protocol", "unclassified: the protocol is not recognized"
+		}
 		return "protocol " + clip(s.protocol), "unclassified: protocol " + clip(s.protocol) + " has no port-based service"
 	case "all":
 		if s.azurePort && s.portListSet {
@@ -390,8 +397,19 @@ func (s tfPortSpec) portRanges() ([]string, bool, string) {
 				out = append(out, "0-65535")
 				continue
 			}
-			if _, _, ok := tfNetRange(p); !ok {
+			lo, hi, ok := tfNetRange(p)
+			if !ok {
+				if s.ruleList {
+					return nil, false, "the port is not a literal port or range"
+				}
 				return nil, false, "the port " + clip(p) + " is not a literal port or range"
+			}
+			if s.ruleList {
+				if strings.Contains(p, "-") {
+					p = fmt.Sprintf("%d-%d", lo, hi)
+				} else {
+					p = strconv.Itoa(lo)
+				}
 			}
 			out = append(out, p)
 		}
@@ -430,6 +448,9 @@ func (s tfPortSpec) portRanges() ([]string, bool, string) {
 	lo, errLo := strconv.Atoi(strings.TrimSpace(s.fromPort))
 	hi, errHi := strconv.Atoi(strings.TrimSpace(s.toPort))
 	if errLo != nil || errHi != nil || lo < 0 || lo > 65535 || hi < 0 || hi > 65535 || hi < lo {
+		if s.ruleList {
+			return nil, false, "the port is not a valid port or range"
+		}
 		return nil, false, "the port " + clip(raw) + " is not a valid port or range"
 	}
 	if lo == hi {

@@ -1,6 +1,7 @@
 package misconfig
 
 import (
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -60,9 +61,49 @@ func tfReportedList(f ports.MisconfigRawFinding) (string, bool) {
 	return resource + "|" + list, ok
 }
 
-// dropForwardedRules removes the open-network findings on an input of a module call if a rule list of the called
-// module takes that input and is reported itself. Any other input keeps its finding, because nothing else would show
-// the open rule: a module outside the workspace, for example, or one that reads the input in a dynamic block.
+// tfUnusedInputs proves non-use only for declared inputs in fully parsed native
+// modules. Include nested and dynamic blocks, even when the scanner cannot
+// evaluate their expressions. Indirect variable lookups keep the fallback.
+func tfUnusedInputs(m *tfModule) map[string]bool {
+	declared, read := map[string]bool{}, map[string]bool{}
+	for _, src := range m.sources {
+		body, ok := src.file.Body.(*hclsyntax.Body)
+		if !ok {
+			return nil
+		}
+		for _, b := range body.Blocks {
+			if b.Type == "variable" && len(b.Labels) == 1 {
+				declared[b.Labels[0]] = true
+			}
+		}
+		indirect := false
+		hclsyntax.VisitAll(body, func(n hclsyntax.Node) hcl.Diagnostics {
+			expr, ok := n.(*hclsyntax.ScopeTraversalExpr)
+			if !ok || expr.Traversal.RootName() != "var" {
+				return nil
+			}
+			if len(expr.Traversal) > 1 {
+				if attr, ok := expr.Traversal[1].(hcl.TraverseAttr); ok {
+					read[attr.Name] = true
+					return nil
+				}
+			}
+			indirect = true
+			return nil
+		})
+		if indirect {
+			return nil
+		}
+	}
+	for name := range read {
+		delete(declared, name)
+	}
+	return declared
+}
+
+// dropForwardedRules suppresses duplicate caller findings when the receiving
+// rule list reports the opening, and arguments proven unused. Unresolved and
+// dynamic uses retain the caller fallback.
 func (ws *tfWorkspace) dropForwardedRules(in []ports.MisconfigRawFinding) []ports.MisconfigRawFinding {
 	if len(ws.skippedCallSites) > 0 {
 		return in // a caller was not evaluated, so its rules may be reported nowhere else
@@ -73,6 +114,10 @@ func (ws *tfWorkspace) dropForwardedRules(in []ports.MisconfigRawFinding) []port
 			reported[f.File+"|"+list] = true
 		}
 	}
+	unused := map[string]map[string]bool{}
+	for _, f := range ws.raw {
+		unused[path.Dir(f.rel)] = nil
+	}
 	forwarded := map[string][]tfLineSpan{}
 	for _, m := range ws.modules {
 		for _, call := range m.calls {
@@ -80,8 +125,11 @@ func (ws *tfWorkspace) dropForwardedRules(in []ports.MisconfigRawFinding) []port
 			if !ok {
 				continue
 			}
+			if _, checked := unused[child]; !checked {
+				unused[child] = tfUnusedInputs(ws.modules[child])
+			}
 			for name, attr := range call.Body.Attributes {
-				if ws.reportsInput(child, name, reported, map[string]bool{}) {
+				if unused[child][name] || ws.reportsInput(child, name, reported, map[string]bool{}) {
 					r := attr.Range()
 					forwarded[r.Filename] = append(forwarded[r.Filename], tfLineSpan{r.Start.Line, r.End.Line})
 				}

@@ -322,6 +322,17 @@ func TestTerraformCallersOpenDifferentPorts(t *testing.T) {
 			want: []string{ssh}},
 		{name: "rule written in the list with the port of the caller", module: "variable \"r\" {}\nresource \"aws_security_group\" \"l\" {\n  ingress = [{ from_port = var.r, to_port = var.r, protocol = \"tcp\", cidr_blocks = [\"0.0.0.0/0\"] }]\n}\n", calls: []string{"22", "3389"},
 			want: []string{"3 open-cidr|v4 tcp, the port is not a literal value; service: unclassified: the port is not a literal value.|", ssh + "ingress cidr_blocks tcp port 22", rdp + "ingress cidr_blocks tcp port 3389"}},
+		{name: "multiline list with the port of the caller", module: `variable "r" {}
+resource "aws_security_group" "l" {
+  ingress = [{
+    from_port = var.r
+    to_port = var.r
+    protocol = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }]
+}
+`, calls: []string{"22", "3389"},
+			want: []string{"7 open-cidr|v4 tcp, the port is not a literal value; service: unclassified: the port is not a literal value.|", "7 open-cidr|v4 tcp port 22; service: SSH.|ingress cidr_blocks tcp port 22", "7 open-cidr|v4 tcp port 3389; service: RDP.|ingress cidr_blocks tcp port 3389"}},
 		{name: "block", module: "variable \"r\" {}\nresource \"aws_security_group\" \"l\" {\n  ingress {\n    from_port = var.r\n    to_port = var.r\n    protocol = \"tcp\"\n    cidr_blocks = [\"0.0.0.0/0\"]\n  }\n}\n", calls: []string{"22", "3389"},
 			want: []string{"7 open-cidr|v4 tcp, the port is not a literal value; service: unclassified: the port is not a literal value.|"}},
 		{name: "instances", module: "variable \"r\" {}\nresource \"aws_security_group\" \"l\" {\n  for_each = var.r\n  ingress = each.value\n}\n", calls: []string{"{ a = [" + open("22") + "], b = [" + open("3389") + "] }"},
@@ -377,7 +388,7 @@ func openPlaces(fs []ports.MisconfigRawFinding) []string {
 	return out
 }
 
-// The input of a module call keeps its finding unless a rule list of the called module reports the rule.
+// Keep unresolved uses, but suppress duplicate and provably unused inputs.
 func TestTerraformCallInputIsReportedOnce(t *testing.T) {
 	const rule = `[{ access = "Allow", direction = "Inbound", protocol = "Tcp", destination_port_range = "22", source_address_prefix = "*" }]`
 	call := func(source, input string) string {
@@ -393,8 +404,9 @@ func TestTerraformCallInputIsReportedOnce(t *testing.T) {
 		{name: "rule list", files: map[string]string{"main.tf": call("./sg", rule), "sg/main.tf": list}, want: []string{"sg/main.tf:3 "}},
 		{name: "through another module", files: map[string]string{"main.tf": call("./mid", rule), "mid/main.tf": "variable \"r\" {}\n" + call("../sg", "var.r"), "sg/main.tf": list}, want: []string{"sg/main.tf:3 "}},
 		{name: "module outside the workspace", files: map[string]string{"main.tf": call("example/nsg/azurerm", rule)}, want: []string{"main.tf:3 "}},
-		{name: "input that is not used", files: map[string]string{"main.tf": call("./sg", rule), "sg/main.tf": "variable \"r\" {}\n" + group + "}\n"}, want: []string{"main.tf:3 "}},
-		{name: "another list is open", files: map[string]string{"main.tf": call("./sg", rule), "sg/main.tf": "variable \"r\" {}\n" + group + "  security_rule = " + rule + "\n}\n"}, want: []string{"main.tf:3 ", "sg/main.tf:3 "}},
+		{name: "input that is not used", files: map[string]string{"main.tf": call("./sg", rule), "sg/main.tf": "variable \"r\" {}\n" + group + "}\n"}, want: nil},
+		{name: "another list is open", files: map[string]string{"main.tf": call("./sg", rule), "sg/main.tf": "variable \"r\" {}\n" + group + "  security_rule = " + rule + "\n}\n"}, want: []string{"sg/main.tf:3 "}},
+		{name: "partially parsed child", files: map[string]string{"main.tf": call("./sg", rule), "sg/main.tf": "variable \"r\" {}\n", "sg/missing.tf": "resource {"}, want: []string{"main.tf:3 "}},
 		{name: "dynamic block", files: map[string]string{"main.tf": call("./sg", rule), "sg/main.tf": "variable \"r\" {}\n" + group + "  dynamic \"security_rule\" {\n    for_each = var.r\n    content {\n      access = \"Allow\"\n      source_address_prefix = security_rule.value.source_address_prefix\n    }\n  }\n}\n"}, want: []string{"main.tf:3 ", "sg/main.tf:4 "}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -463,5 +475,56 @@ func TestTerraformVariableFilesOpenDifferentPorts(t *testing.T) {
 	want := []string{"5 open-cidr|v4 tcp port 22; service: SSH.|", "5 open-cidr|v4 tcp port 3389; service: RDP.|ingress cidr_blocks tcp port 3389"}
 	if got := openRules(fs); !slices.Equal(got, want) {
 		t.Errorf("open rules = %q, want %q", got, want)
+	}
+}
+
+// Call-site evaluation must retain the direction and ports of a list rendered from JSON.
+func TestTerraformJSONRuleListCallers(t *testing.T) {
+	for direction, rule := range map[string]string{"ingress": "open-cidr", "egress": "open-egress"} {
+		var root strings.Builder
+		for i, port := range []int{22, 3389, 22} {
+			fmt.Fprintf(&root, "module \"m%d\" {\n  source = \"./sg\"\n  r = [{ from_port = %d, to_port = %d, protocol = \"tcp\", cidr_blocks = [\"0.0.0.0/0\"] }]\n}\n", i, port, port)
+		}
+		module := fmt.Sprintf(`{"variable":{"r":{}},"resource":{"aws_security_group":{"l":{"%s":"${var.r}"}}}}`, direction)
+		got := openRules(scan(t, map[string]string{"main.tf": root.String(), "sg/main.tf.json": module}))
+		if len(got) != 2 || !strings.Contains(got[0], rule+"|v4 tcp port 22; service: SSH.|") || !strings.Contains(got[1], rule+"|v4 tcp port 3389; service: RDP.|"+direction+" cidr_blocks tcp port 3389") {
+			t.Errorf("%s: %q", direction, got)
+		}
+	}
+}
+
+func TestTerraformAzureCallerPortOrder(t *testing.T) {
+	var root strings.Builder
+	for i, ports := range []string{`"22","3389"`, `"3389","22"`, `"22","5432"`} {
+		fmt.Fprintf(&root, `module "m%d" {
+  source = "./sg"
+  r = [{ access = "Allow", direction = "Inbound", protocol = "Tcp", destination_port_ranges = [%s], source_address_prefix = "*" }]
+}
+`, i, ports)
+	}
+	const module = "variable \"r\" {}\nresource \"azurerm_network_security_group\" \"l\" {\n  security_rule = var.r\n}\n"
+	got := openRules(scan(t, map[string]string{"main.tf": root.String(), "sg/main.tf": module}))
+	if len(got) != 2 || !strings.Contains(got[1], "tcp port 22, 5432") {
+		t.Errorf("open rules: %q", got)
+	}
+}
+
+func TestTerraformNetworkArgumentsNeedAResource(t *testing.T) {
+	fs := scan(t, map[string]string{
+		"main.tf": `module "unused" {
+  source = "./ignored"
+  cidr_blocks = ["0.0.0.0/0"]
+  source_address_prefix = "*"
+}
+resource "aws_security_group_rule" "actual" {
+  cidr_blocks = ["0.0.0.0/0"]
+  protocol = "tcp"
+  from_port = 22
+  to_port = 22
+}`,
+		"ignored/main.tf": "variable \"cidr_blocks\" {}\nvariable \"source_address_prefix\" {}\n",
+	})
+	if got := openRules(fs); !slices.Equal(got, []string{"7 open-cidr|v4 tcp port 22; service: SSH.|"}) {
+		t.Errorf("open rules: %q", got)
 	}
 }

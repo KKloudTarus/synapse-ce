@@ -1938,14 +1938,6 @@ func tfRowKey(f ports.MisconfigRawFinding) string {
 	return fmt.Sprintf("%s|%s|%d|%s", f.RuleID, f.File, f.Line, f.ListItem)
 }
 
-// tfListPort says what a finding of a rule list opens, such as "ingress cidr_blocks tcp port 22", and in which list
-// of its file.
-type tfListPort struct{ list, name string }
-
-func (p tfListPort) key(f ports.MisconfigRawFinding) string {
-	return fmt.Sprintf("%s|%s|%s|%s", f.RuleID, f.File, p.list, p.name)
-}
-
 // scanWorkspace returns the findings for every Terraform file in the tree, plus the attributes evaluation
 // could not resolve. A module that carries manually selected variable files is also evaluated under each
 // of them, because each is a configuration an operator applies; the findings are unioned, never averaged.
@@ -1957,14 +1949,12 @@ func (ws *tfWorkspace) scanWorkspace(ctx context.Context) ([]ports.MisconfigRawF
 	var unresolved []string
 	seen := map[string]bool{}
 	// Two configurations can open different ports through one rule list, such as ingress = var.r. The findings
-	// share a line, so repeated keeps the later ones by tfListPort.key, and the ports that no other finding of the
-	// list reports are added at the end. The first finding keeps the plain identity of the line.
-	openPorts := map[string]bool{}
-	type repeat struct {
-		key string
-		row ports.MisconfigRawFinding
-	}
-	var repeated []repeat
+	// share a line, so repeated keeps the later ones, and the ports that no other finding of the line reports are
+	// added at the end. The first finding keeps the plain identity of the line.
+	openPorts := map[tfListOpening]int{} // first pass that reported each opening
+	pass := 0
+	pending := map[tfListOpening]ports.MisconfigRawFinding{}
+	var repeated []tfListOpening
 	baseText := map[string]string{}
 	baseSpans := map[string]tfPolicySpans{}
 	baseRecorded := map[string]bool{}
@@ -1977,6 +1967,7 @@ func (ws *tfWorkspace) scanWorkspace(ctx context.Context) ([]ports.MisconfigRawF
 	// only, when non-nil, limits the pass to those directories; a call-site pass sets it, and it also
 	// drops findings on resources the pinned configuration does not create.
 	scanPass := func(only map[string]bool) error {
+		pass++
 		for _, dir := range dirs {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -1986,7 +1977,7 @@ func (ws *tfWorkspace) scanWorkspace(ctx context.Context) ([]ports.MisconfigRawF
 			}
 			m := ws.modules[dir]
 			var facts tfBucketFacts
-			listPorts := map[string]tfListPort{}
+			listPorts := map[string]tfListOpening{}
 			var batch []ports.MisconfigRawFinding
 			// Policy documents are assessed as statements, not as lines. The spans they occupy are kept so
 			// the line rules do not report the same wildcard tokens under weaker reasoning.
@@ -2051,17 +2042,23 @@ func (ws *tfWorkspace) scanWorkspace(ctx context.Context) ([]ports.MisconfigRawF
 			}
 			for _, f := range batch {
 				key := tfRowKey(f)
-				port, listed := listPorts[key]
+				opening, listed := listPorts[key]
+				// Preserve individual objects from a single configuration, but
+				// don't repeat the same opening at another position in a later pass.
+				if first := openPorts[opening]; listed && first != 0 && first != pass {
+					continue
+				}
 				if seen[key] {
-					if listed {
-						f.ListItem = port.name
-						repeated = append(repeated, repeat{port.key(f), f})
+					if _, queued := pending[opening]; listed && !queued && openPorts[opening] == 0 {
+						f.ListItem = opening.label
+						pending[opening] = f
+						repeated = append(repeated, opening)
 					}
 					continue
 				}
 				seen[key] = true
 				if listed {
-					openPorts[port.key(f)] = true
+					openPorts[opening] = pass
 				}
 				out = append(out, f)
 			}
@@ -2150,10 +2147,9 @@ func (ws *tfWorkspace) scanWorkspace(ctx context.Context) ([]ports.MisconfigRawF
 			return nil, nil, 0, err
 		}
 	}
-	for _, r := range repeated {
-		if !openPorts[r.key] {
-			openPorts[r.key] = true
-			out = append(out, r.row)
+	for _, opening := range repeated {
+		if openPorts[opening] == 0 {
+			out = append(out, pending[opening])
 		}
 	}
 	out = ws.dropForwardedRules(out)
