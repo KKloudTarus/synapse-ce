@@ -323,6 +323,10 @@ func (r *AdvisoryMaterializer) materializeSourceSnapshot(ctx context.Context, pu
 	// Each chunk looks up observations by their ids, also those that the chunks before it wrote. PostgreSQL keeps new
 	// entries of that index in a list that every lookup reads in full, so without a limit the time of a chunk grows with
 	// the number of chunks. It also has no statistics on the ids and would scan the table instead of using the index.
+	// Approximate GIN searches could omit another source's observations.
+	if _, err := tx.Exec(ctx, `SET LOCAL gin_fuzzy_search_limit = 0`); err != nil {
+		return nil, fmt.Errorf("require exact snapshot index lookups: %w", err)
+	}
 	if _, err := tx.Exec(ctx, `SET LOCAL gin_pending_list_limit = '64kB'`); err != nil {
 		return nil, fmt.Errorf("bound authoritative publication index list: %w", err)
 	}
@@ -484,7 +488,13 @@ func (r *AdvisoryMaterializer) PublishedSourceSnapshot(ctx context.Context, sync
 			result.Canonical = canonical
 			publication.Results = append(publication.Results, result)
 		}
-		return rows.Err()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if len(publication.Results) == 0 {
+			return nil
+		}
+		return recoverSnapshotRevisions(ctx, tx, tenantID, syncRunID, publication.Results)
 	})
 	if err != nil {
 		return ports.PublishedSourceSnapshot{}, false, err
@@ -496,6 +506,53 @@ func (r *AdvisoryMaterializer) PublishedSourceSnapshot(ctx context.Context, sync
 		return ports.PublishedSourceSnapshot{}, false, fmt.Errorf("%w: source snapshot publication result count does not match its receipt", shared.ErrConflict)
 	}
 	return publication, true, nil
+}
+
+// The immutable receipt has one row per provider record. Repairing stale
+// aliases can also create revisions without a provider record. The run links
+// identify those revisions but do not encode their parents. Keep the receipt
+// counts intact and replay all withdrawals (including withdrawn splits) before
+// active revisions, then reconcile the remaining splits after the last record.
+func recoverSnapshotRevisions(ctx context.Context, tx pgx.Tx, tenantID, syncRunID shared.ID, results []advisory.MaterializationResult) error {
+	rows, err := tx.Query(ctx, `WITH missing AS (
+		SELECT links.advisory_id, links.revision
+		FROM advisory_revision_sync_runs links
+		JOIN vulnerability_sync_runs runs ON runs.id=links.sync_run_id
+		JOIN jobs ON jobs.id=runs.durable_job_id AND jobs.tenant_id=$2
+		WHERE links.sync_run_id=$1
+		EXCEPT
+		SELECT advisory_id, revision FROM vulnerability_source_snapshot_results
+		WHERE sync_run_id=$1 AND created_revision
+	)
+	SELECT revisions.data, revisions.content_hash, revisions.changed_fields, revisions.revision
+	FROM missing JOIN advisory_revisions revisions USING (advisory_id, revision)
+	ORDER BY revisions.advisory_id COLLATE "C", revisions.revision`, syncRunID.String(), tenantID.String())
+	if err != nil {
+		return fmt.Errorf("list additional snapshot revisions: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var data, fields []byte
+		result := advisory.MaterializationResult{CreatedRevision: true}
+		if err := rows.Scan(&data, &result.ContentHash, &fields, &result.Revision); err != nil {
+			return fmt.Errorf("scan additional snapshot revision: %w", err)
+		}
+		canonical, err := decodeCanonical(data)
+		if err != nil {
+			return fmt.Errorf("decode additional snapshot revision: %w", err)
+		}
+		if err := json.Unmarshal(fields, &result.ChangedFields); err != nil {
+			return fmt.Errorf("decode additional snapshot changes: %w", err)
+		}
+		result.Canonical = canonical
+		if canonical.Status == advisory.StatusWithdrawn {
+			results[0].Superseded = append(results[0].Superseded, result)
+		} else {
+			last := &results[len(results)-1]
+			last.Split = append(last.Split, result)
+		}
+	}
+	return rows.Err()
 }
 
 func normalizeSourceSnapshot(records []advisory.ObservationRecord) ([]advisory.ObservationRecord, []string, error) {
@@ -595,20 +652,22 @@ func materializationSyncRunLinks(result advisory.MaterializationResult, runIDs [
 }
 
 func (r *AdvisoryMaterializer) materializeConnectedResult(ctx context.Context, tx pgx.Tx, normalized []advisory.ObservationRecord, identityIDs []string, snapshot bool) (advisory.MaterializationResult, error) {
+	if snapshot {
+		// The chunk already retired and upserted every member in two statements.
+		return r.writeGroups(ctx, tx, normalized, identityIDs, nil, true)
+	}
 	var lost []string
 	for _, record := range normalized {
-		if !snapshot { // a snapshot already has every document of its source, and its records have a single id
-			followed, dropped, err := followStoredRecord(ctx, tx, record)
-			if err != nil {
-				return advisory.MaterializationResult{}, err
-			}
-			record, lost = followed, append(lost, dropped...)
+		followed, dropped, err := followStoredRecord(ctx, tx, record)
+		if err != nil {
+			return advisory.MaterializationResult{}, err
 		}
-		if err := r.upsertObservation(ctx, tx, record); err != nil {
+		lost = append(lost, dropped...)
+		if err := r.upsertObservation(ctx, tx, followed); err != nil {
 			return advisory.MaterializationResult{}, err
 		}
 	}
-	return r.writeGroups(ctx, tx, normalized, identityIDs, lost, snapshot)
+	return r.writeGroups(ctx, tx, normalized, identityIDs, lost, false)
 }
 
 // writeGroups writes the canonical of the records, and the canonical of every other group that the change separates from
@@ -625,7 +684,28 @@ func (r *AdvisoryMaterializer) writeGroups(ctx context.Context, tx pgx.Tx, norma
 		locked = snapshot
 		return r.loadConnectedObservations(ctx, tx, ids, !snapshot)
 	}
-	owners := func(ids []string) (map[string]string, error) { return loadAliasOwners(ctx, tx, ids) }
+	owners := func(ids []string) (map[string]string, error) {
+		owners, err := loadAliasOwners(ctx, tx, ids)
+		if err != nil || !snapshot || len(owners) == len(ids) {
+			return owners, err
+		}
+		// A legacy canonical can still own other names after losing its own
+		// alias row. Discover those records before replacing its alias set.
+		var missing []string
+		for _, id := range ids {
+			if _, ok := owners[id]; !ok {
+				missing = append(missing, id)
+			}
+		}
+		held, err := loadHeldAliases(ctx, tx, missing)
+		if err != nil {
+			return nil, err
+		}
+		for id := range held {
+			owners[id] = id
+		}
+		return owners, nil
+	}
 	aliases := func(canonicals []string) (ids []string, err error) {
 		held, err := loadHeldAliases(ctx, tx, canonicals)
 		for _, canonicalID := range canonicals {
@@ -940,8 +1020,14 @@ type snapshotPrepared struct {
 // included, and every id that they name. Each round reads the observations that name the ids of the round before, so the
 // number of queries follows the longest chain of aliases and not the number of records.
 func loadSnapshotConnections(ctx context.Context, tx pgx.Tx, prepared []snapshotPrepared, ids []string) ([][]advisory.Observation, []string, error) {
-	named := map[string][]advisory.Observation{} // id -> observations that name it
-	known, seen := map[string]bool{}, map[string]bool{}
+	type node struct {
+		observation advisory.Observation
+		names       []string
+		taken       bool
+	}
+	named := map[string][]*node{}
+	seen := map[[2]string]*node{}
+	known := map[string]bool{}
 	for _, id := range ids {
 		known[id] = true
 	}
@@ -957,13 +1043,14 @@ func loadSnapshotConnections(ctx context.Context, tx pgx.Tx, prepared []snapshot
 			if err := json.Unmarshal(payload, &observation); err != nil {
 				return fmt.Errorf("decode advisory observation: %w", err)
 			}
-			key := observation.SourceID + "\x00" + observation.RecordID
-			if seen[key] {
+			key := [2]string{observation.SourceID, observation.RecordID}
+			if seen[key] != nil {
 				return nil
 			}
-			seen[key] = true
-			for _, id := range observationIDs(observation) {
-				named[id] = append(named[id], observation)
+			entry := &node{observation: observation, names: observationIDs(observation)}
+			seen[key] = entry
+			for _, id := range entry.names {
+				named[id] = append(named[id], entry)
 				if !known[id] {
 					known[id] = true
 					next, ids = append(next, id), append(ids, id)
@@ -975,24 +1062,40 @@ func loadSnapshotConnections(ctx context.Context, tx pgx.Tx, prepared []snapshot
 		}
 	}
 	connected := make([][]advisory.Observation, len(prepared))
+	// Multiple snapshot records can reach the same component through another
+	// source. Walk and sort each component once, then share its observation slice.
+	component := make(map[string]int, len(ids))
 	for index, current := range prepared {
-		visited, taken := map[string]bool{}, map[string]bool{}
+		o := current.record.Observation
+		member := seen[[2]string{o.SourceID, o.RecordID}]
+		if member == nil || member.observation.Advisory.ID != o.Advisory.ID {
+			return nil, nil, fmt.Errorf("missing current snapshot observation %s", o.RecordID)
+		}
+		if first, ok := component[o.Advisory.ID]; ok {
+			connected[index] = connected[first]
+			continue
+		}
 		for queue := slices.Clone(current.canonicalIDs); len(queue) > 0; queue = queue[1:] {
-			if visited[queue[0]] {
+			id := queue[0]
+			if _, ok := component[id]; ok {
 				continue
 			}
-			visited[queue[0]] = true
-			for _, observation := range named[queue[0]] {
-				if key := observation.SourceID + "\x00" + observation.RecordID; !taken[key] {
-					taken[key] = true
-					connected[index] = append(connected[index], observation)
-					queue = append(queue, observationIDs(observation)...)
+			component[id] = index
+			for _, entry := range named[id] {
+				if entry.taken {
+					continue
 				}
+				entry.taken = true
+				connected[index] = append(connected[index], entry.observation)
+				queue = append(queue, entry.names...)
 			}
 		}
 		sort.Slice(connected[index], func(i, j int) bool {
 			left, right := connected[index][i], connected[index][j]
-			return left.SourceID+"\x00"+left.RecordID < right.SourceID+"\x00"+right.RecordID
+			if left.SourceID != right.SourceID {
+				return left.SourceID < right.SourceID
+			}
+			return left.RecordID < right.RecordID
 		})
 	}
 	return connected, ids, nil
@@ -1129,21 +1232,6 @@ func upsertSnapshotObservations(ctx context.Context, tx pgx.Tx, prepared []snaps
 	return nil
 }
 
-// materializeSnapshotChunk materializes up to MaxMaterializationBatch disjoint snapshot records with a
-// bounded number of round-trips instead of roughly five per record.
-//
-// This path is valid only for an authoritative source snapshot, and only because such a snapshot's
-// records are disjoint by construction: every record is a distinct (source, record) member of one
-// source, and the caller has already rejected any member carrying legacy cross-record aliases. Nothing
-// in the chunk can therefore merge with anything else in the chunk, so each record's canonical value
-// depends on database state plus itself alone. That is what makes it sound to read the whole chunk's
-// aliases and previous revisions once up front; ordinary materialization, where records legitimately
-// connect into one canonical identity, keeps the per-identity path.
-//
-// Round-trip cost per chunk is a small constant: two observation statements, one connected-observation
-// load, one alias load, one previous-revision load, and one batched write group. At the 81,920-change
-// cap that is roughly 480 round-trips in total rather than roughly 400,000, which is what brings the
-// table-lock hold inside the publication deadline.
 // materializeSnapshotChunk materializes up to MaxMaterializationBatch snapshot records with a bounded
 // number of round-trips instead of roughly five per record.
 //
@@ -1212,10 +1300,11 @@ func (r *AdvisoryMaterializer) materializeSnapshotChunk(ctx context.Context, tx 
 	batched := 0
 	// Records that share an id through any current observation form one group, which is materialized once. An alias row
 	// alone connects nothing: an earlier version can have left it with an advisory whose records dropped the alias.
-	groups := map[string][]int{}
-	groupOrder := []string{}
-	for index := range prepared {
-		key := snapshotConnectionKey(connected[index])
+	// The first observation in a sorted component uniquely identifies it.
+	groups := map[[2]string][]int{}
+	var groupOrder [][2]string
+	for index, group := range connected {
+		key := [2]string{group[0].SourceID, group[0].RecordID}
 		if _, seen := groups[key]; !seen {
 			groupOrder = append(groupOrder, key)
 		}
@@ -1304,16 +1393,6 @@ func (r *AdvisoryMaterializer) materializeSnapshotChunk(ctx context.Context, tx 
 		}
 	}
 	return results, links, nil
-}
-
-// snapshotConnectionKey is the smallest id that the connected observations name. It is the same for every snapshot record of
-// one group, so the group is materialized once and its members all report the single revision they collapsed into.
-func snapshotConnectionKey(connected []advisory.Observation) string {
-	var ids []string
-	for _, observation := range connected {
-		ids = append(ids, observationIDs(observation)...)
-	}
-	return slices.Min(ids)
 }
 
 func insertSourceSnapshotResults(ctx context.Context, tx pgx.Tx, syncRunID shared.ID, results []advisory.MaterializationResult) error {

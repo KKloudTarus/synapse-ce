@@ -287,6 +287,7 @@ func TestAdvisoryMaterializerPostgresSnapshotLockValidatesAfterEarlierWriter(t *
 }
 
 type advisorySnapshotPostgresFixture struct {
+	published    bool // A committed receipt and its referenced rows are immutable.
 	ctx          context.Context
 	pool         *pgxpool.Pool
 	materializer *AdvisoryMaterializer
@@ -341,6 +342,9 @@ func newAdvisorySnapshotPostgresFixture(t *testing.T) *advisorySnapshotPostgresF
 		t.Fatalf("seed sync run: %v", err)
 	}
 	t.Cleanup(func() {
+		if fixture.published {
+			return
+		}
 		cleanup := context.Background()
 		for _, statement := range []struct {
 			query string

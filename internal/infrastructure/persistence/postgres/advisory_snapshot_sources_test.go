@@ -17,8 +17,10 @@ func TestSnapshotKeepsTheRecordsOfOtherSources(t *testing.T) {
 		aliases []string // of the record of the other source
 		chained bool     // a third source joins through the alias
 		retired bool     // the snapshot retires its record
+		both    bool     // the snapshot contains both the canonical id and its alias
 	}{
 		"the same id":               {},
+		"both sides of an alias":    {aliases: []string{"GHSA-1"}, both: true},
 		"an alias":                  {aliases: []string{"GHSA-1"}},
 		"a chain of aliases":        {aliases: []string{"GHSA-1"}, chained: true},
 		"a retired record":          {retired: true},
@@ -55,12 +57,28 @@ func TestSnapshotKeepsTheRecordsOfOtherSources(t *testing.T) {
 			if tc.retired {
 				record.Observation.AbsenceRetirement, record.Observation.Advisory.Affected = true, nil
 			}
-			for range 2 { // publishing again changes nothing
-				if _, err := fixture.materializer.MaterializeSourceSnapshot(ctx, []advisory.ObservationRecord{record}); err != nil {
+			records := []advisory.ObservationRecord{record}
+			if tc.both {
+				sibling := fixture.record(aliases[0], "second snapshot record")
+				sibling.Observation.Advisory.Affected[0].Package += "-alias"
+				records = append(records, sibling)
+			}
+			for range 2 {
+				pg, err := fixture.materializer.MaterializeSourceSnapshot(ctx, records)
+				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := twin.MaterializeSourceSnapshot(ctx, []advisory.ObservationRecord{record}); err != nil {
+				mem, err := twin.MaterializeSourceSnapshot(ctx, records)
+				if err != nil {
 					t.Fatal(err)
+				}
+				if len(pg) != len(records) || len(mem) != len(records) {
+					t.Fatalf("result counts PG=%d, memory=%d", len(pg), len(mem))
+				}
+				for i, result := range pg {
+					if result.Revision != mem[i].Revision || result.ContentHash != mem[i].ContentHash || result.CreatedRevision != mem[i].CreatedRevision {
+						t.Fatalf("result %d differs: PostgreSQL %+v, memory %+v", i, result, mem[i])
+					}
 				}
 			}
 			for _, pkg := range packages {
@@ -127,6 +145,11 @@ func TestSnapshotTakesAStaleAlias(t *testing.T) {
 // The advisory of a snapshot record can hold a record that dropped out of it before the upgrade. Publishing the snapshot
 // gives that record its own advisory.
 func TestSnapshotReleasesRecordsOfAStaleAdvisory(t *testing.T) {
+	t.Run("complete alias index", func(t *testing.T) { testSnapshotReleasesRecords(t, false) })
+	t.Run("missing canonical self row", func(t *testing.T) { testSnapshotReleasesRecords(t, true) })
+}
+
+func testSnapshotReleasesRecords(t *testing.T, missingSelf bool) {
 	fixture := newAdvisorySnapshotPostgresFixture(t)
 	ctx, cve, alias := fixture.ctx, fixture.advisoryID(), "GHSA-"+fixture.suffix
 	t.Cleanup(func() {
@@ -147,6 +170,11 @@ func TestSnapshotReleasesRecordsOfAStaleAdvisory(t *testing.T) {
 	write(joined, alias)
 	if _, err := fixture.pool.Exec(ctx, `UPDATE advisory_observations SET is_current=FALSE WHERE source_id=$1`, joining); err != nil {
 		t.Fatal(err)
+	}
+	if missingSelf {
+		if _, err := fixture.pool.Exec(ctx, `DELETE FROM advisory_aliases WHERE alias_id=$1`, cve); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := fixture.materializer.MaterializeSourceSnapshot(ctx, []advisory.ObservationRecord{fixture.record(cve, "snapshot")}); err != nil {
 		t.Fatal(err)

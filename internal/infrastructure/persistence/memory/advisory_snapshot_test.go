@@ -271,3 +271,41 @@ func TestAdvisoryMaterializerSourceSnapshotRejectsMalformedAbsence(t *testing.T)
 		})
 	}
 }
+
+// Two snapshot records can be joined through another source. Both receipts
+// and the run link must refer to the revision containing both packages.
+func TestSnapshotJoinedRecordsShareOneRevision(t *testing.T) {
+	store := NewAdvisoryMaterializer()
+	ctx := shared.WithTenant(context.Background(), "tenant")
+	const cve, alias = "CVE-2099-0001", "GHSA-1"
+	other := observationRecord("osv", cve, cve, "seed")
+	other.Observation.Advisory.Aliases = []string{alias}
+	if _, err := store.Materialize(ctx, []advisory.ObservationRecord{other}); err != nil {
+		t.Fatal(err)
+	}
+	publication := ports.SourceSnapshotPublication{SyncRunID: "run", NextCheckpoint: []byte(`{}`)}
+	var records []advisory.ObservationRecord
+	for _, id := range []string{alias, cve} {
+		rec := observationRecord("oval", id, id, id)
+		rec.SyncRunID = "run"
+		rec.Observation.Advisory.Affected = []advisory.AffectedPackage{{Ecosystem: "npm", Package: id, Versions: []string{"1"}}}
+		records = append(records, rec)
+	}
+	results, err := store.PublishSourceSnapshot(ctx, publication, records)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replay, found, err := store.PublishedSourceSnapshot(ctx, "run")
+	if err != nil || !found {
+		t.Fatalf("receipt found=%v: %v", found, err)
+	}
+	for _, pair := range [][]advisory.MaterializationResult{results, replay.Results} {
+		if len(pair) != 2 || pair[0].Revision != 2 || pair[1].Revision != 2 || pair[0].ContentHash != pair[1].ContentHash || len(pair[0].Canonical.Advisory.Affected) != 2 {
+			t.Fatalf("joined revisions = %+v", pair)
+		}
+	}
+	links, err := store.ListVulnerabilitySyncRunRevisions(ctx, []shared.ID{"run"}, 10)
+	if err != nil || len(links["run"].Items) != 1 || links["run"].Items[0].Revision != 2 {
+		t.Fatalf("links %v: %v", links, err)
+	}
+}
