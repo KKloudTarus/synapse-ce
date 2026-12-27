@@ -48,6 +48,7 @@ type evaluationCheckpoint struct {
 // AdvisoryMaterializer is an in-memory implementation of the global advisory
 // observation history and canonical projection.
 type AdvisoryMaterializer struct {
+	runs                 *SyncRunStore
 	mu                   sync.Mutex
 	observations         map[string]advisory.ObservationRecord
 	current              map[string]string
@@ -181,6 +182,15 @@ func (m *AdvisoryMaterializer) Materialize(ctx context.Context, records []adviso
 	if err != nil {
 		return advisory.MaterializationResult{}, err
 	}
+	if m.runs != nil {
+		m.runs.mu.Lock()
+		defer m.runs.mu.Unlock()
+		for _, record := range records {
+			if err := m.runs.checkWriterLocked(ctx, record.SyncRunID, record.Observation.SourceID); err != nil {
+				return advisory.MaterializationResult{}, err
+			}
+		}
+	}
 	m.observations = working.observations
 	m.current = working.current
 	m.identityIndex = working.identityIndex
@@ -285,6 +295,21 @@ func (m *AdvisoryMaterializer) materializeSourceSnapshot(ctx context.Context, pu
 			AdapterType:    normalized[0].Observation.SourceType,
 			NextCheckpoint: append([]byte(nil), publication.NextCheckpoint...),
 			Results:        clonedResults,
+		}
+	}
+	if m.runs != nil {
+		m.runs.mu.Lock()
+		defer m.runs.mu.Unlock()
+		for _, record := range normalized {
+			if err := m.runs.checkWriterLocked(ctx, record.SyncRunID, record.Observation.SourceID); err != nil {
+				return nil, err
+			}
+			if id := shared.ID(strings.TrimSpace(record.SyncRunID)); !id.IsZero() && m.runs.runs[id].AdapterType != sourceType {
+				return nil, fmt.Errorf("%w: source snapshot does not match its sync run", shared.ErrValidation)
+			}
+		}
+		if !publication.SyncRunID.IsZero() {
+			m.runs.published[publication.SyncRunID] = true
 		}
 	}
 	m.observations = working.observations

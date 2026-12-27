@@ -327,8 +327,8 @@ func newAdvisorySnapshotPostgresFixture(t *testing.T) *advisorySnapshotPostgresF
 		suffix:       strings.ToUpper(suffix),
 	}
 	if _, err := pool.Exec(ctx, `INSERT INTO vulnerability_sources
-		(id,source_key,display_name,adapter_type,endpoint,cadence_seconds,stale_after_seconds,sync_mode)
-		VALUES($1,$2,$2,'oval',$3,3600,7200,'full')`, fixture.sourceID.String(), "oval-snapshot-lock-"+suffix, "https://example.test/"+fixture.sourceID.String()); err != nil {
+		(id,source_key,display_name,adapter_type,endpoint,cadence_seconds,stale_after_seconds,sync_mode,enabled)
+		VALUES($1,$2,$2,'oval',$3,3600,7200,'full',TRUE)`, fixture.sourceID.String(), "oval-snapshot-lock-"+suffix, "https://example.test/"+fixture.sourceID.String()); err != nil {
 		t.Fatalf("seed source: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `INSERT INTO tenants(id,name) VALUES($1,$1)`, fixture.tenantID.String()); err != nil {

@@ -983,9 +983,7 @@ func main() {
 		vulnerabilityQueue = memory.NewJobQueue(ids, clock.Now)
 		integrationStore = memory.NewIntegrationStore(vulnerabilityQueue, vaultCipher, clock, auditLog)
 		integrationMatcher = memory.MissingIntegrationAnalysisMatcher{}
-		vulnerabilitySourceStore = memory.NewVulnerabilitySourceStore()
-		vulnerabilityRunStore = memory.NewSyncRunStore(ids, clock.Now, vulnerabilityQueue)
-		vulnerabilityMaterializer = memory.NewAdvisoryMaterializer()
+		vulnerabilitySourceStore, vulnerabilityRunStore, vulnerabilityMaterializer = memory.NewVulnerabilitySyncStores(ids, clock.Now, vulnerabilityQueue)
 		vulnerabilityAdvisoryStore = vulnerabilityMaterializer.(ports.AdvisoryStore)
 		vulnerabilityOccurrences = memory.NewVulnerabilityOccurrenceStore()
 		vulnerabilityAssessments = memory.NewVulnerabilityRiskAssessmentStore()

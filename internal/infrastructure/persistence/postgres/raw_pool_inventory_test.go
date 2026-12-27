@@ -128,13 +128,9 @@ var rawPoolExceptions = map[string]rawPoolException{
 	"user_repo.go:Bootstrap":                                       {1, rawUserLegacy},
 	"user_repo.go:GetByAPIKeyHash":                                 {1, rawUserAPIKey},
 	"vulnerability_retention_store.go:RunVulnerabilityRetention":   {1, rawLegacyGlobal},
-	"vulnerability_source_store.go:Archive":                        {1, rawGlobalCatalog},
 	"vulnerability_source_store.go:Create":                         {1, rawGlobalCatalog},
 	"vulnerability_source_store.go:Get":                            {1, rawGlobalCatalog},
 	"vulnerability_source_store.go:List":                           {1, rawGlobalCatalog},
-	"vulnerability_source_store.go:SetEnabled":                     {1, rawGlobalCatalog},
-	"vulnerability_source_store.go:Update":                         {1, rawGlobalCatalog},
-	"vulnerability_source_store.go:classifySourceUpdateMiss":       {1, rawGlobalCatalog},
 }
 
 var rawPoolMethods = map[string]bool{

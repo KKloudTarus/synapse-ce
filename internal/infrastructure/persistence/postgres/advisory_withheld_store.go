@@ -36,6 +36,11 @@ func (r *AdvisoryMaterializer) RecordWithheldAdvisory(ctx context.Context, withh
 	if err := recordWithheldAdvisoryTx(ctx, tx, normalized, false); err != nil {
 		return err
 	}
+	if id := shared.ID(strings.TrimSpace(normalized.SyncRunID)); !id.IsZero() {
+		if err := lockActiveSourcesForCommit(ctx, tx, []shared.ID{id}, false); err != nil {
+			return err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit withheld advisory %s: %w", normalized.RecordID, err)
 	}

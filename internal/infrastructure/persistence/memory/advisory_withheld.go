@@ -21,13 +21,22 @@ var (
 // RecordWithheldAdvisory keeps a withheld record for the materializer, replacing an earlier entry for
 // the same (source, record), or what the same document contributed to it. The record is normalized the way a materialized observation is, so its
 // package keys and advisory fields match whichever import path withheld it.
-func (m *AdvisoryMaterializer) RecordWithheldAdvisory(_ context.Context, withheld ports.WithheldAdvisory) error {
+func (m *AdvisoryMaterializer) RecordWithheldAdvisory(ctx context.Context, withheld ports.WithheldAdvisory) error {
+	runID := withheld.SyncRunID
 	withheld.SyncRunID = "" // Run ownership is private to the writer, not part of the shared catalog.
 	normalized, err := normalizeWithheldAdvisory(withheld)
 	if err != nil {
 		return err
 	}
 	m.mu.Lock()
+	if m.runs != nil {
+		m.runs.mu.Lock()
+		defer m.runs.mu.Unlock()
+		if err := m.runs.checkWriterLocked(ctx, runID, normalized.SourceID); err != nil {
+			m.mu.Unlock()
+			return err
+		}
+	}
 	defer m.mu.Unlock()
 	m.putWithheldLocked(normalized, false)
 	return nil

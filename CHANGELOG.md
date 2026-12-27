@@ -366,6 +366,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   to their recorded execution and final status without reloading the list. A failed refresh keeps the
   last recorded state and the existing warning until a later read succeeds. The detail page reports a
   failed scan-status lookup and blocks submission until the operator retries it successfully.
+- **Disabling or archiving a vulnerability source stops its sync (#2677).** PostgreSQL rejects further catalog
+  writes, including quarantined records. The run list shows why an unpublished run ended as `superseded`.
+  The source audit records the action and its effect on unpublished runs.
 
 - **Kustomize patch findings keep authored patch and base lines across list and namespace patches (#2365).**
   Strategic-merge patches that only touch an existing prefix of a built-in workload list no longer invalidate

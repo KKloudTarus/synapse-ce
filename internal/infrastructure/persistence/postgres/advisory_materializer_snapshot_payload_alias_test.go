@@ -57,8 +57,8 @@ func TestAdvisoryMaterializerPostgresSnapshotRejectsPayloadIntroducedAlias(t *te
 			jobID := "job-payload-alias-" + suffix
 			runID := shared.ID("run-payload-alias-" + suffix)
 			if _, err := pool.Exec(ctx, `INSERT INTO vulnerability_sources
-				(id,source_key,display_name,adapter_type,endpoint,cadence_seconds,stale_after_seconds,sync_mode)
-				VALUES($1,$2,$2,'oval',$3,3600,7200,'full')`, sourceID.String(), "oval-payload-alias-"+suffix, "https://example.test/"+sourceID.String()); err != nil {
+				(id,source_key,display_name,adapter_type,endpoint,cadence_seconds,stale_after_seconds,sync_mode,enabled)
+				VALUES($1,$2,$2,'oval',$3,3600,7200,'full',TRUE)`, sourceID.String(), "oval-payload-alias-"+suffix, "https://example.test/"+sourceID.String()); err != nil {
 				t.Fatalf("seed source: %v", err)
 			}
 			if _, err := pool.Exec(ctx, `INSERT INTO tenants(id,name) VALUES($1,$1)`, tenantID.String()); err != nil {

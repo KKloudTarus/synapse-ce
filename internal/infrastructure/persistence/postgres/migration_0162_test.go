@@ -23,15 +23,15 @@ func TestMigration0162GitLabAdapterType(t *testing.T) {
 	defer pool.Close()
 
 	insert := `INSERT INTO vulnerability_sources
-		(id,source_key,display_name,adapter_type,endpoint,cadence_seconds,stale_after_seconds,sync_mode)
-		VALUES ($1,$1,'GitLab','gitlab',$2,3600,7200,'full')`
+		(id,source_key,display_name,adapter_type,endpoint,cadence_seconds,stale_after_seconds,sync_mode,enabled)
+		VALUES ($1,$1,'GitLab','gitlab',$2,3600,7200,'full',TRUE)`
 	id := "gitlab-mig-" + randHex(t)
 	if _, err := pool.Exec(ctx, insert, id, "https://gitlab.com/advisories?"+id); err != nil {
 		t.Fatalf("gitlab adapter_type must be allowed after 0162: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `INSERT INTO vulnerability_sources
-		(id,source_key,display_name,adapter_type,endpoint,cadence_seconds,stale_after_seconds,sync_mode)
-		VALUES ('gitlab-mig-bogus','gitlab-mig-bogus','x','bogus','http://x/g-bogus',3600,7200,'full')`); err == nil {
+		(id,source_key,display_name,adapter_type,endpoint,cadence_seconds,stale_after_seconds,sync_mode,enabled)
+		VALUES ('gitlab-mig-bogus','gitlab-mig-bogus','x','bogus','http://x/g-bogus',3600,7200,'full',TRUE)`); err == nil {
 		t.Fatal("an unknown adapter_type must still be rejected")
 	}
 	if _, err := pool.Exec(ctx, `DELETE FROM vulnerability_sources WHERE id=$1`, id); err != nil {

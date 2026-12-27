@@ -175,6 +175,9 @@ func (r *AdvisoryMaterializer) materializeOnce(ctx context.Context, records []ad
 		return advisory.MaterializationResult{}, err
 	}
 
+	if err := lockActiveSourcesForCommit(ctx, tx, syncRunIDs, false); err != nil {
+		return advisory.MaterializationResult{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return advisory.MaterializationResult{}, advisoryCommitError{err}
 	}
@@ -194,10 +197,11 @@ func lockActiveAdvisoryRuns(ctx context.Context, tx pgx.Tx, tenantID shared.ID, 
 	for _, runID := range syncRunIDs {
 		// The worker of a stale run can still be active after a long download. Once the run has ended, it must not
 		// write older records over those of the next run. The lock keeps the run from ending before this write does.
-		var active bool
-		err := tx.QueryRow(ctx, `SELECT runs.state IN ('queued','running') FROM vulnerability_sync_runs runs
+		var active, enabled bool
+		err := tx.QueryRow(ctx, `SELECT runs.state IN ('queued','running'), sources.enabled AND NOT sources.archived FROM vulnerability_sync_runs runs
+		JOIN vulnerability_sources sources ON sources.id=runs.source_id
 		JOIN jobs ON jobs.id=runs.durable_job_id AND jobs.tenant_id=$2
-		WHERE runs.id=$1 FOR SHARE OF runs`, runID.String(), tenantID.String()).Scan(&active)
+		WHERE runs.id=$1 FOR SHARE OF runs`, runID.String(), tenantID.String()).Scan(&active, &enabled)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("sync run %s: %w", runID, shared.ErrNotFound)
 		}
@@ -207,8 +211,39 @@ func lockActiveAdvisoryRuns(ctx context.Context, tx pgx.Tx, tenantID shared.ID, 
 		if !active {
 			return fmt.Errorf("%w: sync run %s has ended", shared.ErrConflict, runID)
 		}
+		if !enabled {
+			return fmt.Errorf("%w: the source of sync run %s is disabled or archived", shared.ErrConflict, runID)
+		}
 	}
 
+	return nil
+}
+
+// Source changes skip locked runs. A write that was already in flight
+// must therefore recheck the source under a share lock just before commit.
+// This lets disable proceed during a long publication. A receipt can only
+// authorize checkpoint recovery, never the transaction creating the receipt.
+func lockActiveSourcesForCommit(ctx context.Context, tx pgx.Tx, runIDs []shared.ID, allowPublished bool) error {
+	if len(runIDs) == 0 {
+		return nil
+	}
+	ids := make([]string, len(runIDs))
+	for i, id := range runIDs {
+		ids[i] = id.String()
+	}
+	var active int
+	err := tx.QueryRow(ctx, `SELECT count(*) FROM (
+        SELECT s.id FROM vulnerability_sync_runs r JOIN vulnerability_sources s ON s.id=r.source_id
+        WHERE r.id=ANY($1::text[]) AND ((s.enabled AND NOT s.archived) OR
+            ($2 AND EXISTS (SELECT 1 FROM vulnerability_source_snapshot_publications p WHERE p.sync_run_id=r.id)))
+        ORDER BY s.id FOR SHARE OF s
+    ) locked`, ids, allowPublished).Scan(&active)
+	if err != nil {
+		return fmt.Errorf("lock sources before sync commit: %w", err)
+	}
+	if active != len(ids) {
+		return fmt.Errorf("%w: sync source disabled or archived before commit", shared.ErrConflict)
+	}
 	return nil
 }
 
@@ -257,10 +292,14 @@ func (r *AdvisoryMaterializer) materializeSourceSnapshot(ctx context.Context, pu
 		}
 		for _, runID := range syncRunIDs {
 			var sourceID, adapterType string
-			if err := tx.QueryRow(ctx, `SELECT runs.source_id,runs.adapter_type
+			var active bool
+			// The lock keeps the run from ending before the snapshot is published.
+			if err := tx.QueryRow(ctx, `SELECT runs.source_id,runs.adapter_type,
+					runs.state IN ('queued','running') AND sources.enabled AND NOT sources.archived
 				FROM vulnerability_sync_runs runs
+				JOIN vulnerability_sources sources ON sources.id=runs.source_id
 				JOIN jobs ON jobs.id=runs.durable_job_id AND jobs.tenant_id=$2
-				WHERE runs.id=$1`, runID.String(), tenantID.String()).Scan(&sourceID, &adapterType); err != nil {
+				WHERE runs.id=$1 FOR SHARE OF runs`, runID.String(), tenantID.String()).Scan(&sourceID, &adapterType, &active); err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
 					return nil, fmt.Errorf("sync run %s: %w", runID, shared.ErrNotFound)
 				}
@@ -268,6 +307,9 @@ func (r *AdvisoryMaterializer) materializeSourceSnapshot(ctx context.Context, pu
 			}
 			if sourceID != normalized[0].Observation.SourceID || adapterType != normalized[0].Observation.SourceType {
 				return nil, fmt.Errorf("%w: source snapshot does not match its sync run", shared.ErrValidation)
+			}
+			if !active {
+				return nil, fmt.Errorf("%w: sync run %s has ended or its source is disabled", shared.ErrConflict, runID)
 			}
 		}
 	}
@@ -394,6 +436,9 @@ func (r *AdvisoryMaterializer) materializeSourceSnapshot(ctx context.Context, pu
 		if err := insertSourceSnapshotResults(ctx, tx, publication.SyncRunID, results); err != nil {
 			return nil, err
 		}
+	}
+	if err := lockActiveSourcesForCommit(ctx, tx, syncRunIDs, false); err != nil {
+		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit advisory source snapshot: %w", err)
