@@ -343,9 +343,30 @@ func evidenceExcerpt(method string, body []byte) string {
 	if method != "HEAD" {
 		return redact.Placeholder
 	}
+	lines := headerLines(string(body))
+	var hstsRaw, cookieRaw []string
+	for _, line := range lines {
+		if statusLine.FindString(line) != "" {
+			continue
+		}
+		name, value, found := strings.Cut(line, ":")
+		name = strings.TrimSpace(name)
+		if !found || !headerName.MatchString(name) {
+			continue
+		}
+		switch strings.ToLower(name) {
+		case "strict-transport-security":
+			hstsRaw = append(hstsRaw, value)
+		case "set-cookie":
+			cookieRaw = append(cookieRaw, value)
+		}
+	}
+	hstsTokens := dastcheck.SanitizeHSTSHeaders(hstsRaw)
+	cookieTokens := dastcheck.SanitizeSetCookies(cookieRaw)
+	hstsIdx, cookieIdx := 0, 0
 	var out strings.Builder
-	for _, line := range headerLines(string(body)) {
-		line = evidenceHeader(line)
+	for _, line := range lines {
+		line = evidenceHeader(line, hstsTokens, &hstsIdx, cookieTokens, &cookieIdx)
 		if out.Len()+len(line)+1 > maxExcerptBytes {
 			out.WriteString("[TRUNCATED]\n")
 			break
@@ -380,20 +401,24 @@ var (
 	headerName = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$")
 )
 
-func evidenceHeader(line string) string {
+func evidenceHeader(line string, hstsTokens []string, hstsIdx *int, cookieTokens []string, cookieIdx *int) string {
 	if status := statusLine.FindString(line); status != "" {
 		return status // the reason phrase is free text
 	}
-	name, value, found := strings.Cut(line, ":")
+	name, _, found := strings.Cut(line, ":")
 	name = strings.TrimSpace(name)
 	if !found || !headerName.MatchString(name) {
 		return redact.Placeholder
 	}
 	switch strings.ToLower(name) {
 	case "strict-transport-security":
-		return name + ": " + dastcheck.ClassifyHSTS(value)
+		tok := hstsTokens[*hstsIdx]
+		*hstsIdx++
+		return name + ": " + tok
 	case "set-cookie":
-		return name + ": " + dastcheck.SanitizeSetCookie(value)
+		tok := cookieTokens[*cookieIdx]
+		*cookieIdx++
+		return name + ": " + tok
 	default:
 		return name + ": " + redact.Placeholder
 	}
