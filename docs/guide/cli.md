@@ -948,8 +948,10 @@ revisions of one document. The import walks the directory in lexical path order,
 what the document said before:
 
 - If the revision has no package for the catalog any more, the earlier packages are removed.
-- If the revision no longer lists the CVE at all, the earlier packages stay, so a scan can report a package that
-  the vendor has withdrawn.
+- If a complete revision omits a CVE, it removes that document’s contribution for the CVE, even across imports.
+  An explicit `"vulnerabilities": []` removes every contribution from that document. A missing or null list,
+  a missing tracking ID, or a member without a valid CVE prevents removal by omission. Leaving out a file
+  keeps its contributions.
 - An exact repeat of the latest revision is not delivered again.
 - The writer may skip a delivery that conflicts with stored data and continue. When revision A was accepted and a
   later revision B was skipped, A stays current.

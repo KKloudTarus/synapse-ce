@@ -117,3 +117,152 @@ func TestCSAFDirFeedReportsInertRevisions(t *testing.T) {
 		t.Errorf("skipped = %d, events = %q, want %q", skipped, events, want)
 	}
 }
+
+func TestCSAFDirFeedReplaysOmissionsInOrder(t *testing.T) {
+	const a, b = "CVE-2099-0001", "CVE-2099-0002"
+	first := releaseDocument("https://a.example", "RHSA-1", "9", "2", "5.14.0-1.el9_2")
+	second := strings.Replace(first, a, b, 1)
+	dir := t.TempDir()
+	for i, data := range []string{first, second, first, first} {
+		writeFile(t, dir, fmt.Sprintf("%d.json", i), data)
+	}
+	feed := NewCSAFDirFeed(dir)
+	var events []string
+	feed.OnInert(func(_ context.Context, id, doc string) error {
+		if doc != `"https://a.example" "RHSA-1"` {
+			t.Fatalf("unexpected document %q", doc)
+		}
+		events = append(events, "-"+id)
+		return nil
+	})
+	skipped, err := feed.Each(context.Background(), func(a advisory.Advisory) error {
+		events = append(events, "+"+a.ID)
+		return nil
+	})
+	if err != nil || skipped != 0 || strings.Join(events, " ") != "+"+a+" +"+b+" -"+a+" +"+a+" -"+b {
+		t.Fatalf("events %v, skipped %d, error %v", events, skipped, err)
+	}
+}
+
+func TestCSAFOmissionsRequireCompleteRevision(t *testing.T) {
+	const (
+		doc    = `"n" "r"`
+		header = `{"document":{"publisher":{"namespace":"n"},"tracking":{"id":"r"}}`
+		empty  = header + `,"vulnerabilities":[]}`
+	)
+	previous := map[string][]string{doc: {"cve-2099-0001", "CVE-2099-0001"}, `"n" ""`: {"CVE-2099-0003"}}
+	revisions := NewCSAFRevisions(previous)
+	for _, data := range []string{
+		header + "}", header + `,"vulnerabilities":null}`,
+		strings.Replace(empty, `"r"`, `" "`, 1),
+		header + `,"vulnerabilities":[{"cve":"invalid"}]}`,
+		header + `,"vulnerabilities":[{},{"cve":"cve-2099-0002"}]}`,
+		header + `,"vulnerabilities":[{"cve":"CVE-2099-0002"},null]}`,
+	} {
+		items, err := ParseCSAF([]byte(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, got := revisions.Prepare([]byte(data), items); len(got) != 0 {
+			t.Fatalf("removed %v for %s", got, data)
+		}
+	}
+	if _, id, got := revisions.Prepare([]byte(empty), nil); id != doc || strings.Join(got, ",") != "CVE-2099-0001,CVE-2099-0002,cve-2099-0001" {
+		t.Fatalf("empty revision of %q removed %v", id, got)
+	}
+	if _, _, got := revisions.Prepare([]byte(empty), nil); len(got) != 0 {
+		t.Fatalf("repeated removal %v", got)
+	}
+}
+
+func TestCSAFDirFeedEmptyRevisionAfterRestart(t *testing.T) {
+	const doc = `"n" "r"`
+	dir := t.TempDir()
+	writeFile(t, dir, "empty.json", `{"document":{"publisher":{"namespace":"n"},"tracking":{"id":"r"}},"vulnerabilities":[]}`)
+	feed := NewCSAFDirFeed(dir)
+	feed.SetDocumentRecords(map[string][]string{doc: {"CVE-2099-0001"}, `"other" "r"`: {"CVE-2099-0002"}})
+	var removed []string
+	feed.OnInert(func(_ context.Context, id, document string) error {
+		removed = append(removed, id+" "+document)
+		return nil
+	})
+	skipped, err := feed.Each(context.Background(), func(advisory.Advisory) error { return fmt.Errorf("unexpected delivery") })
+	if err != nil || skipped != 0 || strings.Join(removed, ",") != "CVE-2099-0001 "+doc {
+		t.Fatalf("removed %v, skipped %d, error %v", removed, skipped, err)
+	}
+}
+
+func TestCSAFDirFeedRetriesFailedRetraction(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "empty.json", `{"document":{"tracking":{"id":"r"}},"vulnerabilities":[]}`)
+	feed := NewCSAFDirFeed(dir)
+	feed.SetDocumentRecords(map[string][]string{`"" "r"`: {"CVE-2099-0001"}})
+	calls := 0
+	feed.OnInert(func(context.Context, string, string) error {
+		calls++
+		if calls == 1 {
+			return fmt.Errorf("temporary writer failure")
+		}
+		return nil
+	})
+	for i := range 3 {
+		_, err := feed.Each(context.Background(), func(advisory.Advisory) error { return fmt.Errorf("unexpected delivery") })
+		if (i == 0) != (err != nil) {
+			t.Fatalf("import %d: %v", i, err)
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("retraction attempts %d, want 2", calls)
+	}
+}
+
+func TestCSAFDirFeedKeepsLegacyRecordKeys(t *testing.T) {
+	const doc = `"n" "r"`
+	const legacy = "cve-2099-0001"
+	const canonical = "CVE-2099-0001"
+	for _, tc := range []struct {
+		name string
+		keys []string
+		want string
+	}{
+		{"legacy", []string{legacy}, "+" + legacy},
+		{"mixed", []string{legacy, canonical, legacy}, "+" + canonical + " +" + legacy},
+		{"new", nil, "+" + canonical},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			data := releaseDocument("n", "r", "9", "2", "5.14.0-1.el9_2")
+			writeFile(t, dir, "a.json", data)
+			writeFile(t, dir, "b.json", strings.Replace(data, canonical, legacy, 1))
+			feed := NewCSAFDirFeed(dir)
+			feed.SetDocumentRecords(map[string][]string{doc: tc.keys})
+			var events []string
+			feed.OnInert(func(_ context.Context, id, document string) error {
+				events = append(events, "-"+id)
+				return nil
+			})
+			_, err := feed.Each(context.Background(), func(a advisory.Advisory) error {
+				// A quarantined delivery also returns nil. No retraction may
+				// follow just because the vendor changed the spelling.
+				events = append(events, "+"+a.ID)
+				return nil
+			})
+			if err != nil || strings.Join(events, " ") != tc.want {
+				t.Fatalf("events %v, error %v", events, err)
+			}
+		})
+	}
+}
+
+func TestCSAFDirFeedFailedWalkPreservesSeed(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "a.json", `{"document":{"tracking":{"id":"r"}},"vulnerabilities":[{},{"cve":"CVE-2099-0002"}]}`)
+	seed := []string{"cve-2099-0001", "spare"}
+	feed := NewCSAFDirFeed(dir)
+	feed.SetDocumentRecords(map[string][]string{`"" "r"`: seed[:1]})
+	feed.OnInert(func(context.Context, string, string) error { return fmt.Errorf("temporary writer failure") })
+	_, err := feed.Each(context.Background(), func(advisory.Advisory) error { return nil })
+	if err == nil || seed[1] != "spare" || strings.Join(feed.previous[`"" "r"`], ",") != "cve-2099-0001" {
+		t.Fatalf("seed %v after failed walk, error %v", seed, err)
+	}
+}

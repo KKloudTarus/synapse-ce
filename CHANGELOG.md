@@ -334,8 +334,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 - **CSAF documents that share a CVE no longer replace each other (#2663).** Red Hat publishes one document for each
   release, and the document that was read last removed the packages of the other releases from the catalog. A record
   now joins what each document says. This applies to `sync-advisories --csaf` and to API-managed CSAF sources, and a
-  complete snapshot with such documents is no longer refused. **Action needed:** import your CSAF directory again, or
-  synchronize the source again, to restore the packages that were lost.
+  complete snapshot with such documents is no longer refused. When a revision drops a CVE from its list, only that
+  document’s contribution to the CVE is removed. **Action needed:** import your CSAF directory again, or synchronize
+  the source again, to restore the packages that were lost.
 - **A CSAF import that leaves packages out no longer reads as complete (#1988).** `sync-advisories --csaf` ended with
   `status: complete` although packages of Red Hat Enterprise Linux did not reach the catalog. It now ends with
   `status: partial`. The warning also covers affected packages without a version, packages that are not affected on

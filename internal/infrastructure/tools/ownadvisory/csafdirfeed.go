@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/advisory"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
@@ -22,15 +24,15 @@ import (
 // than silently storing rows that never fire. The Red Hat bindings behind that gap are explained by
 // Coverage after Each returns.
 //
-// Replay rule: files are walked in lexical path order. Documents with different tracking ids add to the record of
-// an advisory id, in any order. Files with the same tracking id are revisions of one document, and each revision of
-// an id is delivered in path order. The writer may skip a conflicting delivery and continue, so the current
-// contribution of a document is the last revision the writer accepted, which need not be the last one in path
-// order. An advisory identical to the most recent delivery of its id and document (the same file present twice) is
-// not delivered again, because it would hand the writer the same record twice. It is not a skip. So the delivery
-// count can exceed the distinct ids; Delivery reports both.
+// Files are read in lexical path order. A publisher namespace and tracking ID
+// identify one document. Each document contributes independently to a CVE.
+// A complete revision retracts omitted CVEs through OnInert after delivering
+// the listed items. Exact repeats of a delivery are suppressed until it changes
+// or is retracted. Delivery counts records handed to the writer, including
+// those the writer subsequently rejects.
 type CSAFDirFeed struct {
 	dir      string
+	previous map[string][]string
 	retract  func(ctx context.Context, id, document string) error
 	coverage CSAFCoverage
 	delivery CSAFDelivery
@@ -46,8 +48,14 @@ type CSAFDelivery struct {
 // NewCSAFDirFeed returns a feed over the given directory of CSAF 2.0 JSON advisories.
 func NewCSAFDirFeed(dir string) *CSAFDirFeed { return &CSAFDirFeed{dir: dir} }
 
-// OnInert sets a function that Each calls for an advisory without a matchable package, so that a store can drop what an
-// earlier revision of the same document contributed to it.
+// SetDocumentRecords seeds the feed with accepted and withheld IDs from earlier
+// imports. Each advances the feed’s membership only after a successful walk.
+func (f *CSAFDirFeed) SetDocumentRecords(previous map[string][]string) {
+	f.previous = previous
+}
+
+// OnInert registers a callback to retract a document's contribution when a
+// revision omits an advisory or leaves it without a matchable package.
 func (f *CSAFDirFeed) OnInert(retract func(ctx context.Context, id, document string) error) {
 	f.retract = retract
 }
@@ -62,6 +70,13 @@ func (f *CSAFDirFeed) Each(ctx context.Context, fn func(a advisory.Advisory) err
 	f.coverage = CSAFCoverage{}
 	f.delivery = CSAFDelivery{}
 	inert := 0
+	// Keep the last successful membership for retries. Partial revisions
+	// append IDs, so exclude any spare capacity owned by the original map.
+	previous := maps.Clone(f.previous)
+	for doc, ids := range previous {
+		previous[doc] = slices.Clip(ids)
+	}
+	revisions := NewCSAFRevisions(previous)
 	type contribution struct{ id, document string }
 	// The 32-byte digest of the most recent delivery of each id and document. ParseCSAF output is sorted, so identical input
 	// yields an identical encoding. Comparing against the latest delivery only, and not against every earlier
@@ -76,12 +91,21 @@ func (f *CSAFDirFeed) Each(ctx context.Context, fn func(a advisory.Advisory) err
 		}
 		inert += withoutCVE
 		f.coverage.Merge(coverage)
-		return advisories, nil
+		for _, item := range advisories {
+			if len(item.Affected) == 0 {
+				inert++
+			}
+		}
+		listed, document, omitted := revisions.Prepare(data, advisories)
+		// Send omissions after listed items without charging them as skips.
+		for _, id := range omitted {
+			listed = append(listed, advisory.Advisory{ID: id, Document: document})
+		}
+		return listed, nil
 	}
 	fileSkipped, err := walkJSONAdvisories(ctx, f.dir, parse, func(adv advisory.Advisory) error {
 		key := contribution{id: adv.ID, document: adv.Document}
 		if len(adv.Affected) == 0 {
-			inert++ // no product mapped to a comparable ecosystem – inert in the store, so don't persist it
 			delete(latest, key)
 			if f.retract == nil {
 				return nil
@@ -102,6 +126,9 @@ func (f *CSAFDirFeed) Each(ctx context.Context, fn func(a advisory.Advisory) err
 		f.delivery.Delivered++
 		return fn(adv)
 	})
+	if err == nil && f.retract != nil {
+		f.previous = revisions.records
+	}
 	return fileSkipped + inert, err
 }
 
