@@ -331,6 +331,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A scan keeps the warning about a refused advisory revision (#2669).** When another record displaced the
+  accepted revision, that older revision replaced the warning.
 - **A value that PostgreSQL refuses no longer ends an advisory import (#2667, #2675).** A NUL character or invalid UTF-8
   in a title or a reference is replaced, and an alias that has one is left out. A record that has one in its id, a
   package or a version is skipped and counted. So is a record with an id or an ecosystem over 512 bytes, a package name

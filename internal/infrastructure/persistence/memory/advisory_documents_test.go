@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/advisory"
+	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
@@ -163,4 +164,38 @@ func TestLegacyDisplacementKeepsNewerWithheldDocumentInMemory(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("Red Hat:9.9")
+}
+
+// The same holds for a source without documents.
+func TestDisplacementKeepsNewerWithheldRecordInMemory(t *testing.T) {
+	ctx := context.Background()
+	m := NewAdvisoryMaterializer()
+	for _, record := range []advisory.ObservationRecord{
+		csafDocumentRecord("", "CVE-2099-0002", "Red Hat:9.2", "shared"),
+		csafDocumentRecord("", "CVE-2099-0002", "Red Hat:9.6", "shared", "CVE-2099-0003"), // refused
+		csafDocumentRecord("", "CVE-2099-0001", "Red Hat:9.8", "shared"),                  // displaces the first
+	} {
+		_, err := m.Materialize(ctx, []advisory.ObservationRecord{record})
+		if errors.Is(err, advisory.ErrAliasConflict) {
+			err = m.RecordWithheldAdvisory(ctx, ports.WithheldAdvisory{SourceID: "source-1", RecordID: "CVE-2099-0002",
+				Reason: string(advisory.ConflictReasonOf(err)), Identities: advisory.ConflictIdentities(err), Advisory: record.Observation.Advisory})
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for ecosystem, want := range map[string]int{"Red Hat:9.2": 0, "Red Hat:9.6": 1, "Red Hat:9.8": 0} {
+		if got, err := m.WithheldAdvisories(ctx, []ports.AdvisoryPackageKey{{Ecosystem: ecosystem, Package: "kernel"}}); err != nil || len(got) != want {
+			t.Errorf("%s has %d withheld, want %d (err=%v)", ecosystem, len(got), want, err)
+		}
+	}
+}
+
+// The caller skips a record that cannot be stored, so it must recognize the reason.
+func TestUnstorableWithheldRecordNamesTheReason(t *testing.T) {
+	err := NewAdvisoryMaterializer().RecordWithheldAdvisory(context.Background(), ports.WithheldAdvisory{SourceID: "source-1", RecordID: "CVE-2099-0001",
+		Advisory: csafDocumentRecord("", "CVE-2099-0001", "Red Hat:9.2\x00", "shared").Observation.Advisory})
+	if !errors.Is(err, advisory.ErrUnstorableText) || !errors.Is(err, shared.ErrValidation) {
+		t.Errorf("err = %v", err)
+	}
 }

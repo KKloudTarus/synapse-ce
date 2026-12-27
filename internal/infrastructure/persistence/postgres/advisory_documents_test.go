@@ -366,3 +366,32 @@ func TestLegacyDisplacementKeepsNewerWithheldDocument(t *testing.T) {
 		t.Errorf("expected whole record: %+v", got)
 	}
 }
+
+// The same holds for a source without documents.
+func TestDisplacementKeepsNewerWithheldRecord(t *testing.T) {
+	pool, suffix := withheldTestPool(t)
+	ctx := context.Background()
+	pkg, shared, loser := "kernel-"+suffix, "SHARED-"+suffix, documentCVE(suffix)
+	winner := strings.Replace(loser, "CVE-2099-", "CVE-2097-", 1)
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM advisories WHERE id = ANY($1)`, []string{loser, winner})
+	})
+	writer, err := NewMaterializingAdvisoryWriter(ctx, pool, "displaced-record-"+suffix, "feed", "osv", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range []advisory.Advisory{
+		documentAdvisory("", loser, "Red Hat:9.2", pkg, shared),
+		documentAdvisory("", loser, "Red Hat:9.6", pkg, shared, "CVE-2098-0003"), // refused
+		documentAdvisory("", winner, "Red Hat:9.8", pkg, shared),                 // displaces the first
+	} {
+		if err := writer.Upsert(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for ecosystem, want := range map[string]int{"Red Hat:9.2": 0, "Red Hat:9.6": 1, "Red Hat:9.8": 0} {
+		if got, err := NewAdvisoryRepository(pool).WithheldAdvisories(ctx, []ports.AdvisoryPackageKey{{Ecosystem: ecosystem, Package: pkg}}); err != nil || len(got) != want {
+			t.Errorf("%s has %d withheld, want %d (err=%v)", ecosystem, len(got), want, err)
+		}
+	}
+}
