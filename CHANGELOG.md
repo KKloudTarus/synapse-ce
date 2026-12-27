@@ -331,6 +331,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **An API-managed CSAF source reports vulnerabilities without a CVE (#2672).** The run counts them as skipped and ends
+  as `partial`. Before, it ended as `succeeded` without a trace of them.
 - **A hardware platform in a CSAF document is no longer read as a RHEL release (#2671).** The coverage warning
   lists its packages.
 - **A scan keeps the warning about a refused advisory revision (#2669).** When another record displaced the

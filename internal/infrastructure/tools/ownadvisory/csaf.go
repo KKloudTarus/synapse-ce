@@ -42,6 +42,12 @@ func ParseCSAFWithCoverage(data []byte) ([]advisory.Advisory, CSAFCoverage, erro
 	return advisories, coverage, err
 }
 
+// ParseCSAFCounted is ParseCSAF plus the number of vulnerabilities that it leaves out because they have no CVE.
+func ParseCSAFCounted(data []byte) (advisories []advisory.Advisory, withoutCVE int, err error) {
+	advisories, _, withoutCVE, err = parseCSAFDocument(data, false)
+	return advisories, withoutCVE, err
+}
+
 // parseCSAF keeps unbounded Red Hat RPM product status scoped to a complete source snapshot. A streaming
 // document is not evidence that a later document will not close that range, so it must not emit one.
 func parseCSAF(data []byte, allowUnboundedRPM bool) ([]advisory.Advisory, error) {
