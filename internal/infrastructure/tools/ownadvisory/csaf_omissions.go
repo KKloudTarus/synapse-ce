@@ -134,7 +134,7 @@ func (r *CSAFRevisions) PrepareRevision(data []byte, items []advisory.Advisory, 
 			if key.Retracted && (outdated || !released.After(key.Released)) {
 				continue
 			}
-			if superseded || !released.IsZero() && key.Verified && key.Released.After(released) {
+			if superseded || !released.IsZero() && key.Outdates(released) {
 				continue
 			}
 			// Match JoinDocuments: a verified listing supersedes a later unsigned date.

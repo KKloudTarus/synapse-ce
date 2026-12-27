@@ -10,10 +10,13 @@ import (
 // DocumentRecord is a record that a document contributes to. Released is when the newest revision that contributed was
 // released, zero if unknown. Verified tells that the signature of that revision was verified.
 type DocumentRecord struct {
-	ID        string
-	Released  time.Time
-	Verified  bool
-	Retracted bool // A signed empty revision blocks stale listings without contributing packages.
+	ID       string
+	Released time.Time
+	Verified bool
+	// SignedBefore is when the newest signed revision was released, if an unsigned one that is later or undated counts for
+	// Released.
+	SignedBefore time.Time
+	Retracted    bool // A signed empty revision blocks stale listings without contributing packages.
 }
 
 // DocumentRecords collects current contributions from one source.
@@ -45,6 +48,24 @@ func (a *Advisory) hasDocumentContent() bool {
 		a.EPSS != 0 || a.EPSSPercentile != 0 || a.PublicExploit
 }
 
+// Outdates reports whether a signed revision that contributed is newer than released, so a signed revision of that date
+// must not replace it.
+func (r DocumentRecord) Outdates(released time.Time) bool { return r.signed().After(released) }
+
+func (r DocumentRecord) signed() time.Time {
+	if r.Verified {
+		return latest(r.Released, r.SignedBefore)
+	}
+	return r.SignedBefore
+}
+
+func latest(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}
+
 // Sorted joins the accepted and the withheld contribution to one record. The later release and its signature count, so
 // that only a revision that is newer than both can drop them. The release is unknown if one of the two is.
 func (records DocumentRecords) Sorted() DocumentRecords {
@@ -59,6 +80,7 @@ func (records DocumentRecords) Sorted() DocumentRecords {
 			}
 			stored := &joined[last]
 			retracted := stored.Retracted && entry.Retracted
+			signed := latest(stored.signed(), entry.signed())
 			switch {
 			case stored.Released.Equal(entry.Released):
 				stored.Verified = stored.Verified && entry.Verified
@@ -66,6 +88,9 @@ func (records DocumentRecords) Sorted() DocumentRecords {
 				*stored = entry
 			}
 			stored.Retracted = retracted
+			if stored.SignedBefore = (time.Time{}); signed.After(stored.signed()) {
+				stored.SignedBefore = signed
+			}
 		}
 		records[name] = joined
 	}
