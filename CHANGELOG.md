@@ -331,9 +331,6 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
-- **Advisories for the update streams of RHEL 10 reach the catalog (#2662).** A CSAF import now associates packages of
-  the EUS, AUS, E2S, E4S and E6S streams of RHEL 10, and of the E6S streams of RHEL 8 and 9, with their minor release.
-  Red Hat uses other CPE product names for them than the import knew.
 - **CSAF documents that share a CVE no longer replace each other (#2663).** Red Hat publishes one document for each
   release, and the document that was read last removed the packages of the other releases from the catalog. A record
   now joins what each document says. This applies to `sync-advisories --csaf` and to API-managed CSAF sources, and a
@@ -343,9 +340,13 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   `status: complete` although packages of Red Hat Enterprise Linux did not reach the catalog. It now ends with
   `status: partial`. The warning also covers affected packages without a version, packages that are not affected on
   every architecture, and platforms or packages without an identity. It no longer lists packages that no vulnerability
-  names as affected or fixed. A vulnerability without a CVE counts as skipped. The exit code stays the same.
+  names as affected or fixed. A vulnerability without a CVE counts as skipped. The exit code stays the
+  same.
 - **Advisory text can no longer add lines to the import output.** `sync-advisories` prints names from the documents
   without control and formatting characters.
+- **Advisories for the update streams of RHEL 10 reach the catalog (#2662).** A CSAF import now associates packages of
+  the EUS, AUS, E2S, E4S and E6S streams of RHEL 10, and of the E6S streams of RHEL 8 and 9, with their minor release.
+  Red Hat uses other CPE product names for them than the import knew.
 - **Engagement lists refresh while scans are waiting or executing.** Queued and retried scans now move
   to their recorded execution and final status without reloading the list. A failed refresh keeps the
   last recorded state and the existing warning until a later read succeeds. The detail page reports a
