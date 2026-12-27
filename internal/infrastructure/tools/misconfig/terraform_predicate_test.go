@@ -1,6 +1,7 @@
 package misconfig
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -96,6 +97,88 @@ func TestTerraformNetworkRuleActionDecidesExposure(t *testing.T) {
 			got := ruleIDs(scan(t, map[string]string{"main.tf": tc.tf}))
 			if _, ok := got["terraform-open-cidr"]; ok != tc.want {
 				t.Fatalf("open-cidr reported=%v, want %v (rules %v)", ok, tc.want, keys(got))
+			}
+		})
+	}
+}
+
+// An inbound rule is open to the internet by its source and an outbound rule by its destination, however it is written.
+func TestTerraformAzureRuleIsOpenOnItsRemoteSide(t *testing.T) {
+	const private = "10.0.0.0/8"
+	for _, tc := range []struct {
+		direction, source, destination string
+		want                           []string
+	}{
+		{"Outbound", "*", private, nil},
+		{"Outbound", "0.0.0.0/0", private, nil},
+		{"Outbound", private, "*", []string{"terraform-open-egress"}},
+		{"Outbound", private, "0.0.0.0/0", []string{"terraform-open-egress"}},
+		{"Outbound", private, "::/0", []string{"terraform-open-egress"}},
+		{"Outbound", "*", "*", []string{"terraform-open-egress"}},
+		{"Inbound", private, "*", nil},
+		{"Inbound", private, "0.0.0.0/0", nil},
+		{"Inbound", "*", private, []string{"terraform-azure-nsg-open"}},
+		{"Inbound", "*", "*", []string{"terraform-azure-nsg-open"}},
+		{"Inbound", "0.0.0.0/0", "0.0.0.0/0", []string{"terraform-azure-nsg-open", "terraform-open-cidr"}},
+	} {
+		fields := []string{`name = "r"`, `direction = "` + tc.direction + `"`, `access = "Allow"`, `protocol = "Tcp"`, `destination_port_range = "22"`,
+			`source_address_prefix = "` + tc.source + `"`, `destination_address_prefix = "` + tc.destination + `"`}
+		object := "{ " + strings.Join(fields, ", ") + " }"
+		const group = "resource \"azurerm_network_security_group\" \"l\" {\n"
+		const list = "variable \"r\" {}\n" + group + "  security_rule = var.r\n}\n"
+		call := func(value string) string { return "module \"m\" {\n  source = \"./sg\"\n  r = " + value + "\n}\n" }
+		for name, files := range map[string]map[string]string{
+			"resource":         {"main.tf": "resource \"azurerm_network_security_rule\" \"r\" {\n  " + strings.Join(fields, "\n  ") + "\n}\n"},
+			"block":            {"main.tf": group + "  security_rule {\n    " + strings.Join(fields, "\n    ") + "\n  }\n}\n"},
+			"list":             {"main.tf": group + "  security_rule = [" + object + "]\n}\n"},
+			"input":            {"main.tf": call("[" + object + "]"), "sg/main.tf": list},
+			"input over lines": {"main.tf": call("[{\n    " + strings.Join(fields, "\n    ") + "\n  }]"), "sg/main.tf": list},
+			"json": {"main.tf.json": `{ "resource": { "azurerm_network_security_rule": { "r": { "direction": "` + tc.direction + `", "access": "Allow", "protocol": "Tcp",
+  "destination_port_range": "22", "source_address_prefix": "` + tc.source + `", "destination_address_prefix": "` + tc.destination + `" } } } }`},
+		} {
+			t.Run(strings.Join([]string{tc.direction, tc.source, tc.destination, name}, " "), func(t *testing.T) {
+				var got []string
+				for _, f := range scan(t, files) {
+					switch f.RuleID {
+					case "terraform-azure-nsg-open", "terraform-open-cidr", "terraform-open-egress":
+						got = append(got, f.RuleID)
+					}
+				}
+				slices.Sort(got)
+				if !slices.Equal(got, tc.want) {
+					t.Errorf("open rules = %v, want %v", got, tc.want)
+				}
+			})
+		}
+	}
+}
+
+// Rules on one line in the input of a module outside the workspace are read one by one.
+func TestTerraformAzureRulesOnOneInputLine(t *testing.T) {
+	rule := func(direction, access, source, destination string) string {
+		return `{ direction = "` + direction + `", access = "` + access + `", source_address_prefix = "` + source + `", destination_address_prefix = "` + destination + `" }`
+	}
+	for _, tc := range []struct {
+		name, rules string
+		want        []string
+	}{
+		{"outbound to private", rule("Outbound", "Allow", "*", "10.0.0.0/8"), nil},
+		{"denied", rule("Inbound", "Deny", "*", "*"), nil},
+		{"the direction of a neighbour is not read", rule("Outbound", "Allow", "*", "10.0.0.0/8") + ", " + rule("Inbound", "Allow", "10.0.0.0/8", "*"), nil},
+		{"one open rule of two", rule("Outbound", "Allow", "*", "10.0.0.0/8") + ", " + rule("Inbound", "Allow", "*", "*"), []string{"terraform-azure-nsg-open"}},
+		{"lists before the direction", `{ destination_port_ranges = ["22", "3389"], source_address_prefix = "*", direction = "Outbound" }`, nil},
+		{"outbound to any", rule("Outbound", "Allow", "10.0.0.0/8", "*"), []string{"terraform-open-egress"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []string
+			for _, f := range scan(t, map[string]string{"main.tf": "module \"m\" {\n  source = \"example/nsg/azurerm\"\n  r = [" + tc.rules + "]\n}\n"}) {
+				got = append(got, f.RuleID)
+			}
+			got = slices.DeleteFunc(got, func(id string) bool {
+				return id != "terraform-azure-nsg-open" && !strings.HasPrefix(id, "terraform-open")
+			})
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("open rules = %v, want %v", got, tc.want)
 			}
 		})
 	}

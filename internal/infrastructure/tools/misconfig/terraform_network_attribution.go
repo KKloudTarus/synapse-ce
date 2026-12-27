@@ -3,6 +3,7 @@ package misconfig
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -170,7 +171,7 @@ func tfOpenSquareBrackets(s string) int {
 	n, inQ := 0, false
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if c == '"' && (i == 0 || s[i-1] != '\\') {
+		if tfQuoteAt(s, i) {
 			inQ = !inQ
 			continue
 		}
@@ -188,6 +189,14 @@ func tfOpenSquareBrackets(s string) int {
 }
 
 func tfNetFamily(line string) string {
+	if fams := tfNetFamilies(line); len(fams) > 0 {
+		return strings.Join(fams, " and ")
+	}
+	return "not stated on the matched line"
+}
+
+// tfNetFamilies names each open address family on the line.
+func tfNetFamilies(line string) []string {
 	line = tfStripLineComments(line)
 	var fams []string
 	if strings.Contains(line, `"0.0.0.0/0"`) {
@@ -196,13 +205,10 @@ func tfNetFamily(line string) string {
 	if strings.Contains(line, `"::/0"`) {
 		fams = append(fams, "IPv6 (::/0)")
 	}
-	if tfAzureNsgOpen.MatchString(line) && strings.Contains(line, `"*"`) {
+	if (tfAzureNsgOpen.MatchString(line) || tfAzureNsgOpenTo.MatchString(line)) && strings.Contains(line, `"*"`) {
 		fams = append(fams, "any address (*)")
 	}
-	if len(fams) == 0 {
-		return "not stated on the matched line"
-	}
-	return strings.Join(fams, " and ")
+	return fams
 }
 
 // tfNetReadAttr records one attribute line of a rule block into spec.
@@ -282,18 +288,36 @@ func tfNetProtocol(raw string) string {
 	return ""
 }
 
-// describe renders the spec and the service it supports, or why it supports none.
+// tfNetPortless names a literal protocol without a port-based service, or returns "" for a value that is not a
+// protocol. Only a name from this list or a protocol number is shown, because any other text can be anything.
+func tfNetPortless(raw string) string {
+	name := strings.ToLower(strings.TrimSpace(raw))
+	switch name {
+	case "ah", "esp", "gre", "ipip", "sctp":
+		return name
+	}
+	if n, err := strconv.Atoi(name); err == nil && n >= 0 && n <= 255 {
+		return strconv.Itoa(n)
+	}
+	return ""
+}
+
+// describe renders the spec and the service it supports, or why it supports none. It never repeats a value that is
+// not a known protocol or a valid port: a module call can pass any text there.
 func (s tfPortSpec) describe() (statement, service string) {
 	if s.protocol == "" {
 		return "protocol not set", "unclassified: the rule sets no protocol"
 	}
 	if !s.protoLit {
-		return "protocol " + clip(s.protocol), "unclassified: the protocol is not a literal value"
+		return "protocol not a literal value", "unclassified: the protocol is not a literal value"
 	}
 	proto := tfNetProtocol(s.protocol)
 	switch proto {
 	case "":
-		return "protocol " + clip(s.protocol), "unclassified: protocol " + clip(s.protocol) + " has no port-based service"
+		if name := tfNetPortless(s.protocol); name != "" {
+			return "protocol " + name, "unclassified: protocol " + name + " has no port-based service"
+		}
+		return "protocol not recognized", "unclassified: the protocol is not a known name or number"
 	case "all":
 		if s.azurePort && s.portListSet {
 			ports, ok, why := s.portRanges()
@@ -320,7 +344,7 @@ func (s tfPortSpec) describe() (statement, service string) {
 	}
 	lo, hi, ok := tfNetRange(ports[0])
 	if !ok {
-		return statement, "unclassified: the port " + clip(ports[0]) + " is not a valid port or range"
+		return statement, "unclassified: the port is not a valid port or range"
 	}
 	if lo != hi {
 		return statement, "unclassified: the port range " + ports[0] + " covers more than one port"
@@ -329,6 +353,56 @@ func (s tfPortSpec) describe() (statement, service string) {
 		return statement, name
 	}
 	return statement, fmt.Sprintf("unclassified: %s port %d has no service label", proto, lo)
+}
+
+// opened names the protocol and ports the spec opens, or returns "" when a part of them is not a known protocol or
+// a valid port. The text becomes part of a finding's identity, so it never holds a value that is neither, and the
+// same ports give the same text in any order.
+func (s tfPortSpec) opened() string {
+	proto := tfNetProtocol(s.protocol)
+	ports, ok, _ := s.portRanges()
+	if proto == "" || !ok && (proto == "tcp" || proto == "udp" || s.azurePort) {
+		return ""
+	}
+	if ok {
+		s.portList, s.portListSet, s.portsLit = tfNetMergeRanges(ports), true, true
+	}
+	statement, _ := s.describe()
+	return statement
+}
+
+// effect is opened, or for a spec without a known protocol or a valid port the reason why it has none. Neither holds
+// a value of the source.
+func (s tfPortSpec) effect() string {
+	if opened := s.opened(); opened != "" {
+		return opened
+	}
+	statement, _ := s.describe()
+	return statement
+}
+
+// tfNetMergeRanges sorts valid port ranges and joins those that overlap or touch.
+func tfNetMergeRanges(ports []string) []string {
+	var ranges [][2]int
+	for _, p := range ports {
+		if lo, hi, ok := tfNetRange(p); ok {
+			ranges = append(ranges, [2]int{lo, hi})
+		}
+	}
+	slices.SortFunc(ranges, func(a, b [2]int) int { return a[0] - b[0] })
+	var out []string
+	for i := 0; i < len(ranges); {
+		lo, hi := ranges[i][0], ranges[i][1]
+		for i++; i < len(ranges) && ranges[i][0] <= hi+1; i++ {
+			hi = max(hi, ranges[i][1])
+		}
+		if lo == hi {
+			out = append(out, strconv.Itoa(lo))
+		} else {
+			out = append(out, fmt.Sprintf("%d-%d", lo, hi))
+		}
+	}
+	return out
 }
 
 // portRanges returns the literal port ranges the spec allows, or why they cannot be read.
@@ -350,7 +424,7 @@ func (s tfPortSpec) portRanges() ([]string, bool, string) {
 				continue
 			}
 			if _, _, ok := tfNetRange(p); !ok {
-				return nil, false, "the port " + clip(p) + " is not a literal port or range"
+				return nil, false, "the port is not a valid port or range"
 			}
 			out = append(out, p)
 		}
@@ -382,14 +456,10 @@ func (s tfPortSpec) portRanges() ([]string, bool, string) {
 		}
 		return nil, false, "the rule sets no " + missing
 	}
-	raw := s.fromPort
-	if s.fromPort != s.toPort {
-		raw = s.fromPort + "-" + s.toPort
-	}
 	lo, errLo := strconv.Atoi(strings.TrimSpace(s.fromPort))
 	hi, errHi := strconv.Atoi(strings.TrimSpace(s.toPort))
 	if errLo != nil || errHi != nil || lo < 0 || lo > 65535 || hi < 0 || hi > 65535 || hi < lo {
-		return nil, false, "the port " + clip(raw) + " is not a valid port or range"
+		return nil, false, "the port is not a valid port or range"
 	}
 	if lo == hi {
 		return []string{strconv.Itoa(lo)}, true, ""
