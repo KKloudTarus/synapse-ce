@@ -262,11 +262,11 @@ func TestScanRHEL10UpdateStreams(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var fixed string
-		if len(raws) > 0 {
-			fixed = raws[0].FixedVersion
-		}
-		if fixed != tc.fixed || len(raws) > 1 {
+		if tc.fixed == "" {
+			if len(raws) != 0 {
+				t.Errorf("RHEL %s, %s: findings %+v, want none", tc.release, tc.version, raws)
+			}
+		} else if len(raws) != 1 || raws[0].FixedVersion != tc.fixed {
 			t.Errorf("RHEL %s, %s: findings %+v, want the fix %q", tc.release, tc.version, raws, tc.fixed)
 		}
 	}
