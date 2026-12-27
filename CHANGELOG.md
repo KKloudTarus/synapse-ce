@@ -331,6 +331,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A vulnerability source that is due no longer waits behind failing ones (#2689).** The scheduler took the sources in
+  the order of their keys, so enough failing sources could use the dispatch limit of every tick. The longest overdue
+  source now comes first.
 - **A vulnerability sync no longer asks for a review of a revision that was replaced (#2679).** A CSAF revision that was
   refused and then replaced by a later one in the same sync kept the run at `partial`. It now counts as unchanged.
 - **A source snapshot no longer removes the packages of other sources (#2668).** When an OVAL or CSAF source published
