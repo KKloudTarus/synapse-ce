@@ -74,15 +74,15 @@ below the pinned one takes its inputs only from callers inside that pass, so a m
 also reached directly from another root is still evaluated as part of the pinned caller's
 configuration, and a module the pinned caller does not instantiate is not scanned in its pass.
 
-In HCL and `.tf.json`, a rule list that callers or variable files fill with different ports,
-such as `ingress = var.r`, gives a finding for each protocol and port they open. The first
-one keeps the identity of the line. A finding unique to another configuration names its ports,
-for example `ingress cidr_blocks tcp port 3389`. Configurations that open the same ports on the same address family share
-a finding, even if the order changes or Azure ranges overlap or touch. Callers of a native
-HCL block still share one finding. When a local module passes an input to a reported
-rule list, the scanner skips the duplicate warning at the call. It also skips declared
-inputs that a fully parsed native HCL module never references. External modules,
-unresolved inputs and dynamic blocks can still produce warnings at the call site.
+A rule list that callers or variable files fill with different ports, such as `ingress = var.r`,
+gives a finding for each protocol, port and address family they open. The first one keeps the
+identity of the line, and one that only another configuration opens is named by what it opens, for
+example `ingress IPv4 tcp port 3389`. Configurations that open the same ports share a finding,
+wherever the rule stands in the list, and so do all callers of a rule written as a block. The rule is
+reported where the module uses it. An open Azure rule on the input of the call is reported there only
+if no rule list of the module reports it. It is not reported at all if a module of the repository
+declares the input and never reads it. If a file of the module could not be read or parsed, the
+finding stays.
 
 Callers that bind identical inputs share one pass. The passes are bounded by work rather than
 by number: each costs the size of the subtree it re-resolves, and the workspace may spend 32

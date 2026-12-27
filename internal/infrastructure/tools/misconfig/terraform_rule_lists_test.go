@@ -298,6 +298,17 @@ func TestTerraformCallersOpenDifferentPorts(t *testing.T) {
 	const group = "variable \"r\" {}\nresource \"aws_security_group\" \"l\" {\n  ingress = var.r\n}\n"
 	const ssh = "3 open-cidr|v4 tcp port 22; service: SSH.|"
 	const rdp = "3 open-cidr|v4 tcp port 3389; service: RDP.|"
+	// overLines has the range of the first object on line 9 and that of the second on line 15.
+	overLines := func(ports ...string) string {
+		text := "variable \"r\" {}\nvariable \"a\" {}\nvariable \"b\" {}\nresource \"aws_security_group\" \"l\" {\n  ingress = ["
+		for _, p := range ports {
+			text += "{\n    from_port = var." + p + "\n    to_port = var." + p + "\n    protocol = \"tcp\"\n    cidr_blocks = [\"0.0.0.0/0\"]\n  },\n  "
+		}
+		return text + "]\n}\n"
+	}
+	unknown := func(line string) string {
+		return line + " open-cidr|v4 tcp, the port is not a literal value; service: unclassified: the port is not a literal value.|"
+	}
 	const postgres = "3 open-cidr|v4 tcp port 5432; service: PostgreSQL.|"
 	for _, tc := range []struct {
 		name, module string
@@ -305,34 +316,38 @@ func TestTerraformCallersOpenDifferentPorts(t *testing.T) {
 		want         []string
 	}{
 		{name: "different ports", module: group, calls: []string{"[" + open("22") + "]", "[" + open("3389") + "]"},
-			want: []string{ssh, rdp + "ingress cidr_blocks tcp port 3389"}},
+			want: []string{ssh, rdp + "ingress IPv4 tcp port 3389"}},
 		{name: "same ports", module: group, calls: []string{"[" + open("22") + "]", "[" + rule("443", "tcp", "10.0.0.0/8") + ", " + open("22") + "]", "[" + open("22") + "]"},
 			want: []string{ssh}},
 		{name: "same ports in another order", module: group, calls: []string{"[" + open("22") + ", " + open("3389") + "]", "[" + open("3389") + ", " + open("22") + "]"},
 			want: []string{ssh, rdp + "ingress #2 cidr_blocks"}},
 		{name: "two callers add the same port", module: group, calls: []string{"[" + open("22") + "]", "[" + open("3389") + "]", "[" + rule("443", "tcp", "10.0.0.0/8") + ", " + open("3389") + "]"},
-			want: []string{ssh, rdp + "ingress cidr_blocks tcp port 3389"}},
-		{name: "a port that a later caller reports by its object", module: group, calls: []string{"[" + open("22") + "]", "[" + open("3389") + "]", "[" + open("22") + ", " + open("3389") + ", " + open("5432") + "]"},
-			want: []string{ssh, rdp + "ingress #2 cidr_blocks", postgres + "ingress #3 cidr_blocks"}},
+			want: []string{ssh, rdp + "ingress IPv4 tcp port 3389"}},
+		{name: "later callers add ports at any place in the list", module: group, calls: []string{"[" + open("22") + "]", "[" + open("3389") + "]", "[" + open("22") + ", " + open("3389") + ", " + open("5432") + "]"},
+			want: []string{ssh, rdp + "ingress IPv4 tcp port 3389", postgres + "ingress IPv4 tcp port 5432"}},
+		{name: "a known port after a new one", module: group, calls: []string{"[" + open("22") + "]", "[" + open("3389") + ", " + open("22") + "]"},
+			want: []string{ssh, rdp + "ingress IPv4 tcp port 3389"}},
+		{name: "one caller repeats a port", module: group, calls: []string{"[" + open("22") + ", " + open("22") + "]"},
+			want: []string{ssh}},
+		{name: "ports on lines of their own that change places", module: "variable \"a\" {}\nvariable \"b\" {}\n" + strings.Replace(group, "var.r", "[\n    "+rule("var.a", "tcp", "0.0.0.0/0")+",\n    "+rule("var.b", "tcp", "0.0.0.0/0")+",\n  ]", 1),
+			calls: []string{"0\n  a = 22\n  b = 3389", "0\n  a = 3389\n  b = 22"},
+			want:  []string{unknown("6"), unknown("7"), strings.Replace(ssh, "3", "6", 1) + "ingress IPv4 tcp port 22", strings.Replace(rdp, "3", "7", 1) + "ingress IPv4 tcp port 3389"}},
+		{name: "range on a line of its own", module: overLines("a"), calls: []string{"0\n  a = 22", "0\n  a = 3389", "0\n  a = 22"},
+			want: []string{unknown("9"), strings.Replace(ssh, "3", "9", 1) + "ingress IPv4 tcp port 22", strings.Replace(rdp, "3", "9", 1) + "ingress IPv4 tcp port 3389"}},
+		{name: "ranges on lines of their own that change places", module: overLines("a", "b"), calls: []string{"0\n  a = 22\n  b = 3389", "0\n  a = 3389\n  b = 22"},
+			want: []string{unknown("9"), unknown("15"), strings.Replace(ssh, "3", "9", 1) + "ingress IPv4 tcp port 22", strings.Replace(rdp, "3", "15", 1) + "ingress IPv4 tcp port 3389"}},
+		{name: "literal rules on lines of their own keep their findings", module: strings.NewReplacer("var.a", "22", "var.b", "22").Replace(overLines("a", "b")), calls: []string{"0", "1"},
+			want: []string{strings.Replace(ssh, "3", "9", 1), strings.Replace(ssh, "3", "15", 1)}},
+		{name: "both families cover one of them", module: group, calls: []string{"[" + rule("22", "tcp", `0.0.0.0/0", "::/0`) + "]", "[" + open("22") + "]"},
+			want: []string{"3 open-cidr|v6 tcp port 22; service: SSH.|"}},
 		{name: "private ports", module: group, calls: []string{"[" + open("22") + "]", "[" + rule("3389", "tcp", "10.0.0.0/8") + "]"},
 			want: []string{ssh}},
 		{name: "protocol and family", module: group, calls: []string{"[" + open("22") + "]", "[" + rule("161", "udp", "0.0.0.0/0") + "]", "[" + strings.Replace(rule("22", "tcp", "::/0"), "cidr_blocks", "ipv6_cidr_blocks", 1) + "]", "[" + rule("0", "-1", "0.0.0.0/0") + "]"},
-			want: []string{ssh, "3 open-cidr|v4 udp port 161; service: SNMP.|ingress cidr_blocks udp port 161", "3 open-cidr|v6 tcp port 22; service: SSH.|ingress ipv6_cidr_blocks tcp port 22", "3 open-cidr|v4 all protocols and ports; service: unclassified|ingress cidr_blocks all protocols and ports"}},
+			want: []string{ssh, "3 open-cidr|v4 udp port 161; service: SNMP.|ingress IPv4 udp port 161", "3 open-cidr|v6 tcp port 22; service: SSH.|ingress IPv6 tcp port 22", "3 open-cidr|v4 all protocols and ports; service: unclassified|ingress IPv4 all protocols and ports"}},
 		{name: "values that are no ports", module: group, calls: []string{"[" + open("22") + "]", "[" + rule("22", "raw-text", "0.0.0.0/0") + "]", "[" + rule("99999", "tcp", "0.0.0.0/0") + "]"},
 			want: []string{ssh}},
 		{name: "rule written in the list with the port of the caller", module: "variable \"r\" {}\nresource \"aws_security_group\" \"l\" {\n  ingress = [{ from_port = var.r, to_port = var.r, protocol = \"tcp\", cidr_blocks = [\"0.0.0.0/0\"] }]\n}\n", calls: []string{"22", "3389"},
-			want: []string{"3 open-cidr|v4 tcp, the port is not a literal value; service: unclassified: the port is not a literal value.|", ssh + "ingress cidr_blocks tcp port 22", rdp + "ingress cidr_blocks tcp port 3389"}},
-		{name: "multiline list with the port of the caller", module: `variable "r" {}
-resource "aws_security_group" "l" {
-  ingress = [{
-    from_port = var.r
-    to_port = var.r
-    protocol = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
-  }]
-}
-`, calls: []string{"22", "3389"},
-			want: []string{"7 open-cidr|v4 tcp, the port is not a literal value; service: unclassified: the port is not a literal value.|", "7 open-cidr|v4 tcp port 22; service: SSH.|ingress cidr_blocks tcp port 22", "7 open-cidr|v4 tcp port 3389; service: RDP.|ingress cidr_blocks tcp port 3389"}},
+			want: []string{"3 open-cidr|v4 tcp, the port is not a literal value; service: unclassified: the port is not a literal value.|", ssh + "ingress IPv4 tcp port 22", rdp + "ingress IPv4 tcp port 3389"}},
 		{name: "block", module: "variable \"r\" {}\nresource \"aws_security_group\" \"l\" {\n  ingress {\n    from_port = var.r\n    to_port = var.r\n    protocol = \"tcp\"\n    cidr_blocks = [\"0.0.0.0/0\"]\n  }\n}\n", calls: []string{"22", "3389"},
 			want: []string{"7 open-cidr|v4 tcp, the port is not a literal value; service: unclassified: the port is not a literal value.|"}},
 		{name: "instances", module: "variable \"r\" {}\nresource \"aws_security_group\" \"l\" {\n  for_each = var.r\n  ingress = each.value\n}\n", calls: []string{"{ a = [" + open("22") + "], b = [" + open("3389") + "] }"},
@@ -369,7 +384,7 @@ func TestTerraformCallersOpenTheSamePortsInAnotherOrder(t *testing.T) {
 		"main.tf":    call("a", `"443"`) + call("b", `"22", "3389"`) + call("c", `"3389", "22"`) + call("d", `"3389-3389", "22", "22-22"`) + call("e", `"20-25", "26-30"`) + call("f", `"22-30", "20-24"`),
 		"sg/main.tf": "variable \"r\" {}\nresource \"azurerm_network_security_group\" \"l\" {\n  security_rule = var.r\n}\n",
 	}))
-	want := []string{"sg/main.tf:3 ", "sg/main.tf:3 security_rule source_address_prefix tcp port 20-30", "sg/main.tf:3 security_rule source_address_prefix tcp port 22, 3389"}
+	want := []string{"sg/main.tf:3 ", "sg/main.tf:3 security_rule any address tcp port 20-30", "sg/main.tf:3 security_rule any address tcp port 22, 3389"}
 	if !slices.Equal(got, want) {
 		t.Errorf("open rules = %q, want %q", got, want)
 	}
@@ -388,7 +403,8 @@ func openPlaces(fs []ports.MisconfigRawFinding) []string {
 	return out
 }
 
-// Keep unresolved uses, but suppress duplicate and provably unused inputs.
+// The input of a module call keeps its finding unless a rule list of the called module reports the rule or the module
+// provably never reads the input.
 func TestTerraformCallInputIsReportedOnce(t *testing.T) {
 	const rule = `[{ access = "Allow", direction = "Inbound", protocol = "Tcp", destination_port_range = "22", source_address_prefix = "*" }]`
 	call := func(source, input string) string {
@@ -396,6 +412,7 @@ func TestTerraformCallInputIsReportedOnce(t *testing.T) {
 	}
 	const group = "resource \"azurerm_network_security_group\" \"l\" {\n"
 	const list = "variable \"r\" {}\n" + group + "  security_rule = var.r\n}\n"
+	const unused = "variable \"r\" {}\n" + group + "}\n"
 	for _, tc := range []struct {
 		name  string
 		files map[string]string
@@ -404,9 +421,21 @@ func TestTerraformCallInputIsReportedOnce(t *testing.T) {
 		{name: "rule list", files: map[string]string{"main.tf": call("./sg", rule), "sg/main.tf": list}, want: []string{"sg/main.tf:3 "}},
 		{name: "through another module", files: map[string]string{"main.tf": call("./mid", rule), "mid/main.tf": "variable \"r\" {}\n" + call("../sg", "var.r"), "sg/main.tf": list}, want: []string{"sg/main.tf:3 "}},
 		{name: "module outside the workspace", files: map[string]string{"main.tf": call("example/nsg/azurerm", rule)}, want: []string{"main.tf:3 "}},
-		{name: "input that is not used", files: map[string]string{"main.tf": call("./sg", rule), "sg/main.tf": "variable \"r\" {}\n" + group + "}\n"}, want: nil},
-		{name: "another list is open", files: map[string]string{"main.tf": call("./sg", rule), "sg/main.tf": "variable \"r\" {}\n" + group + "  security_rule = " + rule + "\n}\n"}, want: []string{"sg/main.tf:3 "}},
-		{name: "partially parsed child", files: map[string]string{"main.tf": call("./sg", rule), "sg/main.tf": "variable \"r\" {}\n", "sg/missing.tf": "resource {"}, want: []string{"main.tf:3 "}},
+		{name: "input that is not used", files: map[string]string{"main.tf": call("./sg", rule), "sg/main.tf": unused}, want: nil},
+		{name: "input that is not used by two callers", files: map[string]string{"main.tf": call("./sg", rule) + strings.Replace(call("./sg", rule), "\"m\"", "\"n\"", 1), "sg/main.tf": unused}, want: nil},
+		{name: "input that is not used through another module", files: map[string]string{"main.tf": call("./mid", rule), "mid/main.tf": "variable \"r\" {}\n" + call("../sg", "var.r"), "sg/main.tf": unused}, want: nil},
+		{name: "input over several lines that is not used", files: map[string]string{"main.tf": call("./sg", strings.NewReplacer("[{", "[{\n   ", ", ", "\n    ", "}]", "\n  }]").Replace(rule)), "sg/main.tf": unused}, want: nil},
+		{name: "input that is not used in JSON", files: map[string]string{"main.tf": call("./sg", rule), "sg/main.tf.json": `{ "variable": { "r": {} }, "output": { "o": { "value": "var.r" } } }`}, want: nil},
+		{name: "input read in JSON", files: map[string]string{"main.tf": call("./sg", rule), "sg/main.tf.json": `{ "variable": { "r": {} }, "output": { "o": { "value": ["${length(var.r)}"] } } }`}, want: []string{"main.tf:3 "}},
+		{name: "input that is not declared", files: map[string]string{"main.tf": call("./sg", rule), "sg/main.tf": group + "}\n"}, want: []string{"main.tf:3 "}},
+		{name: "input read in another file", files: map[string]string{"main.tf": call("./sg", rule), "sg/main.tf": unused, "sg/out.tf": "output \"o\" {\n  value = \"${jsonencode(var.r)}\"\n}\n"}, want: []string{"main.tf:3 "}},
+		{name: "input passed to a module outside the workspace", files: map[string]string{"main.tf": call("./mid", rule), "mid/main.tf": "variable \"r\" {}\n" + call("example/nsg/azurerm", "var.r")}, want: []string{"main.tf:3 ", "mid/main.tf:4 "}},
+		{name: "module with a file that does not parse", files: map[string]string{"main.tf": call("./sg", rule), "sg/main.tf": unused, "sg/bad.tf": "resource {{\n"}, want: []string{"main.tf:3 "}},
+		{name: "module with a file that is too large", files: map[string]string{"main.tf": call("./sg", rule), "sg/main.tf": unused, "sg/large.tf": strings.Repeat("# padding\n", maxFileBytes/10+1)}, want: []string{"main.tf:3 "}},
+		{name: "module with an OpenTofu file", files: map[string]string{"main.tf": call("./sg", rule), "sg/main.tf": unused, "sg/more.tofu": "output \"o\" {\n  value = var.r\n}\n"}, want: []string{"main.tf:3 "}},
+		{name: "module with an empty file", files: map[string]string{"main.tf": call("./sg", rule), "sg/main.tf": unused, "sg/empty.tf": ""}, want: nil},
+		{name: "another list is open", files: map[string]string{"main.tf": call("./sg", rule), "sg/main.tf": "variable \"r\" {}\n" + group + "  security_rule = " + rule + "\n}\noutput \"o\" {\n  value = length(var.r)\n}\n"}, want: []string{"main.tf:3 ", "sg/main.tf:3 "}},
+		{name: "input that is not used beside an open list", files: map[string]string{"main.tf": call("./sg", rule), "sg/main.tf": "variable \"r\" {}\n" + group + "  security_rule = " + rule + "\n}\n"}, want: []string{"sg/main.tf:3 "}},
 		{name: "dynamic block", files: map[string]string{"main.tf": call("./sg", rule), "sg/main.tf": "variable \"r\" {}\n" + group + "  dynamic \"security_rule\" {\n    for_each = var.r\n    content {\n      access = \"Allow\"\n      source_address_prefix = security_rule.value.source_address_prefix\n    }\n  }\n}\n"}, want: []string{"main.tf:3 ", "sg/main.tf:4 "}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -432,9 +461,10 @@ func TestTerraformJSONCallersOpenDifferentPorts(t *testing.T) {
 			calls []string
 			want  []string // port and list item
 		}{
-			{name: "different ports", calls: []string{rules("22"), rules("3389")}, want: []string{"tcp port 22|", "tcp port 3389|" + list + " cidr_blocks tcp port 3389"}},
+			{name: "different ports", calls: []string{rules("22"), rules("3389")}, want: []string{"tcp port 22|", "tcp port 3389|" + list + " IPv4 tcp port 3389"}},
 			{name: "same ports", calls: []string{rules("22"), rules("22")}, want: []string{"tcp port 22|"}},
 			{name: "same ports in another order", calls: []string{rules("22", "3389"), rules("3389", "22")}, want: []string{"tcp port 22|", "tcp port 3389|"}},
+			{name: "a known port after a new one", calls: []string{rules("22"), rules("3389", "22")}, want: []string{"tcp port 22|", "tcp port 3389|" + list + " IPv4 tcp port 3389"}},
 		} {
 			t.Run(list+" "+tc.name, func(t *testing.T) {
 				var root strings.Builder
@@ -472,59 +502,106 @@ func TestTerraformVariableFilesOpenDifferentPorts(t *testing.T) {
 		"prod.tfvars": "r = " + value("3389") + "\n",
 		"test.tfvars": "r = " + value("22") + "\n",
 	})
-	want := []string{"5 open-cidr|v4 tcp port 22; service: SSH.|", "5 open-cidr|v4 tcp port 3389; service: RDP.|ingress cidr_blocks tcp port 3389"}
+	want := []string{"5 open-cidr|v4 tcp port 22; service: SSH.|", "5 open-cidr|v4 tcp port 3389; service: RDP.|ingress IPv4 tcp port 3389"}
 	if got := openRules(fs); !slices.Equal(got, want) {
 		t.Errorf("open rules = %q, want %q", got, want)
 	}
 }
 
-// Call-site evaluation must retain the direction and ports of a list rendered from JSON.
-func TestTerraformJSONRuleListCallers(t *testing.T) {
-	for direction, rule := range map[string]string{"ingress": "open-cidr", "egress": "open-egress"} {
-		var root strings.Builder
-		for i, port := range []int{22, 3389, 22} {
-			fmt.Fprintf(&root, "module \"m%d\" {\n  source = \"./sg\"\n  r = [{ from_port = %d, to_port = %d, protocol = \"tcp\", cidr_blocks = [\"0.0.0.0/0\"] }]\n}\n", i, port, port)
-		}
-		module := fmt.Sprintf(`{"variable":{"r":{}},"resource":{"aws_security_group":{"l":{"%s":"${var.r}"}}}}`, direction)
-		got := openRules(scan(t, map[string]string{"main.tf": root.String(), "sg/main.tf.json": module}))
-		if len(got) != 2 || !strings.Contains(got[0], rule+"|v4 tcp port 22; service: SSH.|") || !strings.Contains(got[1], rule+"|v4 tcp port 3389; service: RDP.|"+direction+" cidr_blocks tcp port 3389") {
-			t.Errorf("%s: %q", direction, got)
-		}
+// Azure takes an IPv4 and an IPv6 range in the same attribute, so callers that open one port for each keep both.
+func TestTerraformAzureCallersOpenBothFamilies(t *testing.T) {
+	call := func(name, source string) string {
+		return "module \"" + name + "\" {\n  source = \"./sg\"\n  r = [{ access = \"Allow\", direction = \"Inbound\", protocol = \"Tcp\", destination_port_range = \"22\", source_address_prefix = \"" + source + "\" }]\n}\n"
+	}
+	root := call("a", "0.0.0.0/0") + call("b", "::/0") + call("c", "::/0")
+	for name, module := range map[string]string{
+		"sg/main.tf":      "variable \"r\" {}\nresource \"azurerm_network_security_group\" \"l\" {\n  security_rule = var.r\n}\n",
+		"sg/main.tf.json": "{\n  \"variable\": { \"r\": {} },\n  \"resource\": { \"azurerm_network_security_group\": { \"l\": {\n    \"security_rule\": \"${var.r}\"\n  } } }\n}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			var got []string
+			for _, row := range openRules(scan(t, map[string]string{"main.tf": root, name: module})) {
+				_, row, _ = strings.Cut(row, " ")
+				got = append(got, row)
+			}
+			slices.Sort(got)
+			want := []string{
+				"azure-nsg-open|v4 tcp port 22; service: SSH.|",
+				"open-cidr|v4 tcp port 22; service: SSH.|",
+				"open-cidr|v6 tcp port 22; service: SSH.|security_rule IPv6 tcp port 22",
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("open rules = %q, want %q", got, want)
+			}
+		})
 	}
 }
 
-func TestTerraformAzureCallerPortOrder(t *testing.T) {
-	var root strings.Builder
-	for i, ports := range []string{`"22","3389"`, `"3389","22"`, `"22","5432"`} {
-		fmt.Fprintf(&root, `module "m%d" {
-  source = "./sg"
-  r = [{ access = "Allow", direction = "Inbound", protocol = "Tcp", destination_port_ranges = [%s], source_address_prefix = "*" }]
-}
-`, i, ports)
-	}
-	const module = "variable \"r\" {}\nresource \"azurerm_network_security_group\" \"l\" {\n  security_rule = var.r\n}\n"
-	got := openRules(scan(t, map[string]string{"main.tf": root.String(), "sg/main.tf": module}))
-	if len(got) != 2 || !strings.Contains(got[1], "tcp port 22, 5432") {
-		t.Errorf("open rules: %q", got)
+// A value of the caller that is no protocol or port is explained and never shown.
+func TestTerraformMalformedCallerValuesAreNotShown(t *testing.T) {
+	const aws = "variable \"r\" {}\nresource \"aws_security_group\" \"l\" {\n  ingress = var.r\n}\n"
+	const azure = "variable \"r\" {}\nresource \"azurerm_network_security_group\" \"l\" {\n  security_rule = var.r\n}\n"
+	const protocol = "allows protocol not recognized; service: unclassified: the protocol is not a known name or number."
+	const port = "allows tcp, the port is not a valid port or range; service: unclassified: the port is not a valid port or range."
+	for _, tc := range []struct{ name, module, rule, want string }{
+		{"aws protocol", aws, `{ from_port = 22, to_port = 22, protocol = "raw-text", cidr_blocks = ["0.0.0.0/0"] }`, protocol},
+		{"aws port", aws, `{ from_port = "raw-text", to_port = "raw-text", protocol = "tcp", cidr_blocks = ["0.0.0.0/0"] }`, port},
+		{"azure protocol", azure, `{ access = "Allow", direction = "Inbound", protocol = "raw-text", destination_port_range = "22", source_address_prefix = "*" }`, protocol},
+		{"azure port", azure, `{ access = "Allow", direction = "Inbound", protocol = "Tcp", destination_port_range = "raw-text", source_address_prefix = "*" }`, port},
+		{"azure ports", azure, `{ access = "Allow", direction = "Inbound", protocol = "Tcp", destination_port_ranges = ["22", "raw-text"], source_address_prefix = "*" }`, port},
+		{"protocol without ports", azure, `{ access = "Allow", direction = "Inbound", protocol = "Esp", destination_port_range = "*", source_address_prefix = "*" }`,
+			"allows protocol esp; service: unclassified: protocol esp has no port-based service."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := scan(t, map[string]string{"main.tf": "module \"m\" {\n  source = \"./sg\"\n  r = [" + tc.rule + "]\n}\n", "sg/main.tf": tc.module})
+			if got := openPlaces(fs); !slices.Equal(got, []string{"sg/main.tf:3 "}) {
+				t.Fatalf("open rules = %q", got)
+			}
+			for _, f := range fs {
+				if strings.Contains(fmt.Sprint(f), "raw-text") {
+					t.Errorf("a value of the caller is in the finding: %+v", f)
+				}
+				if f.File == "sg/main.tf" && strings.Contains(f.Description, "Attribution") && !strings.HasSuffix(f.Description, tc.want) {
+					t.Errorf("Description = %q, want the end %q", f.Description, tc.want)
+				}
+			}
+		})
 	}
 }
 
-func TestTerraformNetworkArgumentsNeedAResource(t *testing.T) {
-	fs := scan(t, map[string]string{
-		"main.tf": `module "unused" {
-  source = "./ignored"
-  cidr_blocks = ["0.0.0.0/0"]
-  source_address_prefix = "*"
-}
-resource "aws_security_group_rule" "actual" {
-  cidr_blocks = ["0.0.0.0/0"]
-  protocol = "tcp"
-  from_port = 22
-  to_port = 22
-}`,
-		"ignored/main.tf": "variable \"cidr_blocks\" {}\nvariable \"source_address_prefix\" {}\n",
-	})
-	if got := openRules(fs); !slices.Equal(got, []string{"7 open-cidr|v4 tcp port 22; service: SSH.|"}) {
-		t.Errorf("open rules: %q", got)
+func TestTerraformForwardedInputRequiresMatchingOpening(t *testing.T) {
+	const input = `module "main" {
+   source = "./sg"
+   ingress = [{ from_port = 22, to_port = 22, protocol = "tcp", cidr_blocks = ["0.0.0.0/0"] }]
+ }`
+	const group = `variable "ingress" {}
+resource "aws_security_group" "main" {
+ ingress = [
+   merge(var.ingress[0], { description = %s }),
+   { from_port = 443, to_port = 443, protocol = "tcp", cidr_blocks = ["0.0.0.0/0"] }
+ ]
+}`
+	for _, tc := range []struct{ name, value, sshFile string }{
+		{"unresolved", "aws_vpc.main.id", "main.tf"},
+		{"resolved", `"ssh"`, "sg/main.tf"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := scan(t, map[string]string{"main.tf": input, "sg/main.tf": fmt.Sprintf(group, tc.value)})
+			var ssh, https []string
+			for _, f := range fs {
+				if f.RuleID != "terraform-open-cidr" {
+					continue
+				}
+				if strings.Contains(f.Description, "tcp port 22;") {
+					ssh = append(ssh, f.File)
+				}
+				if strings.Contains(f.Description, "tcp port 443;") {
+					https = append(https, f.File)
+				}
+			}
+			if !slices.Equal(ssh, []string{tc.sshFile}) || !slices.Equal(https, []string{"sg/main.tf"}) {
+				t.Errorf("SSH %v HTTPS %v findings %+v", ssh, https, fs)
+			}
+		})
 	}
 }

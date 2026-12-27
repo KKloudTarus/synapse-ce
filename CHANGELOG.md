@@ -405,7 +405,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   was reported. Existing findings keep their identity, except an `egress` list in a one-line resource that was
   reported as open ingress and is now open egress. Blocks and `for_each` instances share a finding as before.
   An open Azure rule passed to a module is no longer reported a second time on the input of the call when a rule
-  list of the module reports it.
+  list of the module reports it, or when a module of the repository declares the input and never reads it. A rule
+  list that opens the same protocol, ports and address family twice on one line reports it once.
+- **Azure network rules are checked on the side that faces the internet (#2004).** An inbound rule is open by its
+  source and an outbound rule by its destination. Before, an outbound rule from any source to a private range, and an
+  inbound rule from a private range to `0.0.0.0/0`, were reported as open to the internet, and an outbound rule to
+  `*` was not reported as open egress. A protocol or port that is not valid is now explained without its value.
 
 - **Project and branch issue lists stay fast with many issues (#2554).** The project list reads a compact
   analysis summary and maintained issue-type totals instead of every issue row, and a branch issue page
