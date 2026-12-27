@@ -27,9 +27,9 @@ func (r *AdvisoryMaterializer) RecordWithheldAdvisory(ctx context.Context, withh
 	if err != nil {
 		return err
 	}
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := r.beginWithheldAdvisoryWrite(ctx, normalized.SyncRunID)
 	if err != nil {
-		return fmt.Errorf("begin withheld advisory write: %w", err)
+		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if err := recordWithheldAdvisoryTx(ctx, tx, normalized); err != nil {
@@ -126,6 +126,27 @@ func (r *AdvisoryRepository) WithheldAdvisories(ctx context.Context, keys []port
 		return nil, fmt.Errorf("list withheld advisories: %w", err)
 	}
 	return out, nil
+}
+
+// A quarantine write runs in a separate transaction after materialization failed.
+// Lock the originating run again before replacing any package warnings.
+func (r *AdvisoryMaterializer) beginWithheldAdvisoryWrite(ctx context.Context, syncRunID string) (pgx.Tx, error) {
+	runID := shared.ID(strings.TrimSpace(syncRunID))
+	tenantID, hasTenant := shared.TenantFrom(ctx)
+	if !runID.IsZero() && !hasTenant {
+		return nil, fmt.Errorf("%w: sync run provenance requires tenant context", shared.ErrValidation)
+	}
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("begin withheld advisory write: %w", err)
+	}
+	if !runID.IsZero() {
+		if err := lockActiveAdvisoryRuns(ctx, tx, tenantID, []shared.ID{runID}); err != nil {
+			_ = tx.Rollback(ctx)
+			return nil, err
+		}
+	}
+	return tx, nil
 }
 
 // normalizeWithheldAdvisory trims the source identity, normalizes the advisory as an observation, and

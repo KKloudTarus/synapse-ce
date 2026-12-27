@@ -45,7 +45,7 @@ func TestEndedSyncRunWritesNoAdvisory(t *testing.T) {
 	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 		var blocked bool
 		if err := fixture.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_locks WHERE NOT granted AND locktype='advisory'
-			AND pid IN (SELECT pid FROM pg_stat_activity WHERE datname=current_database()))`).Scan(&blocked); err != nil {
+			AND $1::int = ANY(pg_blocking_pids(pid)))`, blocker.Conn().PgConn().PID()).Scan(&blocked); err != nil {
 			t.Fatal(err)
 		}
 		if blocked {
@@ -55,14 +55,7 @@ func TestEndedSyncRunWritesNoAdvisory(t *testing.T) {
 			t.Fatal("the write does not wait")
 		}
 	}
-	recoverRun := func() (vulnerabilitysync.Run, error) {
-		run, _, err := runs.RecoverStale(ctx, fixture.runID, time.Now().Add(time.Hour), ports.SyncRunStart{
-			SourceID: fixture.sourceID, AdapterType: "oval", Mode: vulnerabilitysync.ModeFull,
-			Trigger: "recovery", Actor: "test", JobKind: "vulnerability_sync", JobPayload: []byte("{}"),
-		})
-		return run, err
-	}
-	if _, err := recoverRun(); !errors.Is(err, shared.ErrConflict) {
+	if _, err := recoverAdvisoryRun(t, ctx, fixture, runs); !errors.Is(err, shared.ErrConflict) {
 		t.Fatalf("recovery during a write: %v", err)
 	}
 	if err := runs.Supersede(ctx, fixture.runID); !errors.Is(err, shared.ErrConflict) { // of a disabled source
@@ -74,25 +67,10 @@ func TestEndedSyncRunWritesNoAdvisory(t *testing.T) {
 	if err := <-written; err != nil {
 		t.Fatalf("the write that had begun: %v", err)
 	}
-	next, err := recoverRun()
+	next, err := recoverAdvisoryRun(t, ctx, fixture, runs)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		for _, statement := range []string{
-			`DELETE FROM advisory_observations WHERE sync_run_id=$1`,
-			`DELETE FROM advisory_revision_sync_runs WHERE sync_run_id=$1`,
-			`DELETE FROM vulnerability_sync_runs WHERE id=$1`,
-		} {
-			if _, err := fixture.pool.Exec(fixture.ctx, statement, next.ID.String()); err != nil {
-				t.Error(err)
-			}
-		}
-		if _, err := fixture.pool.Exec(fixture.ctx, `DELETE FROM jobs WHERE id=$1`, next.DurableJobID); err != nil {
-			t.Error(err)
-		}
-	})
-
 	fresh := fixture.record(record.Observation.Advisory.ID, "new")
 	fresh.SyncRunID = next.ID.String()
 	if _, err := fixture.materializer.Materialize(ctx, []advisory.ObservationRecord{fresh}); err != nil {
@@ -105,6 +83,97 @@ func TestEndedSyncRunWritesNoAdvisory(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0].Summary != "new" {
 		t.Errorf("advisories = %+v, err = %v, want the record of the new run", got, err)
 	}
+}
+
+func recoverAdvisoryRun(t *testing.T, ctx context.Context, fixture *advisorySnapshotPostgresFixture, runs *SyncRunStore) (vulnerabilitysync.Run, error) {
+	t.Helper()
+	run, _, err := runs.RecoverStale(ctx, fixture.runID, time.Now().Add(time.Hour), ports.SyncRunStart{
+		SourceID: fixture.sourceID, AdapterType: "oval", Mode: vulnerabilitysync.ModeFull,
+		Trigger: "recovery", Actor: "test", JobKind: "vulnerability_sync", JobPayload: []byte("{}"),
+	})
+
+	if err != nil {
+		return run, err
+	}
+	t.Cleanup(func() {
+		for _, statement := range []string{
+			`DELETE FROM advisory_observations WHERE sync_run_id=$1`,
+			`DELETE FROM advisory_revision_sync_runs WHERE sync_run_id=$1`,
+			`DELETE FROM vulnerability_sync_runs WHERE id=$1`,
+		} {
+			if _, err := fixture.pool.Exec(fixture.ctx, statement, run.ID.String()); err != nil {
+				t.Error(err)
+			}
+		}
+		if _, err := fixture.pool.Exec(fixture.ctx, `DELETE FROM jobs WHERE id=$1`, run.DurableJobID); err != nil {
+			t.Error(err)
+		}
+	})
+
+	return run, nil
+}
+
+func TestEndedSyncRunCannotRestoreQuarantine(t *testing.T) {
+	fixture := newAdvisorySnapshotPostgresFixture(t)
+	ctx, runs := shared.WithTenant(fixture.ctx, fixture.tenantID), NewSyncRunStore(fixture.pool, idgen.RandomID{})
+	if err := runs.MarkRunning(ctx, fixture.runID); err != nil {
+		t.Fatal(err)
+	}
+	record := fixture.record(fixture.advisoryID(), "old")
+	record.SyncRunID = fixture.runID.String()
+	// Alias conflicts roll back the materialization transaction. The worker
+	// records the quarantine separately, and recovery can race that write.
+	rejected := record
+	rejected.Observation.Advisory.Aliases = []string{"CVE-2099-98761", "CVE-2099-98762"}
+	_, conflict := fixture.materializer.Materialize(ctx, []advisory.ObservationRecord{rejected})
+	if !errors.Is(conflict, advisory.ErrAliasConflict) {
+		t.Fatalf("expected alias conflict: %v", conflict)
+	}
+	withheld := ports.WithheldAdvisory{
+		SourceID: rejected.Observation.SourceID, RecordID: rejected.Observation.RecordID, SyncRunID: rejected.SyncRunID,
+		Advisory: rejected.Observation.Advisory, Reason: string(advisory.ConflictReasonOf(conflict)),
+		Identities: advisory.ConflictIdentities(conflict),
+	}
+	t.Cleanup(func() {
+		if _, err := fixture.pool.Exec(fixture.ctx, `DELETE FROM advisory_withheld_records WHERE source_id=$1`, withheld.SourceID); err != nil {
+			t.Error(err)
+		}
+	})
+	checkWithheld := func(want int) {
+		t.Helper()
+		pkg := withheld.Advisory.Affected[0]
+		got, err := NewAdvisoryRepository(fixture.pool).WithheldAdvisories(ctx, []ports.AdvisoryPackageKey{{Ecosystem: pkg.Ecosystem, Package: pkg.Package}})
+		if err != nil || len(got) != want {
+			t.Fatalf("withheld for %s: %v, err=%v, want %d", pkg.Package, got, err, want)
+		}
+	}
+	if err := fixture.materializer.RecordWithheldAdvisory(fixture.ctx, withheld); !errors.Is(err, shared.ErrValidation) {
+		t.Errorf("quarantine without a tenant: %v", err)
+	}
+	if err := fixture.materializer.RecordWithheldAdvisory(shared.WithTenant(ctx, "other-tenant"), withheld); !errors.Is(err, shared.ErrNotFound) {
+		t.Errorf("quarantine for another tenant: %v", err)
+	}
+	checkWithheld(0)
+	if err := fixture.materializer.RecordWithheldAdvisory(ctx, withheld); err != nil {
+		t.Fatalf("active quarantine: %v", err)
+	}
+	checkWithheld(1)
+
+	next, err := recoverAdvisoryRun(t, ctx, fixture, runs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh := fixture.record(record.Observation.Advisory.ID, "new")
+	fresh.SyncRunID = next.ID.String()
+	if _, err := fixture.materializer.Materialize(ctx, []advisory.ObservationRecord{fresh}); err != nil {
+		t.Fatal(err)
+	}
+	checkWithheld(0)
+	if err := fixture.materializer.RecordWithheldAdvisory(ctx, withheld); !errors.Is(err, shared.ErrConflict) || errors.Is(err, advisory.ErrAliasConflict) {
+		t.Errorf("late quarantine from the replaced run: %v", err)
+	}
+	checkWithheld(0)
+
 }
 
 // writeTimeout records the idle timeout that a transaction has set before it locks its run.
@@ -136,6 +205,10 @@ func TestAdvisoryWriteLimitsAnIdleTransaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
+	var before string
+	if err := pool.QueryRow(ctx, `SELECT current_setting('idle_in_transaction_session_timeout')`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
 	record := fixture.record(fixture.advisoryID(), "timeout")
 	record.SyncRunID = fixture.runID.String()
 	if _, err := NewAdvisoryMaterializer(pool).Materialize(ctx, []advisory.ObservationRecord{record}); err != nil {
@@ -145,7 +218,7 @@ func TestAdvisoryWriteLimitsAnIdleTransaction(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT current_setting('idle_in_transaction_session_timeout')`).Scan(&after); err != nil {
 		t.Fatal(err)
 	}
-	if seen.locked != advisoryWriteIdleTimeout || after == "1min" {
-		t.Errorf("timeout %v while the run is locked, %s after the write", seen.locked, after)
+	if seen.locked != advisoryWriteIdleTimeout || after != before {
+		t.Errorf("timeout %v while the run is locked, %s before and %s after the write", seen.locked, before, after)
 	}
 }

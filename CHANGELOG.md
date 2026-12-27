@@ -331,16 +331,16 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
-- **A replaced vulnerability sync no longer writes to the catalog (#2674).** The scheduler replaces a run without
-  progress for `SYNAPSE_VULNERABILITY_SCHEDULER_STALE_AFTER`, but the worker of that run could still be active after a
-  long download. It could then write an older advisory over a newer one. PostgreSQL now refuses the records of
-  a streaming run that has ended. A run that is writing at that moment is not replaced.
 - **A CSAF import that leaves packages out no longer reads as complete (#1988).** `sync-advisories --csaf` ended with
   `status: complete` although packages of Red Hat Enterprise Linux did not reach the catalog. It now ends with
   `status: partial`. The warning also covers affected packages without a version, packages that are not affected on
   every architecture, RHEL 10 EUS platforms, and platforms or packages without an identity. It no longer lists packages that no
   vulnerability names as affected or fixed. A vulnerability without a CVE counts as skipped. The exit code stays the
   same.
+- **A replaced vulnerability sync can no longer overwrite newer advisories or restore stale package warnings (#2674).**
+  After a long download, a worker could still write to the catalog after the scheduler replaced its run for lack of
+  progress. PostgreSQL now rejects writes from ended streaming runs, including quarantined records. The scheduler
+  skips runs that are writing when it checks for inactivity under `SYNAPSE_VULNERABILITY_SCHEDULER_STALE_AFTER`.
 - **Advisory text can no longer add lines to the import output.** `sync-advisories` prints names from the documents
   without control and formatting characters.
 - **Engagement lists refresh while scans are waiting or executing.** Queued and retried scans now move

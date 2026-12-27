@@ -155,29 +155,8 @@ func (r *AdvisoryMaterializer) materializeOnce(ctx context.Context, records []ad
 		return advisory.MaterializationResult{}, fmt.Errorf("begin advisory materialization: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if len(syncRunIDs) > 0 {
-		// The transaction locks its run. The timeout ends it if the host of the worker is lost, so another worker can go on.
-		if _, err := tx.Exec(ctx, `SELECT set_config('app.current_tenant',$1,true), set_config('idle_in_transaction_session_timeout',$2,true)`,
-			tenantID.String(), advisoryWriteIdleTimeout); err != nil {
-			return advisory.MaterializationResult{}, fmt.Errorf("set advisory provenance tenant: %w", err)
-		}
-		for _, runID := range syncRunIDs {
-			// The worker of a stale run can still be active after a long download. Once the run has ended, it must not
-			// write older records over those of the next run. The lock keeps the run from ending before this write does.
-			var active bool
-			err := tx.QueryRow(ctx, `SELECT runs.state IN ('queued','running') FROM vulnerability_sync_runs runs
-				JOIN jobs ON jobs.id=runs.durable_job_id AND jobs.tenant_id=$2
-				WHERE runs.id=$1 FOR SHARE OF runs`, runID.String(), tenantID.String()).Scan(&active)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return advisory.MaterializationResult{}, fmt.Errorf("sync run %s: %w", runID, shared.ErrNotFound)
-			}
-			if err != nil {
-				return advisory.MaterializationResult{}, fmt.Errorf("verify sync run %s: %w", runID, err)
-			}
-			if !active {
-				return advisory.MaterializationResult{}, fmt.Errorf("%w: sync run %s has ended", shared.ErrConflict, runID)
-			}
-		}
+	if err := lockActiveAdvisoryRuns(ctx, tx, tenantID, syncRunIDs); err != nil {
+		return advisory.MaterializationResult{}, err
 	}
 
 	for _, identityID := range identityIDs {
@@ -200,6 +179,37 @@ func (r *AdvisoryMaterializer) materializeOnce(ctx context.Context, records []ad
 		return advisory.MaterializationResult{}, advisoryCommitError{err}
 	}
 	return result, nil
+}
+
+// Both accepted and withheld writes must lock the originating runs in their own transaction.
+func lockActiveAdvisoryRuns(ctx context.Context, tx pgx.Tx, tenantID shared.ID, syncRunIDs []shared.ID) error {
+	if len(syncRunIDs) == 0 {
+		return nil
+	}
+	// The transaction locks its run. The timeout ends it if the host of the worker is lost, so another worker can go on.
+	if _, err := tx.Exec(ctx, `SELECT set_config('app.current_tenant',$1,true), set_config('idle_in_transaction_session_timeout',$2,true)`,
+		tenantID.String(), advisoryWriteIdleTimeout); err != nil {
+		return fmt.Errorf("set advisory provenance tenant: %w", err)
+	}
+	for _, runID := range syncRunIDs {
+		// The worker of a stale run can still be active after a long download. Once the run has ended, it must not
+		// write older records over those of the next run. The lock keeps the run from ending before this write does.
+		var active bool
+		err := tx.QueryRow(ctx, `SELECT runs.state IN ('queued','running') FROM vulnerability_sync_runs runs
+		JOIN jobs ON jobs.id=runs.durable_job_id AND jobs.tenant_id=$2
+		WHERE runs.id=$1 FOR SHARE OF runs`, runID.String(), tenantID.String()).Scan(&active)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("sync run %s: %w", runID, shared.ErrNotFound)
+		}
+		if err != nil {
+			return fmt.Errorf("verify sync run %s: %w", runID, err)
+		}
+		if !active {
+			return fmt.Errorf("%w: sync run %s has ended", shared.ErrConflict, runID)
+		}
+	}
+
+	return nil
 }
 
 // MaterializeSourceSnapshot atomically publishes one complete source view. Independent
