@@ -75,10 +75,10 @@ also reached directly from another root is still evaluated as part of the pinned
 configuration, and a module the pinned caller does not instantiate is not scanned in its pass.
 
 A rule list that callers or variable files fill with different ports, such as `ingress = var.r`,
-gives a finding for each protocol and port they open. The first one keeps the identity of the
-line, and one that only another configuration opens names its ports, for example
-`ingress cidr_blocks tcp port 3389`. Configurations that open the same ports share a finding, and
-so do all callers of a rule written as a block. The rule is reported where the module uses it. An
+gives a finding for each protocol, port and address family they open. The first one keeps the
+identity of the line, and one that only another configuration opens is named by what it opens, for
+example `ingress IPv4 tcp port 3389`. Configurations that open the same ports share a finding,
+wherever the rule stands in the list, and so do all callers of a rule written as a block. The rule is reported where the module uses it. An
 open Azure rule on the input of the call is reported there only if no rule list of the module reports it.
 
 Callers that bind identical inputs share one pass. The passes are bounded by work rather than

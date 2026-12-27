@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
-	"strconv"
+	"slices"
 	"strings"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
@@ -73,6 +73,7 @@ var (
 	tfGcpPublicMember   = regexp.MustCompile(`"(allUsers|allAuthenticatedUsers)"`)
 	tfEksPublic         = regexp.MustCompile(`\bendpoint_public_access\s*=\s*true\b`)
 	tfAzureNsgOpen      = regexp.MustCompile(`\bsource_address_prefix\s*=\s*"(\*|0\.0\.0\.0/0)"`)
+	tfAzureNsgOpenTo    = regexp.MustCompile(`\bdestination_address_prefix\s*=\s*"(\*|0\.0\.0\.0/0)"`)
 	tfAdminPolicy       = regexp.MustCompile(`AdministratorAccess`)
 
 	// crypto — in-transit / at-rest weaknesses expressed as explicit insecure values.
@@ -312,7 +313,7 @@ func scanTerraformText(rel, text string, parsed bool, facts *tfBucketFacts, poli
 		// so the block walk costs nothing on the overwhelming majority of lines.
 		blockDir, blockAction := "", ""
 		var net *tfNetAttribution
-		if len(braceStack) > 0 && ((cidrAttr != "" && tfOpenCIDR.MatchString(trimmed)) || tfAzureNsgOpen.MatchString(trimmed)) {
+		if len(braceStack) > 0 && ((cidrAttr != "" && tfOpenCIDR.MatchString(trimmed)) || tfAzureNsgOpen.MatchString(trimmed) || tfAzureNsgOpenTo.MatchString(trimmed)) {
 			// A rule opened on the matched line itself (a folded or one-line block) is not the block the walk
 			// would read, so never read the enclosing block's direction, action, or ports/protocol for it.
 			if !strings.Contains(braces, "{") {
@@ -335,16 +336,15 @@ func scanTerraformText(rel, text string, parsed bool, facts *tfBucketFacts, poli
 				}
 				openOnLine[key] = true
 				if opened := net.specs[0].opened(); opened != "" && listPorts != nil {
-					listPorts[tfRowKey(found[j])] = tfListPort{list: strconv.Itoa(place.line), name: fmt.Sprintf("%s %s %s", place.list, cidrAttr, opened)}
+					listPorts[tfRowKey(found[j])] = tfListPort{resource: curType + "." + curName, list: place.list, families: tfNetFamilies(trimmed), opened: opened}
 				}
 			}
 		}
 		if net != nil && fromJSON && listPorts != nil && subBlock != "" && !strings.HasPrefix(curType, "module:") {
-			// A JSON list is rendered as blocks on lines of their own. The names in a JSON object are unique, so the
-			// resource and the name of the list identify it wherever its objects land.
+			// A JSON list is rendered as blocks on lines of their own.
 			if opened := net.specs[0].opened(); opened != "" {
 				for _, f := range found {
-					listPorts[tfRowKey(f)] = tfListPort{list: curType + "." + curName, name: fmt.Sprintf("%s %s %s", subBlock, cidrAttr, opened)}
+					listPorts[tfRowKey(f)] = tfListPort{resource: curType + "." + curName, list: subBlock, families: tfNetFamilies(trimmed), opened: opened}
 				}
 			}
 		}
@@ -708,6 +708,75 @@ func tfBlockAction(lines []string, start int) string {
 	return "" // the block closed without declaring a decision
 }
 
+// tfAzureOpen says whether the text opens an Azure rule to any source or, for an outbound rule, to any destination.
+// A rule without a readable direction counts as inbound. Rules written as objects on one line carry their own
+// direction and decision.
+func tfAzureOpen(text, dir, action string) (in, out bool) {
+	from, to := tfAzureNsgOpen.MatchString(text), tfAzureNsgOpenTo.MatchString(text)
+	if !from && !to {
+		return false, false
+	}
+	objects := tfInlineObjects(text)
+	if len(objects) == 0 {
+		return from && dir != "egress" && action != "deny", to && dir == "egress" && action != "deny"
+	}
+	for _, fields := range objects {
+		block := append([]string{""}, fields...) // the walks start after the line that opens the block
+		if tfBlockAction(block, 0) == "deny" {
+			continue
+		}
+		if tfBlockDirection(block, 0) == "egress" {
+			out = out || slices.ContainsFunc(fields, tfAzureNsgOpenTo.MatchString)
+		} else {
+			in = in || slices.ContainsFunc(fields, tfAzureNsgOpen.MatchString)
+		}
+	}
+	return in, out
+}
+
+// tfInlineObjects returns the fields of each object that opens on the line, without those of the objects inside it.
+func tfInlineObjects(text string) [][]string {
+	type object struct {
+		begin  int
+		fields []string
+	}
+	var open []object
+	var out [][]string
+	mask := tfBraceMask(text)
+	cut := func(end int) {
+		o := &open[len(open)-1]
+		if o.begin < end {
+			field := tfRuleObjectKey.ReplaceAllString(strings.TrimSpace(text[o.begin:end]), "$1 = ")
+			o.fields = append(o.fields, field)
+		}
+		o.begin = end + 1
+	}
+	for j := 0; j < len(mask); j++ {
+		if mask[j] == '{' {
+			open = append(open, object{begin: j + 1})
+			continue
+		}
+		if len(open) == 0 || mask[j] != ',' && mask[j] != '}' {
+			continue
+		}
+		cut(j)
+		if mask[j] == '}' {
+			out = append(out, open[len(open)-1].fields)
+			if open = open[:len(open)-1]; len(open) > 0 {
+				open[len(open)-1].begin = j + 1
+			}
+		}
+	}
+	for len(open) > 0 { // the line ends inside these objects
+		cut(len(text))
+		out = append(out, open[len(open)-1].fields)
+		if open = open[:len(open)-1]; len(open) > 0 {
+			open[len(open)-1].begin = len(text)
+		}
+	}
+	return out
+}
+
 func tfLineRules(rel string, line int, text, resType, subBlock, cidrAttr, blockDir, blockAction string, net *tfNetAttribution) []ports.MisconfigRawFinding {
 	var out []ports.MisconfigRawFinding
 	add := func(rule, title string, sev shared.Severity, desc string) {
@@ -751,7 +820,11 @@ func tfLineRules(rel string, line int, text, resType, subBlock, cidrAttr, blockD
 	// cidrAttr is the gate: the literal has to be the value assigned to an allowing range attribute.
 	// The attribute name is stronger evidence than the resource type ever was, so it replaces the old
 	// security_group/firewall/ingress type check, which also missed Azure's azurerm_network_security_rule.
-	if cidrAttr != "" && tfOpenCIDR.MatchString(text) && blockAction != "deny" {
+	// A rule with two sides is open to the internet by its source if it is inbound and by its destination if it is
+	// outbound. The other side names the hosts the rule protects.
+	ownSide := blockDir == "egress" && strings.HasPrefix(cidrAttr, "source_") || blockDir == "ingress" && strings.HasPrefix(cidrAttr, "destination_")
+	azureIn, azureOut := tfAzureOpen(text, blockDir, blockAction)
+	if cidrAttr != "" && tfOpenCIDR.MatchString(text) && blockAction != "deny" && !ownSide {
 		// Direction comes from the sub-block, the block's own type/direction attribute, the resource type,
 		// or the CIDR attribute itself: GCP's destination_ranges and Azure's destination_address_prefix are
 		// egress by name. An explicit attribute wins over the resource type, because that is the shape
@@ -766,6 +839,9 @@ func tfLineRules(rel string, line int, text, resType, subBlock, cidrAttr, blockD
 			addNet("terraform-open-cidr", "Network rule open to the whole internet", shared.SeverityHigh,
 				"A security-group / firewall rule allows 0.0.0.0/0 (or ::/0), exposing the port to the entire internet. Restrict the CIDR to the specific ranges that need access.")
 		}
+	} else if azureOut {
+		addNet("terraform-open-egress", "Security group egress open to the whole internet", shared.SeverityMedium,
+			"An outbound Azure network security rule sets destination_address_prefix to \"*\" or 0.0.0.0/0, letting the workload reach any host on the internet and easing data exfiltration if it is compromised. Restrict egress to the destinations it actually needs.")
 	}
 	if tfIAMWildcard.MatchString(text) {
 		add("terraform-iam-wildcard", "IAM policy grants a wildcard action", shared.SeverityMedium,
@@ -812,7 +888,7 @@ func tfLineRules(rel string, line int, text, resType, subBlock, cidrAttr, blockD
 		add("terraform-eks-public-endpoint", "EKS API endpoint publicly accessible", shared.SeverityMedium,
 			"The EKS cluster sets endpoint_public_access = true, so the Kubernetes API server is reachable from the internet. Disable public access, or restrict it with public_access_cidrs and enable private access.")
 	}
-	if tfAzureNsgOpen.MatchString(text) && blockAction != "deny" {
+	if azureIn {
 		addNet("terraform-azure-nsg-open", "Network security rule open to the whole internet", shared.SeverityHigh,
 			"An Azure network security rule sets source_address_prefix to \"*\" or 0.0.0.0/0, exposing the port to the entire internet. Restrict the source to the specific address ranges that need access.")
 	}
