@@ -64,11 +64,13 @@ func MergeImport(current []Observation, records []ObservationRecord, snapshot bo
 	if loserErr != nil {
 		return Canonical{}, nil, err
 	}
+	displaced := current[loser].Advisory
+	displaced.Document = "" // a stored record, not a document that was just read
 	return merged, &DisplacedObservation{
 		SourceID:    current[loser].SourceID,
 		RecordID:    current[loser].RecordID,
 		CanonicalID: loserCanonical.Advisory.ID,
-		Advisory:    current[loser].Advisory,
+		Advisory:    displaced,
 		Identities:  ConflictIdentities(err),
 	}, nil
 }

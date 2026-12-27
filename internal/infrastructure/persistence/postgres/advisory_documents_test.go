@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 
@@ -291,5 +292,35 @@ func TestRetractDocumentAfterUpgrade(t *testing.T) {
 			}
 			check(tc.want)
 		})
+	}
+}
+
+func TestDisplacementKeepsNewerWithheldRevision(t *testing.T) {
+	pool, suffix := withheldTestPool(t)
+	ctx := context.Background()
+	pkg, shared, loser := "kernel-"+suffix, "SHARED-"+suffix, documentCVE(suffix)
+	winner := strings.Replace(loser, "CVE-2099-", "CVE-2097-", 1)
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM advisories WHERE id = ANY($1)`, []string{loser, winner})
+	})
+	writer, err := NewMaterializingAdvisoryWriter(ctx, pool, "displaced-"+suffix, "feed", "csaf", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range []advisory.Advisory{
+		documentAdvisory("RHSA-1", loser, "Red Hat:9.2", pkg, shared),
+		documentAdvisory("RHSA-2", loser, "Red Hat:9.4", pkg),
+		documentAdvisory("RHSA-1", loser, "Red Hat:9.6", pkg, shared, "CVE-2098-0003"), // refused
+		documentAdvisory("RHSA-3", winner, "Red Hat:9.8", pkg, shared),                 // displaces the record
+	} {
+		if err := writer.Upsert(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	repo := NewAdvisoryRepository(pool)
+	for ecosystem, want := range map[string]int{"Red Hat:9.2": 0, "Red Hat:9.4": 1, "Red Hat:9.6": 1, "Red Hat:9.8": 0} {
+		if got, err := repo.WithheldAdvisories(ctx, []ports.AdvisoryPackageKey{{Ecosystem: ecosystem, Package: pkg}}); err != nil || len(got) != want {
+			t.Errorf("%s has %d withheld, want %d (err=%v)", ecosystem, len(got), want, err)
+		}
 	}
 }

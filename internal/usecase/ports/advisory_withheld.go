@@ -28,23 +28,37 @@ type WithheldAdvisory struct {
 }
 
 // JoinDocuments replaces only the incoming contributions of the same source
-// record. A displacement with multiple documents has one conflict for all of them.
+// record. A displacement with multiple documents has one conflict for all of them. It leaves a document that is already
+// withheld alone, because that revision was refused after the displaced one had been accepted.
 func (w WithheldAdvisory) JoinDocuments(incoming WithheldAdvisory) WithheldAdvisory {
 	next := incoming.Advisory
 	conflict := advisory.DocumentConflict{Reason: incoming.Reason, Identities: incoming.Identities}
-	for _, part := range next.Documents {
-		conflict.Documents = append(conflict.Documents, part.Document)
+	if next.Document == "" && len(next.Documents) == 0 {
+		return incoming
 	}
-	if len(conflict.Documents) == 0 {
-		if next.Document == "" {
-			return incoming
-		}
+	if next.Document != "" {
 		conflict.Documents = []string{next.Document}
+		incoming.Advisory = advisory.JoinDocuments(w.Advisory, next)
+	} else {
+		withheld := make(map[string]bool, len(w.Advisory.Documents))
+		for _, part := range w.Advisory.Documents {
+			withheld[part.Document] = true
+		}
+		for _, part := range next.Documents {
+			if !withheld[part.Document] {
+				conflict.Documents = append(conflict.Documents, part.Document)
+			}
+		}
+		slices.Sort(conflict.Documents)
+		if len(withheld) > 0 {
+			incoming.Advisory = advisory.JoinDocuments(next, w.Advisory)
+		}
 	}
-	slices.Sort(conflict.Documents)
-	incoming.Advisory = advisory.JoinDocuments(w.Advisory, next)
 	groups := w.remainingConflicts(conflict.Documents)
-	incoming.Advisory.WithheldConflicts = append(groups, conflict)
+	if len(conflict.Documents) > 0 {
+		groups = append(groups, conflict)
+	}
+	incoming.Advisory.WithheldConflicts = groups
 	return incoming.summarizeConflicts()
 }
 

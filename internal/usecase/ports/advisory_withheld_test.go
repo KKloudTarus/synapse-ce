@@ -67,3 +67,33 @@ func TestDisplacedDocumentsShareConflictEvidence(t *testing.T) {
 		t.Errorf("shared conflict grew from %d to %d bytes", small, large)
 	}
 }
+
+// A displaced record carries the accepted revision of each document. A revision that was refused later is newer.
+func TestDisplacementKeepsWithheldDocuments(t *testing.T) {
+	from := func(document, pkg string) advisory.Advisory {
+		return advisory.Advisory{ID: "CVE-2099-0001", Document: document, Affected: []advisory.AffectedPackage{{Ecosystem: "Go", Package: pkg}}}
+	}
+	refused := WithheldAdvisory{}.JoinDocuments(WithheldAdvisory{Advisory: from("RHSA-1", "newer"), Reason: "refused", Identities: []string{"A"}})
+	for _, tc := range []struct {
+		name       string
+		displaced  []advisory.Advisory
+		packages   []string
+		reason     string
+		identities []string
+	}{
+		{"with another document", []advisory.Advisory{from("RHSA-1", "older"), from("RHSA-2", "second")}, []string{"newer", "second"}, "displaced, refused", []string{"A", "B"}},
+		{"only the same document", []advisory.Advisory{from("RHSA-1", "older")}, []string{"newer"}, "refused", []string{"A"}},
+	} {
+		joined := advisory.JoinAll(tc.displaced)
+		joined.Document = ""
+		got := refused.JoinDocuments(WithheldAdvisory{Advisory: joined, Reason: "displaced", Identities: []string{"B"}})
+		var packages []string
+		for _, affected := range got.Advisory.Affected {
+			packages = append(packages, affected.Package)
+		}
+		slices.Sort(packages)
+		if !slices.Equal(packages, tc.packages) || got.Reason != tc.reason || !slices.Equal(got.Identities, tc.identities) {
+			t.Errorf("%s: %v %s %v", tc.name, packages, got.Reason, got.Identities)
+		}
+	}
+}

@@ -948,7 +948,8 @@ revisions of one document. The import walks the directory in lexical path order,
 what the document said before:
 
 - If the revision has no package for the catalog any more, the earlier packages are removed.
-- If the revision no longer lists the CVE at all, the earlier packages stay.
+- If the revision no longer lists the CVE at all, the earlier packages stay, so a scan can report a package that
+  the vendor has withdrawn.
 - An exact repeat of the latest revision is not delivered again.
 - The writer may skip a delivery that conflicts with stored data and continue. When revision A was accepted and a
   later revision B was skipped, A stays current.
@@ -956,7 +957,8 @@ what the document said before:
   restore the documents that have no conflict of their own.
 
 Earlier versions of Synapse did not store documents. The first document that describes an id replaces
-such a record, so import the whole directory again after the upgrade.
+such a record, even if that document has no package for the catalog. Import the whole directory again after the
+upgrade.
 
 The import prints the advisory records delivered, the distinct advisory ids among them, and the records the writer
 persisted and skipped as conflicting. If the writer skipped the last delivered revision of a document, a second

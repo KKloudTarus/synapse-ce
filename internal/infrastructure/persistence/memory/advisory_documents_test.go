@@ -102,3 +102,28 @@ func TestAcceptedDocumentLeavesOthersWithheldInMemory(t *testing.T) {
 	accept(csafDocumentRecord("RHSA-2", "CVE-2099-0001", "Red Hat:10.3"))
 	check("both accepted", map[string]int{"Red Hat:9.9": 0, "Red Hat:10.3": 0})
 }
+
+func TestDisplacementKeepsNewerWithheldRevisionInMemory(t *testing.T) {
+	ctx := context.Background()
+	m := NewAdvisoryMaterializer()
+	for _, record := range []advisory.ObservationRecord{
+		csafDocumentRecord("RHSA-1", "CVE-2099-0002", "Red Hat:9.2", "shared"),
+		csafDocumentRecord("RHSA-2", "CVE-2099-0002", "Red Hat:9.4"),
+		csafDocumentRecord("RHSA-1", "CVE-2099-0002", "Red Hat:9.6", "shared", "CVE-2099-0003"), // refused
+		csafDocumentRecord("RHSA-3", "CVE-2099-0001", "Red Hat:9.8", "shared"),                  // displaces the record
+	} {
+		_, err := m.Materialize(ctx, []advisory.ObservationRecord{record})
+		if errors.Is(err, advisory.ErrAliasConflict) {
+			err = m.RecordWithheldAdvisory(ctx, ports.WithheldAdvisory{SourceID: "source-1", RecordID: "CVE-2099-0002",
+				Reason: string(advisory.ConflictReasonOf(err)), Identities: advisory.ConflictIdentities(err), Advisory: record.Observation.Advisory})
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for ecosystem, want := range map[string]int{"Red Hat:9.2": 0, "Red Hat:9.4": 1, "Red Hat:9.6": 1, "Red Hat:9.8": 0} {
+		if got, err := m.WithheldAdvisories(ctx, []ports.AdvisoryPackageKey{{Ecosystem: ecosystem, Package: "kernel"}}); err != nil || len(got) != want {
+			t.Errorf("%s has %d withheld, want %d (err=%v)", ecosystem, len(got), want, err)
+		}
+	}
+}
