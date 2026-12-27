@@ -18,6 +18,7 @@ type AdvisoryPackageKey struct {
 // source identity (SourceID, RecordID) with the reason and the identities involved. Advisory is the record
 // as delivered, after normalization, so its affected blocks can still be evaluated against a version.
 type WithheldAdvisory struct {
+	SyncRunID  string `json:"-"` // Optional write guard for online sync runs.
 	SourceID   string
 	RecordID   string
 	Reason     string

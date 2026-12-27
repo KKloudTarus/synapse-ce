@@ -132,7 +132,9 @@ func (s *SyncRunStore) RecoverStale(ctx context.Context, staleRunID shared.ID, s
 				return err
 			}
 		}
-		stale, err := scanSyncRun(tx.QueryRow(ctx, syncRunSelect+` WHERE id=$1 AND state IN ('queued','running') AND updated_at<$2 FOR UPDATE`, staleRunID.String(), staleBefore))
+		// A locked run is writing at the moment, so it is not stale. The scheduler tries again with its next tick. It must
+		// not wait here, because it handles one run after another.
+		stale, err := scanSyncRun(tx.QueryRow(ctx, syncRunSelect+` WHERE id=$1 AND state IN ('queued','running') AND updated_at<$2 FOR UPDATE SKIP LOCKED`, staleRunID.String(), staleBefore))
 		if errors.Is(err, pgx.ErrNoRows) {
 			return shared.ErrConflict
 		}
@@ -354,7 +356,9 @@ func (s *SyncRunStore) Finish(ctx context.Context, id shared.ID, state vulnerabi
 }
 
 func (s *SyncRunStore) Supersede(ctx context.Context, id shared.ID) error {
-	tag, err := s.pool.Exec(ctx, `UPDATE vulnerability_sync_runs SET state='superseded', finished_at=COALESCE(finished_at, now()), updated_at=now() WHERE id=$1 AND state IN ('queued','running')`, id.String())
+	// The scheduler calls this too, so it does not wait for a run that is writing, see RecoverStale.
+	tag, err := s.pool.Exec(ctx, `UPDATE vulnerability_sync_runs SET state='superseded', finished_at=COALESCE(finished_at, now()), updated_at=now()
+		WHERE id=(SELECT id FROM vulnerability_sync_runs WHERE id=$1 AND state IN ('queued','running') FOR UPDATE SKIP LOCKED)`, id.String())
 	if err != nil {
 		return fmt.Errorf("supersede sync run: %w", err)
 	}

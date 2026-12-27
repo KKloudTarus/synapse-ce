@@ -22,6 +22,7 @@ var (
 // the same (source, record). The record is normalized the way a materialized observation is, so its
 // package keys and advisory fields match whichever import path withheld it.
 func (m *AdvisoryMaterializer) RecordWithheldAdvisory(_ context.Context, withheld ports.WithheldAdvisory) error {
+	withheld.SyncRunID = "" // Run ownership is private to the writer, not part of the shared catalog.
 	normalized, err := normalizeWithheldAdvisory(withheld)
 	if err != nil {
 		return err
@@ -113,6 +114,7 @@ func normalizeWithheldAdvisory(withheld ports.WithheldAdvisory) (ports.WithheldA
 // It mirrors the Postgres adapter for tests: an Upsert of an advisory whose id is the record id deletes the
 // entry, as a later successful import does there.
 func (s *AdvisoryStore) RecordWithheldAdvisory(_ context.Context, withheld ports.WithheldAdvisory) error {
+	withheld.SyncRunID = "" // Run ownership is private to the writer, not part of the shared catalog.
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.withheld == nil {

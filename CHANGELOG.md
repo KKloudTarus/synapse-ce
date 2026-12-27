@@ -337,6 +337,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   every architecture, RHEL 10 EUS platforms, and platforms or packages without an identity. It no longer lists packages that no
   vulnerability names as affected or fixed. A vulnerability without a CVE counts as skipped. The exit code stays the
   same.
+- **A replaced vulnerability sync can no longer overwrite newer advisories or restore stale package warnings (#2674).**
+  After a long download, a worker could still write to the catalog after the scheduler replaced its run for lack of
+  progress. PostgreSQL now rejects writes from ended streaming runs, including quarantined records. The scheduler
+  skips runs that are writing when it checks for inactivity under `SYNAPSE_VULNERABILITY_SCHEDULER_STALE_AFTER`.
 - **Advisory text can no longer add lines to the import output.** `sync-advisories` prints names from the documents
   without control and formatting characters.
 - **Engagement lists refresh while scans are waiting or executing.** Queued and retried scans now move
