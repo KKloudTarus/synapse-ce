@@ -3,7 +3,6 @@ package advisory
 import (
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 )
 
@@ -50,9 +49,16 @@ func Supersede(previous Canonical, successorID string) Canonical {
 // LostIDs returns, sorted, the identities a record had and no longer has. Another record that was joined to it only
 // through one of them needs a canonical of its own.
 func LostIDs(previous, current []string) []string {
+	if len(previous) == 0 {
+		return nil
+	}
+	present := make(map[string]bool, len(current))
+	for _, id := range current {
+		present[id] = true
+	}
 	var lost []string
 	for _, id := range previous {
-		if !slices.Contains(current, id) {
+		if !present[id] {
 			lost = append(lost, id)
 		}
 	}

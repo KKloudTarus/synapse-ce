@@ -417,6 +417,23 @@ func (m *AdvisoryMaterializer) materializeLocked(tenantID shared.ID, records []a
 	return m.writeGroupsLocked(normalized, sortedKeys(identitySet), lost, snapshot, syncRuns)
 }
 
+// A canonical records the aliases it claimed at its last write. A split
+// may already have released or reassigned some of them in this transaction.
+func (m *AdvisoryMaterializer) eachOwnedAliasLocked(owner string, visit func(string)) {
+	if m.aliases[owner] == owner {
+		visit(owner)
+	}
+	for _, id := range m.canonicals[owner].Advisory.Aliases {
+		if m.aliases[id] == owner {
+			visit(id)
+		}
+	}
+}
+
+func (m *AdvisoryMaterializer) releaseAliasesLocked(owner string) {
+	m.eachOwnedAliasLocked(owner, func(id string) { delete(m.aliases, id) })
+}
+
 // writeGroupsLocked writes the canonical of the records, and the canonical of every other group that the change separates
 // from it, see advisory.ConnectedGroups. A canonical that no record names any more is withdrawn.
 func (m *AdvisoryMaterializer) writeGroupsLocked(normalized []advisory.ObservationRecord, identityIDs, lost []string, snapshot bool, syncRuns []advisoryRevisionSyncRun) (advisory.MaterializationResult, error) {
@@ -429,19 +446,19 @@ func (m *AdvisoryMaterializer) writeGroupsLocked(normalized []advisory.Observati
 			return m.connectedObservations(set), nil
 		},
 		func(ids []string) (map[string]string, error) {
-			canonicals := map[string]bool{}
+			owners := map[string]string{}
 			for _, id := range ids {
 				if owner, ok := m.aliases[id]; ok {
-					canonicals[owner] = true
-				}
-			}
-			owners := map[string]string{}
-			for id, owner := range m.aliases {
-				if canonicals[owner] {
 					owners[id] = owner
 				}
 			}
 			return owners, nil
+		}, func(owners []string) ([]string, error) {
+			var aliases []string
+			for _, owner := range owners {
+				m.eachOwnedAliasLocked(owner, func(id string) { aliases = append(aliases, id) })
+			}
+			return aliases, nil
 		})
 	if err != nil {
 		return advisory.MaterializationResult{}, err
@@ -546,11 +563,7 @@ func (m *AdvisoryMaterializer) writeGroupLocked(normalized []advisory.Observatio
 	}
 	// Replace the canonical's alias set, as the PostgreSQL store does: an id the merge no longer
 	// carries stops resolving to it.
-	for alias, canonicalID := range m.aliases {
-		if canonicalID == canonical.Advisory.ID {
-			delete(m.aliases, alias)
-		}
-	}
+	m.releaseAliasesLocked(canonical.Advisory.ID)
 	for _, id := range canonicalIDs {
 		m.aliases[id] = canonical.Advisory.ID
 	}
@@ -583,11 +596,7 @@ func (m *AdvisoryMaterializer) removeDisplacedObservation(displaced *advisory.Di
 
 func (m *AdvisoryMaterializer) displaceLocked(id string, syncRuns []advisoryRevisionSyncRun, createdAt time.Time) (advisory.MaterializationResult, error) {
 	id = strings.ToUpper(strings.TrimSpace(id))
-	for alias, canonicalID := range m.aliases {
-		if canonicalID == id {
-			delete(m.aliases, alias)
-		}
-	}
+	m.releaseAliasesLocked(id)
 	previous, ok := m.canonicals[id]
 	if !ok {
 		return advisory.MaterializationResult{}, fmt.Errorf("displaced advisory %s: %w", id, shared.ErrNotFound)
@@ -617,11 +626,7 @@ func (m *AdvisoryMaterializer) displaceLocked(id string, syncRuns []advisoryRevi
 func (m *AdvisoryMaterializer) supersedeLocked(id, successorID string, syncRuns []advisoryRevisionSyncRun, createdAt time.Time) (advisory.MaterializationResult, error) {
 	// A retired canonical owns no alias, as in the PostgreSQL store: every id it carried is unmapped,
 	// and the successor maps the ids it carries itself.
-	for alias, canonicalID := range m.aliases {
-		if canonicalID == id {
-			delete(m.aliases, alias)
-		}
-	}
+	m.releaseAliasesLocked(id)
 	previous := m.canonicals[id]
 	retired := advisory.Supersede(previous, successorID)
 	hash, err := retired.ContentHash()

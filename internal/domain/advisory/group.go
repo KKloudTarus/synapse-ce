@@ -17,21 +17,32 @@ type ConnectedGroup struct {
 // other record that such a canonical still holds. The group of ids comes first. abandoned lists the canonicals whose id no
 // current observation names.
 //
-// observations returns the current observations that are connected to an id. owners returns the canonical of each id that
-// has one, and every other id that these canonicals hold. Both are called once for each group.
-func ConnectedGroups(ids, lost []string, observations func([]string) ([]Observation, error), owners func([]string) (map[string]string, error)) (groups []ConnectedGroup, abandoned []string, err error) {
+// observations and owners read the current group under the caller's locks.
+// aliases discovers other names to visit, once per previous canonical. Only
+// discovery is cached: a later group still locks and reads its own rows.
+func ConnectedGroups(ids, lost []string, observations func([]string) ([]Observation, error), owners func([]string) (map[string]string, error), aliases func([]string) ([]string, error)) (groups []ConnectedGroup, abandoned []string, err error) {
 	member := map[string]int{} // id -> index of its group
-	visited := map[string]bool{}
+	queued := map[string]bool{}
+	expanded := map[string]bool{}
+	retired := map[string]bool{}
 	starts := [][]string{ids}
+	enqueue := func(id string) {
+		if !queued[id] {
+			queued[id] = true
+			starts = append(starts, []string{id})
+		}
+	}
+	for _, id := range ids {
+		queued[id] = true
+	}
 	for _, id := range lost {
-		starts = append(starts, []string{id})
+		enqueue(id)
 	}
 	for i := 0; i < len(starts); i++ {
 		start := starts[i]
-		if _, grouped := member[start[0]]; grouped || visited[start[0]] {
+		if _, grouped := member[start[0]]; grouped {
 			continue
 		}
-		visited[start[0]] = true
 		connected, err := observations(start)
 		if err != nil {
 			return nil, nil, err
@@ -45,19 +56,27 @@ func ConnectedGroups(ids, lost []string, observations func([]string) ([]Observat
 		if err != nil {
 			return nil, nil, err
 		}
-		var others []string
-		for id, owner := range held {
-			others = append(others, id, owner)
+		var fresh []string
+		for _, id := range names {
+			queued[id] = true
+			if owner, ok := held[id]; ok && !expanded[owner] {
+				expanded[owner] = true
+				fresh = append(fresh, owner)
+			}
 		}
-		for _, id := range uniqueSorted(others) {
-			if !slices.Contains(names, id) {
-				starts = append(starts, []string{id})
-				delete(held, id)
+		if len(fresh) > 0 {
+			others, err := aliases(fresh)
+			if err != nil {
+				return nil, nil, err
+			}
+			for _, id := range uniqueSorted(append(others, fresh...)) {
+				enqueue(id)
 			}
 		}
 		if len(connected) == 0 {
 			if held[start[0]] == start[0] {
 				abandoned = append(abandoned, start[0])
+				retired[start[0]] = true
 			}
 			continue
 		}
@@ -68,7 +87,7 @@ func ConnectedGroups(ids, lost []string, observations func([]string) ([]Observat
 	}
 	for i := range groups {
 		for id, owner := range groups[i].Owners {
-			if other, grouped := member[owner]; (grouped && other != i) || slices.Contains(abandoned, owner) {
+			if other, grouped := member[owner]; (grouped && other != i) || retired[owner] {
 				groups[i].Released = append(groups[i].Released, id)
 				delete(groups[i].Owners, id)
 			}

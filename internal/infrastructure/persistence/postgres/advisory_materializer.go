@@ -632,7 +632,14 @@ func (r *AdvisoryMaterializer) writeGroups(ctx context.Context, tx pgx.Tx, norma
 		}
 		return r.writeGroup(ctx, tx, normalized, advisory.ConnectedGroup{Observations: connected, Owners: held}, snapshot)
 	}
-	groups, abandoned, err := advisory.ConnectedGroups(identityIDs, lost, observations, owners)
+	aliases := func(canonicals []string) ([]string, error) {
+		rows, err := tx.Query(ctx, `SELECT alias_id FROM advisory_aliases WHERE canonical_id = ANY($1::text[])`, canonicals)
+		if err != nil {
+			return nil, fmt.Errorf("expand advisory aliases: %w", err)
+		}
+		return pgx.CollectRows(rows, pgx.RowTo[string])
+	}
+	groups, abandoned, err := advisory.ConnectedGroups(identityIDs, lost, observations, owners, aliases)
 	if err != nil {
 		return advisory.MaterializationResult{}, err
 	}
@@ -1541,26 +1548,20 @@ func observationIDs(observation advisory.Observation) []string {
 	return out
 }
 
-// loadAliasOwners returns the canonical of each id, and every other id that these canonicals hold. It locks only the alias
-// rows of the ids. The lock of another id must come before the lock of its row, as in every other write.
+// Lock only the aliases of the current group. Other groups must acquire their
+// identity locks before taking their own row locks.
 func loadAliasOwners(ctx context.Context, tx pgx.Tx, ids []string) (map[string]string, error) {
-	owners := map[string]string{}
-	collect := func(rows pgx.Rows) error {
-		var aliasID, owner string
-		_, err := pgx.ForEachRow(rows, []any{&aliasID, &owner}, func() error {
-			owners[aliasID] = owner
-			return nil
-		})
-		return err
-	}
-	var batch pgx.Batch
-	batch.Queue(`SELECT alias_id, canonical_id FROM advisory_aliases WHERE alias_id = ANY($1::text[]) ORDER BY alias_id FOR UPDATE`, ids).Query(collect)
-	batch.Queue(`SELECT alias_id, canonical_id FROM advisory_aliases WHERE canonical_id IN (
-		SELECT canonical_id FROM advisory_aliases WHERE alias_id = ANY($1::text[]))`, ids).Query(collect)
-	if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
+	rows, err := tx.Query(ctx, `SELECT alias_id, canonical_id FROM advisory_aliases WHERE alias_id = ANY($1::text[]) ORDER BY alias_id FOR UPDATE`, ids)
+	if err != nil {
 		return nil, fmt.Errorf("load advisory aliases: %w", err)
 	}
-	return owners, nil
+	owners := map[string]string{}
+	var id, owner string
+	_, err = pgx.ForEachRow(rows, []any{&id, &owner}, func() error {
+		owners[id] = owner
+		return nil
+	})
+	return owners, err
 }
 
 // subsumedOwners returns, sorted, the existing canonicals that the merge subsumes (their id is now one of the merged
