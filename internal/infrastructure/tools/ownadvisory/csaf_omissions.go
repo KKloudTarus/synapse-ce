@@ -104,7 +104,7 @@ func (r *CSAFRevisions) PrepareRevision(data []byte, items []advisory.Advisory, 
 	}
 	// Without a publisher, another document can have the same tracking ID.
 	complete := !released.IsZero() && strings.TrimSpace(revision.Document.Publisher.Namespace) != "" &&
-		strings.TrimSpace(revision.Document.Tracking.ID) != "" && len(items) == len(revision.Vulnerabilities)
+		strings.TrimSpace(revision.Document.Tracking.ID) != ""
 	outdated := !released.IsZero() && r.complete[document].After(released)
 	listed = make([]advisory.Advisory, 0, len(items))
 	seen := make(map[string]bool, len(items))

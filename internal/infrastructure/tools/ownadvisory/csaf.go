@@ -74,6 +74,7 @@ func parseCSAFDocument(data []byte, allowUnboundedRPM bool) (out []advisory.Advi
 	nameByProduct := doc.ProductTree.nameByProductID()
 	rels := doc.ProductTree.relationshipsByProductID()
 	out = make([]advisory.Advisory, 0, len(doc.Vulnerabilities))
+	known := map[string]string{}
 	for _, v := range doc.Vulnerabilities {
 		id := strings.TrimSpace(v.CVE)
 		if id == "" {
@@ -89,10 +90,106 @@ func parseCSAFDocument(data []byte, allowUnboundedRPM bool) (out []advisory.Advi
 			Affected:         v.affected(cpeByProduct, purlByProduct, nameByProduct, rels, allowUnboundedRPM, &coverage),
 		}
 		adv.CVSSVector, adv.CVSSScore = v.cvss()
+		shareStrings(known, adv.Affected)
 		out = append(out, adv)
 	}
 	coverage.publish()
+	if !allowUnboundedRPM { // a snapshot refuses different entries for one CVE
+		out = joinRepeatedCVEs(out)
+	}
 	return out, coverage, withoutCVE, nil
+}
+
+// shareStrings replaces each text of the blocks with the first equal one in known. Thousands of entries of a document can
+// name one product, and each of them builds its name again.
+func shareStrings(known map[string]string, blocks []advisory.AffectedPackage) {
+	share := func(text *string) {
+		if first, seen := known[*text]; seen {
+			*text = first
+		} else {
+			known[*text] = *text
+		}
+	}
+	for i := range blocks {
+		block := &blocks[i]
+		share(&block.Ecosystem)
+		share(&block.Package)
+		share(&block.FixedVersion)
+		for n := range block.Versions {
+			share(&block.Versions[n])
+		}
+		for _, bound := range block.Ranges {
+			for n := range bound.Events {
+				share(&bound.Events[n].Fixed)
+				share(&bound.Events[n].LastAffected)
+			}
+		}
+	}
+}
+
+// joinRepeatedCVEs keeps one advisory for each CVE with the packages of every entry. The standard forbids to list a CVE
+// twice, but a store that reads the entries one by one keeps only the packages of the last.
+func joinRepeatedCVEs(advisories []advisory.Advisory) []advisory.Advisory {
+	first := make(map[string]int, len(advisories))
+	blocks := map[int]map[affectedBlock]int{} // of the joined advisories
+	out := advisories[:0]
+	for _, current := range advisories {
+		key := strings.ToUpper(current.ID)
+		i, repeated := first[key]
+		if !repeated {
+			first[key] = len(out)
+			out = append(out, current)
+			continue
+		}
+		joined := &out[i]
+		joined.Summary = firstNonEmpty(joined.Summary, current.Summary)
+		joined.Aliases = append(joined.Aliases, current.Aliases...)
+		if blocks[i] == nil {
+			blocks[i] = make(map[affectedBlock]int, len(joined.Affected))
+			for n, affected := range joined.Affected {
+				blocks[i][affectedBlockOf(affected)] = n
+			}
+		}
+		// Thousands of entries can repeat one package. Keep it once, so a small document cannot take gigabytes.
+		for _, affected := range current.Affected {
+			block := affectedBlockOf(affected)
+			if n, known := blocks[i][block]; known {
+				joined.Affected[n].Versions = append(joined.Affected[n].Versions, affected.Versions...)
+				continue
+			}
+			blocks[i][block] = len(joined.Affected)
+			joined.Affected = append(joined.Affected, affected)
+		}
+		if current.CVSSScore > joined.CVSSScore {
+			joined.CVSSVector, joined.CVSSScore = current.CVSSVector, current.CVSSScore
+		}
+	}
+	clear(advisories[len(out):]) // they would keep the joined entries in memory
+	for i := range blocks {
+		slices.Sort(out[i].Aliases)
+		out[i].Aliases = slices.Compact(out[i].Aliases)
+		for n := range out[i].Affected {
+			slices.Sort(out[i].Affected[n].Versions)
+			out[i].Affected[n].Versions = slices.Compact(out[i].Affected[n].Versions)
+		}
+	}
+	return out
+}
+
+// affectedBlock is what two affected blocks of the parser must share to differ at most in their listed versions. The
+// parser gives a block no range or one that starts at the beginning, so the last event describes it.
+type affectedBlock struct {
+	ecosystem, pkg, fixed, rangeType string
+	end                              advisory.Event
+}
+
+func affectedBlockOf(affected advisory.AffectedPackage) affectedBlock {
+	block := affectedBlock{ecosystem: affected.Ecosystem, pkg: affected.Package, fixed: affected.FixedVersion}
+	if len(affected.Ranges) > 0 {
+		events := affected.Ranges[0].Events
+		block.rangeType, block.end = affected.Ranges[0].Type, events[len(events)-1]
+	}
+	return block
 }
 
 var csafSnapshotCVEPattern = regexp.MustCompile(`^CVE-[0-9]{4}-[0-9]{4,}$`)

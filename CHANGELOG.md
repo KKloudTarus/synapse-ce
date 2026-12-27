@@ -331,6 +331,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A CSAF document that lists a CVE twice keeps the packages of every entry (#2666).** The import kept only the last
+  entry, and an entry without a usable package removed the others.
 - **A source snapshot no longer removes the packages of other sources (#2668).** When an OVAL or CSAF source published
   its snapshot, an advisory that other sources also describe kept only the packages of the snapshot. It now keeps the
   packages of every source. **Action needed:** synchronize all advisory sources again, and repeat your imports with
