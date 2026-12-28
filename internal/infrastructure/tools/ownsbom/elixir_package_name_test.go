@@ -153,9 +153,8 @@ func TestElixirEdgesFollowThePackageNotTheApplication(t *testing.T) {
 	}
 }
 
-// TestElixirOnePackageAtTwoVersionsGetsNoGuessedEdge locks one package name twice. Both versions stay in the
-// inventory with the edges they declare, and an edge that names the package goes to neither.
-func TestElixirOnePackageAtTwoVersionsGetsNoGuessedEdge(t *testing.T) {
+// The dependency's application and repository identify one of two versions of the same package.
+func TestElixirOnePackageAtTwoVersions(t *testing.T) {
 	const lock = `%{
   "first": {:hex, :shared, "1.0.0", "aa", [:mix], [{:leaf, "~> 1.0", [hex: :leaf, repo: "hexpm", optional: false]}], "hexpm", "bb"},
   "leaf": {:hex, :leaf, "1.2.0", "aa", [:mix], [], "hexpm", "bb"},
@@ -171,11 +170,32 @@ func TestElixirOnePackageAtTwoVersionsGetsNoGuessedEdge(t *testing.T) {
 		t.Errorf("components = %v, want %v", purls, want)
 	}
 	want := map[string]bool{
+		"pkg:hex/top@9.0.0 -> pkg:hex/shared@1.0.0 [~> 1.0]":  true,
 		"pkg:hex/shared@1.0.0 -> pkg:hex/leaf@1.2.0 [~> 1.0]": true,
 		"pkg:hex/shared@2.0.0 -> pkg:hex/leaf@1.2.0 [~> 1.1]": true,
 	}
 	if edges := mixEdges(deps); !reflect.DeepEqual(edges, want) {
 		t.Errorf("edges = %v, want %v", edges, want)
+	}
+}
+
+func TestElixirTargetSelection(t *testing.T) {
+	const lock = `%{
+  "first": {:hex, :shared, "1.0.0", "aa", [:mix], [], "hexpm", "bb"},
+  "second": {:hex, :shared, "2.0.0", "aa", [:mix], [], "hexpm:acme", "bb"},
+  "only": {:hex, :only, "3.0.0", "aa", [:mix], [], "hexpm", "bb"},
+  "top": {:hex, :top, "9.0.0", "aa", [:mix], [{:second, ">= 0", [hex: :shared, optional: true]}, {:only, ">= 0", [hex: :only, repo: "hexpm:other"]}], "hexpm", "bb"},
+  "alias": {:hex, :alias, "1.0.0", "aa", [:mix], [{:other, "~> 2.0", [hex: :shared, repo: "hexpm:acme"]}], "hexpm", "bb"},
+  "ambiguous": {:hex, :ambiguous, "1.0.0", "aa", [:mix], [{:other, ">= 0", [hex: :shared]}], "hexpm", "bb"},
+  "conflict": {:hex, :conflict, "1.0.0", "aa", [:mix], [{:first, ">= 0", [hex: :shared, repo: "hexpm:acme"]}], "hexpm", "bb"},
+}`
+	_, deps := parseMixLock(t, lock)
+	want := map[string]bool{
+		"pkg:hex/top@9.0.0 -> pkg:hex/shared@2.0.0 [>= 0] optional": true,
+		"pkg:hex/alias@1.0.0 -> pkg:hex/shared@2.0.0 [~> 2.0]":      true,
+	}
+	if got := mixEdges(deps); !reflect.DeepEqual(got, want) {
+		t.Errorf("edges = %v, want %v", got, want)
 	}
 }
 
@@ -195,5 +215,18 @@ func TestElixirPackageNamesSkipThePreviousCacheEntry(t *testing.T) {
 	}
 	if producer := identityProducer(id); producer == previousProducer || producer != ownsbomVersion || !cacheable {
 		t.Fatalf("identity %q cacheable=%v, want %q and cacheable, and not %q", id, cacheable, ownsbomVersion, previousProducer)
+	}
+}
+
+func TestElixirAliasesEmitOneDependency(t *testing.T) {
+	const lock = `%{
+  "first": {:hex, :shared, "1.0.0", "aa", [:mix], [{:leaf, "~> 1.0", [hex: :leaf]}], "hexpm", "bb"},
+  "second": {:hex, :shared, "1.0.0", "aa", [:mix], [{:leaf, "~> 1.0", [hex: :leaf]}], "hexpm", "bb"},
+  "leaf": {:hex, :leaf, "1.2.0", "aa", [:mix], [], "hexpm", "bb"},
+}`
+	comps, deps := parseMixLock(t, lock)
+	if len(comps) != 2 || len(deps) != 1 || len(deps[0].DependsOn) != 1 ||
+		!mixEdges(deps)["pkg:hex/shared@1.0.0 -> pkg:hex/leaf@1.2.0 [~> 1.0]"] {
+		t.Fatalf("got components %v and dependencies %v", comps, deps)
 	}
 }

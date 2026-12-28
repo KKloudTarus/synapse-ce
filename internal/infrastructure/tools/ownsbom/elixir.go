@@ -15,11 +15,10 @@ import (
 //
 //	"app": {:hex, :pkg, "1.2.3", "hash", [:mix], [deps...], "hexpm", "hash"},
 //
-// capturing the Hex package name (group 1) + the resolved version (group 2). The key is the OTP application
-// name, which can differ from the package name (`"uuid": {:hex, :uuid_erl, …}`) and can be the name of
-// another package on Hex, so it is matched but not captured. A non-Hex dep (`:git` / `:path`) does not match –
-// it carries no Hex package version to catalog – and is skipped.
-var hexEntry = regexp.MustCompile(`^\s*"[^"]+":\s*\{\s*:hex\s*,\s*:([a-zA-Z0-9_]+)\s*,\s*"([^"]+)"`)
+// capturing the application, package and version. Only the package names the component.
+// The application distinguishes lock entries when several versions of the same package occur.
+// Non-Hex dependencies have no Hex package version and are skipped.
+var hexEntry = regexp.MustCompile(`^\s*"([^"]+)":\s*\{\s*:hex\s*,\s*:([a-zA-Z0-9_]+)\s*,\s*"([^"]+)"`)
 
 // hexDepTuple matches a nested dependency tuple inside a mix.lock entry's deps list:
 //
@@ -36,6 +35,9 @@ var hexDepTuple = regexp.MustCompile(`\{\s*:([a-zA-Z0-9_]+)\s*,\s*"([^"]*)"([^}]
 // the `optional: true` flag. A dep with `optional: false` or no flag is a required edge; `optional: true`
 // records a parent-declared optional edge (emitted as a separate Dependency with Optional set).
 var (
+	// The repository follows the dependency list. Older locks omit the final checksum.
+	hexEntryRepo    = regexp.MustCompile(`\]\s*,\s*"([^"]+)"\s*(?:,\s*(?:"[^"]*"|nil)\s*)?\}`)
+	hexDepRepo      = regexp.MustCompile(`\brepo:\s*"([^"]+)"`)
 	hexRename       = regexp.MustCompile(`\bhex:\s*:([a-zA-Z0-9_]+)`)
 	hexOptionalTrue = regexp.MustCompile(`\boptional:\s*true\b`)
 )
@@ -63,12 +65,12 @@ func (Elixir) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbo
 	// Pass 1: collect each Hex entry with its name, version, and the deps tuples on its line. Two passes are
 	// needed because a dep can name a package defined later in the (unordered) lockfile.
 	type hexReq struct {
-		name, rng string
-		optional  bool
+		app, name, repo, rng string
+		optional             bool
 	}
 	type hexPkg struct {
-		name, version string
-		reqs          []hexReq
+		app, name, repo, version string
+		reqs                     []hexReq
 	}
 	var pkgs []hexPkg
 	sc := bufio.NewScanner(bytes.NewReader(in.Content))
@@ -79,13 +81,20 @@ func (Elixir) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbo
 		if m == nil {
 			continue
 		}
-		p := hexPkg{name: m[1], version: m[2]}
+		p := hexPkg{app: m[1], name: m[2], version: m[3], repo: "hexpm"}
+		if repo := hexEntryRepo.FindStringSubmatch(line); repo != nil {
+			p.repo = repo[1]
+		}
 		for _, dm := range hexDepTuple.FindAllStringSubmatch(line, -1) {
 			name, opts := dm[1], dm[3]
 			if rn := hexRename.FindStringSubmatch(opts); rn != nil { // `hex: :real_package`: components are indexed by the real name
 				name = rn[1]
 			}
-			p.reqs = append(p.reqs, hexReq{name: name, rng: dm[2], optional: hexOptionalTrue.MatchString(opts)})
+			req := hexReq{app: dm[1], name: name, rng: dm[2], optional: hexOptionalTrue.MatchString(opts)}
+			if repo := hexDepRepo.FindStringSubmatch(opts); repo != nil {
+				req.repo = repo[1]
+			}
+			p.reqs = append(p.reqs, req)
 		}
 		pkgs = append(pkgs, p)
 	}
@@ -95,29 +104,41 @@ func (Elixir) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbo
 		return nil, nil, fmt.Errorf("scan mix.lock: %w", err)
 	}
 
-	// Pass 2: index by package name, emit components + edges. A dep atom that renames its Hex package via
-	// [hex: :real] is resolved by the real name; an unresolved dep (a :git/:path dep or one absent from the
-	// lock) is skipped rather than fabricated. The lock is keyed by application, so nothing in the format keeps
-	// two entries from naming one package at two versions; such a name resolves to no edge rather than a guess.
-	purlOf := func(p hexPkg) string { return "pkg:hex/" + p.name + "@" + p.version }
-	index := map[string]string{}
-	for _, p := range pkgs {
-		ref := purlOf(p)
-		if known, ok := index[p.name]; ok && known != ref {
-			ref = "" // ambiguous
-		}
-		index[p.name] = ref
-	}
+	// Match the lock key only when the package also agrees. For rewritten keys,
+	// fall back to a unique package within the requested repository.
+	type key struct{ name, repo string }
+	byApp := make(map[string]hexPkg)
+	index := make(map[key]string)
 	set := newComponentSet()
-	var deps []sbom.Dependency
+	outgoing := make(map[string][]hexReq)
+	purlOf := func(p hexPkg) string { return "pkg:hex/" + p.name + "@" + p.version }
 	for _, p := range pkgs {
 		ref := purlOf(p)
+		byApp[p.app] = p
+		for _, k := range []key{{p.name, p.repo}, {name: p.name}} {
+			if known, ok := index[k]; ok && known != ref {
+				index[k] = "" // ambiguous
+			} else {
+				index[k] = ref
+			}
+		}
 		set.add(sbom.Component{Name: p.name, Version: p.version, PURL: ref, Location: in.Path, Scope: baseScope})
+		outgoing[ref] = append(outgoing[ref], p.reqs...)
+	}
+	// Multiple application names can refer to one component. Emit its edges once.
+	var deps []sbom.Dependency
+	for ref, reqs := range outgoing {
 		seen := map[string]bool{ref: true}
 		byTarget := map[string]string{}
 		targetOptional := map[string]bool{}
-		for _, r := range p.reqs {
-			t := index[r.name]
+		for _, r := range reqs {
+			t := index[key{r.name, r.repo}]
+			if target, ok := byApp[r.app]; ok && target.name == r.name {
+				if r.repo != "" && r.repo != target.repo {
+					continue
+				}
+				t = purlOf(target)
+			}
 			if t == "" || seen[t] {
 				continue
 			}
@@ -148,6 +169,6 @@ func (Elixir) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbo
 	}
 	comps := set.components()
 	sort.Slice(comps, func(i, j int) bool { return comps[i].PURL < comps[j].PURL }) // deterministic order (mirror swift/dart)
-	sort.Slice(deps, func(i, j int) bool { return deps[i].Ref < deps[j].Ref })
+	sort.SliceStable(deps, func(i, j int) bool { return deps[i].Ref < deps[j].Ref })
 	return comps, deps, nil
 }
