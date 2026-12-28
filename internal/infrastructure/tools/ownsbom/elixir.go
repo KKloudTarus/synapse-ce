@@ -13,11 +13,23 @@ import (
 
 // hexEntry matches a mix.lock Hex dependency line:
 //
-//	"name": {:hex,:pkg, "1.2.3", "hash", [:mix], [deps...], "hexpm", "hash"},
+//	"app": {:hex, :pkg, "1.2.3", "hash", [:mix], [deps...], "hexpm", "hash"},
 //
-// capturing the package name + the resolved version. A non-Hex dep (`:git` / `:path`) does not match – it
-// carries no Hex package version to catalog – and is skipped.
-var hexEntry = regexp.MustCompile(`^\s*"([^"]+)":\s*\{\s*:hex\s*,\s*:[a-zA-Z0-9_]+\s*,\s*"([^"]+)"`)
+// capturing the OTP application name (group 1), the Hex package name (group 2) and the resolved version (group
+// 3). The two names can differ (`"uuid": {:hex, :uuid_erl, …}`), and the application name can be the name of
+// another package on Hex, so a component is never named after it. A non-Hex dep (`:git` / `:path`) does not
+// match – it carries no Hex package version to catalog – and is skipped.
+var hexEntry = regexp.MustCompile(`^\s*"([^"]+)":\s*\{\s*:hex\s*,\s*:([a-zA-Z0-9_]+)\s*,\s*"([^"]+)"`)
+
+// hexEntryRepo extracts the repository of an entry: the string right after its deps list, the only list in the
+// tuple that a string follows. hexDepRepo extracts the `repo: "…"` option of a dep tuple. Hex reads a missing
+// repository as hexDefaultRepo in both places; a package of an organization has one like "hexpm:acme".
+var (
+	hexEntryRepo = regexp.MustCompile(`\]\s*,\s*"([^"]+)"`)
+	hexDepRepo   = regexp.MustCompile(`\brepo:\s*"([^"]+)"`)
+)
+
+const hexDefaultRepo = "hexpm"
 
 // hexDepTuple matches a nested dependency tuple inside a mix.lock entry's deps list:
 //
@@ -38,11 +50,34 @@ var (
 	hexOptionalTrue = regexp.MustCompile(`\boptional:\s*true\b`)
 )
 
+// hexPkg is one Hex entry of a mix.lock.
+type hexPkg struct {
+	app, name, version, repo string
+	reqs                     []hexReq
+}
+
+func (p hexPkg) purl() string { return "pkg:hex/" + p.name + "@" + p.version }
+
+// hexReq is one dependency that an entry declares.
+type hexReq struct {
+	app, name, repo, rng string
+	optional             bool
+}
+
+// firstGroup returns the first group of re's first match in s, or fallback when re does not match.
+func firstGroup(re *regexp.Regexp, s, fallback string) string {
+	if m := re.FindStringSubmatch(s); m != nil {
+		return m[1]
+	}
+	return fallback
+}
+
 // Elixir is the owned Elixir/Erlang parser: it reads a mix.lock – the resolved dependency
 // set of a Mix project – into Hex components (pkg:hex/<name>@<version>, OSV ecosystem "Hex"). mix.lock is an
-// Elixir map literal; each Hex entry is `"name": {:hex,:pkg, "version", …}`. Only Hex deps are cataloged (a
-// :git/:path dep has no Hex package version). Vendor-neutral: a bounded line-scan, no third-party Elixir
-// library. mix.lock is flat (no inline prod/dev split), so all deps take the path's base scope.
+// Elixir map literal; each Hex entry is `"app": {:hex, :pkg, "version", …}`, and a component is named after
+// `:pkg`, the name Hex and its advisories use. Only Hex deps are cataloged (a :git/:path dep has no Hex package
+// version). Vendor-neutral: a bounded line-scan, no third-party Elixir library. mix.lock is flat (no inline
+// prod/dev split), so all deps take the path's base scope.
 type Elixir struct{}
 
 // Ecosystem identifies this parser's package ecosystem (the Hex PURL type).
@@ -57,16 +92,8 @@ func (Elixir) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbo
 		return nil, nil, err
 	}
 	baseScope := in.PathScope()
-	// Pass 1: collect each Hex entry with its name, version, and the deps tuples on its line. Two passes are
-	// needed because a dep can name a package defined later in the (unordered) lockfile.
-	type hexReq struct {
-		name, rng string
-		optional  bool
-	}
-	type hexPkg struct {
-		name, version string
-		reqs          []hexReq
-	}
+	// Pass 1: collect each Hex entry with its names, version, repository, and the deps tuples on its line. Two
+	// passes are needed because a dep can name a package defined later in the (unordered) lockfile.
 	var pkgs []hexPkg
 	sc := bufio.NewScanner(bytes.NewReader(in.Content))
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
@@ -76,13 +103,16 @@ func (Elixir) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbo
 		if m == nil {
 			continue
 		}
-		p := hexPkg{name: m[1], version: m[2]}
+		p := hexPkg{app: m[1], name: m[2], version: m[3], repo: firstGroup(hexEntryRepo, line, hexDefaultRepo)}
 		for _, dm := range hexDepTuple.FindAllStringSubmatch(line, -1) {
-			name, opts := dm[1], dm[3]
-			if rn := hexRename.FindStringSubmatch(opts); rn != nil { // `hex: :real_package`: the lock keys the component by the real name
-				name = rn[1]
-			}
-			p.reqs = append(p.reqs, hexReq{name: name, rng: dm[2], optional: hexOptionalTrue.MatchString(opts)})
+			app, opts := dm[1], dm[3]
+			p.reqs = append(p.reqs, hexReq{
+				app:      app,
+				name:     firstGroup(hexRename, opts, app), // `hex: :real_package`: components are indexed by the real name
+				repo:     firstGroup(hexDepRepo, opts, hexDefaultRepo),
+				rng:      dm[2],
+				optional: hexOptionalTrue.MatchString(opts),
+			})
 		}
 		pkgs = append(pkgs, p)
 	}
@@ -92,31 +122,54 @@ func (Elixir) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbo
 		return nil, nil, fmt.Errorf("scan mix.lock: %w", err)
 	}
 
-	// Pass 2: index by name, emit components + edges. A dep atom that renames its Hex package via [hex: :real]
-	// is resolved by name here; an unresolved dep (a :git/:path dep or a renamed one absent from the lock) is
-	// skipped rather than fabricated.
-	index := map[string]string{}
-	for _, p := range pkgs {
-		index[p.name] = "pkg:hex/" + p.name + "@" + p.version
-	}
+	// Pass 2: use the application when it names the requested package and repository.
+	// A rewritten key can only resolve to a unique package in that repository.
+	type key struct{ name, repo string }
+	type hexTarget struct{ name, repo, ref string }
+	byApp := make(map[string]hexTarget)
+	index := make(map[key]string)
 	set := newComponentSet()
-	var deps []sbom.Dependency
+	outgoing := make(map[string][]hexReq)
 	for _, p := range pkgs {
-		ref := index[p.name]
+		ref := p.purl()
+		byApp[p.app] = hexTarget{p.name, p.repo, ref}
+		k := key{p.name, p.repo}
+		if known, ok := index[k]; ok && known != ref {
+			index[k] = "" // ambiguous
+		} else {
+			index[k] = ref
+		}
 		set.add(sbom.Component{Name: p.name, Version: p.version, PURL: ref, Location: in.Path, Scope: baseScope})
-		seen := map[string]bool{ref: true}
+		outgoing[ref] = append(outgoing[ref], p.reqs...)
+	}
+	// Multiple application names can refer to one component. Emit its edges once.
+	var deps []sbom.Dependency
+	for ref, reqs := range outgoing {
 		byTarget := map[string]string{}
 		targetOptional := map[string]bool{}
-		for _, r := range p.reqs {
-			t, ok := index[r.name]
-			if !ok || seen[t] {
+		for _, r := range reqs {
+			t := index[key{r.name, r.repo}]
+			if target, ok := byApp[r.app]; ok && target.name == r.name {
+				if r.repo != target.repo {
+					continue
+				}
+				t = target.ref
+			}
+			if t == "" || t == ref {
 				continue
 			}
-			seen[t] = true
-			targetOptional[t] = r.optional
-			if r.rng != "" {
-				byTarget[t] = r.rng
+			// Keep the required declaration and its range. For equally strong
+			// aliases, use the first nonempty range in lexical order.
+			if optional, exists := targetOptional[t]; exists {
+				if !optional && r.optional {
+					continue
+				}
+				if prior := byTarget[t]; optional == r.optional && (r.rng == "" || prior != "" && prior <= r.rng) {
+					continue
+				}
 			}
+			targetOptional[t] = r.optional
+			byTarget[t] = r.rng
 		}
 		// Split required from parent-declared-optional edges into separate Dependency records, mirroring the
 		// poetry/yarn/npm parsers, so a consumer can tell an optional edge from a required one.
@@ -139,6 +192,6 @@ func (Elixir) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbo
 	}
 	comps := set.components()
 	sort.Slice(comps, func(i, j int) bool { return comps[i].PURL < comps[j].PURL }) // deterministic order (mirror swift/dart)
-	sort.Slice(deps, func(i, j int) bool { return deps[i].Ref < deps[j].Ref })
+	sort.SliceStable(deps, func(i, j int) bool { return deps[i].Ref < deps[j].Ref })
 	return comps, deps, nil
 }

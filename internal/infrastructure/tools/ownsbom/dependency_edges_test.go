@@ -531,11 +531,12 @@ dependencies:
 	}
 }
 
-// An Elixir dependency renamed via `[hex: :real_package]` resolves to the real package component.
+// An Elixir dependency renamed via `[hex: :real_package]` resolves to the real package component. The lock keys
+// that package by its application name, which is the name the dependency tuple starts with.
 func TestElixirHexRenameResolves(t *testing.T) {
 	fixture := `%{
   "aws_credentials": {:hex, :aws_credentials, "0.3.2", "aaa", [:rebar3], [{:eini, "~> 2.2.4", [hex: :eini_beam, repo: "hexpm", optional: false]}], "hexpm", "h1"},
-  "eini_beam": {:hex, :eini_beam, "2.2.5", "bbb", [:rebar3], [], "hexpm", "h2"},
+  "eini": {:hex, :eini_beam, "2.2.5", "bbb", [:rebar3], [], "hexpm", "h2"},
 }`
 	_, deps, err := Elixir{}.Parse(context.Background(), ParseInput{Path: "/p/mix.lock", Content: []byte(fixture)})
 	if err != nil {

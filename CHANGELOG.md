@@ -331,6 +331,10 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A Hex package in `mix.lock` is named after its package, not after its application (#2692).** The two names can
+  differ: `uuid_erl` was reported as `uuid`, which is another package on Hex, so its advisories were looked up under
+  the wrong name. Edges to such a package were missing. The owned producer is now `ownsbom/0.42.0`, so cached SBOMs
+  are regenerated.
 - **A vulnerability source that is due no longer waits behind failing ones (#2689).** The scheduler took the sources in
   the order of their keys, so enough failing sources could use the dispatch limit of every tick. The longest overdue
   source now comes first.
