@@ -1,6 +1,7 @@
 package ownadvisory
 
 import (
+	"bytes"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -78,7 +79,15 @@ func (r *CSAFRevisions) PrepareRevision(data []byte, items []advisory.Advisory, 
 			CVE string `json:"cve"`
 		} `json:"vulnerabilities"`
 	}
-	if json.Unmarshal(data, &revision) != nil || revision.Vulnerabilities == nil {
+	marked, damaged := markInvalidText(data)
+	if damaged || bytes.Contains(data, []byte(escapedNUL)) {
+		var doc csafDoc
+		var err error
+		if damaged, err = unmarshalCSAF(data, &doc); err != nil {
+			return items, "", nil
+		}
+	}
+	if json.Unmarshal(marked, &revision) != nil || revision.Vulnerabilities == nil {
 		return items, "", nil
 	}
 	document, err := revision.Document.identity()
@@ -122,7 +131,8 @@ func (r *CSAFRevisions) PrepareRevision(data []byte, items []advisory.Advisory, 
 	}
 	// Without a publisher, another document can have the same tracking ID.
 	complete := !released.IsZero() && strings.TrimSpace(revision.Document.Publisher.Namespace) != "" &&
-		strings.TrimSpace(revision.Document.Tracking.ID) != ""
+		strings.TrimSpace(revision.Document.Tracking.ID) != "" &&
+		!damaged // damaged text can hide what a revision lists
 	outdated := !released.IsZero() && r.complete[document].After(released)
 	listed = make([]advisory.Advisory, 0, len(items))
 	seen := make(map[string]bool, len(items))

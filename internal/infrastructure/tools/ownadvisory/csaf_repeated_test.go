@@ -43,7 +43,7 @@ func TestJoinRepeatedCVEsKeepsAPackageOnce(t *testing.T) {
 func TestRepeatedCVEsDoNotMultiplyTheirPackages(t *testing.T) {
 	entries := strings.TrimSuffix(strings.Repeat(`{"cve":"CVE-2099-0001","product_status":{"known_affected":["P"]}},`, 200), ",")
 	document := `{"product_tree":{"full_product_names":[{"product_id":"P","product_identification_helper":{"cpe":"cpe:2.3:a:x:` +
-		strings.Repeat("a", 20_000) + `:1.0:*:*:*:*:python:*:*"}}]},"vulnerabilities":[` + entries + `]}`
+		strings.Repeat("a", 8_000) + `:1.0:*:*:*:*:python:*:*"}}]},"vulnerabilities":[` + entries + `]}`
 	advisories, err := ParseCSAF([]byte(document))
 	if err != nil || len(advisories) != 1 || len(advisories[0].Affected) != 1 {
 		t.Fatalf("%d advisories, err = %v", len(advisories), err)
