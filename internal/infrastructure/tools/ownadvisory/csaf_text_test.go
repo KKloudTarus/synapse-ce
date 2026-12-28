@@ -383,3 +383,33 @@ func TestCSAFLongTitleIsBounded(t *testing.T) {
 		}
 	}
 }
+
+func TestCSAFDamagedCVSSVector(t *testing.T) {
+	const valid = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+	const later = `,{"cvss_v3":{"vectorString":"` + valid + `"}}`
+	for _, tc := range []struct {
+		name, scores, vector string
+		score                float64
+	}{
+		{"no score", `{"cvss_v3":{"vectorString":"CVSS:3.1/AV:\u0000"}}`, "", 0},
+		{"zero then valid", `{"cvss_v3":{"vectorString":"CVSS:3.1/AV:\u0000","baseScore":0}}` + later, valid, 9.8},
+		{"positive score", `{"cvss_v3":{"vectorString":"CVSS:3.1/AV:\u0000","baseScore":7.5}}`, "", 7.5},
+		{"other version then valid", `{"cvss_v3":{"vectorString":"CVSS:4.0/AV:\u0000","baseScore":6.5}}` + later, valid, 9.8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := strings.Replace(csafFixture, `{"cvss_v3": {"vectorString": "`+valid+`", "baseScore": 9.8}}`, tc.scores, 1)
+			items, err := ParseCSAF([]byte(data))
+			if err != nil || len(items) != 2 || len(items[0].Affected) != 1 {
+				t.Fatalf("parsed %d items: %v", len(items), err)
+			}
+			a := items[0]
+			record := advisory.ObservationRecord{Observation: advisory.Observation{SourceID: "source", SourceType: "csaf", RecordID: a.ID, Advisory: a}}
+			if _, err := record.Normalize(); err != nil {
+				t.Fatalf("normalize: %v", err)
+			}
+			if a.CVSSVector != tc.vector || a.CVSSScore != tc.score {
+				t.Errorf("got (%q, %v), want (%q, %v)", a.CVSSVector, a.CVSSScore, tc.vector, tc.score)
+			}
+		})
+	}
+}

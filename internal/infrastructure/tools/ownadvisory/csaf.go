@@ -556,10 +556,16 @@ func (v csafVulnDoc) aliases() []string {
 // The document's baseScore is trusted when > 0; otherwise it is (re)computed from the vector (a genuine
 // 0.0 "None" score recomputes to ~0 either way, so the > 0 guard is safe).
 func (v csafVulnDoc) cvss() (vector string, score float64) {
+	var fallback float64
 	for _, s := range v.Scores {
 		vec := strings.TrimSpace(s.CVSSv3.VectorString)
-		if strings.ContainsRune(vec, 0) && s.CVSSv3.BaseScore > 0 {
-			return "", s.CVSSv3.BaseScore
+		if strings.ContainsRune(vec, 0) {
+			// A damaged header can hide the version. Keep a supplied score as
+			// a fallback, but never let it mask a later intact v3 vector.
+			if fallback == 0 && s.CVSSv3.BaseScore > 0 {
+				fallback = s.CVSSv3.BaseScore
+			}
+			continue
 		}
 		if !strings.HasPrefix(vec, "CVSS:3.") {
 			continue
@@ -572,7 +578,7 @@ func (v csafVulnDoc) cvss() (vector string, score float64) {
 		}
 		return vector, score
 	}
-	return "", 0
+	return "", fallback
 }
 
 // affectedAccum accumulates a product's affected versions while resolving product bindings, before being
