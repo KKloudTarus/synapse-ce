@@ -48,6 +48,10 @@ func (m *AdvisoryMaterializer) putWithheldLocked(withheld ports.WithheldAdvisory
 	}
 	key := [2]string{withheld.SourceID, withheld.RecordID}
 	stored, found := m.withheld[key]
+	// A newer refusal can arrive between the alias conflict and this write.
+	if found && stored.Advisory.CheckReplacement(withheld.Advisory) != nil {
+		return
+	}
 	// What is withheld was refused after the displaced observation had been accepted.
 	if displaced && found && len(withheld.Advisory.Documents) == 0 {
 		return

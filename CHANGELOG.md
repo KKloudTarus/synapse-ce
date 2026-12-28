@@ -350,6 +350,11 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   ecosystem or version. They replace invalid UTF-8 in descriptive text. To fit PostgreSQL indexes, imports also skip
   records with IDs, aliases or ecosystems over 512 bytes, package names over 1024 bytes or CPEs over 2048 bytes.
   An invalid record still causes rejection of the entire authoritative snapshot.
+- **Damaged text in a CSAF document no longer removes or changes stored packages (#2690).** Invalid UTF-8 in a product
+  id, a CPE or a package URL could make the import drop the product or read another one. The import now skips an entry
+  that lists such a product, or one with a text over 16 KiB. It skips the document if a field name, the publisher
+  namespace, the tracking id, the release date or the id of a defined product is damaged. A damaged document does not
+  retract anything.
 - **A CSAF document that lists a CVE twice keeps the packages of every entry (#2666).** The import kept only the last
   entry, and an entry without a usable package removed the others.
 - **A source snapshot no longer removes the packages of other sources (#2668).** When an OVAL or CSAF source published
