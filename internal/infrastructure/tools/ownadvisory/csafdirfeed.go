@@ -117,7 +117,7 @@ func (f *CSAFDirFeed) Each(ctx context.Context, fn func(a advisory.Advisory) err
 			delete(latest, key)
 			// The parser already counted this inert entry. An invalid
 			// entry cannot authorize removal of an earlier contribution.
-			if f.retract == nil || adv.HasUnstorableIdentityOrTitle() {
+			if f.retract == nil || adv.DocumentIncomplete != nil || adv.HasUnstorableIdentityOrTitle() {
 				return nil
 			}
 			var omittedAt time.Time
@@ -134,15 +134,19 @@ func (f *CSAFDirFeed) Each(ctx context.Context, fn func(a advisory.Advisory) err
 			}
 			return err
 		}
-		encoded, err := json.Marshal(adv)
-		if err != nil {
-			return fmt.Errorf("encode advisory %s: %w", adv.ID, err)
+		// An incomplete delivery must not suppress a later repair with
+		// the same otherwise valid payload and release date.
+		if adv.DocumentIncomplete == nil {
+			encoded, err := json.Marshal(adv)
+			if err != nil {
+				return fmt.Errorf("encode advisory %s: %w", adv.ID, err)
+			}
+			digest := sha256.Sum256(adv.DocumentReleased.AppendFormat(encoded, time.RFC3339Nano))
+			if previous, seen := latest[key]; seen && previous == digest {
+				return nil
+			}
+			latest[key] = digest
 		}
-		digest := sha256.Sum256(adv.DocumentReleased.AppendFormat(encoded, time.RFC3339Nano))
-		if previous, seen := latest[key]; seen && previous == digest {
-			return nil
-		}
-		latest[key] = digest
 		ids[adv.ID] = struct{}{}
 		f.delivery.DistinctIDs = len(ids)
 		f.delivery.Delivered++

@@ -3,7 +3,7 @@ package advisory
 import "regexp"
 
 var (
-	shortRecordID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	shortRecordID = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._-]{0,63}|RHSA-[0-9]{4}:[0-9]{4,8})$`)
 	cvePrefix     = regexp.MustCompile(`^[Cc][Vv][Ee]-[0-9]{4}-[0-9]{1,19}`)
 )
 

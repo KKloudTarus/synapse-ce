@@ -212,7 +212,9 @@ func (w outcomeRecordingWriter) retryRefused(ctx context.Context) error {
 	return advisory.RetryRefused(w.outcomes.refused, func(a, b documentAdvisory) int {
 		return cmp.Or(cmp.Compare(a.id, b.id), cmp.Compare(a.document, b.document))
 	}, func(_ documentAdvisory, r refusedAdvisory) error {
-		if r.stale {
+		// Retrying an incomplete revision against its own quarantine
+		// would count the same refusal again as an invalid record.
+		if r.stale || r.advisory.DocumentIncomplete != nil {
 			return nil
 		}
 		return w.Upsert(ctx, r.advisory)

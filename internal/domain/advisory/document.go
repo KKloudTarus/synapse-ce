@@ -35,7 +35,7 @@ func (a Advisory) contributions() []DocumentAdvisory {
 		if part.Advisory == nil {
 			whole := a
 			whole.Document, whole.DocumentReleased, whole.Documents, whole.WithheldConflicts = "", time.Time{}, nil, nil
-			whole.DocumentOmission = false
+			whole.DocumentOmission, whole.DocumentIncomplete = false, nil
 			part.Advisory = &whole
 		}
 		parts = append(parts, part)

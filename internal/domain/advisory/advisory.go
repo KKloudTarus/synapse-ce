@@ -55,11 +55,12 @@ type Advisory struct {
 	// Document names the source document this advisory was read from, for a feed in which several documents
 	// describe one id. It is not stored. Documents is what each of them contributed to the stored record of the
 	// source. See JoinDocuments. DocumentReleased is when the revision that was read was released, zero if unknown.
-	Document          string             `json:"-"`
-	DocumentReleased  time.Time          `json:"-"`
-	DocumentOmission  bool               `json:"-"` // A complete revision omitted this ID. Check the release again under the record lock.
-	Documents         []DocumentAdvisory `json:"Documents,omitempty"`
-	WithheldConflicts []DocumentConflict `json:",omitempty"`
+	Document           string              `json:"-"`
+	DocumentReleased   time.Time           `json:"-"`
+	DocumentOmission   bool                `json:"-"` // A complete revision omitted this ID. Check the release again under the record lock.
+	DocumentIncomplete *IncompleteDocument `json:"-"` // A damaged revision cannot replace an existing contribution.
+	Documents          []DocumentAdvisory  `json:"Documents,omitempty"`
+	WithheldConflicts  []DocumentConflict  `json:",omitempty"`
 }
 
 type CPEMatch struct {

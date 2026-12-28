@@ -98,3 +98,17 @@ func TestCSAFStaleOmissionCancelsObsoleteRetry(t *testing.T) {
 		t.Fatalf("attempts=%d accepted=%v skipped=%d persisted=%d", inner.attempts, o.accepted, o.skipped, o.persisted)
 	}
 }
+
+func TestCSAFIncompleteConflictStaysQuarantined(t *testing.T) {
+	o := newAdvisoryOutcomes(true)
+	o.record(advisory.Advisory{ID: "CVE-2099-0001", Document: "A", DocumentIncomplete: &advisory.IncompleteDocument{}}, true)
+	o.record(advisory.Advisory{ID: "CVE-2099-0002", Document: "B"}, true)
+	inner := &aliasReleaseWriter{outcomes: o}
+	w := outcomeRecordingWriter{inner: inner, outcomes: o}
+	if err := w.retryRefused(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if kept, none := o.finalSkipped(); kept != 0 || none != 1 || o.skipped != 1 || o.persisted != 1 || inner.attempts != 1 {
+		t.Fatalf("persisted=%d skipped=%d unresolved=%d attempts=%d", o.persisted, o.skipped, kept+none, inner.attempts)
+	}
+}

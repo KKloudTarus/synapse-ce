@@ -2,9 +2,13 @@ package advisory
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
+
+	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
 )
 
 // DocumentRecord is a record that a document contributes to. Released is when the newest revision that contributed was
@@ -103,6 +107,26 @@ func (records DocumentRecords) Sorted() DocumentRecords {
 		records[name] = joined
 	}
 	return records
+}
+
+// IncompleteDocument shares a refusal with the streaming reader, because
+// skipping a damaged record does not return an error to the provider.
+type IncompleteDocument struct{ refused atomic.Bool }
+
+func (d *IncompleteDocument) Refused() bool { return d.refused.Load() }
+
+// CheckReplacement runs under the accepted and withheld record locks.
+// An incomplete revision may add a new listing but cannot empty or replace
+// a prior one. Legacy contributions have no document key to distinguish them.
+func (a Advisory) CheckReplacement(incoming Advisory) error {
+	if incoming.DocumentIncomplete == nil {
+		return nil
+	}
+	if len(incoming.Affected) == 0 || a.ID != "" && len(a.Documents) == 0 || slices.ContainsFunc(a.Documents, func(part DocumentAdvisory) bool { return part.Document == incoming.Document }) {
+		incoming.DocumentIncomplete.refused.Store(true)
+		return fmt.Errorf("%w: incomplete advisory replacement: %w", shared.ErrValidation, ErrUnstorableText)
+	}
+	return nil
 }
 
 // ErrStaleDocument means a concurrent revision has made an omission obsolete.

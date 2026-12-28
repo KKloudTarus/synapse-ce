@@ -53,6 +53,10 @@ func recordWithheldAdvisoryTx(ctx context.Context, tx pgx.Tx, normalized ports.W
 		if err != nil {
 			return err
 		}
+		// A newer refusal can arrive between the alias conflict and this write.
+		if found && stored.Advisory.CheckReplacement(normalized.Advisory) != nil {
+			return nil
+		}
 		// What is withheld was refused after the displaced observation had been accepted.
 		if displaced && found && len(normalized.Advisory.Documents) == 0 {
 			return nil

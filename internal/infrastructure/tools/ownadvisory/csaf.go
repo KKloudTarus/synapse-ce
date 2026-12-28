@@ -67,7 +67,8 @@ func parseCSAFDocument(data []byte, allowUnboundedRPM bool) (out []advisory.Advi
 	// guards only the post-decode walk. A future switch to a streaming/custom decoder MUST keep a
 	// decode-depth bound, or this fail-closed property is lost.
 	var doc csafDoc
-	if err := json.Unmarshal(data, &doc); err != nil {
+	damaged, err := unmarshalCSAF(data, &doc)
+	if err != nil {
 		return nil, CSAFCoverage{}, 0, fmt.Errorf("parse CSAF advisory: %w", err)
 	}
 	identity, err := doc.Document.identity()
@@ -79,11 +80,16 @@ func parseCSAFDocument(data []byte, allowUnboundedRPM bool) (out []advisory.Advi
 	purlByProduct := doc.ProductTree.purlByProductID()
 	nameByProduct := doc.ProductTree.nameByProductID()
 	rels := doc.ProductTree.relationshipsByProductID()
+	if damaged && (hasDamagedID(cpeByProduct) || hasDamagedID(purlByProduct) || hasDamagedID(nameByProduct) || hasDamagedID(rels)) {
+		// Any entry can list the product that lost its id.
+		return nil, CSAFCoverage{}, 0, fmt.Errorf("%w: a CSAF product id has a NUL character or invalid UTF-8", shared.ErrValidation)
+	}
+	title := boundedTitle(doc.Document.Title)
 	products := newCSAFProducts(cpeByProduct, purlByProduct, nameByProduct, rels)
 	out = make([]advisory.Advisory, 0, len(doc.Vulnerabilities))
 	known := map[string]string{}
 	for _, v := range doc.Vulnerabilities {
-		id := strings.TrimSpace(string(v.CVE))
+		id := strings.TrimSpace(v.CVE)
 		if id == "" {
 			withoutCVE++
 			continue // no CVE → no stable store key (slice 1; vuln.ids fallback is a later refinement)
@@ -93,7 +99,7 @@ func parseCSAFDocument(data []byte, allowUnboundedRPM bool) (out []advisory.Advi
 			Document:         identity,
 			DocumentReleased: released,
 			Aliases:          v.aliases(),
-			Summary:          firstNonEmpty(v.Title, doc.Document.Title),
+			Summary:          firstNonEmpty(boundedTitle(v.Title), title),
 			Affected:         v.affected(products, allowUnboundedRPM, &coverage),
 		}
 		adv.CVSSVector, adv.CVSSScore = v.cvss()
@@ -236,11 +242,11 @@ func ParseCSAFSnapshot(documents [][]byte) ([]advisory.Advisory, error) {
 			return nil, fmt.Errorf("%w: CSAF snapshot document %d has no vulnerabilities array", shared.ErrValidation, documentIndex+1)
 		}
 		var doc csafDoc
-		if err := json.Unmarshal(data, &doc); err != nil {
+		if _, err := unmarshalCSAF(data, &doc); err != nil {
 			return nil, fmt.Errorf("%w: parse CSAF snapshot document %d: %v", shared.ErrValidation, documentIndex+1, err)
 		}
 		for vulnerabilityIndex, vulnerability := range doc.Vulnerabilities {
-			if _, err := normalizedCSAFCVE(string(vulnerability.CVE)); err != nil {
+			if _, err := normalizedCSAFCVE(vulnerability.CVE); err != nil {
 				return nil, fmt.Errorf("%w: CSAF snapshot document %d vulnerability %d: %v", shared.ErrValidation, documentIndex+1, vulnerabilityIndex+1, err)
 			}
 		}
@@ -288,7 +294,7 @@ func ParseCSAFSnapshot(documents [][]byte) ([]advisory.Advisory, error) {
 func normalizedCSAFCVE(raw string) (string, error) {
 	cve := strings.ToUpper(strings.TrimSpace(raw))
 	if !csafSnapshotCVEPattern.MatchString(cve) {
-		return "", fmt.Errorf("invalid or missing CVE %q", raw)
+		return "", fmt.Errorf("invalid or missing CVE")
 	}
 	return cve, nil
 }
@@ -360,8 +366,8 @@ type csafProduct struct {
 	Name      string `json:"name"`
 	ProductID string `json:"product_id"`
 	Helper    struct {
-		CPE  csafIdentityText `json:"cpe"`
-		PURL csafIdentityText `json:"purl"`
+		CPE  string `json:"cpe"`
+		PURL string `json:"purl"`
 	} `json:"product_identification_helper"`
 }
 
@@ -386,7 +392,7 @@ func (t csafTree) cpeByProductID() map[string]string {
 	m := make(map[string]string, len(t.FullProductNames))
 	for _, p := range t.FullProductNames {
 		if p.ProductID != "" && p.Helper.CPE != "" {
-			m[p.ProductID] = string(p.Helper.CPE)
+			m[p.ProductID] = p.Helper.CPE
 		}
 	}
 	for _, b := range t.Branches {
@@ -401,7 +407,7 @@ func collectBranchCPEs(b csafBranch, depth int, m map[string]string) {
 		return // bound recursion on an untrusted (possibly hostile) product_tree
 	}
 	if b.Product != nil && b.Product.ProductID != "" && b.Product.Helper.CPE != "" {
-		m[b.Product.ProductID] = string(b.Product.Helper.CPE)
+		m[b.Product.ProductID] = b.Product.Helper.CPE
 	}
 	for _, child := range b.Branches {
 		collectBranchCPEs(child, depth+1, m)
@@ -445,7 +451,7 @@ func (t csafTree) purlByProductID() map[string]string {
 	m := make(map[string]string, len(t.FullProductNames))
 	for _, p := range t.FullProductNames {
 		if p.ProductID != "" && p.Helper.PURL != "" {
-			m[p.ProductID] = string(p.Helper.PURL)
+			m[p.ProductID] = p.Helper.PURL
 		}
 	}
 	for _, b := range t.Branches {
@@ -460,7 +466,7 @@ func collectBranchPURLs(b csafBranch, depth int, m map[string]string) {
 		return
 	}
 	if b.Product != nil && b.Product.ProductID != "" && b.Product.Helper.PURL != "" {
-		m[b.Product.ProductID] = string(b.Product.Helper.PURL)
+		m[b.Product.ProductID] = b.Product.Helper.PURL
 	}
 	for _, child := range b.Branches {
 		collectBranchPURLs(child, depth+1, m)
@@ -482,7 +488,9 @@ func (t csafTree) relationshipsByProductID() map[string]csafRel {
 	}
 	m := make(map[string]csafRel, len(t.Relationships))
 	for _, r := range t.Relationships {
-		if r.Category != "default_component_of" {
+		if strings.ContainsRune(r.Category, 0) {
+			r.ProductReference = "\x00" // it can be a component, so an entry that lists it is refused
+		} else if r.Category != "default_component_of" {
 			continue
 		}
 		id := r.FullProductName.ProductID
@@ -495,10 +503,10 @@ func (t csafTree) relationshipsByProductID() map[string]csafRel {
 }
 
 type csafVulnDoc struct {
-	CVE   csafIdentityText `json:"cve"`
-	Title string           `json:"title"`
+	CVE   string `json:"cve"`
+	Title string `json:"title"`
 	IDs   []struct {
-		Text csafIdentityText `json:"text"`
+		Text string `json:"text"`
 	} `json:"ids"`
 	Scores []struct {
 		CVSSv3 struct {
@@ -537,7 +545,7 @@ func (v csafVulnDoc) fixedProductIDs() []string {
 func (v csafVulnDoc) aliases() []string {
 	var out []string
 	for _, id := range v.IDs {
-		if t := strings.TrimSpace(string(id.Text)); t != "" && t != string(v.CVE) {
+		if t := strings.TrimSpace(id.Text); t != "" && t != v.CVE {
 			out = append(out, t)
 		}
 	}
@@ -548,8 +556,17 @@ func (v csafVulnDoc) aliases() []string {
 // The document's baseScore is trusted when > 0; otherwise it is (re)computed from the vector (a genuine
 // 0.0 "None" score recomputes to ~0 either way, so the > 0 guard is safe).
 func (v csafVulnDoc) cvss() (vector string, score float64) {
+	var fallback float64
 	for _, s := range v.Scores {
 		vec := strings.TrimSpace(s.CVSSv3.VectorString)
+		if strings.ContainsRune(vec, 0) {
+			// A damaged header can hide the version. Keep a supplied score as
+			// a fallback, but never let it mask a later intact v3 vector.
+			if fallback == 0 && s.CVSSv3.BaseScore > 0 {
+				fallback = s.CVSSv3.BaseScore
+			}
+			continue
+		}
 		if !strings.HasPrefix(vec, "CVSS:3.") {
 			continue
 		}
@@ -561,7 +578,7 @@ func (v csafVulnDoc) cvss() (vector string, score float64) {
 		}
 		return vector, score
 	}
-	return "", 0
+	return "", fallback
 }
 
 // affectedAccum accumulates a product's affected versions while resolving product bindings, before being
@@ -585,6 +602,8 @@ type csafProducts struct {
 	byCPE, byPURL      languageProducts
 	packages           map[string]csafRPMIdentity
 	resolved           map[csafRel]rpmClassification
+	damaged            map[string]bool // by listed id
+	damagedIdentity    map[string]bool // by product id, shared across relationships
 }
 
 type rpmClassification struct {
@@ -596,7 +615,7 @@ func newCSAFProducts(cpes, purls, names map[string]string, rels map[string]csafR
 	return &csafProducts{
 		cpes: cpes, purls: purls, names: names, rels: rels,
 		byCPE: languageProducts{}, byPURL: languageProducts{},
-		packages: map[string]csafRPMIdentity{}, resolved: map[csafRel]rpmClassification{},
+		packages: map[string]csafRPMIdentity{}, resolved: map[csafRel]rpmClassification{}, damaged: map[string]bool{}, damagedIdentity: map[string]bool{},
 	}
 }
 
@@ -673,6 +692,16 @@ func (v csafVulnDoc) affected(p *csafProducts, allowUnboundedRPM bool, coverage 
 			groups[packageKey{eco, pkg}] = g
 		}
 		return g
+	}
+	for _, ids := range [][]string{v.ProductStatus.KnownAffected, v.ProductStatus.FirstAffected, v.ProductStatus.LastAffected, v.ProductStatus.KnownNotAffected, v.fixedProductIDs()} {
+		if slices.ContainsFunc(ids, p.isDamaged) {
+			return damagedAffected()
+		}
+	}
+	for _, remediation := range v.Remediations {
+		if strings.ContainsRune(remediation.Category, 0) { // it can be the one that names the fix
+			return damagedAffected()
+		}
 	}
 	type listedBinding struct{ productID, reason string }
 	listed := map[listedBinding]bool{}

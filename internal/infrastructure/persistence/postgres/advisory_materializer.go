@@ -1639,6 +1639,18 @@ func joinStoredDocuments(ctx context.Context, tx pgx.Tx, record advisory.Observa
 			return advisory.ObservationRecord{}, fmt.Errorf("decode current observation %s: %w", record.Observation.RecordID, err)
 		}
 	}
+	if incoming := record.Observation.Advisory; incoming.DocumentIncomplete != nil {
+		if err := stored.Advisory.CheckReplacement(incoming); err != nil {
+			return advisory.ObservationRecord{}, err
+		}
+		held, _, err := loadWithheldAdvisory(ctx, tx, record.Observation.SourceID, record.Observation.RecordID)
+		if err != nil {
+			return advisory.ObservationRecord{}, err
+		}
+		if err := held.Advisory.CheckReplacement(incoming); err != nil {
+			return advisory.ObservationRecord{}, err
+		}
+	}
 	if stored.Advisory.BlocksOmission(record.Observation.Advisory, false) {
 		return advisory.ObservationRecord{}, advisory.ErrStaleDocument
 	}
