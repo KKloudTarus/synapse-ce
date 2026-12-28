@@ -294,7 +294,7 @@ func ParseCSAFSnapshot(documents [][]byte) ([]advisory.Advisory, error) {
 func normalizedCSAFCVE(raw string) (string, error) {
 	cve := strings.ToUpper(strings.TrimSpace(raw))
 	if !csafSnapshotCVEPattern.MatchString(cve) {
-		return "", fmt.Errorf("invalid or missing CVE %q", raw)
+		return "", fmt.Errorf("invalid or missing CVE")
 	}
 	return cve, nil
 }
@@ -597,6 +597,7 @@ type csafProducts struct {
 	packages           map[string]csafRPMIdentity
 	resolved           map[csafRel]rpmClassification
 	damaged            map[string]bool // by listed id
+	damagedIdentity    map[string]bool // by product id, shared across relationships
 }
 
 type rpmClassification struct {
@@ -608,7 +609,7 @@ func newCSAFProducts(cpes, purls, names map[string]string, rels map[string]csafR
 	return &csafProducts{
 		cpes: cpes, purls: purls, names: names, rels: rels,
 		byCPE: languageProducts{}, byPURL: languageProducts{},
-		packages: map[string]csafRPMIdentity{}, resolved: map[csafRel]rpmClassification{}, damaged: map[string]bool{},
+		packages: map[string]csafRPMIdentity{}, resolved: map[csafRel]rpmClassification{}, damaged: map[string]bool{}, damagedIdentity: map[string]bool{},
 	}
 }
 

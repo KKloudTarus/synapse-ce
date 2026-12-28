@@ -113,10 +113,11 @@ func damagedAffected() []advisory.AffectedPackage {
 func (p *csafProducts) isDamaged(id string) bool {
 	damaged, known := p.damaged[id]
 	if !known {
-		if rel, ok := p.rels[id]; ok {
-			damaged = strings.ContainsRune(id, 0) || p.hasDamagedIdentity(rel.pkgRef) || p.hasDamagedIdentity(rel.platformRef)
-		} else {
-			damaged = p.hasDamagedIdentity(id)
+		// The CPE lookup precedes RPM resolution and a language PURL can
+		// follow it, even when this id is also a composite product.
+		damaged = p.hasDamagedIdentity(id)
+		if rel, ok := p.rels[id]; ok && !damaged {
+			damaged = p.hasDamagedIdentity(rel.pkgRef) || p.hasDamagedIdentity(rel.platformRef)
 		}
 		p.damaged[id] = damaged
 	}
@@ -134,8 +135,20 @@ func hasDamagedID[T any](products map[string]T) bool {
 }
 
 func (p *csafProducts) hasDamagedIdentity(id string) bool {
+	if len(id) > maxCSAFProductText {
+		return true
+	}
+	if damaged, ok := p.damagedIdentity[id]; ok {
+		return damaged
+	}
+	damaged := p.checkProductText(id)
+	p.damagedIdentity[id] = damaged
+	return damaged
+}
+
+func (p *csafProducts) checkProductText(id string) bool {
 	cpe, purl, name := p.cpes[id], p.purls[id], ""
-	if max(len(id), len(cpe), len(purl)) > maxCSAFProductText {
+	if max(len(cpe), len(purl)) > maxCSAFProductText {
 		return true
 	}
 	if strings.Contains(strings.ToLower(cpe), "redhat") {

@@ -475,7 +475,14 @@ func (m *AdvisoryMaterializer) materializeLocked(tenantID shared.ID, records []a
 			sourceID, recordID := record.Observation.SourceID, record.Observation.RecordID
 			stored := m.observations[recordKey(sourceID, recordID, m.current[sourceID+"\x00"+recordID])]
 			incoming := record.Observation.Advisory
-			if incoming.DocumentOmission && (stored.Observation.Advisory.BlocksOmission(incoming, false) || m.withheld[[2]string{sourceID, recordID}].Advisory.BlocksOmission(incoming, true)) {
+			held := m.withheld[[2]string{sourceID, recordID}].Advisory
+			if err := stored.Observation.Advisory.CheckReplacement(incoming); err != nil {
+				return advisory.MaterializationResult{}, err
+			}
+			if err := held.CheckReplacement(incoming); err != nil {
+				return advisory.MaterializationResult{}, err
+			}
+			if incoming.DocumentOmission && (stored.Observation.Advisory.BlocksOmission(incoming, false) || held.BlocksOmission(incoming, true)) {
 				return advisory.MaterializationResult{}, advisory.ErrStaleDocument
 			}
 			record.Observation = advisory.JoinObservation(stored.Observation, record.Observation)

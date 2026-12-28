@@ -13,11 +13,12 @@ import (
 // CSAFRevisions tracks one source's streaming imports. Keys in the store are
 // case-sensitive, although a CVE has one identity regardless of spelling.
 type CSAFRevisions struct {
-	records  advisory.DocumentRecords
-	pending  map[string]advisory.DocumentRecord // unsigned removals awaiting the current document's writer
-	partial  map[string]map[string][]advisory.DocumentRecord
-	complete map[string]time.Time    // document -> release of the newest complete revision that was read
-	read     map[[2]string]time.Time // document and CVE -> release of the newest revision that was read and lists it
+	additions []pendingAddition
+	records   advisory.DocumentRecords
+	pending   map[string]advisory.DocumentRecord // unsigned removals awaiting the current document's writer
+	partial   map[string]map[string][]advisory.DocumentRecord
+	complete  map[string]time.Time    // document -> release of the newest complete revision that was read
+	read      map[[2]string]time.Time // document and CVE -> release of the newest revision that was read and lists it
 }
 
 // NewCSAFRevisions takes ownership of the source's accepted and withheld
@@ -33,8 +34,32 @@ func NewCSAFRevisions(previous advisory.DocumentRecords) *CSAFRevisions {
 // the omissions returned by Prepare.
 func (r *CSAFRevisions) OmissionRelease(document string) time.Time { return r.complete[document] }
 
+type pendingAddition struct {
+	document string
+	record   advisory.DocumentRecord
+	result   *advisory.IncompleteDocument
+}
+
+// The store can discover a previous contribution under lock even if the
+// initial membership read found none. Only advance a new listing after
+// the writer has processed it, before reading the next document.
+func (r *CSAFRevisions) finishAdditions() {
+	for _, a := range r.additions {
+		if a.result.Refused() {
+			continue
+		}
+		r.partial[a.document][a.record.ID] = []advisory.DocumentRecord{a.record}
+		key := [2]string{a.document, a.record.ID}
+		if a.record.Released.After(r.read[key]) {
+			r.read[key] = a.record.Released
+		}
+	}
+	r.additions = nil
+}
+
 // Records returns the contributions after the revisions that were read.
 func (r *CSAFRevisions) Records() advisory.DocumentRecords {
+	r.finishAdditions()
 	for document, keys := range r.partial {
 		r.records[document] = flattenRecords(keys, func(string, *advisory.DocumentRecord) bool { return true })
 	}
@@ -72,6 +97,7 @@ func (r *CSAFRevisions) Prepare(data []byte, items []advisory.Advisory) (listed 
 // previously known CVE. A later signed omission advances that date so stale
 // listings cannot restore a retracted package after a restart.
 func (r *CSAFRevisions) PrepareRevision(data []byte, items []advisory.Advisory, verified bool) (listed []advisory.Advisory, document string, omitted []string) {
+	r.finishAdditions()
 	r.pending = nil
 	var revision struct {
 		Document        csafDocument `json:"document"`
@@ -129,6 +155,23 @@ func (r *CSAFRevisions) PrepareRevision(data []byte, items []advisory.Advisory, 
 			}
 		}
 	}
+	// Encoded damage in a package URL can become visible only after
+	// parsing. Check the whole list before accepting any replacements.
+	incomplete := map[string]bool{}
+	unsafeProducts := false
+	for _, item := range items {
+		if item.HasUnstorablePackage() {
+			unsafeProducts = true
+		} else if !item.HasUnstorableIdentityOrTitle() {
+			continue
+		}
+		damaged = true
+		if id, err := normalizedCSAFCVE(item.ID); err == nil {
+			incomplete[id] = true
+		} else {
+			unsafeProducts = true // the damaged ID could be any listed CVE
+		}
+	}
 	// Without a publisher, another document can have the same tracking ID.
 	complete := !released.IsZero() && strings.TrimSpace(revision.Document.Publisher.Namespace) != "" &&
 		strings.TrimSpace(revision.Document.Tracking.ID) != "" &&
@@ -142,6 +185,25 @@ func (r *CSAFRevisions) PrepareRevision(data []byte, items []advisory.Advisory, 
 		// advance its release date or prove that another CVE was omitted.
 		if err != nil || item.Document != document || item.HasUnstorableIdentityOrTitle() || item.HasUnstorablePackage() {
 			complete = false
+			listed = append(listed, item)
+			continue
+		}
+		// A listed entry can also remove packages, even when not inert:
+		// one of the entries for the same CVE may have lost its ID or a
+		// product. Deliver the refusal without advancing the stored date.
+		// New valid records have nothing to replace and can still be added.
+		if unsafeProducts || incomplete[id] || damaged && len(item.Affected) == 0 {
+			item.DocumentIncomplete = &advisory.IncompleteDocument{}
+			item.ID = id
+			if stored := keys[id]; len(stored) > 0 {
+				item.ID = stored[0].ID
+			} else if len(item.Affected) > 0 {
+				if outdated || !released.IsZero() && r.read[[2]string{document, id}].After(released) {
+					continue
+				}
+				record := advisory.DocumentRecord{ID: id, Released: released, Verified: verified}
+				r.additions = append(r.additions, pendingAddition{document, record, item.DocumentIncomplete})
+			}
 			listed = append(listed, item)
 			continue
 		}
