@@ -85,7 +85,9 @@ const (
 	// 0.40.0: nested Go modules that require one version keep its content checksum only when they agree on the
 	// source and the checksum. An SBOM cached under 0.39.0 can carry the checksum of the first folder by name.
 	// 0.41.0: a workspace replacement can change the source of a Go module checksum.
-	ownsbomVersion = "ownsbom/0.41.0"
+	// 0.42.0: a mix.lock package is named after its Hex package, not after its OTP application. An SBOM cached
+	// under 0.41.0 can name another package and miss the edges to a renamed one.
+	ownsbomVersion = "ownsbom/0.42.0"
 	// maxManifestBytes caps a single manifest read so a hostile/corrupt repo cannot OOM the scan with an
 	// absurd file. Real manifests are KB–low-MB; exceeding this is malicious or wrong, so it fails loud.
 	maxManifestBytes = 64 << 20

@@ -13,11 +13,13 @@ import (
 
 // hexEntry matches a mix.lock Hex dependency line:
 //
-//	"name": {:hex,:pkg, "1.2.3", "hash", [:mix], [deps...], "hexpm", "hash"},
+//	"app": {:hex, :pkg, "1.2.3", "hash", [:mix], [deps...], "hexpm", "hash"},
 //
-// capturing the package name + the resolved version. A non-Hex dep (`:git` / `:path`) does not match – it
-// carries no Hex package version to catalog – and is skipped.
-var hexEntry = regexp.MustCompile(`^\s*"([^"]+)":\s*\{\s*:hex\s*,\s*:[a-zA-Z0-9_]+\s*,\s*"([^"]+)"`)
+// capturing the Hex package name (group 1) + the resolved version (group 2). The key is the OTP application
+// name, which can differ from the package name (`"uuid": {:hex, :uuid_erl, …}`) and can be the name of
+// another package on Hex, so it is matched but not captured. A non-Hex dep (`:git` / `:path`) does not match –
+// it carries no Hex package version to catalog – and is skipped.
+var hexEntry = regexp.MustCompile(`^\s*"[^"]+":\s*\{\s*:hex\s*,\s*:([a-zA-Z0-9_]+)\s*,\s*"([^"]+)"`)
 
 // hexDepTuple matches a nested dependency tuple inside a mix.lock entry's deps list:
 //
@@ -40,9 +42,10 @@ var (
 
 // Elixir is the owned Elixir/Erlang parser: it reads a mix.lock – the resolved dependency
 // set of a Mix project – into Hex components (pkg:hex/<name>@<version>, OSV ecosystem "Hex"). mix.lock is an
-// Elixir map literal; each Hex entry is `"name": {:hex,:pkg, "version", …}`. Only Hex deps are cataloged (a
-// :git/:path dep has no Hex package version). Vendor-neutral: a bounded line-scan, no third-party Elixir
-// library. mix.lock is flat (no inline prod/dev split), so all deps take the path's base scope.
+// Elixir map literal; each Hex entry is `"app": {:hex, :pkg, "version", …}`, and a component is named after
+// `:pkg`, the name Hex and its advisories use. Only Hex deps are cataloged (a :git/:path dep has no Hex package
+// version). Vendor-neutral: a bounded line-scan, no third-party Elixir library. mix.lock is flat (no inline
+// prod/dev split), so all deps take the path's base scope.
 type Elixir struct{}
 
 // Ecosystem identifies this parser's package ecosystem (the Hex PURL type).
@@ -79,7 +82,7 @@ func (Elixir) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbo
 		p := hexPkg{name: m[1], version: m[2]}
 		for _, dm := range hexDepTuple.FindAllStringSubmatch(line, -1) {
 			name, opts := dm[1], dm[3]
-			if rn := hexRename.FindStringSubmatch(opts); rn != nil { // `hex: :real_package`: the lock keys the component by the real name
+			if rn := hexRename.FindStringSubmatch(opts); rn != nil { // `hex: :real_package`: components are indexed by the real name
 				name = rn[1]
 			}
 			p.reqs = append(p.reqs, hexReq{name: name, rng: dm[2], optional: hexOptionalTrue.MatchString(opts)})
@@ -92,24 +95,30 @@ func (Elixir) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbo
 		return nil, nil, fmt.Errorf("scan mix.lock: %w", err)
 	}
 
-	// Pass 2: index by name, emit components + edges. A dep atom that renames its Hex package via [hex: :real]
-	// is resolved by name here; an unresolved dep (a :git/:path dep or a renamed one absent from the lock) is
-	// skipped rather than fabricated.
+	// Pass 2: index by package name, emit components + edges. A dep atom that renames its Hex package via
+	// [hex: :real] is resolved by the real name; an unresolved dep (a :git/:path dep or one absent from the
+	// lock) is skipped rather than fabricated. The lock is keyed by application, so nothing in the format keeps
+	// two entries from naming one package at two versions; such a name resolves to no edge rather than a guess.
+	purlOf := func(p hexPkg) string { return "pkg:hex/" + p.name + "@" + p.version }
 	index := map[string]string{}
 	for _, p := range pkgs {
-		index[p.name] = "pkg:hex/" + p.name + "@" + p.version
+		ref := purlOf(p)
+		if known, ok := index[p.name]; ok && known != ref {
+			ref = "" // ambiguous
+		}
+		index[p.name] = ref
 	}
 	set := newComponentSet()
 	var deps []sbom.Dependency
 	for _, p := range pkgs {
-		ref := index[p.name]
+		ref := purlOf(p)
 		set.add(sbom.Component{Name: p.name, Version: p.version, PURL: ref, Location: in.Path, Scope: baseScope})
 		seen := map[string]bool{ref: true}
 		byTarget := map[string]string{}
 		targetOptional := map[string]bool{}
 		for _, r := range p.reqs {
-			t, ok := index[r.name]
-			if !ok || seen[t] {
+			t := index[r.name]
+			if t == "" || seen[t] {
 				continue
 			}
 			seen[t] = true
