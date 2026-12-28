@@ -336,6 +336,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   source now comes first.
 - **A vulnerability sync no longer asks for a review of a revision that was replaced (#2679).** A CSAF revision that was
   refused and then replaced by a later one in the same sync kept the run at `partial`. It now counts as unchanged.
+- **An API-managed CSAF source reports Red Hat platforms that it cannot read (#2683).** The packages of such a platform
+  are not in the catalog, but the sync run ended as `succeeded`. The run now counts each platform as skipped, names the
+  ones with the most packages, and ends as `partial`. An authoritative snapshot is still published.
 - **An API-managed CSAF source reports vulnerabilities without a CVE (#2672).** The run counts them as skipped and ends
   as `partial`. Before, it ended as `succeeded` without a trace of them.
 - **A hardware platform in a CSAF document is no longer read as a RHEL release (#2671).** The coverage warning

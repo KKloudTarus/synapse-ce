@@ -2,6 +2,8 @@ package ownadvisory
 
 import (
 	"container/heap"
+	"crypto/sha256"
+	"encoding/hex"
 	"sort"
 	"strings"
 )
@@ -144,7 +146,25 @@ const (
 const (
 	maxCSAFCoverageEntries        = 256
 	maxCSAFCoverageBindingsPerKey = 1024
+	// maxCSAFCoverageText bounds each id and CPE, since a report lives as long as the run that merges it.
+	maxCSAFCoverageText = 256
 )
+
+// Omit embedded URLs before shortening. Userinfo, paths and queries may
+// contain credentials. A digest of the original keeps keys distinct after
+// either redaction or truncation. Merging a bounded key leaves it unchanged.
+func boundedCoverageText(text string) string {
+	clean := text
+	if strings.Contains(text, "://") {
+		clean = "[URL redacted]"
+	}
+	if len(text) <= maxCSAFCoverageText && clean == text {
+		return text
+	}
+	digest := sha256.Sum256([]byte(text))
+	suffix := "...sha256:" + hex.EncodeToString(digest[:])
+	return strings.ToValidUTF8(clean[:min(len(clean), maxCSAFCoverageText-len(suffix))], "") + suffix
+}
 
 // CSAFCoverage accounts for the Red Hat package bindings that a vulnerability of a CSAF input lists as affected
 // or fixed, but that the parser could not turn into a matchable (ecosystem, package) association. Bindings to
@@ -169,6 +189,14 @@ type CSAFUnresolvedPlatform struct {
 	Reason      string // one of the CSAFReason* constants
 	Bindings    int    // distinct composite product ids, capped at maxCSAFCoverageBindingsPerKey (the smallest ids)
 	AtBound     bool   // Bindings reached the cap; the true count may be larger
+}
+
+// SampleLabel also bounds platform names from reports assembled outside the parser.
+func (p CSAFUnresolvedPlatform) SampleLabel() string {
+	if p.PlatformCPE != "" {
+		return boundedCoverageText(p.PlatformCPE)
+	}
+	return boundedCoverageText(p.PlatformID)
 }
 
 type csafCoverageKey struct {
@@ -241,7 +269,8 @@ func (c *CSAFCoverage) record(platformID, platformCPE, reason, binding string) {
 	if c.index == nil {
 		c.index = map[csafCoverageKey]*csafCoverageEntry{}
 	}
-	key := csafCoverageKey{platformID: platformID, platformCPE: platformCPE, reason: reason}
+	key := csafCoverageKey{platformID: boundedCoverageText(platformID), platformCPE: boundedCoverageText(platformCPE), reason: reason}
+	binding = boundedCoverageText(binding)
 	entry, found := c.index[key]
 	if !found {
 		if len(c.index) >= maxCSAFCoverageEntries {
@@ -293,6 +322,13 @@ func (c *CSAFCoverage) Merge(other CSAFCoverage) {
 	}
 	sort.Slice(keys, func(i, j int) bool { return keys[i].before(keys[j]) })
 	for _, key := range keys {
+		if _, found := c.index[key]; !found && len(c.index) >= maxCSAFCoverageEntries {
+			if largest, ok := c.largestKey(); ok && !key.before(largest) {
+				// Neither this key nor one after it can enter.
+				c.EntriesTruncated = true
+				break
+			}
+		}
 		entry := other.index[key]
 		ids := make([]string, 0, len(entry.bindings))
 		for id := range entry.bindings {

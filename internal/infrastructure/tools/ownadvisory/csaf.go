@@ -42,20 +42,20 @@ func ParseCSAFWithCoverage(data []byte) ([]advisory.Advisory, CSAFCoverage, erro
 	return advisories, coverage, err
 }
 
-// ParseCSAFCounted is ParseCSAF plus the number of vulnerabilities that it leaves out because they have no CVE.
-func ParseCSAFCounted(data []byte) (advisories []advisory.Advisory, withoutCVE int, err error) {
-	advisories, _, withoutCVE, err = parseCSAFDocument(data, false)
-	return advisories, withoutCVE, err
+// ParseCSAFCounted is ParseCSAFWithCoverage plus the number of vulnerabilities that it leaves out because they have no
+// CVE.
+func ParseCSAFCounted(data []byte) (advisories []advisory.Advisory, coverage CSAFCoverage, withoutCVE int, err error) {
+	return parseCSAFDocument(data, false)
 }
 
-// parseCSAF keeps unbounded Red Hat RPM product status scoped to a complete source snapshot. A streaming
-// document is not evidence that a later document will not close that range, so it must not emit one.
 func parseCSAF(data []byte, allowUnboundedRPM bool) ([]advisory.Advisory, error) {
 	advisories, _, _, err := parseCSAFDocument(data, allowUnboundedRPM)
 	return advisories, err
 }
 
-// parseCSAFDocument also returns how many vulnerabilities it left out because they have no CVE.
+// parseCSAFDocument also returns how many vulnerabilities it left out because they have no CVE. It keeps unbounded Red
+// Hat RPM product status scoped to a complete source snapshot. A streaming document is not evidence that a later
+// document will not close that range, so it must not emit one.
 func parseCSAFDocument(data []byte, allowUnboundedRPM bool) (out []advisory.Advisory, coverage CSAFCoverage, withoutCVE int, err error) {
 	if len(data) > maxAdvisoryBytes {
 		// Self-protect even when called directly: the exported parser invites callers that bypass the feed's
@@ -225,47 +225,56 @@ var csafSnapshotCVEPattern = regexp.MustCompile(`^CVE-[0-9]{4}-[0-9]{4,}$`)
 // discarded. A complete snapshot can safely retain Red Hat's
 // unbounded binary VEX ranges; a single streaming document cannot.
 func ParseCSAFSnapshot(documents [][]byte) ([]advisory.Advisory, error) {
+	advisories, _, err := ParseCSAFSnapshotWithCoverage(documents)
+	return advisories, err
+}
+
+// ParseCSAFSnapshotWithCoverage is ParseCSAFSnapshot plus the Red Hat package bindings that no document could
+// associate, see CSAFCoverage.
+func ParseCSAFSnapshotWithCoverage(documents [][]byte) ([]advisory.Advisory, CSAFCoverage, error) {
+	var coverage CSAFCoverage
 	if len(documents) == 0 {
-		return nil, fmt.Errorf("%w: CSAF snapshot is empty", shared.ErrValidation)
+		return nil, coverage, fmt.Errorf("%w: CSAF snapshot is empty", shared.ErrValidation)
 	}
 	byCVE := make(map[string][]advisory.Advisory)
 	for documentIndex, data := range documents {
 		if len(data) > maxAdvisoryBytes {
-			return nil, fmt.Errorf("%w: CSAF snapshot document %d exceeds %d bytes", shared.ErrValidation, documentIndex+1, maxAdvisoryBytes)
+			return nil, coverage, fmt.Errorf("%w: CSAF snapshot document %d exceeds %d bytes", shared.ErrValidation, documentIndex+1, maxAdvisoryBytes)
 		}
 		var raw map[string]json.RawMessage
 		if err := json.Unmarshal(data, &raw); err != nil || raw == nil {
-			return nil, fmt.Errorf("%w: parse CSAF snapshot document %d", shared.ErrValidation, documentIndex+1)
+			return nil, coverage, fmt.Errorf("%w: parse CSAF snapshot document %d", shared.ErrValidation, documentIndex+1)
 		}
 		vulnerabilities, hasVulnerabilities := raw["vulnerabilities"]
 		if !hasVulnerabilities || strings.TrimSpace(string(vulnerabilities)) == "null" {
-			return nil, fmt.Errorf("%w: CSAF snapshot document %d has no vulnerabilities array", shared.ErrValidation, documentIndex+1)
+			return nil, coverage, fmt.Errorf("%w: CSAF snapshot document %d has no vulnerabilities array", shared.ErrValidation, documentIndex+1)
 		}
 		var doc csafDoc
 		if _, err := unmarshalCSAF(data, &doc); err != nil {
-			return nil, fmt.Errorf("%w: parse CSAF snapshot document %d: %v", shared.ErrValidation, documentIndex+1, err)
+			return nil, coverage, fmt.Errorf("%w: parse CSAF snapshot document %d: %v", shared.ErrValidation, documentIndex+1, err)
 		}
 		for vulnerabilityIndex, vulnerability := range doc.Vulnerabilities {
 			if _, err := normalizedCSAFCVE(vulnerability.CVE); err != nil {
-				return nil, fmt.Errorf("%w: CSAF snapshot document %d vulnerability %d: %v", shared.ErrValidation, documentIndex+1, vulnerabilityIndex+1, err)
+				return nil, coverage, fmt.Errorf("%w: CSAF snapshot document %d vulnerability %d: %v", shared.ErrValidation, documentIndex+1, vulnerabilityIndex+1, err)
 			}
 		}
 
-		parsed, err := parseCSAF(data, true)
+		parsed, unresolved, _, err := parseCSAFDocument(data, true)
 		if err != nil {
-			return nil, fmt.Errorf("parse CSAF snapshot document %d: %w", documentIndex+1, err)
+			return nil, coverage, fmt.Errorf("parse CSAF snapshot document %d: %w", documentIndex+1, err)
 		}
 		if len(parsed) != len(doc.Vulnerabilities) {
-			return nil, fmt.Errorf("%w: CSAF snapshot document %d could not represent every vulnerability", shared.ErrValidation, documentIndex+1)
+			return nil, coverage, fmt.Errorf("%w: CSAF snapshot document %d could not represent every vulnerability", shared.ErrValidation, documentIndex+1)
 		}
+		coverage.Merge(unresolved)
 		for _, advisoryRecord := range parsed {
 			cve, err := normalizedCSAFCVE(advisoryRecord.ID)
 			if err != nil {
-				return nil, fmt.Errorf("%w: CSAF snapshot document %d: %v", shared.ErrValidation, documentIndex+1, err)
+				return nil, coverage, fmt.Errorf("%w: CSAF snapshot document %d: %v", shared.ErrValidation, documentIndex+1, err)
 			}
 			// Validate before projecting the sole CVE and discarding aliases.
 			if advisoryRecord.HasUnstorableIdentityOrTitle() || advisoryRecord.HasUnstorablePackage() {
-				return nil, fmt.Errorf("%w: CSAF snapshot document %d: %w", shared.ErrValidation, documentIndex+1, advisory.ErrUnstorableText)
+				return nil, coverage, fmt.Errorf("%w: CSAF snapshot document %d: %w", shared.ErrValidation, documentIndex+1, advisory.ErrUnstorableText)
 			}
 			advisoryRecord.ID = cve
 			advisoryRecord.Aliases = nil
@@ -274,7 +283,7 @@ func ParseCSAFSnapshot(documents [][]byte) ([]advisory.Advisory, error) {
 			if repeated < 0 {
 				byCVE[cve] = append(byCVE[cve], advisoryRecord)
 			} else if !reflect.DeepEqual(byCVE[cve][repeated], advisoryRecord) {
-				return nil, fmt.Errorf("%w: conflicting CSAF snapshot records for %s", shared.ErrValidation, cve)
+				return nil, coverage, fmt.Errorf("%w: conflicting CSAF snapshot records for %s", shared.ErrValidation, cve)
 			}
 		}
 	}
@@ -288,7 +297,7 @@ func ParseCSAFSnapshot(documents [][]byte) ([]advisory.Advisory, error) {
 	for _, cve := range cves {
 		out = append(out, advisory.JoinAll(byCVE[cve]))
 	}
-	return out, nil
+	return out, coverage, nil
 }
 
 func normalizedCSAFCVE(raw string) (string, error) {

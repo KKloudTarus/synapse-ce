@@ -38,7 +38,7 @@ func TestCSAFInvalidTextInRecord(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			data := strings.Replace(base, tc.from, tc.to, 1)
-			items, _, err := ParseCSAFCounted([]byte(data))
+			items, _, _, err := ParseCSAFCounted([]byte(data))
 			if err != nil || len(items) != 1 || len(items[0].Affected) == 0 {
 				t.Fatalf("parse: %v count %d", err, len(items))
 			}
@@ -221,7 +221,7 @@ func TestCSAFDamagedProductRefusesItsEntry(t *testing.T) {
 		"platform name":        {build(rpm, cpe, "", "os:rpm", component, "RHEL 9.\xff", "fixed"), true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			items, withoutCVE, err := ParseCSAFCounted([]byte(test.data))
+			items, _, withoutCVE, err := ParseCSAFCounted([]byte(test.data))
 			if err != nil || withoutCVE != 0 || len(items) != 1 {
 				t.Fatalf("%d items, %d without a CVE, err = %v", len(items), withoutCVE, err)
 			}
@@ -283,7 +283,7 @@ func TestCSAFDamagedByteIsNeverSilent(t *testing.T) {
 	}
 	// read returns the records that are stored and the CVEs that are refused. A nil map stands for a refused document.
 	read := func(data []byte) (records map[string]stored, refused, omitted []string) {
-		items, _, err := ParseCSAFCounted(data)
+		items, _, _, err := ParseCSAFCounted(data)
 		if err != nil {
 			return nil, nil, nil
 		}
