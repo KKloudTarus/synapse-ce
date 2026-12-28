@@ -150,15 +150,20 @@ const (
 	maxCSAFCoverageText = 256
 )
 
-// boundedCoverageText keeps a short text as it is. A longer one becomes a prefix and a digest of the whole text, so
-// that distinct texts stay distinct. The result is within the bound, so a merge does not change it again.
+// Omit embedded URLs before shortening. Userinfo, paths and queries may
+// contain credentials. A digest of the original keeps keys distinct after
+// either redaction or truncation. Merging a bounded key leaves it unchanged.
 func boundedCoverageText(text string) string {
-	if len(text) <= maxCSAFCoverageText {
+	clean := text
+	if strings.Contains(text, "://") {
+		clean = "[URL redacted]"
+	}
+	if len(text) <= maxCSAFCoverageText && clean == text {
 		return text
 	}
 	digest := sha256.Sum256([]byte(text))
 	suffix := "...sha256:" + hex.EncodeToString(digest[:])
-	return strings.ToValidUTF8(text[:maxCSAFCoverageText-len(suffix)], "") + suffix
+	return strings.ToValidUTF8(clean[:min(len(clean), maxCSAFCoverageText-len(suffix))], "") + suffix
 }
 
 // CSAFCoverage accounts for the Red Hat package bindings that a vulnerability of a CSAF input lists as affected
@@ -184,6 +189,14 @@ type CSAFUnresolvedPlatform struct {
 	Reason      string // one of the CSAFReason* constants
 	Bindings    int    // distinct composite product ids, capped at maxCSAFCoverageBindingsPerKey (the smallest ids)
 	AtBound     bool   // Bindings reached the cap; the true count may be larger
+}
+
+// SampleLabel also bounds platform names from reports assembled outside the parser.
+func (p CSAFUnresolvedPlatform) SampleLabel() string {
+	if p.PlatformCPE != "" {
+		return boundedCoverageText(p.PlatformCPE)
+	}
+	return boundedCoverageText(p.PlatformID)
 }
 
 type csafCoverageKey struct {
