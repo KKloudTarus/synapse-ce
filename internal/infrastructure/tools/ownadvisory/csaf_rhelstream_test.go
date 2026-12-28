@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/advisory"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
@@ -748,6 +749,59 @@ func TestRHELMajorFromCPEPart(t *testing.T) {
 	} {
 		if major, ok := rhelMajorFromCPE(cpe); ok != want || ok && major != "9" {
 			t.Errorf("rhelMajorFromCPE(%q) = %q, %v", cpe, major, ok)
+		}
+	}
+}
+
+// A report lives as long as the run that merges it, so a hostile id must not stay in it as a whole.
+func TestCSAFCoverageBoundsItsText(t *testing.T) {
+	long := strings.Repeat("é", maxCSAFCoverageText)
+	var report CSAFCoverage
+	for _, end := range []string{"a", "b"} {
+		report.record(long, long+"cpe", CSAFReasonNoPURL, long+end)
+		report.record(long, long+"cpe", CSAFReasonNoPURL, long+end)
+	}
+	report.record(long+"other", "", CSAFReasonNoPURL, "short")
+	report.publish()
+	var merged CSAFCoverage
+	merged.Merge(report)
+	merged.Merge(report)
+	if !reflect.DeepEqual(merged.Unresolved, report.Unresolved) || len(merged.Unresolved) != 2 || merged.BindingCount() != 3 {
+		t.Fatalf("merged %+v, report %+v", merged.Unresolved, report.Unresolved)
+	}
+	for key, entry := range merged.index {
+		for _, text := range append([]string{key.platformID, key.platformCPE}, entry.retained...) {
+			if len(text) > maxCSAFCoverageText || !utf8.ValidString(text) {
+				t.Errorf("%d bytes: %q", len(text), text)
+			}
+		}
+	}
+	if exact := strings.Repeat("a", maxCSAFCoverageText); boundedCoverageText(exact) != exact {
+		t.Error("a text at the bound changed")
+	}
+}
+
+// Merge stops at the first platform that does not fit. That must give what recording the union gives.
+func TestCSAFCoverageMergeAtTheEntryBound(t *testing.T) {
+	record := func(report *CSAFCoverage, prefix string, count int) {
+		for i := range count {
+			report.record(prefix+strconv.Itoa(1000+i), "", CSAFReasonNoPURL, "b1")
+			report.record(prefix+strconv.Itoa(1000+i), "", CSAFReasonNoPURL, "b2")
+		}
+	}
+	for _, prefixes := range [][]string{{"late", "retained"}, {"early", "retained"}, {"early", "late", "retained"}, {"retained"}, {"zz"}} {
+		var merged, other, union CSAFCoverage
+		record(&merged, "retained", maxCSAFCoverageEntries)
+		record(&union, "retained", maxCSAFCoverageEntries)
+		for _, prefix := range prefixes {
+			record(&other, prefix, 3)
+			record(&union, prefix, 3)
+		}
+		other.publish()
+		union.publish()
+		merged.Merge(other)
+		if !reflect.DeepEqual(merged.Unresolved, union.Unresolved) || merged.EntriesTruncated != union.EntriesTruncated {
+			t.Errorf("%v: merged %d entries, truncated=%v, union %d entries, truncated=%v", prefixes, len(merged.Unresolved), merged.EntriesTruncated, len(union.Unresolved), union.EntriesTruncated)
 		}
 	}
 }

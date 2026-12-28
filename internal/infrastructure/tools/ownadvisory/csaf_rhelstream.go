@@ -2,6 +2,8 @@ package ownadvisory
 
 import (
 	"container/heap"
+	"crypto/sha256"
+	"encoding/hex"
 	"sort"
 	"strings"
 )
@@ -144,7 +146,20 @@ const (
 const (
 	maxCSAFCoverageEntries        = 256
 	maxCSAFCoverageBindingsPerKey = 1024
+	// maxCSAFCoverageText bounds each id and CPE, since a report lives as long as the run that merges it.
+	maxCSAFCoverageText = 256
 )
+
+// boundedCoverageText keeps a short text as it is. A longer one becomes a prefix and a digest of the whole text, so
+// that distinct texts stay distinct. The result is within the bound, so a merge does not change it again.
+func boundedCoverageText(text string) string {
+	if len(text) <= maxCSAFCoverageText {
+		return text
+	}
+	digest := sha256.Sum256([]byte(text))
+	suffix := "...sha256:" + hex.EncodeToString(digest[:])
+	return strings.ToValidUTF8(text[:maxCSAFCoverageText-len(suffix)], "") + suffix
+}
 
 // CSAFCoverage accounts for the Red Hat package bindings that a vulnerability of a CSAF input lists as affected
 // or fixed, but that the parser could not turn into a matchable (ecosystem, package) association. Bindings to
@@ -241,7 +256,8 @@ func (c *CSAFCoverage) record(platformID, platformCPE, reason, binding string) {
 	if c.index == nil {
 		c.index = map[csafCoverageKey]*csafCoverageEntry{}
 	}
-	key := csafCoverageKey{platformID: platformID, platformCPE: platformCPE, reason: reason}
+	key := csafCoverageKey{platformID: boundedCoverageText(platformID), platformCPE: boundedCoverageText(platformCPE), reason: reason}
+	binding = boundedCoverageText(binding)
 	entry, found := c.index[key]
 	if !found {
 		if len(c.index) >= maxCSAFCoverageEntries {
@@ -293,6 +309,13 @@ func (c *CSAFCoverage) Merge(other CSAFCoverage) {
 	}
 	sort.Slice(keys, func(i, j int) bool { return keys[i].before(keys[j]) })
 	for _, key := range keys {
+		if _, found := c.index[key]; !found && len(c.index) >= maxCSAFCoverageEntries {
+			if largest, ok := c.largestKey(); ok && !key.before(largest) {
+				// Neither this key nor one after it can enter.
+				c.EntriesTruncated = true
+				break
+			}
+		}
 		entry := other.index[key]
 		ids := make([]string, 0, len(entry.bindings))
 		for id := range entry.bindings {

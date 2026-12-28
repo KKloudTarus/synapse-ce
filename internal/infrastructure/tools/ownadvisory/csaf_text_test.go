@@ -30,7 +30,7 @@ func TestCSAFInvalidTextInRecord(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			data := strings.Replace(base, tc.from, tc.to, 1)
-			items, _, err := ParseCSAFCounted([]byte(data))
+			items, _, _, err := ParseCSAFCounted([]byte(data))
 			if err != nil || len(items) != 1 || len(items[0].Affected) == 0 {
 				t.Fatalf("parse: %v count %d", err, len(items))
 			}
