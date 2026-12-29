@@ -85,16 +85,15 @@ func scriptName(r rune) string {
 	}
 }
 
-// renderingNote states which characters of drawn, the text of the whole PDF, the
-// fonts lack, and which findings have them in the title. It returns "" when there
-// are none. The note is plain Latin text, so it is itself always drawable.
-// hasExports says whether the document is also available as HTML and DOCX.
-func renderingNote(drawn string, findings []finding.Finding, hasExports bool) (string, error) {
-	missing, err := undrawableRunes(drawn)
-	if err != nil || len(missing) == 0 {
-		return "", err
-	}
-	var scripts, shownAs, affected []string
+// Glyph coverage alone cannot detect reversed Hebrew text. gofpdf draws
+// characters in input order, even when the script reads from right to left.
+func containsHebrew(s string) bool {
+	return strings.ContainsFunc(s, func(r rune) bool { return unicode.Is(unicode.Hebrew, r) })
+}
+
+// writeMissingGlyphs describes a nonempty set of missing characters.
+func writeMissingGlyphs(b *strings.Builder, missing []rune) {
+	var scripts, shownAs []string
 	for _, r := range missing {
 		scripts = append(scripts, scriptName(r))
 	}
@@ -105,22 +104,46 @@ func renderingNote(drawn string, findings []finding.Finding, hasExports bool) (s
 	if slices.ContainsFunc(missing, func(r rune) bool { return r > maxPlacedRune }) {
 		shownAs = append(shownAs, `codes such as \U0001f600`)
 	}
-	for _, f := range findings {
-		inTitle, err := undrawableRunes(f.Title)
-		if err != nil {
-			return "", err
-		}
-		if len(inTitle) > 0 {
-			affected = append(affected, f.ID.String())
-		}
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "Rendering note: this PDF cannot draw some characters. The embedded font has no glyphs for %s, so they appear as %s.",
+	fmt.Fprintf(b, " this PDF cannot draw some characters. The embedded font has no glyphs for %s, so they appear as %s.",
 		strings.Join(slices.Compact(scripts), ", "), strings.Join(shownAs, " or "))
 	if shownAs[0] == "empty boxes" {
 		b.WriteString(" The text layer keeps the characters behind the boxes.")
 	}
-	if hasExports && slices.ContainsFunc(missing, func(r rune) bool { return !unicode.IsControl(r) }) {
+}
+
+// renderingNote describes reading order and glyph limitations in the drawn
+// text and identifies affected finding titles. Only reports have other exports.
+func renderingNote(drawn string, findings []finding.Finding, hasExports bool) (string, error) {
+	missing, err := undrawableRunes(drawn)
+	if err != nil {
+		return "", err
+	}
+	hebrew := containsHebrew(drawn)
+	if !hebrew && len(missing) == 0 {
+		return "", nil
+	}
+	var affected []string
+	for _, f := range findings {
+		if strings.TrimSpace(f.ID.String()) == "" {
+			continue
+		}
+		inTitle, err := undrawableRunes(f.Title)
+		if err != nil {
+			return "", err
+		}
+		if len(inTitle) > 0 || containsHebrew(f.Title) {
+			affected = append(affected, f.ID.String())
+		}
+	}
+	var b strings.Builder
+	b.WriteString("Rendering note:")
+	if len(missing) > 0 {
+		writeMissingGlyphs(&b, missing)
+	}
+	if hebrew {
+		b.WriteString(" Hebrew text appears left to right instead of right to left.")
+	}
+	if hasExports && (hebrew || slices.ContainsFunc(missing, func(r rune) bool { return !unicode.IsControl(r) })) {
 		b.WriteString(" The HTML and DOCX exports keep the original text.")
 	}
 	if len(affected) > 0 {

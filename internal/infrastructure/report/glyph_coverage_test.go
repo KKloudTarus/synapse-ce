@@ -58,6 +58,20 @@ func TestRenderingNote(t *testing.T) {
 	}{
 		{name: "fully drawable text adds no note", drawn: vietnamesePDFText + "Отчёт"},
 		{
+			name:     "titles without IDs still warn without listing blank IDs",
+			drawn:    "שלום",
+			findings: []finding.Finding{{Title: "שלום"}, {ID: " ", Title: "שלום"}},
+			want:     "Rendering note: Hebrew text appears left to right instead of right to left. The HTML and DOCX exports keep the original text.",
+		},
+		{
+			name:     "mixed scripts distinguish missing glyphs from reading order",
+			drawn:    "年度 Report שלום Plain",
+			findings: []finding.Finding{{ID: "F-1", Title: "年度"}, {ID: "F-2", Title: "Report שלום"}, {ID: "F-3", Title: "Plain"}},
+			want: "Rendering note: this PDF cannot draw some characters. The embedded font has no glyphs for Chinese characters, so they appear as empty boxes." +
+				" The text layer keeps the characters behind the boxes. Hebrew text appears left to right instead of right to left." +
+				" The HTML and DOCX exports keep the original text. Affected finding titles: F-1, F-2.",
+		},
+		{
 			name:     "scripts and affected findings are named",
 			drawn:    "年度報告書 exposed Plain title セキュリティ",
 			findings: []finding.Finding{{ID: "F-1", Title: "年度報告書 exposed"}, {ID: "F-2", Title: "Plain title"}},
@@ -197,5 +211,42 @@ func TestDocumentArtifactStatesTextItCannotDraw(t *testing.T) {
 	}
 	if strings.Contains(text, "HTML") || strings.Contains(text, "DOCX") {
 		t.Fatalf("a document artifact has no HTML or DOCX export to point to:\n%s", text)
+	}
+}
+
+// #2705: the font has Hebrew glyphs, but gofpdf places them left to right.
+func TestReportWarnsAboutHebrewReadingOrder(t *testing.T) {
+	at := time.Date(2026, 12, 22, 8, 0, 0, 0, time.UTC)
+	eng := &engagement.Engagement{Name: "Script review", Client: "Ledger Lab"}
+	const title = "בדיקת הדוח השנתי"
+	findings := []finding.Finding{{ID: "F-1", Title: title, Severity: shared.SeverityHigh, Status: finding.StatusOpen}}
+	render := func() []byte {
+		pdf, err := NewRenderer().Render(context.Background(), eng, findings, ports.ReportInsight{}, at, "v1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pdf
+	}
+	first := render()
+	if !bytes.Equal(first, render()) {
+		t.Fatal("repeated exports with Hebrew text differ")
+	}
+
+	var words []string
+	for _, run := range pdfPlacedRuns(t, first) {
+		if run.page == 1 {
+			words = append(words, strings.Fields(run.text)...)
+		}
+	}
+	page := strings.Join(words, " ")
+	const warning = "Rendering note: Hebrew text appears left to right instead of right to left."
+	if pos := strings.Index(page, warning); pos < 0 || pos > strings.Index(page, "Engagement summary") {
+		t.Fatalf("missing Hebrew warning before the summary on page one: %s", page)
+	}
+	if !strings.Contains(page, "Affected finding titles: F-1.") || strings.Contains(page, "no glyphs") {
+		t.Fatalf("incorrect rendering note: %s", page)
+	}
+	if strings.Count(page, title) < 2 {
+		t.Fatalf("expected the title in both the summary and the table: %s", page)
 	}
 }
