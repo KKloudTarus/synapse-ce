@@ -79,7 +79,7 @@ func (Enricher) Enrich(ctx context.Context, dir string, doc *sbom.SBOM) ports.SB
 		// the SHARED owned parser for this lockfile (reuse, not a second catalog implementation) and index its
 		// digests by the PURL-aware ComponentID so they can be attached to the generator's components below.
 		if p, ok := checksumLockParsers[name]; ok {
-			if data := read(path); data != nil {
+			if data := readChecksumLock(dir, path, name); data != nil {
 				comps, _, perr := p.Parse(ctx, ownsbom.ParseInput{Dir: filepath.Dir(path), Path: path, Content: data, Root: dir, ChecksumConflicts: conflicts})
 				if perr == nil {
 					if name == "pnpm-lock.yaml" && doc.Source != "ownsbom" {
@@ -258,6 +258,24 @@ func sourcesUsed(gem []sbom.Dependency, maven, gradle []sbom.Component, pnpm map
 		s = append(s, "checksums")
 	}
 	return s
+}
+
+// Mix and Bun can have conflicting declarations in different slots of a
+// single lock. Read the same complete text as the registry, never a prefix.
+func readChecksumLock(dir, path, name string) []byte {
+	if name != "mix.lock" && name != "bun.lock" {
+		return read(path)
+	}
+	rel, err := filepath.Rel(dir, path)
+	if err != nil {
+		return nil
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = root.Close() }()
+	return ownsbom.ReadWorkspaceManifest(root, rel)
 }
 
 func read(path string) []byte {

@@ -38,7 +38,7 @@ func (in ParseInput) readMemberManifest(ctx context.Context, root *os.Root, mani
 	if in.inputs != nil && !in.inputs.unkeyed {
 		in.inputs.unkeyed = !in.inputs.reaches(ctx, in.Dir, filepath.Dir(manifest))
 	}
-	return readWorkspaceManifest(root, manifest)
+	return ReadWorkspaceManifest(root, manifest)
 }
 
 // reaches reports whether the walk that reached dir also reaches its subdirectory member, and false once ctx is
