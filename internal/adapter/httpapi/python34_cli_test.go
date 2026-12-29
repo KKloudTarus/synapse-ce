@@ -83,8 +83,8 @@ func python34Panel(t *testing.T) (string, map[string]pythonMatch) {
 
 func TestPython34Labels(t *testing.T) { python34Panel(t) }
 
-// Compare both outputs to the labels independently. A shared miss, an extra result on
-// any file (including a control), or a duplicate at the right line must fail.
+// CLI and saved Project reports include all three AST outcomes. The direct
+// helper's quality subcommand reports only structural findings.
 func checkPython34(t *testing.T, source string, coverage []codequality.ASTOutcome, got, want map[string]pythonMatch) {
 	t.Helper()
 	expected := []codequality.ASTOutcome{
@@ -95,6 +95,14 @@ func checkPython34(t *testing.T, source string, coverage []codequality.ASTOutcom
 	if !slices.Equal(coverage, expected) {
 		t.Fatalf("%s: incomplete AST coverage: %+v", source, coverage)
 	}
+	t.Logf("%s: %+v", source, coverage)
+	checkPython34Findings(t, source, got, want)
+}
+
+// Score each output independently so a shared miss or an extra result on a
+// control cannot pass. Callers reject duplicates before comparing the maps.
+func checkPython34Findings(t *testing.T, source string, got, want map[string]pythonMatch) {
+	t.Helper()
 	for file, match := range got {
 		if w, ok := want[file]; !ok || match != w {
 			t.Errorf("%s: %s got %+v, expected %+v (positive=%t)", source, file, match, w, ok)
@@ -106,18 +114,46 @@ func checkPython34(t *testing.T, source string, coverage []codequality.ASTOutcom
 		}
 	}
 	if !t.Failed() {
-		t.Logf("%s: %+v; 17 exact matches, 17 clean controls", source, coverage)
+		t.Logf("%s: 17 exact matches, 17 clean controls", source)
 	}
 }
 
-// TestPython34CLI runs the replacement #2107 panel with matching CLI and CGO
-// helper builds. From the repository root, set SYNAPSE_CLI_BIN and SYNAPSE_AST_BIN
+// TestPython34CLI scores CLI SARIF and direct CGO helper output on the same
+// replacement #2107 panel. The confined Project comparison is separate (#2272).
+// From the repository root, set SYNAPSE_CLI_BIN and SYNAPSE_AST_BIN
 // to their absolute paths and run go test ./internal/adapter/httpapi -run '^TestPython34CLI$' -count=1 -v.
 func TestPython34CLI(t *testing.T) {
 	if os.Getenv("SYNAPSE_CLI_BIN") == "" {
 		t.Skip("CLI quality #2107: set SYNAPSE_CLI_BIN and SYNAPSE_AST_BIN")
 	}
-	runPython34CLI(t)
+	root, want := runPython34CLI(t)
+	cmd := exec.CommandContext(t.Context(), os.Getenv("SYNAPSE_AST_BIN"), "quality", root)
+	cmd.Stderr = os.Stderr
+	raw, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("synapse-ast quality: %v", err)
+	}
+	var report struct {
+		Findings []struct {
+			File string
+			pythonMatch
+		}
+		Truncated bool
+	}
+	if err := json.Unmarshal(raw, &report); err != nil {
+		t.Fatalf("decode synapse-ast quality: %v", err)
+	}
+	if report.Truncated {
+		t.Fatal("synapse-ast quality truncated its findings")
+	}
+	got := make(map[string]pythonMatch)
+	for _, f := range report.Findings {
+		if _, exists := got[f.File]; exists {
+			t.Fatalf("multiple synapse-ast findings on %s", f.File)
+		}
+		got[f.File] = f.pythonMatch
+	}
+	checkPython34Findings(t, "synapse-ast quality", got, want)
 }
 
 func runPython34CLI(t *testing.T) (string, map[string]pythonMatch) {
