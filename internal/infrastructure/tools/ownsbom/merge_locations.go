@@ -81,3 +81,31 @@ func (l LockChecksums) Agreed() []sbom.Checksum {
 	}
 	return out
 }
+
+// ChecksumConflicts remembers when slots in one lockfile disagree. Parsers
+// omit those checksums from their components, but the walk must distinguish
+// that omission from a missing digest when another file declares one.
+type ChecksumConflicts map[string]map[string]bool
+
+func (c ChecksumConflicts) record(purl, algorithm string) {
+	if c != nil {
+		if c[purl] == nil {
+			c[purl] = make(map[string]bool)
+		}
+		c[purl][strings.ToUpper(algorithm)] = true
+	}
+}
+
+// Filter keeps the algorithms that no lockfile disputed for this PURL.
+func (c ChecksumConflicts) Filter(purl string, sums []sbom.Checksum) []sbom.Checksum {
+	if len(sums) == 0 || len(c[purl]) == 0 {
+		return sums
+	}
+	var out []sbom.Checksum
+	for _, sum := range sums {
+		if !c[purl][strings.ToUpper(sum.Algorithm)] {
+			out = append(out, sum)
+		}
+	}
+	return out
+}

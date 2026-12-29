@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/KKloudTarus/synapse-ce/internal/domain/advisory"
 	"github.com/KKloudTarus/synapse-ce/internal/domain/shared"
@@ -96,7 +97,7 @@ func TestAdvisoryDispositionBoundsInvalidRecord(t *testing.T) {
 	for _, id := range []string{"CVE-2099-0001", "CVE-2099-0001\x00" + secret, secret, strings.Repeat("x", 20_000), "bad\xffid"} {
 		a := advisory.Advisory{ID: id, Aliases: []string{secret}, Affected: []advisory.AffectedPackage{{Package: secret, FixedVersion: strings.Repeat("x", 20_000)}}}
 		got := advisoryDisposition(a, cause)
-		if len(got) > 256 || strings.ContainsAny(got, "\r\n\x00\xff") || strings.Contains(got, "private") || !strings.Contains(got, "reason=invalid_record") || strings.HasPrefix(id, "CVE-") && !strings.Contains(got, "CVE-2099-0001") {
+		if len(got) > 256 || !utf8.ValidString(got) || strings.ContainsAny(got, "\r\n\x00\uFFFD") || strings.Contains(got, "private") || !strings.Contains(got, "reason=invalid_record") || strings.HasPrefix(id, "CVE-") && !strings.Contains(got, "CVE-2099-0001") {
 			t.Errorf("invalid disposition (%d bytes): %.120q", len(got), got)
 		}
 	}

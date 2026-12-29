@@ -21,19 +21,57 @@ import (
 // match – it carries no Hex package version to catalog – and is skipped.
 var hexEntry = regexp.MustCompile(`^\s*"([^"]+)":\s*\{\s*:hex\s*,\s*:([a-zA-Z0-9_]+)\s*,\s*"([^"]+)"`)
 
-// hexEntryTail extracts what follows the deps list of an entry, the only list in the tuple that a string
-// follows: the repository (group 1) and the outer checksum (group 2). Older versions of Hex wrote neither, or
+// hexEntryTail extracts the repository (group 1) and a literal outer checksum (group 2) after the dependency
+// list. Older versions of Hex wrote neither, or
 // only the repository. hexDepRepo extracts the `repo: "…"` option of a dep tuple. Hex reads a missing repository
 // as hexDefaultRepo in both places; a package of an organization has one like "hexpm:acme".
 //
 // The outer checksum is the SHA-256 of the package archive. The hash after the version is the inner checksum:
 // it covers files inside the archive and matches no file that Hex serves, so it is never reported.
 var (
-	hexEntryTail = regexp.MustCompile(`\]\s*,\s*"([^"]+)"(?:\s*,\s*"([^"]*)")?`)
+	hexEntryTail = regexp.MustCompile(`^\s*"([^"]+)"(?:\s*,\s*"([a-fA-F0-9]{64})"\s*[,}])?`)
 	hexDepRepo   = regexp.MustCompile(`\brepo:\s*"([^"]+)"`)
 )
 
 const hexDefaultRepo = "hexpm"
+
+// Starting after the version, skip the inner checksum, managers and dependencies.
+// Commas inside dependency tuples or strings do not separate entry fields.
+// Stop at this entry's closing brace even when another entry follows on the line.
+func hexTailAfterVersion(rest string) []string {
+	depth, commas := 0, 0
+	quoted := false
+	for i := 0; i < len(rest); i++ {
+		if quoted {
+			switch rest[i] {
+			case '\\':
+				i++
+			case '"':
+				quoted = false
+			}
+			continue
+		}
+		switch rest[i] {
+		case '"':
+			quoted = true
+		case '[', '{':
+			depth++
+		case ']', '}':
+			if depth == 0 {
+				return nil
+			}
+			depth--
+		case ',':
+			if depth == 0 {
+				commas++
+				if commas == 4 {
+					return hexEntryTail.FindStringSubmatch(rest[i+1:])
+				}
+			}
+		}
+	}
+	return nil
+}
 
 // hexDepTuple matches a nested dependency tuple inside a mix.lock entry's deps list:
 //
@@ -108,7 +146,7 @@ func (Elixir) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbo
 			continue
 		}
 		p := hexPkg{app: m[1], name: m[2], version: m[3], repo: hexDefaultRepo}
-		if tail := hexEntryTail.FindStringSubmatch(line); tail != nil {
+		if tail := hexTailAfterVersion(line[len(m[0]):]); tail != nil {
 			p.repo, p.outer = tail[1], tail[2]
 		}
 		for _, dm := range hexDepTuple.FindAllStringSubmatch(line, -1) {
@@ -206,7 +244,13 @@ func (Elixir) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbo
 	}
 	comps := set.components()
 	for i := range comps {
-		comps[i].Checksums = checksums[comps[i].PURL].Agreed()
+		sums := checksums[comps[i].PURL]
+		for algorithm, values := range sums {
+			if len(values) == 0 {
+				in.ChecksumConflicts.record(comps[i].PURL, algorithm)
+			}
+		}
+		comps[i].Checksums = sums.Agreed()
 	}
 	sort.Slice(comps, func(i, j int) bool { return comps[i].PURL < comps[j].PURL }) // deterministic order (mirror swift/dart)
 	sort.SliceStable(deps, func(i, j int) bool { return deps[i].Ref < deps[j].Ref })

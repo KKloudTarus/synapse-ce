@@ -340,3 +340,55 @@ func TestEnrichComparesLockfileDigestsPerPackageAndAlgorithm(t *testing.T) {
 		})
 	}
 }
+
+// One lock has two slots that disagree. A second lock repeating one digest
+// must not turn that conflict into an reported checksum.
+func TestIntraLockConflictSurvivesOtherLockfiles(t *testing.T) {
+	reg, err := ownsbom.DefaultRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, lock := range digestLockfiles() {
+		if lock.manager != "mix" && lock.manager != "bun" {
+			continue
+		}
+		a, b := lock.digests[0], lock.digests[1]
+		var want []sbom.Checksum
+		conflict := lock.files(a)
+		switch lock.manager {
+		case "mix":
+			row := strings.Split(lock.files(b)["mix.lock"], "\n")[1]
+			row = strings.Replace(row, `"jason":`, `"alias":`, 1)
+			conflict["mix.lock"] = strings.Replace(conflict["mix.lock"], "\n}", "\n"+row+"\n}", 1)
+		case "bun":
+			// Disagreement on SHA-512 does not invalidate SHA-1.
+			weak := sha1SRI("shared")
+			want = []sbom.Checksum{{Algorithm: "SHA1", Value: strings.TrimPrefix(weak, "sha1-")}}
+			a += " " + weak
+			conflict["bun.lock"] = strings.Replace(conflict["bun.lock"], `"packages": {`, `"packages": {"alias": ["minimist@1.2.5", "", {}, "`+b+`"], `, 1)
+		}
+		for _, order := range []string{"first", "last"} {
+			t.Run(lock.manager+"/"+order, func(t *testing.T) {
+				one, two := conflict, lock.files(a)
+				if order == "last" {
+					one, two = two, one
+				}
+				root := writeServiceFiles(t, one, two)
+				owned, err := reg.Generate(t.Context(), root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := componentByName(t, owned, lock.name).Checksums; !reflect.DeepEqual(got, want) {
+					t.Errorf("registry got %v, want %v", got, want)
+				}
+				other := &sbom.SBOM{Source: "syft", Components: []sbom.Component{{Name: lock.name, Version: versionOf(lock.purl), PURL: lock.purl}}}
+				for _, doc := range []*sbom.SBOM{owned, other} {
+					New().Enrich(t.Context(), root, doc)
+					if got := componentByName(t, doc, lock.name).Checksums; !reflect.DeepEqual(got, want) {
+						t.Errorf("%s after enrichment got %v, want %v", doc.Source, got, want)
+					}
+				}
+			})
+		}
+	}
+}
