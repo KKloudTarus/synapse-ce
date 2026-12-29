@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/hex"
 	"fmt"
 	"net/url"
 	"path/filepath"
@@ -57,7 +56,7 @@ func (Dart) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.
 			purl := "pkg:pub/" + name + "@" + version + description.qualifiers(source)
 			comp := sbom.Component{Name: name, Version: version, PURL: purl, Location: in.Path, Scope: scope}
 			if source == "hosted" { // only a hosted package declares a package digest
-				comp.Checksums = description.checksums()
+				comp.Checksums = declaredSHA256(description.sha256)
 			}
 			set.add(comp)
 		}
@@ -126,20 +125,6 @@ func (Dart) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.
 // record declared reaches the next one.
 type dartDescription struct {
 	url, revision, path, sha256 string
-}
-
-// dartSHA256Bytes is the size of a SHA-256 digest.
-const dartSHA256Bytes = 32
-
-// checksums returns the SHA-256 a hosted description declares, as lowercase hex. pub writes it as 64
-// hexadecimal characters, quoted or not. A missing, short, long or non-hex value gives no checksum. It is what
-// the lockfile declares and is not checked against the package archive.
-func (d dartDescription) checksums() []sbom.Checksum {
-	raw, err := hex.DecodeString(d.sha256)
-	if err != nil || len(raw) != dartSHA256Bytes {
-		return nil
-	}
-	return []sbom.Checksum{{Algorithm: "SHA256", Value: hex.EncodeToString(raw)}}
 }
 
 func (d dartDescription) qualifiers(source string) string {

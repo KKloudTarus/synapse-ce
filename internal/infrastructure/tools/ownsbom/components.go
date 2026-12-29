@@ -1,6 +1,11 @@
 package ownsbom
 
-import "github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
+import (
+	"crypto/sha256"
+	"encoding/hex"
+
+	"github.com/KKloudTarus/synapse-ce/internal/domain/sbom"
+)
 
 // componentSet accumulates a parser's components, de-duplicating by PURL identity – the same identity the
 // registry's cross-parser second pass keys on (sbom.ComponentID, which is the PURL when one is set). It is
@@ -38,6 +43,17 @@ func (s *componentSet) add(c sbom.Component) {
 
 // components returns the accumulated, de-duplicated components.
 func (s *componentSet) components() []sbom.Component { return s.comps }
+
+// declaredSHA256 returns the SHA-256 that a lockfile declares for a package archive, as lowercase hex. Only 64
+// hexadecimal characters count, the form pub and Hex write: a missing, short, long or non-hex value gives no
+// checksum. It is what the lockfile declares and is not checked against the archive.
+func declaredSHA256(value string) []sbom.Checksum {
+	raw, err := hex.DecodeString(value)
+	if err != nil || len(raw) != sha256.Size {
+		return nil
+	}
+	return []sbom.Checksum{{Algorithm: "SHA256", Value: hex.EncodeToString(raw)}}
+}
 
 // rangesFor builds the per-target requested-range map for one dependency edge from the edge's targets
 // and the parent's target->declared-range index (D3.8), so an edge carries only the ranges for its own

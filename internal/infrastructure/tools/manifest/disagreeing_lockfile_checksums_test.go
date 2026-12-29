@@ -109,6 +109,11 @@ func digestLockfiles() []digestLockfile {
 				}
 				return map[string]string{"Pipfile.lock": `{"_meta":{},"default":{"idna":{"version":"==3.7","hashes":[` + hashes + `]}},"develop":{}}`}
 			}},
+		{manager: "mix", name: "jason", purl: "pkg:hex/jason@1.4.4", digests: hex64, checksum: hexChecksum("SHA256"), enriched: true,
+			files: func(digest string) map[string]string {
+				return map[string]string{"mix.lock": "%{\n  \"jason\": {:hex, :jason, \"1.4.4\", \"" + strings.Repeat("c", 64) +
+					"\", [:mix], [], \"hexpm\"" + when(digest, ", \""+digest+"\"") + "},\n}\n"}
+			}},
 		// Bundler and pub are read by the owned producer only; the enricher reads no digest from them.
 		{manager: "bundler", name: "racc", purl: "pkg:gem/racc@1.7.3", digests: hex64, checksum: hexChecksum("SHA256"),
 			files: func(digest string) map[string]string {

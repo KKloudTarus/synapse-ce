@@ -21,11 +21,15 @@ import (
 // match – it carries no Hex package version to catalog – and is skipped.
 var hexEntry = regexp.MustCompile(`^\s*"([^"]+)":\s*\{\s*:hex\s*,\s*:([a-zA-Z0-9_]+)\s*,\s*"([^"]+)"`)
 
-// hexEntryRepo extracts the repository of an entry: the string right after its deps list, the only list in the
-// tuple that a string follows. hexDepRepo extracts the `repo: "…"` option of a dep tuple. Hex reads a missing
-// repository as hexDefaultRepo in both places; a package of an organization has one like "hexpm:acme".
+// hexEntryTail extracts what follows the deps list of an entry, the only list in the tuple that a string
+// follows: the repository (group 1) and the outer checksum (group 2). Older versions of Hex wrote neither, or
+// only the repository. hexDepRepo extracts the `repo: "…"` option of a dep tuple. Hex reads a missing repository
+// as hexDefaultRepo in both places; a package of an organization has one like "hexpm:acme".
+//
+// The outer checksum is the SHA-256 of the package archive. The hash after the version is the inner checksum:
+// it covers files inside the archive and matches no file that Hex serves, so it is never reported.
 var (
-	hexEntryRepo = regexp.MustCompile(`\]\s*,\s*"([^"]+)"`)
+	hexEntryTail = regexp.MustCompile(`\]\s*,\s*"([^"]+)"(?:\s*,\s*"([^"]*)")?`)
 	hexDepRepo   = regexp.MustCompile(`\brepo:\s*"([^"]+)"`)
 )
 
@@ -50,10 +54,10 @@ var (
 	hexOptionalTrue = regexp.MustCompile(`\boptional:\s*true\b`)
 )
 
-// hexPkg is one Hex entry of a mix.lock.
+// hexPkg is one Hex entry of a mix.lock. outer is its outer checksum as written, or "".
 type hexPkg struct {
-	app, name, version, repo string
-	reqs                     []hexReq
+	app, name, version, repo, outer string
+	reqs                            []hexReq
 }
 
 func (p hexPkg) purl() string { return "pkg:hex/" + p.name + "@" + p.version }
@@ -103,7 +107,10 @@ func (Elixir) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbo
 		if m == nil {
 			continue
 		}
-		p := hexPkg{app: m[1], name: m[2], version: m[3], repo: firstGroup(hexEntryRepo, line, hexDefaultRepo)}
+		p := hexPkg{app: m[1], name: m[2], version: m[3], repo: hexDefaultRepo}
+		if tail := hexEntryTail.FindStringSubmatch(line); tail != nil {
+			p.repo, p.outer = tail[1], tail[2]
+		}
 		for _, dm := range hexDepTuple.FindAllStringSubmatch(line, -1) {
 			app, opts := dm[1], dm[3]
 			p.reqs = append(p.reqs, hexReq{
@@ -130,6 +137,9 @@ func (Elixir) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbo
 	index := make(map[key]string)
 	set := newComponentSet()
 	outgoing := make(map[string][]hexReq)
+	// Two applications, or two repositories, can lock one package version. Its checksum is kept when no two of
+	// those entries disagree.
+	checksums := make(map[string]LockChecksums)
 	for _, p := range pkgs {
 		ref := p.purl()
 		byApp[p.app] = hexTarget{p.name, p.repo, ref}
@@ -141,6 +151,10 @@ func (Elixir) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbo
 		}
 		set.add(sbom.Component{Name: p.name, Version: p.version, PURL: ref, Location: in.Path, Scope: baseScope})
 		outgoing[ref] = append(outgoing[ref], p.reqs...)
+		if checksums[ref] == nil {
+			checksums[ref] = LockChecksums{}
+		}
+		checksums[ref].Add(declaredSHA256(p.outer))
 	}
 	// Multiple application names can refer to one component. Emit its edges once.
 	var deps []sbom.Dependency
@@ -191,6 +205,9 @@ func (Elixir) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbo
 		}
 	}
 	comps := set.components()
+	for i := range comps {
+		comps[i].Checksums = checksums[comps[i].PURL].Agreed()
+	}
 	sort.Slice(comps, func(i, j int) bool { return comps[i].PURL < comps[j].PURL }) // deterministic order (mirror swift/dart)
 	sort.SliceStable(deps, func(i, j int) bool { return deps[i].Ref < deps[j].Ref })
 	return comps, deps, nil
