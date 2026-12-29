@@ -13,7 +13,7 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 )
 
-// Regression for #2704. Inspect the drawn lines, including the first baseline
+// Regressions for #2704 and #2706. Inspect the drawn lines, including the first baseline
 // after each field. PDF coordinates are in points and y increases upwards.
 func TestPDFEngagementFieldsFitTheirRows(t *testing.T) {
 	at := time.Unix(0, 0).UTC()
@@ -33,6 +33,7 @@ func TestPDFEngagementFieldsFitTheirRows(t *testing.T) {
 	for _, tc := range []struct{ label, name, client, url string }{
 		{"short", "Client review", "Acme", "http://dast-fixture.test:8000/"},
 		{"wrapped", strings.Repeat("RegionalLedgerReconciliationCommittee", 6), "The Regional Accounting Office and Document Review Committee of the Middle Atlantic", "http://dast-fixture.test:8000/" + strings.Repeat("publication/register/", 9)},
+		{"multiple pages", strings.Repeat("RegionalLedgerReconciliationCommittee", 180), strings.Repeat("Regional Office ", 1100), "http://dast-fixture.test:8000/" + strings.Repeat("publication/register/", 700)},
 		{"unbroken client", "Client review", strings.Repeat("RegionalLedger", 20), "https://example.test/"},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
@@ -59,6 +60,9 @@ func TestPDFEngagementFieldsFitTheirRows(t *testing.T) {
 				var got strings.Builder
 				for i, r := range lines {
 					got.WriteString(r.text)
+					if r.y > (cfg.Dimensions.Height-cfg.Margins.Top)*ptPerMM-r.size+0.05 || r.y < cfg.Margins.Bottom*ptPerMM-0.05 {
+						t.Fatalf("page %d baseline %.2f pt outside text area: %q", r.page, r.y, r.text)
+					}
 					font.SetFont(reportFontFamily, style, r.size)
 					if end := r.x + font.GetStringWidth(r.text); r.x < left-0.05 || end > edge+0.05 {
 						t.Errorf("%q spans %.2f..%.2f pt outside %.2f..%.2f", r.text, r.x, end, left, edge)
@@ -66,6 +70,9 @@ func TestPDFEngagementFieldsFitTheirRows(t *testing.T) {
 					below := next
 					if i+1 < len(lines) {
 						below = lines[i+1]
+					}
+					if below.page < r.page || below.page > r.page+1 {
+						t.Fatalf("unexpected page break from %d to %d", r.page, below.page)
 					}
 					if gap := r.y - below.y; r.page == below.page && gap < below.size-0.05 {
 						t.Errorf("%q only %.2f pt above %q", r.text, gap, below.text)
@@ -78,7 +85,12 @@ func TestPDFEngagementFieldsFitTheirRows(t *testing.T) {
 			sub, summary := index("Client:"), index("Engagement summary")
 			check(runs[1:sub], runs[sub], tc.name, "B", right)
 			check(runs[sub:summary], runs[summary], "Client: "+tc.client+" · Generated 1970-01-01 00:00 UTC · Synapse v1", "", right)
-			check(runs[summary+1:index("Status:")], runs[index("Authorization window:")], "Client: "+tc.client, "", (left+right)/2)
+			status, window := index("Status:"), index("Authorization window:")
+			if runs[status].page != runs[summary+1].page || runs[status].y != runs[summary+1].y {
+				t.Fatal("status must align with the first client line")
+			}
+			client := slices.Concat(runs[summary+1:status], runs[status+1:window])
+			check(client, runs[window], "Client: "+tc.client, "", (left+right)/2)
 			runs = runs[index("Scope")+1:]
 			end := index("Authorization window:")
 			check(runs[:end], runs[end], "in url "+tc.url+"0 in url "+tc.url+"1 out url "+tc.url+"2", "", right)

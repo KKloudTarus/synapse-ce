@@ -65,23 +65,19 @@ func (Renderer) Render(_ context.Context, eng *engagement.Engagement, findings [
 
 	// Title block.
 	m.AddRow(16, text.NewCol(12, "Security Assessment Report", props.Text{Size: 20, Style: fontstyle.Bold, Align: align.Center}))
-	// Keep the original single-line heights, growing each row to clear wrapped text.
-	name := measure.fitStyle(nonEmpty(eng.Name, "Untitled engagement"), 12, 13, 0, fontstyle.Bold)
-	m.AddRows(withMinHeight(8, text.NewCol(12, name, props.Text{Size: 13, Style: fontstyle.Bold, Align: align.Center, Bottom: 1})))
+	measure.addField(m, nonEmpty(eng.Name, "Untitled engagement"), 12, 8, props.Text{Size: 13, Style: fontstyle.Bold, Align: align.Center})
 	sub := "Generated " + at.Format("2006-01-02 15:04 UTC") + "  ·  Synapse " + version
 	if eng.Client != "" {
 		sub = "Client: " + eng.Client + "  ·  " + sub
 	}
-	m.AddRows(withMinHeight(6, text.NewCol(12, measure.fit(sub, 12, 9), props.Text{Size: 9, Align: align.Center, Color: gray(), Bottom: 1})))
+	measure.addField(m, sub, 12, 6, props.Text{Size: 9, Align: align.Center, Color: gray()})
 	m.placeNote(findings, true)
 
 	// Engagement summary – who the report is for + the testing window, up front so the
 	// deliverable reads as a client report.
 	section(m, "Engagement summary")
-	client := measure.fit("Client: "+nonEmpty(eng.Client, "–"), 6, 9)
-	m.AddRows(withMinHeight(5,
-		text.NewCol(6, client, props.Text{Size: 9, Bottom: 1}),
-		text.NewCol(6, "Status: "+nonEmpty(string(eng.Status), "–"), props.Text{Size: 9, Color: gray()})))
+	measure.addField(m, "Client: "+nonEmpty(eng.Client, "–"), 6, 5, props.Text{Size: 9},
+		text.NewCol(6, "Status: "+nonEmpty(string(eng.Status), "–"), props.Text{Size: 9, Color: gray()}))
 	m.AddRow(5,
 		text.NewCol(6, "Authorization window: "+narrative.AuthorizationWindow(eng), props.Text{Size: 9, Color: gray()}),
 		text.NewCol(6, "Report date: "+at.Format("2006-01-02 15:04 UTC"), props.Text{Size: 9, Color: gray()}))
@@ -163,12 +159,10 @@ func (Renderer) Render(_ context.Context, eng *engagement.Engagement, findings [
 		m.AddRow(5, text.NewCol(12, "  (no in-scope targets recorded)", props.Text{Size: 9, Color: gray()}))
 	}
 	for _, t := range eng.Scope.InScope {
-		target := measure.fit("  in   "+string(t.Kind)+"   "+t.Value, 12, 9)
-		m.AddRows(withMinHeight(5, text.NewCol(12, target, props.Text{Size: 9, Bottom: 1})))
+		measure.addField(m, "  in   "+string(t.Kind)+"   "+t.Value, 12, 5, props.Text{Size: 9})
 	}
 	for _, t := range eng.Scope.OutOfScope {
-		target := measure.fit("  out  "+string(t.Kind)+"   "+t.Value, 12, 9)
-		m.AddRows(withMinHeight(5, text.NewCol(12, target, props.Text{Size: 9, Color: gray(), Bottom: 1})))
+		measure.addField(m, "  out  "+string(t.Kind)+"   "+t.Value, 12, 5, props.Text{Size: 9, Color: gray()})
 	}
 	m.AddRow(5, text.NewCol(12, "Authorization window: "+narrative.AuthorizationWindow(eng), props.Text{Size: 9, Color: gray()}))
 
@@ -417,14 +411,17 @@ func (c *columnMeasurer) fitStyle(s string, cols int, size, inset float64, style
 // at least one rune, so a single glyph wider than the column still advances.
 func (c *columnMeasurer) splitWord(word string, width float64) []string {
 	var pieces []string
-	start := 0
-	for i := 0; i < len(word); {
-		_, n := utf8.DecodeRuneInString(word[i:])
-		if i > start && c.pdf.GetStringWidth(pdfText(word[start:i+n])) > width {
+	// Accumulate glyph units once per rune and convert as gofpdf.GetStringWidth
+	// does, without rescanning every prefix of an unbroken value.
+	_, size := c.pdf.GetFontSize()
+	start, used := 0, 0
+	for i, ch := range word {
+		units := c.pdf.GetStringSymbolWidth(pdfText(string(ch)))
+		if i > start && float64(used+units)*size/1000 > width {
 			pieces = append(pieces, word[start:i])
-			start = i
+			start, used = i, 0
 		}
-		i += n
+		used += units
 	}
 	return append(pieces, word[start:])
 }
@@ -459,26 +456,40 @@ func sectionWithFirstValue(m core.Maroto, title string, cols ...core.Col) {
 	m.AddRows(sectionStart{Row: row.New().Add(cols...), prefix: sectionRows(title)})
 }
 
-func withMinHeight(mm float64, cols ...core.Col) core.Row {
-	return minHeightRow{Row: row.New().Add(cols...), min: mm}
-}
-
-// minHeightRow is an auto row that is never shorter than min millimetres.
-type minHeightRow struct {
-	core.Row
-	min float64
-}
-
-func (r minHeightRow) GetHeight(provider core.Provider, cell *entity.Cell) float64 {
-	return max(r.min, r.Row.GetHeight(provider, cell))
-}
-
-// Keep the provider's cursor in sync with the height Maroto reserved for the row.
-func (r minHeightRow) Render(provider core.Provider, cell entity.Cell) {
-	r.Row.Render(provider, cell)
-	if h := r.Row.GetHeight(provider, &cell); h < r.min {
-		provider.CreateRow(r.min - h)
+// addField lets Maroto break a field across pages. A row is indivisible, so
+// emit a row per line and keep adjacent columns on the first line only.
+func (c *columnMeasurer) addField(m core.Maroto, value string, cols int, singleHeight float64, style props.Text, adjacent ...core.Col) {
+	fitted := c.fitStyle(value, cols, style.Size, 0, style.Style)
+	width := c.content * float64(cols) / 12
+	// Preserve spacing and fixed heights for single-line fields.
+	if c.pdf.GetStringWidth(pdfText(fitted)) <= width {
+		m.AddRows(row.New(singleHeight).Add(text.NewCol(cols, fitted, style)).Add(adjacent...))
+		return
 	}
+
+	var line strings.Builder
+	var used float64
+	space := c.pdf.GetStringWidth(" ")
+	for word := range strings.SplitSeq(fitted, " ") {
+		if word == "" {
+			continue
+		}
+		w := c.pdf.GetStringWidth(pdfText(word))
+		if line.Len() > 0 && used+space+w > width {
+			m.AddRows(row.New().Add(text.NewCol(cols, line.String(), style)).Add(adjacent...))
+			adjacent = nil
+			line.Reset()
+			used = 0
+		}
+		if line.Len() > 0 {
+			line.WriteByte(' ')
+			used += space
+		}
+		line.WriteString(word)
+		used += w
+	}
+	style.Bottom = 1
+	m.AddRows(row.New().Add(text.NewCol(cols, line.String(), style)).Add(adjacent...))
 }
 
 // sectionStart gives Maroto one height to paginate while rendering each row at
