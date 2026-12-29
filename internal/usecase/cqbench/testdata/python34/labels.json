@@ -1,0 +1,240 @@
+[
+  {
+    "file": "dict_radix_positive.py",
+    "rule": "python-duplicate-dict-key",
+    "line": 1,
+    "positive": true,
+    "rationale": "Hexadecimal 10 equals decimal 16."
+  },
+  {
+    "file": "dict_radix_control.py",
+    "rule": "python-duplicate-dict-key",
+    "line": 1,
+    "positive": false,
+    "rationale": "17 differs from hexadecimal 10 by one."
+  },
+  {
+    "file": "dict_large_positive.py",
+    "rule": "python-duplicate-dict-key",
+    "line": 1,
+    "positive": true,
+    "rationale": "Both integers equal 2**53 + 1."
+  },
+  {
+    "file": "dict_large_control.py",
+    "rule": "python-duplicate-dict-key",
+    "line": 1,
+    "positive": false,
+    "rationale": "Python keeps adjacent integers distinct even at 2**53."
+  },
+  {
+    "file": "dict_grouped_positive.py",
+    "rule": "python-duplicate-dict-key",
+    "line": 1,
+    "positive": true,
+    "rationale": "Parentheses preserve the integer value 32."
+  },
+  {
+    "file": "dict_grouped_control.py",
+    "rule": "python-duplicate-dict-key",
+    "line": 1,
+    "positive": false,
+    "rationale": "33 differs from the grouped integer 32."
+  },
+  {
+    "file": "dict_escaped_positive.py",
+    "rule": "python-duplicate-dict-key",
+    "line": 1,
+    "positive": true,
+    "rationale": "The hex escape decodes to a."
+  },
+  {
+    "file": "dict_escaped_control.py",
+    "rule": "python-duplicate-dict-key",
+    "line": 1,
+    "positive": false,
+    "rationale": "The hex escape decodes to a, distinct from b."
+  },
+  {
+    "file": "default_list_positive.py",
+    "rule": "python-mutable-default-argument",
+    "line": 1,
+    "positive": true,
+    "rationale": "The default list is shared across calls."
+  },
+  {
+    "file": "default_list_control.py",
+    "rule": "python-mutable-default-argument",
+    "line": 1,
+    "positive": false,
+    "rationale": "The empty tuple is immutable."
+  },
+  {
+    "file": "default_mapping_positive.py",
+    "rule": "python-mutable-default-argument",
+    "line": 1,
+    "positive": true,
+    "rationale": "The default dictionary is shared across calls."
+  },
+  {
+    "file": "default_mapping_control.py",
+    "rule": "python-mutable-default-argument",
+    "line": 1,
+    "positive": false,
+    "rationale": "None is an immutable sentinel."
+  },
+  {
+    "file": "default_set_positive.py",
+    "rule": "python-mutable-default-argument",
+    "line": 1,
+    "positive": true,
+    "rationale": "The constructor creates a single mutable set at function definition."
+  },
+  {
+    "file": "default_set_control.py",
+    "rule": "python-mutable-default-argument",
+    "line": 1,
+    "positive": false,
+    "rationale": "A frozen set cannot be mutated."
+  },
+  {
+    "file": "none_equal_positive.py",
+    "rule": "python-eq-none",
+    "line": 2,
+    "positive": true,
+    "rationale": "Equality with None can invoke user-defined equality."
+  },
+  {
+    "file": "none_equal_control.py",
+    "rule": "python-eq-none",
+    "line": 2,
+    "positive": false,
+    "rationale": "Identity tests for the None singleton."
+  },
+  {
+    "file": "none_unequal_positive.py",
+    "rule": "python-eq-none",
+    "line": 2,
+    "positive": true,
+    "rationale": "Inequality with None can invoke user-defined inequality."
+  },
+  {
+    "file": "none_unequal_control.py",
+    "rule": "python-eq-none",
+    "line": 2,
+    "positive": false,
+    "rationale": "Negated identity excludes only the None singleton."
+  },
+  {
+    "file": "none_left_positive.py",
+    "rule": "python-eq-none",
+    "line": 2,
+    "positive": true,
+    "rationale": "Reversing equality still allows custom comparison."
+  },
+  {
+    "file": "none_left_control.py",
+    "rule": "python-eq-none",
+    "line": 2,
+    "positive": false,
+    "rationale": "Identity works with the singleton on the left."
+  },
+  {
+    "file": "bool_true_positive.py",
+    "rule": "python-compare-bool-literal",
+    "line": 2,
+    "positive": true,
+    "rationale": "Equality with True repeats the boolean test."
+  },
+  {
+    "file": "bool_true_control.py",
+    "rule": "python-compare-bool-literal",
+    "line": 2,
+    "positive": false,
+    "rationale": "The boolean value already gives the answer."
+  },
+  {
+    "file": "bool_false_positive.py",
+    "rule": "python-compare-bool-literal",
+    "line": 2,
+    "positive": true,
+    "rationale": "Equality to False negates a boolean indirectly."
+  },
+  {
+    "file": "bool_false_control.py",
+    "rule": "python-compare-bool-literal",
+    "line": 2,
+    "positive": false,
+    "rationale": "Logical negation directly inverts the boolean."
+  },
+  {
+    "file": "class_list_positive.py",
+    "rule": "python-mutable-class-attribute",
+    "line": 2,
+    "positive": true,
+    "rationale": "All instances inherit the same mutable list."
+  },
+  {
+    "file": "class_list_control.py",
+    "rule": "python-mutable-class-attribute",
+    "line": 2,
+    "positive": false,
+    "rationale": "Instances can safely share an immutable tuple."
+  },
+  {
+    "file": "class_mapping_positive.py",
+    "rule": "python-mutable-class-attribute",
+    "line": 2,
+    "positive": true,
+    "rationale": "All instances inherit the same mutable dictionary."
+  },
+  {
+    "file": "class_mapping_control.py",
+    "rule": "python-mutable-class-attribute",
+    "line": 2,
+    "positive": false,
+    "rationale": "The sentinel has no mutable entries."
+  },
+  {
+    "file": "class_set_positive.py",
+    "rule": "python-mutable-class-attribute",
+    "line": 2,
+    "positive": true,
+    "rationale": "All instances inherit the same mutable set."
+  },
+  {
+    "file": "class_set_control.py",
+    "rule": "python-mutable-class-attribute",
+    "line": 2,
+    "positive": false,
+    "rationale": "The class stores only the immutable frozen set."
+  },
+  {
+    "file": "except_number_positive.py",
+    "rule": "python-broad-except",
+    "line": 4,
+    "positive": true,
+    "rationale": "Exception also catches unrelated failures during conversion."
+  },
+  {
+    "file": "except_number_control.py",
+    "rule": "python-broad-except",
+    "line": 4,
+    "positive": false,
+    "rationale": "ValueError handles malformed integer text specifically."
+  },
+  {
+    "file": "except_index_positive.py",
+    "rule": "python-broad-except",
+    "line": 4,
+    "positive": true,
+    "rationale": "BaseException also catches interrupts while indexing."
+  },
+  {
+    "file": "except_index_control.py",
+    "rule": "python-broad-except",
+    "line": 4,
+    "positive": false,
+    "rationale": "IndexError handles an empty string specifically."
+  }
+]
