@@ -123,7 +123,7 @@ type lockChecksumParser interface {
 }
 
 // checksumLockParsers maps a lockfile name to the owned parser that extracts its per-artifact integrity, for
-// the ecosystems whose parsers capture Checksums today (npm/pnpm/yarn Subresource Integrity, Cargo + Pipfile
+// the ecosystems whose parsers capture Checksums today (npm/pnpm/yarn Subresource Integrity, Cargo + Python
 // hashes, Composer dist shasum, Hex archive checksums). More slot in here as their owned parsers gain checksum capture.
 var checksumLockParsers = map[string]lockChecksumParser{
 	"package-lock.json": ownsbom.NPM{},
@@ -133,6 +133,7 @@ var checksumLockParsers = map[string]lockChecksumParser{
 	"cargo.lock":        ownsbom.Cargo{},
 	"pipfile.lock":      ownsbom.Pipfile{},
 	"poetry.lock":       ownsbom.Poetry{},
+	"uv.lock":           ownsbom.UV{},
 	"composer.lock":     ownsbom.Composer{},
 	"mix.lock":          ownsbom.Elixir{},
 }
@@ -260,10 +261,10 @@ func sourcesUsed(gem []sbom.Dependency, maven, gradle []sbom.Component, pnpm map
 	return s
 }
 
-// Mix and Bun can have conflicting declarations in different slots of a
+// Mix, Bun and uv can have conflicting declarations in a
 // single lock. Read the same complete text as the registry, never a prefix.
 func readChecksumLock(dir, path, name string) []byte {
-	if name != "mix.lock" && name != "bun.lock" {
+	if name != "mix.lock" && name != "bun.lock" && name != "uv.lock" {
 		return read(path)
 	}
 	rel, err := filepath.Rel(dir, path)

@@ -15,7 +15,7 @@ func TestEnrichReadsCompleteLockChecksums(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, lock := range digestLockfiles() {
-		if lock.manager != "mix" && lock.manager != "bun" {
+		if lock.manager != "mix" && lock.manager != "bun" && lock.manager != "uv" {
 			continue
 		}
 		check := func(t *testing.T, want []sbom.Checksum, services ...map[string]string) {
