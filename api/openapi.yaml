@@ -3127,7 +3127,18 @@ paths:
               schema: {$ref: "#/components/schemas/ProjectDependencyGraph"}
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
-        "404": {$ref: "#/components/responses/NotFound"}
+        "404":
+          description: Project, completed analysis or SBOM unavailable
+          content:
+            application/json:
+              schema:
+                allOf:
+                - {$ref: "#/components/schemas/Error"}
+                - type: object
+                  properties:
+                    analysis_id:
+                      type: string
+                      description: Present only when the latest completed analysis has no SBOM.
         "400": {$ref: "#/components/responses/BadRequest"}
         "500": {$ref: "#/components/responses/InternalServerError"}
 

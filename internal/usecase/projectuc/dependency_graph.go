@@ -74,6 +74,14 @@ type DependencyGraphSummary struct {
 	Edges       int `json:"edges"`
 }
 
+// MissingSBOMError identifies the completed analysis whose result lacks an inventory.
+type MissingSBOMError struct {
+	AnalysisID string
+}
+
+func (*MissingSBOMError) Error() string { return shared.ErrNotFound.Error() }
+func (*MissingSBOMError) Unwrap() error { return shared.ErrNotFound }
+
 // ProjectDependencyGraph returns the latest analysis's dependency graph without exposing the
 // entire cached scan result. Tenant ownership is resolved before the immutable result is read.
 func (s *Service) ProjectDependencyGraph(ctx context.Context, tenantID shared.ID, key string) (DependencyGraph, error) {
@@ -118,15 +126,12 @@ func (s *Service) latestDependencyScan(ctx context.Context, tenantID shared.ID, 
 	if err := json.Unmarshal(latest.Result, &scan); err != nil {
 		return LatestAnalysis{}, scauc.ScanResult{}, fmt.Errorf("decode project dependency graph: %w", err)
 	}
-	if scan.SBOM == nil {
-		return LatestAnalysis{}, scauc.ScanResult{}, shared.ErrNotFound
-	}
 	return latest, scan, nil
 }
 
 func buildProjectDependencyGraph(analysisID string, scan scauc.ScanResult) (DependencyGraph, error) {
 	if scan.SBOM == nil {
-		return DependencyGraph{}, shared.ErrNotFound
+		return DependencyGraph{}, &MissingSBOMError{AnalysisID: analysisID}
 	}
 	if len(scan.SBOM.Components) > maxProjectDependencyNodes {
 		return DependencyGraph{}, fmt.Errorf("%w: dependency graph has %d components; maximum is %d", shared.ErrValidation, len(scan.SBOM.Components), maxProjectDependencyNodes)

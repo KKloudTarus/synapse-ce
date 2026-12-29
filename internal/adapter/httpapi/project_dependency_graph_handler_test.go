@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -53,6 +54,34 @@ func TestProjectDependencyGraphHandler(t *testing.T) {
 	}
 	if got := rec.Header().Get("Cache-Control"); got != "private, no-cache" {
 		t.Fatalf("cache-control=%q", got)
+	}
+}
+
+func TestProjectDependencyGraphErrors(t *testing.T) {
+	for _, tc := range []struct {
+		err              error
+		status           int
+		code, analysisID string
+	}{
+		{&projectuc.MissingSBOMError{AnalysisID: "analysis-1"}, 404, "not_found", "analysis-1"},
+		{shared.ErrNotFound, 404, "not_found", ""},
+		{shared.ErrForbidden, 403, "permission_denied", ""},
+	} {
+		rt := &Router{log: discardLog(), projects: &dependencyGraphServiceStub{graphErr: tc.err}}
+		rec := httptest.NewRecorder()
+		rec.Header().Set("X-Request-ID", "request-1")
+		rt.projectDependencyGraph(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+		var body map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Code != tc.status || body["error"] != tc.err.Error() || body["code"] != tc.code || body["request_id"] != "request-1" || body["retryable"] != false {
+			t.Fatalf("status=%d body=%s", rec.Code, rec.Body)
+		}
+		id, present := body["analysis_id"]
+		if present != (tc.analysisID != "") || (present && (id != tc.analysisID || rec.Header().Get("Cache-Control") != "private, no-cache")) {
+			t.Fatalf("headers=%v body=%s", rec.Header(), rec.Body)
+		}
 	}
 }
 

@@ -1,6 +1,7 @@
 package projectuc
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -11,6 +12,26 @@ import (
 	"github.com/KKloudTarus/synapse-ce/internal/usecase/ports"
 	scauc "github.com/KKloudTarus/synapse-ce/internal/usecase/sca"
 )
+
+func TestProjectDependencyGraphIdentifiesOnlyAnAuthorizedAnalysisWithoutSBOM(t *testing.T) {
+	ctx := context.Background()
+	svc, _, _, _ := newImportService(t)
+	var missing *MissingSBOMError
+	if _, err := svc.ProjectDependencyGraph(ctx, "tenant", "project"); !errors.Is(err, shared.ErrNotFound) || errors.As(err, &missing) {
+		t.Fatalf("unanalysed project: %v", err)
+	}
+	analysis, err := svc.ImportAnalysis(ctx, "tenant", "project", ImportAnalysisInput{Actor: "ci-bot", Result: pipelineResult()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ProjectDependencyGraph(ctx, "other", "project"); !errors.Is(err, shared.ErrNotFound) || errors.As(err, &missing) {
+		t.Fatalf("other tenant: %v", err)
+	}
+	_, err = svc.ProjectDependencyGraph(ctx, "tenant", "project")
+	if !errors.Is(err, shared.ErrNotFound) || !errors.As(err, &missing) || missing.AnalysisID != analysis.ID {
+		t.Fatalf("expected missing SBOM for %s, got %#v", analysis.ID, err)
+	}
+}
 
 func TestBuildProjectDependencyGraphProjectsRiskAndDepth(t *testing.T) {
 	root := component("app", "1.0.0", "pkg:generic/app@1.0.0", sbom.ScopeProduction)
