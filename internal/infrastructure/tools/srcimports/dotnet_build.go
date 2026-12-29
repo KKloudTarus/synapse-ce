@@ -1210,6 +1210,19 @@ func (b *msbuildReader) glob(p string) *regexp.Regexp {
 	if !b.spend(1 + len(p)/2) {
 		return nil
 	}
+	// Adjacent recursive directory wildcards name the same paths as one. Keeping
+	// each optional directory group makes matching long paths needlessly costly.
+	if strings.Contains(p, "**/**") {
+		parts := strings.Split(p, "/")
+		kept := parts[:0]
+		for _, part := range parts {
+			if part == "**" && len(kept) > 0 && kept[len(kept)-1] == "**" {
+				continue
+			}
+			kept = append(kept, part)
+		}
+		p = strings.Join(kept, "/")
+	}
 	expression := regexp.QuoteMeta(p)
 	expression = strings.NewReplacer(`\*\*/`, `(?:.*/)?`, `\*\*`, `.*`, `\*\.\*`, `[^/]*`, `\*`, `[^/]*`, `\?`, `[^/]`).Replace(expression)
 	pattern, err := regexp.Compile(`^` + expression + `$`)
