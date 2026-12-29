@@ -134,7 +134,7 @@ func writeScanCompletionSummary(w io.Writer, res *scauc.ScanResult) {
 	if len(excluded) > 0 {
 		_, _ = fmt.Fprintf(w, "synapse-cli:   excluded from this scan: %s\n", strings.Join(excluded, ", "))
 	}
-	for _, warning := range res.SourceWarnings {
+	for _, warning := range reportWarnings(res) {
 		_, _ = fmt.Fprintf(w, "synapse-cli: warning: %s\n", warning)
 	}
 	for _, note := range resultLimitNotes(res) {
@@ -165,6 +165,22 @@ func writeSBOMCoverageDiagnostic(w io.Writer, res *scauc.ScanResult) {
 			_, _ = fmt.Fprintf(w, "synapse-cli: warning: %s\n", warning)
 		}
 	}
+}
+
+// reportWarnings fills in incomplete accounting when a saved result lacks the corresponding
+// source warning. Keep the stored result intact so rendering cannot change later exports.
+func reportWarnings(res *scauc.ScanResult) []string {
+	warnings := slices.Clip(res.SourceWarnings)
+	for _, row := range res.ResultAccounting {
+		if row.Complete {
+			continue
+		}
+		warning := resultAccountingLabel(row.Engine) + " " + row.Summary()
+		if !slices.Contains(warnings, warning) {
+			warnings = append(warnings, warning)
+		}
+	}
+	return warnings
 }
 
 // resultLimitNotes returns one line for each capped engine whose result is complete but reached its

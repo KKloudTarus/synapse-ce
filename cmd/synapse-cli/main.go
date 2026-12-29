@@ -2788,7 +2788,7 @@ func printReport(target string, res *scauc.ScanResult, pinned bool) {
 	if res.UnfixedSuppressed > 0 {
 		fmt.Printf("  ! %d detected vulnerabilities have NO upstream fix and were suppressed by --ignore-unfixed\n", res.UnfixedSuppressed)
 	}
-	for _, w := range res.SourceWarnings {
+	for _, w := range reportWarnings(res) {
 		fmt.Printf("  ! %s\n", w)
 	}
 	writeIaCUnprocessedInputs(os.Stdout, res.IaCUnprocessedInputs, res.EngineOutcomes)
