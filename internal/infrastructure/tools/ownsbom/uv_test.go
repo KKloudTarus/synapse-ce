@@ -785,3 +785,60 @@ docs = [{ name = "c" }]
 		})
 	}
 }
+
+func TestUVTripleQuotedArtifactURLs(t *testing.T) {
+	digest := strings.Repeat("b", 64)
+	decoy := strings.Repeat("a", 64)
+	for name, url := range map[string]string{
+		"basic":                   `"""x"y"""`,
+		"literal":                 `'''x'y'''`,
+		"embedded assignment":     `"""x", hash = "sha256:` + decoy + `", ]#"""`,
+		"escaped quote":           `"""x\"""y""""`,
+		"trailing literal quotes": `'''x'y'''''`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			lock := `[[package]]
+name = "idna"
+version = "3.7"
+source = { registry = "https://example.org" }
+sdist = { url = ` + url + `, hash = "sha256:` + digest + `" }
+`
+			comps, _ := parseUVTest(t, "uv.lock", lock)
+			want := []sbom.Checksum{{Algorithm: "SHA256", Value: digest}}
+			if len(comps) != 1 || !reflect.DeepEqual(comps[0].Checksums, want) {
+				t.Fatalf("want only the artifact hash, got %+v", comps)
+			}
+		})
+	}
+}
+
+func TestUVWheelArrayEndsBeforeDependencyAssignment(t *testing.T) {
+	digest := strings.Repeat("b", 64)
+	for name, closeArray := range map[string]string{"complete": "]", "unterminated": ""} {
+		t.Run(name, func(t *testing.T) {
+			lock := `[[package]]
+name = "a"
+version = "1"
+source = { registry = "https://example.org" }
+wheels = [
+    # dependencies = []
+    { url = """x"y""", hash = "sha256:` + digest + `" },
+` + closeArray + `
+dependencies = [
+    { name = "b" },
+]
+[[package]]
+name = "b"
+version = "1"
+source = { registry = "https://example.org" }
+`
+			comps, deps := parseUVTest(t, "uv.lock", lock)
+			if len(deps) != 1 || deps[0].Ref != "pkg:pypi/a@1" || !reflect.DeepEqual(deps[0].DependsOn, []string{"pkg:pypi/b@1"}) {
+				t.Errorf("want a -> b, got %+v", deps)
+			}
+			if len(comps) != 2 || !reflect.DeepEqual(comps[0].Checksums, []sbom.Checksum{{Algorithm: "SHA256", Value: digest}}) {
+				t.Errorf("want both packages and a wheel checksum on a, got %+v", comps)
+			}
+		})
+	}
+}

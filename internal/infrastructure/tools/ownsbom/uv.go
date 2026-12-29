@@ -63,6 +63,15 @@ func uvTOMLAssignment(line string) (key string, value string, ok bool) {
 	return key, value, true
 }
 
+func uvBareKey(key string) bool {
+	for _, c := range key {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return key != ""
+}
+
 func uvRegistrySource(value string) bool {
 	value = strings.TrimSpace(value)
 
@@ -122,34 +131,52 @@ func uvDependencyNames(arrayText string) []string {
 	return names
 }
 
+// uvStringEnd returns the closing quote's index or len(text) for an
+// unfinished string. In triple-quoted TOML, one or two raw quotes are
+// content, even immediately before the three closing quotes.
+func uvStringEnd(text string, start int) int {
+	quote := text[start]
+	i := start + 1
+	triple := i+1 < len(text) && text[i] == quote && text[i+1] == quote
+	if triple {
+		i += 2
+	}
+	for ; i < len(text); i++ {
+		if quote == '"' && text[i] == '\\' {
+			i++
+			continue
+		}
+		if text[i] != quote {
+			continue
+		}
+		if !triple {
+			return i
+		}
+		run := 1
+		for run < 5 && i+run < len(text) && text[i+run] == quote {
+			run++
+		}
+		i += run - 1
+		if run >= 3 {
+			return i
+		}
+	}
+	return len(text)
+}
+
 // uvStructure visits delimiters outside quoted strings and comments. uv emits each
 // artifact as one inline table, even when the wheels array spans several lines.
 func uvStructure(text string) iter.Seq2[int, byte] {
 	return func(yield func(int, byte) bool) {
-		var inBasic, inLiteral bool
 		for i := 0; i < len(text); i++ {
 			c := text[i]
 			switch {
-			case inBasic:
-				if c == '\\' {
-					i++
-					continue
-				}
-				if c == '"' {
-					inBasic = false
-				}
-			case inLiteral:
-				if c == '\'' {
-					inLiteral = false
-				}
 			case c == '#':
 				for i < len(text) && text[i] != '\n' {
 					i++
 				}
-			case c == '"':
-				inBasic = true
-			case c == '\'':
-				inLiteral = true
+			case c == '"' || c == '\'':
+				i = uvStringEnd(text, i)
 			case c == '[' || c == ']' || c == '{' || c == '}' || c == ',':
 				if !yield(i, c) {
 					return
@@ -302,12 +329,17 @@ func (UV) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.De
 			}
 
 		case inPackage:
-			if wheelBrackets > 0 {
-				cur.hashes = uvArtifactHashes(line, cur.hashes)
-				wheelBrackets += uvNetBrackets(line)
-				continue
-			}
 			key, value, ok := uvTOMLAssignment(line)
+			if wheelBrackets > 0 {
+				// Only inline tables, separators and comments continue the
+				// array. A package assignment means the closing ] was lost.
+				if !ok || !uvBareKey(key) {
+					cur.hashes = uvArtifactHashes(line, cur.hashes)
+					wheelBrackets += uvNetBrackets(line)
+					continue
+				}
+				wheelBrackets = 0
+			}
 			if !ok {
 				continue
 			}
