@@ -65,25 +65,23 @@ func (Renderer) Render(_ context.Context, eng *engagement.Engagement, findings [
 
 	// Title block.
 	m.AddRow(16, text.NewCol(12, "Security Assessment Report", props.Text{Size: 20, Style: fontstyle.Bold, Align: align.Center}))
-	// The name row grows when the name wraps, so a long name pushes the subtitle down
-	// instead of printing over it. A one-line name keeps the original 8 mm row.
-	m.AddRows(minHeightRow{
-		Row: row.New().Add(text.NewCol(12, nonEmpty(eng.Name, "Untitled engagement"), props.Text{Size: 13, Style: fontstyle.Bold, Align: align.Center, Bottom: titleNameGap})),
-		min: 8,
-	})
+	// Keep the original single-line heights, growing each row to clear wrapped text.
+	name := measure.fitStyle(nonEmpty(eng.Name, "Untitled engagement"), 12, 13, 0, fontstyle.Bold)
+	m.AddRows(withMinHeight(8, text.NewCol(12, name, props.Text{Size: 13, Style: fontstyle.Bold, Align: align.Center, Bottom: 1})))
 	sub := "Generated " + at.Format("2006-01-02 15:04 UTC") + "  ·  Synapse " + version
 	if eng.Client != "" {
 		sub = "Client: " + eng.Client + "  ·  " + sub
 	}
-	m.AddRow(6, text.NewCol(12, sub, props.Text{Size: 9, Align: align.Center, Color: gray()}))
+	m.AddRows(withMinHeight(6, text.NewCol(12, measure.fit(sub, 12, 9), props.Text{Size: 9, Align: align.Center, Color: gray(), Bottom: 1})))
 	m.placeNote(findings, true)
 
 	// Engagement summary – who the report is for + the testing window, up front so the
 	// deliverable reads as a client report.
 	section(m, "Engagement summary")
-	m.AddRow(5,
-		text.NewCol(6, "Client: "+nonEmpty(eng.Client, "–"), props.Text{Size: 9}),
-		text.NewCol(6, "Status: "+nonEmpty(string(eng.Status), "–"), props.Text{Size: 9, Color: gray()}))
+	client := measure.fit("Client: "+nonEmpty(eng.Client, "–"), 6, 9)
+	m.AddRows(withMinHeight(5,
+		text.NewCol(6, client, props.Text{Size: 9, Bottom: 1}),
+		text.NewCol(6, "Status: "+nonEmpty(string(eng.Status), "–"), props.Text{Size: 9, Color: gray()})))
 	m.AddRow(5,
 		text.NewCol(6, "Authorization window: "+narrative.AuthorizationWindow(eng), props.Text{Size: 9, Color: gray()}),
 		text.NewCol(6, "Report date: "+at.Format("2006-01-02 15:04 UTC"), props.Text{Size: 9, Color: gray()}))
@@ -165,10 +163,12 @@ func (Renderer) Render(_ context.Context, eng *engagement.Engagement, findings [
 		m.AddRow(5, text.NewCol(12, "  (no in-scope targets recorded)", props.Text{Size: 9, Color: gray()}))
 	}
 	for _, t := range eng.Scope.InScope {
-		m.AddRow(5, text.NewCol(12, "  in   "+string(t.Kind)+"   "+t.Value, props.Text{Size: 9}))
+		target := measure.fit("  in   "+string(t.Kind)+"   "+t.Value, 12, 9)
+		m.AddRows(withMinHeight(5, text.NewCol(12, target, props.Text{Size: 9, Bottom: 1})))
 	}
 	for _, t := range eng.Scope.OutOfScope {
-		m.AddRow(5, text.NewCol(12, "  out  "+string(t.Kind)+"   "+t.Value, props.Text{Size: 9, Color: gray()}))
+		target := measure.fit("  out  "+string(t.Kind)+"   "+t.Value, 12, 9)
+		m.AddRows(withMinHeight(5, text.NewCol(12, target, props.Text{Size: 9, Color: gray(), Bottom: 1})))
 	}
 	m.AddRow(5, text.NewCol(12, "Authorization window: "+narrative.AuthorizationWindow(eng), props.Text{Size: 9, Color: gray()}))
 
@@ -359,7 +359,7 @@ func addCoverageNotes(m core.Maroto, notes []string) error {
 	return nil
 }
 
-// columnMeasurer measures text in the regular report font so a token wider than its column
+// columnMeasurer measures text in the report fonts so a token wider than its column
 // can be split at the column edge. maroto wraps only at spaces, so an unbroken reference such
 // as a long URL or package path would otherwise run past the page edge.
 type columnMeasurer struct {
@@ -371,6 +371,7 @@ func newColumnMeasurer(m core.Maroto) (*columnMeasurer, error) {
 	cfg := m.GetCurrentConfig()
 	pdf := gofpdf.New("P", "mm", "A4", "")
 	pdf.AddUTF8FontFromBytes(reportFontFamily, "", reportRegularFont)
+	pdf.AddUTF8FontFromBytes(reportFontFamily, string(fontstyle.Bold), reportBoldFont)
 	if err := pdf.Error(); err != nil {
 		return nil, fmt.Errorf("load PDF measuring font: %w", err)
 	}
@@ -390,8 +391,12 @@ func (c *columnMeasurer) fit(s string, cols int, size float64) string {
 // It must match the Right padding passed to maroto for that column, so a split word and
 // maroto's own wrapping agree on the usable width.
 func (c *columnMeasurer) fitInset(s string, cols int, size, inset float64) string {
+	return c.fitStyle(s, cols, size, inset, fontstyle.Normal)
+}
+
+func (c *columnMeasurer) fitStyle(s string, cols int, size, inset float64, style fontstyle.Type) string {
 	s = plainSpaces(s)
-	c.pdf.SetFont(reportFontFamily, "", size)
+	c.pdf.SetFont(reportFontFamily, string(style), size)
 	width := c.content*float64(cols)/12 - inset
 	words := strings.Split(s, " ")
 	changed := false
@@ -454,11 +459,9 @@ func sectionWithFirstValue(m core.Maroto, title string, cols ...core.Col) {
 	m.AddRows(sectionStart{Row: row.New().Add(cols...), prefix: sectionRows(title)})
 }
 
-// sectionStart gives Maroto one height to paginate while rendering each row at
-// its own position. Later section rows can still break across pages normally.
-// titleNameGap is the space, in millimetres, kept under a wrapped engagement name before
-// the subtitle line.
-const titleNameGap = 1.0
+func withMinHeight(mm float64, cols ...core.Col) core.Row {
+	return minHeightRow{Row: row.New().Add(cols...), min: mm}
+}
 
 // minHeightRow is an auto row that is never shorter than min millimetres.
 type minHeightRow struct {
@@ -470,6 +473,16 @@ func (r minHeightRow) GetHeight(provider core.Provider, cell *entity.Cell) float
 	return max(r.min, r.Row.GetHeight(provider, cell))
 }
 
+// Keep the provider's cursor in sync with the height Maroto reserved for the row.
+func (r minHeightRow) Render(provider core.Provider, cell entity.Cell) {
+	r.Row.Render(provider, cell)
+	if h := r.Row.GetHeight(provider, &cell); h < r.min {
+		provider.CreateRow(r.min - h)
+	}
+}
+
+// sectionStart gives Maroto one height to paginate while rendering each row at
+// its own position. Later section rows can still break across pages normally.
 type sectionStart struct {
 	core.Row
 	prefix []core.Row
