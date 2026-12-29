@@ -1,6 +1,7 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { createMemoryRouter, Outlet, RouterProvider } from 'react-router-dom'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { createMemoryRouter, Outlet, RouterProvider, useParams } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiError } from '../../lib/api/errors'
 import { api } from '../../lib/api'
 import type { Project, ProjectDependencyGraph } from '../../lib/types'
 import { ProjectDependencyGraphPage } from './ProjectDependencyGraphPage'
@@ -43,7 +44,7 @@ const project: Project = {
   gateId: '',
   decoratePullRequests: false,
   createdAt: null,
-  latestAnalysis: {} as Project['latestAnalysis'],
+  latestAnalysis: null,
   latestJob: null,
 }
 
@@ -52,6 +53,57 @@ describe('ProjectDependencyGraphPage', () => {
     vi.resetAllMocks()
     vi.mocked(api.projectDependencyGraph).mockResolvedValue(graph)
     vi.mocked(api.downloadProjectDependencySubtree).mockResolvedValue()
+  })
+
+  it('identifies the project-wide analysis missing an SBOM even without a project summary', async () => {
+    vi.mocked(api.projectDependencyGraph).mockRejectedValue(new ApiError(404, 'not found', { analysis_id: 'ci-42' }))
+    renderPage('dev')
+    expect(await screen.findByText('Analysis has no SBOM')).toBeInTheDocument()
+    expect(screen.getByRole('note')).toHaveTextContent(/any branch, ci-42.*not limited to dev/)
+    expect(screen.getByText(/software bill of materials/i)).toBeInTheDocument()
+    expect(screen.queryByText('No completed analysis yet')).toBeNull()
+    expect(screen.queryByText('No dependencies found')).toBeNull()
+  })
+
+  it('names the analysis when the project has no named branch', async () => {
+    vi.mocked(api.projectDependencyGraph).mockRejectedValue(new ApiError(404, 'not found', { analysis_id: 'ci-43' }))
+    renderPage()
+    expect(await screen.findByText(/ci-43/)).toBeInTheDocument()
+    expect(screen.queryByRole('note')).toBeNull()
+  })
+
+  it.each([[false, 'No completed analysis yet'], [true, 'Analysis in progress']] as const)(
+    'keeps the first-run state when running is %s', async (running, title) => {
+      vi.mocked(api.projectDependencyGraph).mockRejectedValue(new ApiError(404, 'not found'))
+      renderPage('', running)
+      expect(await screen.findByText(title)).toBeInTheDocument()
+    },
+  )
+
+  it.each([
+    new Error('offline'),
+    new ApiError(403, 'denied'),
+    new ApiError(404, 'invalid analysis', { analysis_id: ' ' }),
+    new ApiError(500, 'failed', { analysis_id: 'other' }),
+  ])(
+    'allows retry after %s even without a project summary', async (error) => {
+      vi.mocked(api.projectDependencyGraph).mockRejectedValueOnce(error)
+      renderPage()
+      expect(await screen.findByText(error.message)).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Retry dependency graph' }))
+      expect(await screen.findByText('Dependency explorer')).toBeInTheDocument()
+    },
+  )
+
+  it('ignores a previous project’s late missing-SBOM response', async () => {
+    let reject!: (reason: Error) => void
+    vi.mocked(api.projectDependencyGraph).mockImplementationOnce(() => new Promise((_, fail) => { reject = fail }))
+    const router = renderPage()
+    expect(await screen.findByText('Loading dependency graph')).toBeInTheDocument()
+    await act(() => router.navigate('/projects/other/dependencies'))
+    expect(await screen.findByText('Dependency explorer')).toBeInTheDocument()
+    await act(async () => reject(new ApiError(404, 'not found', { analysis_id: 'old' })))
+    expect(screen.getByText('Dependency explorer')).toBeInTheDocument()
   })
 
   it('explores reverse paths and package risk without fetching the full scan result', async () => {
@@ -130,15 +182,17 @@ function dependency(id: string, overrides: Partial<ProjectDependencyGraph['nodes
   }
 }
 
-function ProjectShell() {
-  return <Outlet context={{ projectKey: 'payments', project, job: null, isRunning: false, operationError: null, analysisRevision: 0 }} />
+function ProjectShell({ branch, isRunning }: { branch: string; isRunning: boolean }) {
+  const { key: projectKey } = useParams()
+  return <Outlet context={{ projectKey, branch, project, job: null, isRunning, operationError: null, analysisRevision: 0 }} />
 }
 
-function renderPage() {
+function renderPage(branch = '', isRunning = false) {
   const router = createMemoryRouter([{
     path: '/projects/:key',
-    element: <ProjectShell />,
+    element: <ProjectShell branch={branch} isRunning={isRunning} />,
     children: [{ path: 'dependencies', element: <ProjectDependencyGraphPage /> }],
   }], { initialEntries: ['/projects/payments/dependencies'] })
   render(<RouterProvider router={router} />)
+  return router
 }

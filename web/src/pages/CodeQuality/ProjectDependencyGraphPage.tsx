@@ -13,6 +13,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Button, Card, EmptyState, ErrorState, Input, Pill, SevBadge, cn } from '../../components/ui'
 import { useFetch } from '../../hooks'
 import { api } from '../../lib/api'
+import { ApiError } from '../../lib/api/errors'
 import {
   allPathsToDependency,
   buildProjectDependencyIndex,
@@ -39,9 +40,25 @@ const FILTERS: Array<{ id: DependencyFilter; label: string }> = [
 export function ProjectDependencyGraphPage() {
   const { project, projectKey, branch, analysisRevision, isRunning } = useProjectRouteContext()
   const demoBranch = import.meta.env.VITE_PLAYGROUND === '1' ? branch : ''
-  const { data: graph, loading, error, refetch } = useFetch((signal) => demoBranch ? api.projectDependencyGraph(projectKey, signal, demoBranch) : api.projectDependencyGraph(projectKey, signal), {
-    deps: [projectKey, analysisRevision, demoBranch],
-  })
+  const { data, loading, error, refetch } = useFetch(async (signal) => {
+    try {
+      const graph = demoBranch
+        ? await api.projectDependencyGraph(projectKey, signal, demoBranch)
+        : await api.projectDependencyGraph(projectKey, signal)
+      return { graph }
+    } catch (err) {
+      if (!(err instanceof ApiError) || err.status !== 404 || (err.code && err.code !== 'not_found')) throw err
+      // Only the graph endpoint knows which whole-project result it used.
+      const body = err.body
+      if (body && typeof body === 'object' && 'analysis_id' in body) {
+        if (typeof body.analysis_id !== 'string' || !body.analysis_id.trim()) throw err
+        return { missingSBOM: body.analysis_id }
+      }
+      if (project.latestAnalysis) throw err
+      return null
+    }
+  }, { deps: [projectKey, analysisRevision, demoBranch, !!project.latestAnalysis] })
+  const graph = data?.graph
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState<DependencyFilter>('all')
   const [selectedID, setSelectedID] = useState('')
@@ -88,16 +105,31 @@ export function ProjectDependencyGraphPage() {
   if (loading && !graph) {
     return <Card><EmptyState icon={Dataflow04} title="Loading dependency graph" hint="Building a read-only view from the latest project SBOM." /></Card>
   }
-  if (!project.latestAnalysis && !graph) return <ProjectRouteEmpty running={isRunning} />
   if (error && !graph) {
     return <div className="space-y-4"><ErrorState message={error} /><Button variant="secondary" onClick={refetch}>Retry dependency graph</Button></div>
   }
-  if (!graph || !index) return null
+  if (!data) return <ProjectRouteEmpty running={isRunning} />
+  const analysisID = graph?.analysisId ?? data.missingSBOM
   const scopeNote = !demoBranch && (
     <ProjectScopeNote branch={branch}>
-      This page shows the latest analysis of the project on any branch, <span className="font-mono text-primary">{graph.analysisId}</span>.
+      This page shows the latest analysis of the project on any branch, <span className="font-mono text-primary">{analysisID}</span>.
     </ProjectScopeNote>
   )
+  if (data.missingSBOM) {
+    return (
+      <div role="status" className="space-y-4 wrap-anywhere">
+        {scopeNote}
+        <Card>
+          <EmptyState
+            icon={Package}
+            title={branch && !demoBranch ? 'Analysis has no SBOM' : `Analysis ${analysisID} has no SBOM`}
+            hint="Include a software bill of materials (SBOM) in the analysis result to explore dependencies."
+          />
+        </Card>
+      </div>
+    )
+  }
+  if (!graph || !index) return null
   if (graph.nodes.length === 0) {
     return <div className="space-y-4">{scopeNote}<Card><EmptyState icon={Package} title="No dependencies found" hint="The latest analysis contains no SBOM components to explore." /></Card></div>
   }
