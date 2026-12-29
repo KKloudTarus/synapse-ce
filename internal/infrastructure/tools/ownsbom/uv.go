@@ -252,8 +252,7 @@ func (UV) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.De
 	inPackage := false
 
 	var depsText strings.Builder
-	collectingDeps := false
-	bracket := 0
+	depBrackets := 0
 	wheelBrackets := 0
 
 	flush := func() {
@@ -261,14 +260,17 @@ func (UV) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.De
 			pkgs = append(pkgs, cur)
 		}
 		cur = uvPackage{}
+		// A new table ends the package even if its dependency array never
+		// closed. Only finishDeps may turn a complete array into edges.
+		depsText.Reset()
+		depBrackets = 0
 		wheelBrackets = 0
 	}
 
 	finishDeps := func() {
 		cur.deps = append(cur.deps, uvDependencyNames(depsText.String())...)
 		depsText.Reset()
-		collectingDeps = false
-		bracket = 0
+		depBrackets = 0
 	}
 
 	sc := bufio.NewScanner(bytes.NewReader(in.Content))
@@ -282,16 +284,6 @@ func (UV) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.De
 		raw := sc.Text()
 		line := strings.TrimSpace(raw)
 
-		if collectingDeps {
-			depsText.WriteString(raw)
-			depsText.WriteByte('\n')
-			bracket += uvNetBrackets(raw)
-			if bracket <= 0 {
-				finishDeps()
-			}
-			continue
-		}
-
 		switch {
 		case line == "[[package]]":
 			flush()
@@ -300,6 +292,14 @@ func (UV) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.De
 		case strings.HasPrefix(line, "["):
 			flush()
 			inPackage = false
+
+		case depBrackets > 0:
+			depsText.WriteString(raw)
+			depsText.WriteByte('\n')
+			depBrackets += uvNetBrackets(raw)
+			if depBrackets <= 0 {
+				finishDeps()
+			}
 
 		case inPackage:
 			if wheelBrackets > 0 {
@@ -333,11 +333,9 @@ func (UV) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.De
 				depsText.Reset()
 				depsText.WriteString(value)
 				depsText.WriteByte('\n')
-				bracket = uvNetBrackets(value)
-				if bracket <= 0 {
+				depBrackets = uvNetBrackets(value)
+				if depBrackets <= 0 {
 					finishDeps()
-				} else {
-					collectingDeps = true
 				}
 			}
 		}

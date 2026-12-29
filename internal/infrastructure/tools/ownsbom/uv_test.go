@@ -745,3 +745,43 @@ sdist = { hash = "sha256:` + low + `" }`, nil},
 		})
 	}
 }
+
+func TestUVUnterminatedDependenciesStopAtNextTable(t *testing.T) {
+	const first = `[[package]]
+name = "a"
+version = "1"
+source = { registry = "https://example.org" }
+dependencies = [
+    { name = "b" },
+`
+	const rest = `[[package]]
+name = "b"
+version = "1"
+source = { registry = "https://example.org" }
+dependencies = [
+    # [[package]]
+    { name = "c", extra = ["docs"] },
+]
+
+[[package]]
+name = "c"
+version = "1"
+source = { registry = "https://example.org" }
+`
+	for name, boundary := range map[string]string{
+		"package": "",
+		"subtable": `[package.optional-dependencies]
+docs = [{ name = "c" }]
+`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			comps, deps := parseUVTest(t, "uv.lock", first+boundary+rest)
+			if len(comps) != 3 || comps[0].Name != "a" || comps[1].Name != "b" || comps[2].Name != "c" {
+				t.Fatalf("want all three packages, got %+v", comps)
+			}
+			if len(deps) != 1 || deps[0].Ref != "pkg:pypi/b@1" || !reflect.DeepEqual(deps[0].DependsOn, []string{"pkg:pypi/c@1"}) {
+				t.Fatalf("want only the complete dependency b -> c, got %+v", deps)
+			}
+		})
+	}
+}
