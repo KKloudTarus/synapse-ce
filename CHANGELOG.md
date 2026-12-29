@@ -2786,6 +2786,12 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   id already stored for another tenant or engagement. The in-memory store matches. Forced row-level
   security on `recon_runs` follows in a later release, once no deployed binary reads it outside a
   bound tenant.
+- **The database enforces the tenant of every recon run (#2076).** Deploy the release that
+  carries migration 0289 on every instance before upgrading to 0301. Earlier binaries cannot
+  read or write runs under forced row-level security. Migration 0301 repairs missing engagement
+  links, validates the composite foreign key and requires a tenant on every run. It aborts on
+  conflicting ownership and deletes only runs verified to belong to the legacy empty tenant.
+  A run ID already held by another tenant returns the same validation error as an engagement mismatch.
 - **synapse-mcp refuses a database role that bypasses row level security.** The API, the worker and
   the backfill tools already checked their runtime role at startup; synapse-mcp did not. Its finding and
   evidence reads filter by engagement and rely on row level security for the tenant boundary, so a

@@ -1308,6 +1308,24 @@ the column, and applying `0291` again cannot restore the dropped values: every r
 the downgrade then reads as "outcome not recorded" in the Recon tab. Keep a
 [backup](backup-restore-upgrade.md) taken before any schema downgrade if those counts matter.
 
+### Recon run tenant enforcement (0301)
+
+Deploy the release carrying migration `0289` to every instance before applying `0301`.
+Earlier binaries access `recon_runs` without binding a tenant. Forced row-level security
+will hide their reads and refuse their writes.
+
+Take a [backup](backup-restore-upgrade.md) and schedule a maintenance window. Migration
+`0301` locks engagements and recon runs exclusively while checking ownership. The migration
+owner temporarily lifts forced row-level security on engagements within the transaction
+and restores it before commit. The migration validates the composite
+foreign key, restores missing engagement links and requires a tenant on every run. If existing
+ownership conflicts with the engagement or its bridge, the transaction rolls back. Reconcile
+the conflicting records against the engagement history before retrying.
+
+The migration logs how many runs it deletes from engagements verified to belong to the
+legacy empty tenant. Downgrading removes the forced policy and allows null tenants again.
+It retains validated ownership and repaired links. Only the backup can restore deleted runs.
+
 ## Metrics and access logging
 
 `SYNAPSE_METRICS_ENABLED` (default `false`) exposes Prometheus metrics, HTTP RED
