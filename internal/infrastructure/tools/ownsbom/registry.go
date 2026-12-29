@@ -89,7 +89,8 @@ const (
 	// under 0.41.0 can name another package and miss the edges to a renamed one.
 	// 0.43.0: a mix.lock package carries the SHA-256 of its archive that the lock declares. An SBOM cached under
 	// 0.42.0 has no checksum on any Hex package.
-	ownsbomVersion = "ownsbom/0.43.0"
+	// 0.44.0: cached inventories from 0.43.0 omit all uv.lock distribution hashes.
+	ownsbomVersion = "ownsbom/0.44.0"
 	// maxManifestBytes caps a single manifest read so a hostile/corrupt repo cannot OOM the scan with an
 	// absurd file. Real manifests are KB–low-MB; exceeding this is malicious or wrong, so it fails loud.
 	maxManifestBytes = 64 << 20

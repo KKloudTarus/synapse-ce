@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -643,6 +644,9 @@ source = { registry = "https://pypi.org/simple" }`
 		t.Fatalf("Generate: %v", err)
 	}
 
+	if doc.GeneratorVersion == "ownsbom/0.43.0" {
+		t.Fatal("cached inventories from 0.43.0 have no uv checksums")
+	}
 	if doc.Source != "ownsbom" || doc.GeneratorVersion != ownsbomVersion {
 		t.Errorf("want source ownsbom and generator %s, got %s and %s", ownsbomVersion, doc.Source, doc.GeneratorVersion)
 	}
@@ -687,5 +691,154 @@ source = { registry = "https://pypi.org/simple" }`
 	}
 	if len(deps[0].DependsOn) != 1 || deps[0].DependsOn[0] != "pkg:pypi/real@2.0.0" {
 		t.Errorf("want app -> real@2.0.0 only (evil is commented out), got %v", deps[0].DependsOn)
+	}
+}
+
+func TestUVArtifactHashes(t *testing.T) {
+	low, high := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	const head = `[[package]]
+name = "Any_IO"
+version = "4.4.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [{ name = "idna" }]
+`
+	const tail = `
+[[package]]
+name = "idna"
+version = "3.7"
+source = { registry = "https://pypi.org/simple" }
+`
+	plain, edges := parseUVTest(t, "tests/uv.lock", head+tail)
+	if len(plain) != 2 || len(edges) != 1 {
+		t.Fatalf("unexpected graph: %+v, %+v", plain, edges)
+	}
+	for _, tc := range []struct {
+		name, artifacts string
+		want            []sbom.Checksum
+	}{
+		{"source and wheels", `sdist = { url = "https://example.org/a.tar.gz", hash = "sha256:` + high + `", size = 3 }
+wheels = [
+    { url = "https://example.org/],#.whl", hash = "sha256:` + low + `" },
+    { hash = "sha256:` + high + `" },
+]`, []sbom.Checksum{{Algorithm: "SHA256", Value: low}, {Algorithm: "SHA256", Value: high}}},
+		{"inline wheels", `wheels = [{ hash = "sha256:` + high + `" }, { hash = "sha256:` + low + `" }]`,
+			[]sbom.Checksum{{Algorithm: "SHA256", Value: low}, {Algorithm: "SHA256", Value: high}}},
+		{"invalid and absent", `sdist = { hash = "sha256:aa" }
+wheels = [
+    { url = 'x, hash = "sha256:` + low + `"' },
+    # { hash = "sha256:` + low + `" },
+    { hash = "sha256:` + strings.Repeat("z", 64) + `" },
+    { url = "https://example.org/b.whl", other_hash = "sha256:` + low + `" },
+]
+[package.metadata]
+sdist = { hash = "sha256:` + low + `" }`, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, deps := parseUVTest(t, "tests/uv.lock", head+tc.artifacts+tail)
+			if len(got) != 2 || !reflect.DeepEqual(got[0].Checksums, tc.want) {
+				t.Fatalf("components = %+v, want checksums %+v", got, tc.want)
+			}
+			got[0].Checksums = nil
+			if !reflect.DeepEqual(got, plain) || !reflect.DeepEqual(deps, edges) {
+				t.Fatalf("artifacts changed inventory: %+v, %+v", got, deps)
+			}
+		})
+	}
+}
+
+func TestUVUnterminatedDependenciesStopAtNextTable(t *testing.T) {
+	const first = `[[package]]
+name = "a"
+version = "1"
+source = { registry = "https://example.org" }
+dependencies = [
+    { name = "b" },
+`
+	const rest = `[[package]]
+name = "b"
+version = "1"
+source = { registry = "https://example.org" }
+dependencies = [
+    # [[package]]
+    { name = "c", extra = ["docs"] },
+]
+
+[[package]]
+name = "c"
+version = "1"
+source = { registry = "https://example.org" }
+`
+	for name, boundary := range map[string]string{
+		"package": "",
+		"subtable": `[package.optional-dependencies]
+docs = [{ name = "c" }]
+`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			comps, deps := parseUVTest(t, "uv.lock", first+boundary+rest)
+			if len(comps) != 3 || comps[0].Name != "a" || comps[1].Name != "b" || comps[2].Name != "c" {
+				t.Fatalf("want all three packages, got %+v", comps)
+			}
+			if len(deps) != 1 || deps[0].Ref != "pkg:pypi/b@1" || !reflect.DeepEqual(deps[0].DependsOn, []string{"pkg:pypi/c@1"}) {
+				t.Fatalf("want only the complete dependency b -> c, got %+v", deps)
+			}
+		})
+	}
+}
+
+func TestUVTripleQuotedArtifactURLs(t *testing.T) {
+	digest := strings.Repeat("b", 64)
+	decoy := strings.Repeat("a", 64)
+	for name, url := range map[string]string{
+		"basic":                   `"""x"y"""`,
+		"literal":                 `'''x'y'''`,
+		"embedded assignment":     `"""x", hash = "sha256:` + decoy + `", ]#"""`,
+		"escaped quote":           `"""x\"""y""""`,
+		"trailing literal quotes": `'''x'y'''''`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			lock := `[[package]]
+name = "idna"
+version = "3.7"
+source = { registry = "https://example.org" }
+sdist = { url = ` + url + `, hash = "sha256:` + digest + `" }
+`
+			comps, _ := parseUVTest(t, "uv.lock", lock)
+			want := []sbom.Checksum{{Algorithm: "SHA256", Value: digest}}
+			if len(comps) != 1 || !reflect.DeepEqual(comps[0].Checksums, want) {
+				t.Fatalf("want only the artifact hash, got %+v", comps)
+			}
+		})
+	}
+}
+
+func TestUVWheelArrayEndsBeforeDependencyAssignment(t *testing.T) {
+	digest := strings.Repeat("b", 64)
+	for name, closeArray := range map[string]string{"complete": "]", "unterminated": ""} {
+		t.Run(name, func(t *testing.T) {
+			lock := `[[package]]
+name = "a"
+version = "1"
+source = { registry = "https://example.org" }
+wheels = [
+    # dependencies = []
+    { url = """x"y""", hash = "sha256:` + digest + `" },
+` + closeArray + `
+dependencies = [
+    { name = "b" },
+]
+[[package]]
+name = "b"
+version = "1"
+source = { registry = "https://example.org" }
+`
+			comps, deps := parseUVTest(t, "uv.lock", lock)
+			if len(deps) != 1 || deps[0].Ref != "pkg:pypi/a@1" || !reflect.DeepEqual(deps[0].DependsOn, []string{"pkg:pypi/b@1"}) {
+				t.Errorf("want a -> b, got %+v", deps)
+			}
+			if len(comps) != 2 || !reflect.DeepEqual(comps[0].Checksums, []sbom.Checksum{{Algorithm: "SHA256", Value: digest}}) {
+				t.Errorf("want both packages and a wheel checksum on a, got %+v", comps)
+			}
+		})
 	}
 }

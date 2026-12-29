@@ -5,6 +5,9 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"iter"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -41,6 +44,7 @@ type uvPackage struct {
 	version  string
 	registry bool
 	deps     []string
+	hashes   []string
 }
 
 func uvTOMLAssignment(line string) (key string, value string, ok bool) {
@@ -57,6 +61,15 @@ func uvTOMLAssignment(line string) (key string, value string, ok bool) {
 	}
 
 	return key, value, true
+}
+
+func uvBareKey(key string) bool {
+	for _, c := range key {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return key != ""
 }
 
 func uvRegistrySource(value string) bool {
@@ -94,38 +107,16 @@ func uvRegistrySource(value string) bool {
 // caller handles multi-line accumulation).
 func uvDependencyNames(arrayText string) []string {
 	var names []string
-	var inBasic, inLiteral bool
 	depth := 0
 	start := -1
-	for i := 0; i < len(arrayText); i++ {
-		c := arrayText[i]
-		switch {
-		case inBasic:
-			if c == '\\' { // skip an escaped char inside a basic string
-				i++
-				continue
-			}
-			if c == '"' {
-				inBasic = false
-			}
-		case inLiteral:
-			if c == '\'' {
-				inLiteral = false
-			}
-		case c == '#': // a comment runs to end of line; its bytes are not structure
-			for i < len(arrayText) && arrayText[i] != '\n' {
-				i++
-			}
-		case c == '"':
-			inBasic = true
-		case c == '\'':
-			inLiteral = true
-		case c == '{':
+	for i, c := range uvStructure(arrayText) {
+		switch c {
+		case '{':
 			if depth == 0 {
 				start = i + 1
 			}
 			depth++
-		case c == '}':
+		case '}':
 			if depth > 0 {
 				depth--
 				if depth == 0 && start >= 0 {
@@ -140,41 +131,112 @@ func uvDependencyNames(arrayText string) []string {
 	return names
 }
 
-// uvNetBrackets returns the net count of '[' minus ']' in one line, ignoring brackets inside a basic
-// ("...") or literal ('...') string and after an unquoted '#' comment. It drives multi-line array
-// termination so a marker/comment containing a bracket cannot end the array early or hold it open. TOML
-// basic/literal strings do not span lines in a dependency array, so string state is per line.
+// uvStringEnd returns the closing quote's index or len(text) for an
+// unfinished string. In triple-quoted TOML, one or two raw quotes are
+// content, even immediately before the three closing quotes.
+func uvStringEnd(text string, start int) int {
+	quote := text[start]
+	i := start + 1
+	triple := i+1 < len(text) && text[i] == quote && text[i+1] == quote
+	if triple {
+		i += 2
+	}
+	for ; i < len(text); i++ {
+		if quote == '"' && text[i] == '\\' {
+			i++
+			continue
+		}
+		if text[i] != quote {
+			continue
+		}
+		if !triple {
+			return i
+		}
+		run := 1
+		for run < 5 && i+run < len(text) && text[i+run] == quote {
+			run++
+		}
+		i += run - 1
+		if run >= 3 {
+			return i
+		}
+	}
+	return len(text)
+}
+
+// uvStructure visits delimiters outside quoted strings and comments. uv emits each
+// artifact as one inline table, even when the wheels array spans several lines.
+func uvStructure(text string) iter.Seq2[int, byte] {
+	return func(yield func(int, byte) bool) {
+		for i := 0; i < len(text); i++ {
+			c := text[i]
+			switch {
+			case c == '#':
+				for i < len(text) && text[i] != '\n' {
+					i++
+				}
+			case c == '"' || c == '\'':
+				i = uvStringEnd(text, i)
+			case c == '[' || c == ']' || c == '{' || c == '}' || c == ',':
+				if !yield(i, c) {
+					return
+				}
+			}
+		}
+	}
+}
+
 func uvNetBrackets(line string) int {
 	net := 0
-	var inBasic, inLiteral bool
-	for i := 0; i < len(line); i++ {
-		c := line[i]
-		switch {
-		case inBasic:
-			if c == '\\' {
-				i++
-				continue
-			}
-			if c == '"' {
-				inBasic = false
-			}
-		case inLiteral:
-			if c == '\'' {
-				inLiteral = false
-			}
-		case c == '#':
-			return net // comment to end of line
-		case c == '"':
-			inBasic = true
-		case c == '\'':
-			inLiteral = true
-		case c == '[':
+	for _, c := range uvStructure(line) {
+		switch c {
+		case '[':
 			net++
-		case c == ']':
+		case ']':
 			net--
 		}
 	}
 	return net
+}
+
+// uvArtifactHashes reads only direct hash fields. A URL or comment can itself
+// contain commas, braces or text that looks like a hash assignment.
+func uvArtifactHashes(line string, hashes []string) []string {
+	depth, start := 0, 0
+	for i, c := range uvStructure(line) {
+		switch c {
+		case '{':
+			depth++
+			if depth == 1 {
+				start = i + 1
+			}
+		case ',', '}':
+			if depth == 1 {
+				if hash := uvArtifactHash(line[start:i]); hash != "" {
+					hashes = append(hashes, hash)
+				}
+				start = i + 1
+			}
+			if c == '}' && depth > 0 {
+				depth--
+			}
+		}
+	}
+	return hashes
+}
+
+func uvArtifactHash(field string) string {
+	key, value, ok := uvTOMLAssignment(field)
+	if !ok || key != "hash" || len(value) < 2 || value[len(value)-1] != value[0] || (value[0] != '"' && value[0] != '\'') {
+		return ""
+	}
+	alg, digest, _ := strings.Cut(value[1:len(value)-1], ":")
+	// uv writes hex. Reject base64 even though other lockfile formats accept it.
+	name, canonical, valid := sbom.CanonicalHexDigest(alg, digest)
+	if !valid || !strings.EqualFold(canonical, digest) || !strings.EqualFold(name, alg) {
+		return ""
+	}
+	return name + ":" + canonical
 }
 
 // uvFirstName reads the `name = "..."` value from a dependency inline-table object's content. uv always
@@ -217,21 +279,25 @@ func (UV) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.De
 	inPackage := false
 
 	var depsText strings.Builder
-	collectingDeps := false
-	bracket := 0
+	depBrackets := 0
+	wheelBrackets := 0
 
 	flush := func() {
 		if inPackage {
 			pkgs = append(pkgs, cur)
 		}
 		cur = uvPackage{}
+		// A new table ends the package even if its dependency array never
+		// closed. Only finishDeps may turn a complete array into edges.
+		depsText.Reset()
+		depBrackets = 0
+		wheelBrackets = 0
 	}
 
 	finishDeps := func() {
 		cur.deps = append(cur.deps, uvDependencyNames(depsText.String())...)
 		depsText.Reset()
-		collectingDeps = false
-		bracket = 0
+		depBrackets = 0
 	}
 
 	sc := bufio.NewScanner(bytes.NewReader(in.Content))
@@ -245,16 +311,6 @@ func (UV) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.De
 		raw := sc.Text()
 		line := strings.TrimSpace(raw)
 
-		if collectingDeps {
-			depsText.WriteString(raw)
-			depsText.WriteByte('\n')
-			bracket += uvNetBrackets(raw)
-			if bracket <= 0 {
-				finishDeps()
-			}
-			continue
-		}
-
 		switch {
 		case line == "[[package]]":
 			flush()
@@ -264,8 +320,26 @@ func (UV) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.De
 			flush()
 			inPackage = false
 
+		case depBrackets > 0:
+			depsText.WriteString(raw)
+			depsText.WriteByte('\n')
+			depBrackets += uvNetBrackets(raw)
+			if depBrackets <= 0 {
+				finishDeps()
+			}
+
 		case inPackage:
 			key, value, ok := uvTOMLAssignment(line)
+			if wheelBrackets > 0 {
+				// Only inline tables, separators and comments continue the
+				// array. A package assignment means the closing ] was lost.
+				if !ok || !uvBareKey(key) {
+					cur.hashes = uvArtifactHashes(line, cur.hashes)
+					wheelBrackets += uvNetBrackets(line)
+					continue
+				}
+				wheelBrackets = 0
+			}
 			if !ok {
 				continue
 			}
@@ -277,16 +351,23 @@ func (UV) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.De
 				cur.version = tomlString(value)
 			case "source":
 				cur.registry = uvRegistrySource(value)
+			case "sdist":
+				if strings.HasPrefix(value, "{") {
+					cur.hashes = uvArtifactHashes(value, cur.hashes)
+				}
+			case "wheels":
+				if strings.HasPrefix(value, "[") {
+					cur.hashes = uvArtifactHashes(value, cur.hashes)
+					wheelBrackets = uvNetBrackets(value)
+				}
 			case "dependencies":
 				// value begins with '['; a single-line array closes immediately, otherwise accumulate.
 				depsText.Reset()
 				depsText.WriteString(value)
 				depsText.WriteByte('\n')
-				bracket = uvNetBrackets(value)
-				if bracket <= 0 {
+				depBrackets = uvNetBrackets(value)
+				if depBrackets <= 0 {
 					finishDeps()
-				} else {
-					collectingDeps = true
 				}
 			}
 		}
@@ -315,6 +396,10 @@ func (UV) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.De
 		}
 	}
 
+	// Two registries can supply one PURL. Intersect their files before
+	// componentSet drops duplicate entries, retaining every shared digest
+	// for comparison with other lockfiles.
+	checksums := map[string]LockChecksums{}
 	set := newComponentSet()
 	var deps []sbom.Dependency
 	for _, p := range pkgs {
@@ -324,6 +409,12 @@ func (UV) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.De
 		}
 		version := strings.TrimSpace(p.version)
 		ref := purlOf(name, version)
+		if len(p.hashes) > 0 {
+			if checksums[ref] == nil {
+				checksums[ref] = LockChecksums{}
+			}
+			checksums[ref].Add(pyHashChecksums(p.hashes))
+		}
 		set.add(sbom.Component{Name: name, Version: version, PURL: ref, Location: in.Path, Scope: scope})
 
 		seen := map[string]bool{ref: true} // drop self-edges + duplicate targets
@@ -345,6 +436,18 @@ func (UV) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.De
 	}
 
 	comps := set.components()
+	for i := range comps {
+		c := &comps[i]
+		sums := checksums[c.PURL]
+		for _, alg := range slices.Sorted(maps.Keys(sums)) {
+			if len(sums[alg]) == 0 {
+				in.ChecksumConflicts.record(c.PURL, alg)
+			}
+			for _, digest := range sums[alg] {
+				c.Checksums = append(c.Checksums, sbom.Checksum{Algorithm: alg, Value: digest})
+			}
+		}
+	}
 	sort.Slice(comps, func(i, j int) bool {
 		return comps[i].PURL < comps[j].PURL
 	})

@@ -331,6 +331,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Registry packages in `uv.lock` carry their distribution hashes (#2701).** The inventory and CycloneDX
+  export report the smallest digest per algorithm shared by the lockfiles and registries that declare it.
+  The owned producer is now `ownsbom/0.44.0`, so cached SBOMs are regenerated.
 - **A Hex package keeps the SHA-256 of its archive that `mix.lock` declares (#2699).** The inventory and the CycloneDX
   `hashes` had no checksum on any Hex package. It is what the lockfile declares; the archive is not downloaded. The
   owned producer is now `ownsbom/0.43.0`, so cached SBOMs are regenerated.

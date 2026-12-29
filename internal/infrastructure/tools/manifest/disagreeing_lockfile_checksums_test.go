@@ -96,6 +96,15 @@ func digestLockfiles() []digestLockfile {
 				return map[string]string{"composer.lock": `{"packages":[{"name":"symfony/console","version":"v6.3.0"` +
 					when(digest, `,"dist":{"type":"zip","shasum":"`+digest+`"}`) + `}],"packages-dev":[]}`}
 			}},
+		{manager: "uv", name: "idna", purl: "pkg:pypi/idna@3.7", digests: hex64, checksum: hexChecksum("SHA256"), enriched: true,
+			files: func(digest string) map[string]string {
+				return map[string]string{"uv.lock": `[[package]]
+name = "idna"
+version = "3.7"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://example.org/idna.tar.gz"` + when(digest, `, hash = "`+pythonHash(digest)+`"`) + ` }
+`}
+			}},
 		{manager: "poetry", name: "idna", purl: "pkg:pypi/idna@3.7", digests: hex64, checksum: hexChecksum("SHA256"), enriched: true,
 			files: func(digest string) map[string]string {
 				return map[string]string{"poetry.lock": "[[package]]\nname = \"idna\"\nversion = \"3.7\"\n" +
@@ -277,6 +286,14 @@ func TestEnrichComparesLockfileDigestsPerPackageAndAlgorithm(t *testing.T) {
 		return map[string]string{"Pipfile.lock": `{"_meta":{},"default":{"minimist":{"version":"==1.2.5","hashes":["sha256:` + strings.Join(hashes, `","sha256:`) + `"]}},"develop":{}}`}
 	}
 	wheel, otherWheel := strings.Repeat("a", 64), strings.Repeat("d", 64)
+	uv := func(registry string, hashes ...string) string {
+		return `[[package]]
+name = "minimist"
+version = "1.2.5"
+source = { registry = "https://` + registry + `.example.org" }
+wheels = [{ hash = "sha256:` + strings.Join(hashes, `" }, { hash = "sha256:`) + `" }]
+`
+	}
 	const npmPURL, pypiPURL = "pkg:npm/minimist@1.2.5", "pkg:pypi/minimist@1.2.5"
 	syftNPM := sbom.Component{Name: "minimist", Version: "1.2.5", PURL: npmPURL}
 	for _, tc := range []struct {
@@ -297,6 +314,14 @@ func TestEnrichComparesLockfileDigestsPerPackageAndAlgorithm(t *testing.T) {
 			map[string][]sbom.Checksum{npmPURL: {sriChecksum(x)}, pypiPURL: {{Algorithm: "SHA256", Value: pythonDigest}}}},
 		{"SHA-1 agrees and SHA-512 differs", []map[string]string{npm.files(x + " " + weak), npm.files(y + " " + weak)}, []sbom.Component{syftNPM}, true,
 			map[string][]sbom.Checksum{npmPURL: {{Algorithm: "SHA1", Value: strings.TrimPrefix(weak, "sha1-")}}}},
+		{"uv registries and Pipfile share only their largest digest", []map[string]string{
+			{"uv.lock": uv("a", wheel, pythonDigest, otherWheel) + uv("b", pythonDigest, otherWheel)}, pipfile(otherWheel)},
+			[]sbom.Component{{Name: "minimist", Version: "1.2.5", PURL: pypiPURL}}, true,
+			map[string][]sbom.Checksum{pypiPURL: {{Algorithm: "SHA256", Value: otherWheel}}}},
+		{"Pipfile cannot settle a conflict between uv registries", []map[string]string{
+			{"uv.lock": uv("a", wheel) + uv("b", otherWheel)}, pipfile(wheel)},
+			[]sbom.Component{{Name: "minimist", Version: "1.2.5", PURL: pypiPURL}}, true,
+			map[string][]sbom.Checksum{pypiPURL: nil}},
 		{"Python lockfiles list different files of one release", []map[string]string{pipfile(wheel, pythonDigest), pypiMinimist},
 			[]sbom.Component{{Name: "minimist", Version: "1.2.5", PURL: pypiPURL}}, true,
 			map[string][]sbom.Checksum{pypiPURL: {{Algorithm: "SHA256", Value: pythonDigest}}}},

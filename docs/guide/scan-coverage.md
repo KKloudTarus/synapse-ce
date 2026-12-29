@@ -63,6 +63,11 @@ A Python lockfile lists one digest for each file of a release, and two lockfiles
 The component carries the smallest digest that all of them list. If they have no file in common, it carries
 none, although no file has two different digests.
 
+For registry packages in `uv.lock`, the scan reads the hashes of the source distribution (`sdist`) and
+the wheels. If two registries supply the same package version, the scan compares their hashes as it would
+for two lockfiles. Missing or malformed hashes leave the package in the inventory. The scan does not
+download the files or verify their contents.
+
 A `mix.lock` entry has two checksums. The component carries the last one, the SHA-256 of the archive that Hex
 serves. The first one covers files inside the archive and is not reported, so an entry that has only that one,
 from an old version of Hex, gives no digest. When two entries of one `mix.lock` name the same package version
