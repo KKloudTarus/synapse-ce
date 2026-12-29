@@ -331,6 +331,8 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **Repeated recursive-directory wildcards in .NET imports no longer multiply matching work.** Adjacent
+  `**/` patterns are equivalent to one and are combined before matching, preserving which files are read.
 - **Registry packages in `uv.lock` carry their distribution hashes (#2701).** The inventory and CycloneDX
   export report the smallest digest per algorithm shared by the lockfiles and registries that declare it.
   The owned producer is now `ownsbom/0.44.0`, so cached SBOMs are regenerated.
