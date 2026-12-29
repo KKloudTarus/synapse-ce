@@ -331,6 +331,9 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ### Fixed
 
+- **A Hex package keeps the SHA-256 of its archive that `mix.lock` declares (#2699).** The inventory and the CycloneDX
+  `hashes` had no checksum on any Hex package. It is what the lockfile declares; the archive is not downloaded. The
+  owned producer is now `ownsbom/0.43.0`, so cached SBOMs are regenerated.
 - **A Hex package in `mix.lock` is named after its package, not after its application (#2692).** The two names can
   differ: `uuid_erl` was reported as `uuid`, which is another package on Hex, so its advisories were looked up under
   the wrong name. Edges to such a package were missing. The owned producer is now `ownsbom/0.42.0`, so cached SBOMs

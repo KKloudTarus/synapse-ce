@@ -109,6 +109,11 @@ func digestLockfiles() []digestLockfile {
 				}
 				return map[string]string{"Pipfile.lock": `{"_meta":{},"default":{"idna":{"version":"==3.7","hashes":[` + hashes + `]}},"develop":{}}`}
 			}},
+		{manager: "mix", name: "jason", purl: "pkg:hex/jason@1.4.4", digests: hex64, checksum: hexChecksum("SHA256"), enriched: true,
+			files: func(digest string) map[string]string {
+				return map[string]string{"mix.lock": "%{\n  \"jason\": {:hex, :jason, \"1.4.4\", \"" + strings.Repeat("c", 64) +
+					"\", [:mix], [], \"hexpm\"" + when(digest, ", \""+digest+"\"") + "},\n}\n"}
+			}},
 		// Bundler and pub are read by the owned producer only; the enricher reads no digest from them.
 		{manager: "bundler", name: "racc", purl: "pkg:gem/racc@1.7.3", digests: hex64, checksum: hexChecksum("SHA256"),
 			files: func(digest string) map[string]string {
@@ -333,5 +338,57 @@ func TestEnrichComparesLockfileDigestsPerPackageAndAlgorithm(t *testing.T) {
 			New().Enrich(t.Context(), root, owned)
 			check("ownsbom", owned)
 		})
+	}
+}
+
+// One lock has two slots that disagree. A second lock repeating one digest
+// must not turn that conflict into an reported checksum.
+func TestIntraLockConflictSurvivesOtherLockfiles(t *testing.T) {
+	reg, err := ownsbom.DefaultRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, lock := range digestLockfiles() {
+		if lock.manager != "mix" && lock.manager != "bun" {
+			continue
+		}
+		a, b := lock.digests[0], lock.digests[1]
+		var want []sbom.Checksum
+		conflict := lock.files(a)
+		switch lock.manager {
+		case "mix":
+			row := strings.Split(lock.files(b)["mix.lock"], "\n")[1]
+			row = strings.Replace(row, `"jason":`, `"alias":`, 1)
+			conflict["mix.lock"] = strings.Replace(conflict["mix.lock"], "\n}", "\n"+row+"\n}", 1)
+		case "bun":
+			// Disagreement on SHA-512 does not invalidate SHA-1.
+			weak := sha1SRI("shared")
+			want = []sbom.Checksum{{Algorithm: "SHA1", Value: strings.TrimPrefix(weak, "sha1-")}}
+			a += " " + weak
+			conflict["bun.lock"] = strings.Replace(conflict["bun.lock"], `"packages": {`, `"packages": {"alias": ["minimist@1.2.5", "", {}, "`+b+`"], `, 1)
+		}
+		for _, order := range []string{"first", "last"} {
+			t.Run(lock.manager+"/"+order, func(t *testing.T) {
+				one, two := conflict, lock.files(a)
+				if order == "last" {
+					one, two = two, one
+				}
+				root := writeServiceFiles(t, one, two)
+				owned, err := reg.Generate(t.Context(), root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := componentByName(t, owned, lock.name).Checksums; !reflect.DeepEqual(got, want) {
+					t.Errorf("registry got %v, want %v", got, want)
+				}
+				other := &sbom.SBOM{Source: "syft", Components: []sbom.Component{{Name: lock.name, Version: versionOf(lock.purl), PURL: lock.purl}}}
+				for _, doc := range []*sbom.SBOM{owned, other} {
+					New().Enrich(t.Context(), root, doc)
+					if got := componentByName(t, doc, lock.name).Checksums; !reflect.DeepEqual(got, want) {
+						t.Errorf("%s after enrichment got %v, want %v", doc.Source, got, want)
+					}
+				}
+			})
+		}
 	}
 }

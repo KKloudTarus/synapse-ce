@@ -63,6 +63,11 @@ A Python lockfile lists one digest for each file of a release, and two lockfiles
 The component carries the smallest digest that all of them list. If they have no file in common, it carries
 none, although no file has two different digests.
 
+A `mix.lock` entry has two checksums. The component carries the last one, the SHA-256 of the archive that Hex
+serves. The first one covers files inside the archive and is not reported, so an entry that has only that one,
+from an old version of Hex, gives no digest. When two entries of one `mix.lock` name the same package version
+and disagree, the component carries none.
+
 ## Declared requests on dependency links
 
 A dependency row records the version a parent requested for each target beside the

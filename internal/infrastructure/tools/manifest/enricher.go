@@ -39,6 +39,7 @@ func (Enricher) Enrich(ctx context.Context, dir string, doc *sbom.SBOM) ports.SB
 	gems := newGemGraph()
 	var mavenComps, gradleComps []sbom.Component
 	pnpmScopes := map[string]string{}
+	conflicts := ownsbom.ChecksumConflicts{}
 	checksumsByID := map[string]ownsbom.LockChecksums{} // ComponentID (PURL-aware) -> what the lockfiles record
 
 	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
@@ -78,8 +79,8 @@ func (Enricher) Enrich(ctx context.Context, dir string, doc *sbom.SBOM) ports.SB
 		// the SHARED owned parser for this lockfile (reuse, not a second catalog implementation) and index its
 		// digests by the PURL-aware ComponentID so they can be attached to the generator's components below.
 		if p, ok := checksumLockParsers[name]; ok {
-			if data := read(path); data != nil {
-				comps, _, perr := p.Parse(ctx, ownsbom.ParseInput{Dir: filepath.Dir(path), Path: path, Content: data, Root: dir})
+			if data := readChecksumLock(dir, path, name); data != nil {
+				comps, _, perr := p.Parse(ctx, ownsbom.ParseInput{Dir: filepath.Dir(path), Path: path, Content: data, Root: dir, ChecksumConflicts: conflicts})
 				if perr == nil {
 					if name == "pnpm-lock.yaml" && doc.Source != "ownsbom" {
 						collectPnpmScopes(pnpmScopes, comps, data)
@@ -107,7 +108,7 @@ func (Enricher) Enrich(ctx context.Context, dir string, doc *sbom.SBOM) ports.SB
 	res.ComponentsAdded = mergeComponents(doc, append(mavenComps, gradleComps...))
 	res.EdgesAdded = mergeEdges(doc, gemEdges)
 	res.ScopesRefined = refineScopes(doc, pnpmScopes)
-	res.ChecksumsAttached = attachChecksums(doc, checksumsByID)
+	res.ChecksumsAttached = attachChecksums(doc, checksumsByID, conflicts)
 	if w := gems.warning(); w != "" {
 		res.Warnings = append(res.Warnings, w)
 	}
@@ -123,7 +124,7 @@ type lockChecksumParser interface {
 
 // checksumLockParsers maps a lockfile name to the owned parser that extracts its per-artifact integrity, for
 // the ecosystems whose parsers capture Checksums today (npm/pnpm/yarn Subresource Integrity, Cargo + Pipfile
-// hashes, Composer dist shasum). More slot in here as their owned parsers gain checksum capture.
+// hashes, Composer dist shasum, Hex archive checksums). More slot in here as their owned parsers gain checksum capture.
 var checksumLockParsers = map[string]lockChecksumParser{
 	"package-lock.json": ownsbom.NPM{},
 	"pnpm-lock.yaml":    ownsbom.Pnpm{},
@@ -133,13 +134,14 @@ var checksumLockParsers = map[string]lockChecksumParser{
 	"pipfile.lock":      ownsbom.Pipfile{},
 	"poetry.lock":       ownsbom.Poetry{},
 	"composer.lock":     ownsbom.Composer{},
+	"mix.lock":          ownsbom.Elixir{},
 }
 
 // attachChecksums fills in the lockfile integrity digests for each generator component that has none, matched
 // by the PURL-aware ComponentID: those that no two lockfiles disagree about, the rule the owned producer
 // merges lockfiles with. It never overwrites a digest the generator already supplied (SHA1 or Checksums).
 // Returns the number of components given a checksum.
-func attachChecksums(doc *sbom.SBOM, byID map[string]ownsbom.LockChecksums) int {
+func attachChecksums(doc *sbom.SBOM, byID map[string]ownsbom.LockChecksums, conflicts ownsbom.ChecksumConflicts) int {
 	if len(byID) == 0 {
 		return 0
 	}
@@ -149,7 +151,8 @@ func attachChecksums(doc *sbom.SBOM, byID map[string]ownsbom.LockChecksums) int 
 		if len(c.Checksums) > 0 || c.SHA1 != "" {
 			continue // the generator already supplied integrity
 		}
-		if cks := byID[sbom.ComponentID(c.Name, c.Version, c.PURL)].Agreed(); cks != nil {
+		sums := byID[sbom.ComponentID(c.Name, c.Version, c.PURL)].Agreed()
+		if cks := conflicts.Filter(c.PURL, sums); cks != nil {
 			c.Checksums = cks
 			n++
 		}
@@ -255,6 +258,24 @@ func sourcesUsed(gem []sbom.Dependency, maven, gradle []sbom.Component, pnpm map
 		s = append(s, "checksums")
 	}
 	return s
+}
+
+// Mix and Bun can have conflicting declarations in different slots of a
+// single lock. Read the same complete text as the registry, never a prefix.
+func readChecksumLock(dir, path, name string) []byte {
+	if name != "mix.lock" && name != "bun.lock" {
+		return read(path)
+	}
+	rel, err := filepath.Rel(dir, path)
+	if err != nil {
+		return nil
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = root.Close() }()
+	return ownsbom.ReadWorkspaceManifest(root, rel)
 }
 
 func read(path string) []byte {

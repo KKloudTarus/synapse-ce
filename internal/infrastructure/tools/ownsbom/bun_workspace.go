@@ -75,7 +75,7 @@ func BunBinaryLockfileCoveredAt(root *os.Root, dir string, hasTextLock func(stri
 
 // bunWorkspaceGlobs reads the workspaces globs of a package.json, or nil when it has none or is unreadable.
 func bunWorkspaceGlobs(root *os.Root, pkgJSON string) []string {
-	content := readWorkspaceManifest(root, pkgJSON)
+	content := ReadWorkspaceManifest(root, pkgJSON)
 	var manifest struct {
 		Workspaces json.RawMessage `json:"workspaces"`
 	}
@@ -95,12 +95,14 @@ func bunWorkspaceGlobs(root *os.Root, pkgJSON string) []string {
 	return nil
 }
 
-func readWorkspaceManifest(root *os.Root, pkgJSON string) []byte {
-	info, err := root.Lstat(pkgJSON)
+// ReadWorkspaceManifest reads a complete, regular file within root, using the
+// registry's size bound and BOM decoding. A partial file cannot establish integrity.
+func ReadWorkspaceManifest(root *os.Root, name string) []byte {
+	info, err := root.Lstat(name)
 	if err != nil || !info.Mode().IsRegular() || info.Size() > maxManifestBytes {
 		return nil
 	}
-	f, err := fssecurity.OpenWalkFile(root, pkgJSON, info)
+	f, err := fssecurity.OpenWalkFile(root, name, info)
 	if err != nil {
 		return nil
 	}

@@ -235,6 +235,13 @@ func (Bun) Parse(ctx context.Context, in ParseInput) ([]sbom.Component, []sbom.D
 		notes.bunPeers.Workspace += peers.Workspace
 	}
 	addBunArchiveOmissions(producerNotesFrom(ctx), archiveOmissions)
+	for purl, algorithms := range digests {
+		for algorithm, values := range algorithms {
+			if len(values) > 1 {
+				in.ChecksumConflicts.record(purl, algorithm)
+			}
+		}
+	}
 	return components, links.dependencies(ctx, "bun.lock", baseScope), nil
 }
 
